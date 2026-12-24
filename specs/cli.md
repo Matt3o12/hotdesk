@@ -1,0 +1,50 @@
+# Command line
+
+```
+hotdesk [OPTIONS] PROFILE [AGENT ARGUMENTS...]
+hotdesk [OPTIONS] COMMAND
+```
+
+This is the finished command line. Its parts arrive with the milestones they belong to.
+
+## Starting an agent
+
+`hotdesk claude` starts the profile named `claude`. A profile is an agent together with its
+settings, see [configuration](configuration.md). Which names exist depends on the user's
+configuration. Someone with one account may only have `claude`, while someone else has
+`claude-work` and `claude-private` and no plain `claude`.
+
+- **Options for hotdesk come before the profile.** Everything after it goes to the agent
+  unchanged, so `hotdesk --memory 8G claude --resume` needs no separator.
+- **The project is the Git worktree** that contains the current folder, or the current
+  folder outside of Git.
+- The exit status is the agent's.
+- An unknown or disabled name is an error that lists the available profiles.
+
+## Commands
+
+| Command   | Purpose                                                      | Milestone       |
+| --------- | ------------------------------------------------------------ | --------------- |
+| `shell`   | Open a plain shell in the environment an agent would get     | First VM        |
+| `config`  | Print the final configuration and where each value came from | Configuration   |
+| `list`    | List running VMs                                             | Port forwarding |
+| `forward` | Make a port of a running VM available on the host            | Port forwarding |
+| `cache`   | Show and delete caches                                       | Simple cache    |
+
+Profiles and commands share one namespace. A profile cannot have the name of a command.
+
+## Options
+
+The most useful ones set memory and CPUs, add a folder (writable or read-only), choose
+the dev shell, or force it to be prepared again.
+
+## Completion
+
+Completion for bash, fish and zsh covers commands, options, the profiles that are enabled,
+and running VMs where a command expects one. It is part of the package, and the Nix build
+installs it.
+
+## Before there are profiles
+
+`claude` is built in and always available. It arrives with the first VM, together with `shell`
+and the options for memory and CPUs.
