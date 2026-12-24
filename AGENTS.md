@@ -1,0 +1,31 @@
+# Working on hotdesk
+
+Read `specs/overview.md` first, then the spec for the area you are changing.
+
+## Where things are written down
+
+| Place       | Contents                                                              | Committed |
+| ----------- | --------------------------------------------------------------------- | --------- |
+| `specs/`    | What hotdesk does and why: behaviour, decisions, limits, future ideas | yes       |
+| Code        | How it works. The only source of truth for details                    | yes       |
+| `docs/`     | Records of finished experiments, with a date. Not updated afterwards  | yes       |
+| `.scratch/` | Plans, raw results, experiments in progress, open tasks               | no        |
+
+- **Keep implementation details out of specs.** Versions, flags, package lists, file
+  layouts and measurements go stale. If a refactoring that leaves behaviour alone would
+  make a sentence wrong, it does not belong in a spec.
+- **Change the spec together with the behaviour**, in the same commit.
+- **Mark ideas as ideas.** They go under "Later" and are not commitments. Do not
+  implement one unless asked.
+- **Look in `.scratch/` before you start.** The current plan is `.scratch/PLAN.md`. Keep
+  it up to date as you work. Only the user deletes files there.
+- Never refer to `.scratch/` from committed files other than this one.
+
+## Principles to keep
+
+- **hotdesk stands alone.** Do not refer to other private repositories, machines or
+  accounts, and do not go looking for them. Everything needed is in this repository or
+  publicly available.
+- Build one milestone at a time and keep each as simple as possible.
+- Nothing specific to one project, agent or platform belongs in the core.
+- Nothing the VM can write may change what the next VM is allowed to do.

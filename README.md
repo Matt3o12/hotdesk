@@ -1,0 +1,51 @@
+# hotdesk
+
+Runs a coding agent in a throwaway Linux VM that has your project's own tools.
+
+```sh
+cd ~/project/main
+hotdesk claude
+```
+
+The agent sits down at a clean desk, works on your files, and leaves. The VM is
+deleted afterwards. Your project folder, the agent's own state and the caches
+stay.
+
+**Status:** design. Nothing is implemented yet.
+
+## Goals
+
+- **Fast.** Starting an agent in a VM should feel like starting it directly.
+- **Disposable.** No VM outlives its session, and several can run side by side.
+- **Your project's tools.** hotdesk enters the project's normal Nix dev shell. The
+  project needs nothing that is specific to hotdesk.
+- **Easy to extend.** Caches and integrations are switched on per project.
+
+macOS comes first and Linux later. Claude Code is the first supported agent.
+
+## Specs
+
+Start with the [overview](specs/overview.md). It also lists the milestones.
+
+| Spec                                        | Covers                                     |
+| ------------------------------------------- | ------------------------------------------ |
+| [overview](specs/overview.md)               | Principles, trust model, milestones        |
+| [cli](specs/cli.md)                         | Commands, profiles, completion             |
+| [vm-runtime](specs/vm-runtime.md)           | Life of a VM, mounts, terminal, platforms  |
+| [vm-kernel](specs/vm-kernel.md)             | The kernel                                 |
+| [vm-image](specs/vm-image.md)               | The Debian system                          |
+| [dev-shells](specs/dev-shells.md)           | Finding and preparing the project's tools  |
+| [storage](specs/storage.md)                 | What outlives a VM                         |
+| [configuration](specs/configuration.md)     | Config files and overrides                 |
+| [agent-runtimes](specs/agent-runtimes.md)   | Claude Code, and other agents later        |
+| [networking](specs/networking.md)           | How a VM reaches the network               |
+| [testing](specs/testing.md)                 | Levels of tests and what they promise      |
+| [extensions](specs/extensions.md)           | Optional features such as compiler caches  |
+
+The [boot time findings](docs/boot-time-findings.md) explain why some of these decisions were
+made.
+
+## License
+
+[MIT](LICENSE). Patches and configuration files that come from other projects keep their
+own licenses, which are noted next to them.
