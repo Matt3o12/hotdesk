@@ -1,0 +1,56 @@
+# Host configuration
+
+Agents and tools behave as the user expects only if some of the user's configuration
+reaches the VM. Copying everything does not work: files refer to programs that only exist on
+the host, contain secrets, or depend on host paths.
+
+## Building blocks
+
+Everything that reaches a VM is described by a few generic rules:
+
+| Rule         | Meaning                                                                     |
+| ------------ | --------------------------------------------------------------------------- |
+| **Mount**    | A folder that both sides see live                                           |
+| **File**     | Written into the VM at the start, copied from the host or generated         |
+| **Variable** | An environment variable, passed on or set                                   |
+
+Copied files are independent of the original. Links are resolved first, and changes in the
+VM are lost. The host's file is never modified.
+
+Users can write such rules themselves for tools that hotdesk does not know.
+
+## Named sections
+
+Tools that need more than a plain copy have their own section, such as `[git]`. **A section
+only produces rules.** The core applies the rules and does not know Git or any other tool.
+
+- Git and the agents are built in and work without any configuration.
+- [Extensions](extensions.md) work in the same way, but have to be switched on.
+- Every part of a section can be switched off or replaced.
+- `hotdesk config` shows the resulting rules, so that it stays clear what the VM receives.
+
+## Git
+
+*Milestone "Mounts".* hotdesk generates a small Git configuration for the VM instead of
+copying the user's. Editors, pagers and diff tools in the original are often host programs.
+
+- **Identity:** name and email, as Git on the host resolves them for the project and for
+  every added repository. Different identities for different repositories keep working. If
+  there is none, commits fail instead of using an invented one.
+- **Ignore rules:** a copy of the user's global ignore file, so that an agent does not commit
+  files that Git hides on the host.
+- **Safe defaults for a VM:** no commit signing, and Git does not clean up worktrees that it
+  cannot see.
+
+Aliases and other preferences are not passed on. A user who wants them can provide a Git
+configuration for the VM, which is applied on top.
+
+## Secrets
+
+Anything that reaches the VM can be read by the agent. hotdesk does not copy credentials on
+its own. A rule for a file that contains a token hands that token to the agent.
+
+## Later
+
+- With Nix, build a Linux version of the user's own setup for the VM, including the tools
+  that it refers to

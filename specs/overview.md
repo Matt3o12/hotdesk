@@ -44,7 +44,7 @@ malicious agent:
 |-|-----------|--------|-------|
 | 1 | **Technical setup** | A flake with a development shell, checks and an empty command | [testing](testing.md) |
 | 2 | **First VM** | `hotdesk claude` and `hotdesk shell` open in a new VM. Nothing from the host is visible yet, and there is no network | [vm-runtime](vm-runtime.md), [vm-kernel](vm-kernel.md), [vm-image](vm-image.md) |
-| 3 | **Mounts** | The project, added folders and the agent's state are available in the VM | [vm-runtime](vm-runtime.md), [agent-runtimes](agent-runtimes.md) |
+| 3 | **Mounts** | The project, added folders and the agent's state are available in the VM | [vm-runtime](vm-runtime.md), [host-configuration](host-configuration.md), [agent-runtimes](agent-runtimes.md) |
 | 4 | **Network** | Everything is reachable, without filtering. From here on, Claude can do real work | [networking](networking.md) |
 | 5 | **Dev shells** | The project's tools are there without any setup | [dev-shells](dev-shells.md) |
 | 6 | **Simple cache** | Downloads and build output survive. One VM at a time per cache | [storage](storage.md) |

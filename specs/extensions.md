@@ -6,13 +6,12 @@ An extension bundles what is needed to support a tool, so that a project can swi
 with one setting instead of repeating the details. Extensions are part of hotdesk. They
 are not loaded at run time, and there is no public plugin interface.
 
-The core offers mounts, storage and environment variables. An extension is a convenient
-way to combine them.
+An extension produces the same generic rules as the built-in sections, see
+[host-configuration](host-configuration.md), and adds storage and services.
 
 ## What one may do
 
-- Set environment variables
-- Add mounts and storage
+- Add mounts, files, environment variables and storage
 - Start something in the VM before the agent starts
 - Run a service on the host for as long as it is needed
 

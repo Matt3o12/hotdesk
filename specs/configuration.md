@@ -93,7 +93,17 @@ forward = ["RUST_*"]
 [[mounts]]
 path = "~/reference-data"
 read-only = true
+
+[[files]]
+source = "~/.config/ripgrep/config"
+target = "~/.config/ripgrep/config"
+
+[git]
+copy-ignore = true   # the default
 ```
+
+Mounts, files and variables are the generic rules. Sections such as `[git]` produce them for
+a certain tool, see [host-configuration](host-configuration.md).
 
 The examples show the intended shape. Names may still change until this is built.
 
@@ -114,10 +124,12 @@ Other flakes can import hotdesk and configure it for a user or a whole machine.
 
 ## Rules
 
-- Single values replace each other. Lists of mounts and forwarded variables add up.
+- Single values replace each other. Lists of mounts, files and forwarded
+  variables add up.
 - From general to specific, the order is: global settings, profile, project, environment,
   options.
 - Inheriting from a disabled profile is allowed. Being disabled is not inherited.
 - Relative paths start at the file that contains them.
+- Names use hyphens, like Cargo's files and hotdesk's own options.
 - Unknown settings are errors, and so is a variable that points to a missing file.
 - hotdesk can print the final configuration and where each value came from.

@@ -37,6 +37,7 @@ Start with the [overview](specs/overview.md). It also lists the milestones.
 | [dev-shells](specs/dev-shells.md)           | Finding and preparing the project's tools  |
 | [storage](specs/storage.md)                 | What outlives a VM                         |
 | [configuration](specs/configuration.md)     | Config files and overrides                 |
+| [host-configuration](specs/host-configuration.md) | What the VM takes over from the user, Git |
 | [agent-runtimes](specs/agent-runtimes.md)   | Claude Code, and other agents later        |
 | [networking](specs/networking.md)           | How a VM reaches the network               |
 | [testing](specs/testing.md)                 | Levels of tests and what they promise      |

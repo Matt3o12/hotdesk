@@ -9,10 +9,8 @@ not depend on a particular agent. Claude Code is the first and the default.
 - **State is mounted from the host**, so logins and session history survive.
 - **It learns where it runs:** a disposable Linux VM with the project at its host path,
   even if that path looks like one on macOS.
-- **Commits carry the user's identity**, as Git on the host resolves it for this project.
-  If the host has none, commits fail instead of using an invented one.
-- **The user's global Git ignore rules apply**, so that an agent does not commit files that
-  Git hides on the host.
+- **Commits carry the user's identity**, and the user's global Git ignore rules apply, see
+  [host-configuration](host-configuration.md#git).
 - **Only chosen environment variables are passed in.**
 - **Several variants of an agent** are possible through profiles, see
   [configuration](configuration.md#profiles).
