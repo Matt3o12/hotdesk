@@ -11,7 +11,7 @@ The agent sits down at a clean desk, works on your files, and leaves. The VM is
 deleted afterwards. Your project folder, the agent's own state and the caches
 stay.
 
-**Status:** design. Nothing is implemented yet.
+**Status:** early development. The command exists but cannot start a VM yet.
 
 ## Goals
 
@@ -45,6 +45,17 @@ Start with the [overview](specs/overview.md). It also lists the milestones.
 
 The [boot time findings](docs/boot-time-findings.md) explain why some of these decisions were
 made.
+
+## Development
+
+Everything needed comes from the flake:
+
+```sh
+nix develop      # Rust toolchain, formatters and VM tools
+nix fmt          # format all files
+nix flake check  # formatting, lints, unit tests and the specs
+nix run . -- --help
+```
 
 ## License
 

@@ -1,0 +1,46 @@
+{
+  pkgs,
+  src,
+  hotdesk,
+  formatter,
+}:
+
+let
+  check =
+    name: nativeBuildInputs: script:
+    pkgs.runCommandLocal "hotdesk-${name}" { inherit nativeBuildInputs; } ''
+      cd ${src}
+      ${script}
+      touch $out
+    '';
+in
+{
+  # Building the package also runs the unit tests.
+  package = hotdesk;
+
+  clippy = hotdesk.overrideAttrs (old: {
+    pname = "${old.pname}-clippy";
+    nativeBuildInputs = old.nativeBuildInputs ++ [ pkgs.clippy ];
+    buildPhase = "cargo clippy --offline --workspace --all-targets -- --deny warnings";
+    doCheck = false;
+    installPhase = "touch $out";
+  });
+
+  # treefmt changes files in place and fails if there was something to change.
+  formatting = check "formatting" [ formatter ] ''
+    cp -r . "$TMPDIR/src"
+    chmod -R u+w "$TMPDIR/src"
+    cd "$TMPDIR/src"
+    HOME=$TMPDIR treefmt --ci --walk filesystem
+  '';
+
+  # lychee does not start without certificates, even though it stays offline.
+  links = check "links" [ pkgs.lychee ] ''
+    export SSL_CERT_FILE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt
+    lychee --offline --include-fragments --no-progress README.md specs docs
+  '';
+
+  toml-examples = check "toml-examples" [ pkgs.python3 ] ''
+    python3 ${./check-toml-examples.py} specs/*.md
+  '';
+}
