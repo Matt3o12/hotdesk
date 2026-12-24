@@ -23,9 +23,10 @@ has, so hotdesk should warn about that.
 
 - The project appears in the VM at the same absolute path as on the host. Paths in
   messages, Git metadata and session history therefore match on both sides.
-- In a Git worktree, the repository's shared Git data is mounted too. Other worktrees are
-  not. Because they look missing from inside the VM, Git commands that would clean them
-  up are blocked. This prevents accidents and is not a security boundary.
+- If the repository has several Git worktrees, its shared Git data is mounted too, and **the
+  other worktrees are mounted read-only**. Otherwise they would look deleted from inside the
+  VM, and Git's cleanup would remove them from the repository. The agent can also use them for
+  reference. This includes files that Git ignores, so the user can switch it off.
 - The user can add further folders. If one is a linked Git worktree, its shared Git data
   is mounted as well, so that Git works there.
 - **Read-only folders are enforced by the host.** Even root in the VM cannot write to them.
