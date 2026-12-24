@@ -1,6 +1,6 @@
 # Extensions
 
-*Milestone "Extensions".*
+_Milestone "Extensions"._
 
 An extension bundles what is needed to support a tool, so that a project can switch it on
 with one setting instead of repeating the details. Extensions are part of hotdesk. They
@@ -21,7 +21,7 @@ should shape the interface.
 
 ## Containers
 
-*Milestone "Containers".* This is an extension too. With one setting, every VM of a project has a working container
+_Milestone "Containers"._ This is an extension too. With one setting, every VM of a project has a working container
 engine, and `docker` commands simply work.
 
 - **The engine is part of the image but switched off.** The setting switches it on when the

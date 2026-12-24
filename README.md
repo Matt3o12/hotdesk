@@ -27,21 +27,21 @@ macOS comes first and Linux later. Claude Code is the first supported agent.
 
 Start with the [overview](specs/overview.md). It also lists the milestones.
 
-| Spec                                        | Covers                                     |
-| ------------------------------------------- | ------------------------------------------ |
-| [overview](specs/overview.md)               | Principles, trust model, milestones        |
-| [cli](specs/cli.md)                         | Commands, profiles, completion             |
-| [vm-runtime](specs/vm-runtime.md)           | Life of a VM, mounts, terminal, platforms  |
-| [vm-kernel](specs/vm-kernel.md)             | The kernel                                 |
-| [vm-image](specs/vm-image.md)               | The Debian system                          |
-| [dev-shells](specs/dev-shells.md)           | Finding and preparing the project's tools  |
-| [storage](specs/storage.md)                 | What outlives a VM                         |
-| [configuration](specs/configuration.md)     | Config files and overrides                 |
+| Spec                                              | Covers                                    |
+| ------------------------------------------------- | ----------------------------------------- |
+| [overview](specs/overview.md)                     | Principles, trust model, milestones       |
+| [cli](specs/cli.md)                               | Commands, profiles, completion            |
+| [vm-runtime](specs/vm-runtime.md)                 | Life of a VM, mounts, terminal, platforms |
+| [vm-kernel](specs/vm-kernel.md)                   | The kernel                                |
+| [vm-image](specs/vm-image.md)                     | The Debian system                         |
+| [dev-shells](specs/dev-shells.md)                 | Finding and preparing the project's tools |
+| [storage](specs/storage.md)                       | What outlives a VM                        |
+| [configuration](specs/configuration.md)           | Config files and overrides                |
 | [host-configuration](specs/host-configuration.md) | What the VM takes over from the user, Git |
-| [agent-runtimes](specs/agent-runtimes.md)   | Claude Code, and other agents later        |
-| [networking](specs/networking.md)           | How a VM reaches the network               |
-| [testing](specs/testing.md)                 | Levels of tests and what they promise      |
-| [extensions](specs/extensions.md)           | Optional features such as compiler caches  |
+| [agent-runtimes](specs/agent-runtimes.md)         | Claude Code, and other agents later       |
+| [networking](specs/networking.md)                 | How a VM reaches the network              |
+| [testing](specs/testing.md)                       | Levels of tests and what they promise     |
+| [extensions](specs/extensions.md)                 | Optional features such as compiler caches |
 
 The [boot time findings](docs/boot-time-findings.md) explain why some of these decisions were
 made.

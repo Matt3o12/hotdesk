@@ -2,11 +2,11 @@
 
 Most of hotdesk only shows its worth with a real VM, so tests exist on three levels.
 
-| Level | Covers | Needs | Runs |
-| ----- | ------ | ----- | ---- |
-| **Checks** | Formatting, lints, unit tests, consistency of the specs | Nix | `nix flake check`, always |
-| **Image** | The kernel and image boot, and the expected services work | A Linux machine | CI |
-| **End to end** | The real command starts real VMs | A supported host | On request, and before a release |
+| Level          | Covers                                                    | Needs            | Runs                             |
+| -------------- | --------------------------------------------------------- | ---------------- | -------------------------------- |
+| **Checks**     | Formatting, lints, unit tests, consistency of the specs   | Nix              | `nix flake check`, always        |
+| **Image**      | The kernel and image boot, and the expected services work | A Linux machine  | CI                               |
+| **End to end** | The real command starts real VMs                          | A supported host | On request, and before a release |
 
 - **End-to-end tests are a separate command** and not part of `nix flake check`. Starting a VM
   needs a real Mac. Hosted CI runners are VMs themselves and cannot do it.

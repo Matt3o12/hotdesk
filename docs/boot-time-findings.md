@@ -13,12 +13,12 @@ Apple's Virtualization framework. Unless noted, VMs had 17 CPUs and 16 GB.
 
 ## Results
 
-| System                       | One VM | Five at once | First HTTPS request, one VM |
-| ---------------------------- | ------ | ------------ | --------------------------- |
-| NixOS, stock kernel          | 628    | 863          | 825                         |
-| NixOS, small kernel          | 289    | 393          | 404                         |
-| Debian 13, Debian's kernel   | 623    | 821          | 961                         |
-| **Debian 13, small kernel**  | **279**| **369**      | **422**                     |
+| System                      | One VM  | Five at once | First HTTPS request, one VM |
+| --------------------------- | ------- | ------------ | --------------------------- |
+| NixOS, stock kernel         | 628     | 863          | 825                         |
+| NixOS, small kernel         | 289     | 393          | 404                         |
+| Debian 13, Debian's kernel  | 623     | 821          | 961                         |
+| **Debian 13, small kernel** | **279** | **369**      | **422**                     |
 
 The Debian and NixOS rows are tuned in the same way. Without tuning, NixOS took 5500 ms and
 Debian about 1900 ms. Differences below about 3% are noise. "Five at once" for the stock
@@ -26,16 +26,16 @@ NixOS kernel comes from a separate series.
 
 ## What made the difference
 
-| Change                                                    | Effect                                    |
-| --------------------------------------------------------- | ----------------------------------------- |
-| Small kernel with everything built in                     | about 625 to 300 ms                       |
-| No initial RAM disk                                       | 1313 to 1032 ms                           |
-| Tell systemd the console's type and size                  | 5504 to 3403 ms; it waited for replies    |
-| Raise systemd's limit on mounts per second                | 3403 to 1704 ms                           |
-| Do not load `dmi_sysfs`                                   | 739 to 642 ms, stock kernel only          |
-| Expedited RCU until ready, then normal                    | 702 to 642 ms                             |
-| Start with four CPUs, add the others once ready           | faster when several VMs start at once     |
-| Set up memory records in parallel (deferred struct pages) | 296 to 282 ms, more with more memory      |
+| Change                                                    | Effect                                 |
+| --------------------------------------------------------- | -------------------------------------- |
+| Small kernel with everything built in                     | about 625 to 300 ms                    |
+| No initial RAM disk                                       | 1313 to 1032 ms                        |
+| Tell systemd the console's type and size                  | 5504 to 3403 ms; it waited for replies |
+| Raise systemd's limit on mounts per second                | 3403 to 1704 ms                        |
+| Do not load `dmi_sysfs`                                   | 739 to 642 ms, stock kernel only       |
+| Expedited RCU until ready, then normal                    | 702 to 642 ms                          |
+| Start with four CPUs, add the others once ready           | faster when several VMs start at once  |
+| Set up memory records in parallel (deferred struct pages) | 296 to 282 ms, more with more memory   |
 
 Debian also needed `/tmp` on disk instead of in RAM, and markers that stop systemd from
 repeating its first-boot work every time.

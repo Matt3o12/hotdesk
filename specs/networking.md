@@ -7,7 +7,7 @@ assignment, works with the host's VPN, and gives us one place to control access.
 
 ## Open network
 
-*Milestone "Network".* Before it, VMs have no network at all.
+_Milestone "Network"._ Before it, VMs have no network at all.
 
 - **Everything is allowed.** hotdesk passes on every connection the host can make.
 - **Programs need no special support.** Those that understand proxy settings use the proxy
@@ -21,7 +21,7 @@ and processes but not the network.
 
 ## Port forwarding
 
-*Milestone "Port forwarding".* A server that an agent starts, for example a web application on
+_Milestone "Port forwarding"._ A server that an agent starts, for example a web application on
 port 3000, only exists inside the VM. Without help, a browser on the host cannot open it.
 
 - **From the host into the VM:** a port in a running VM becomes available on the host, only on the
@@ -38,7 +38,7 @@ direction follow one set of rules.
 
 ## Network sandbox
 
-*Milestone "Network sandbox".*
+_Milestone "Network sandbox"._
 
 - **Only allowed host names can be reached.** The list comes from the configuration, with
   defaults for the agent itself.

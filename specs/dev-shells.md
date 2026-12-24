@@ -1,6 +1,6 @@
 # Dev shells
 
-*Milestone "Dev shells".*
+_Milestone "Dev shells"._
 
 A project's tools come from a Nix dev shell. It can be the user's normal shell or a
 smaller one made for agents; hotdesk treats both the same. The shell does not have to be

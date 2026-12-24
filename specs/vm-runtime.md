@@ -19,7 +19,7 @@ has, so hotdesk should warn about that.
 
 ## Mounts
 
-*Milestone "Mounts".* Before it, a VM sees nothing of the host.
+_Milestone "Mounts"._ Before it, a VM sees nothing of the host.
 
 - The project appears in the VM at the same absolute path as on the host. Paths in
   messages, Git metadata and session history therefore match on both sides.

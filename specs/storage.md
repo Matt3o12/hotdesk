@@ -18,7 +18,7 @@ in it faithfully: its file names ignore upper and lower case.
 
 ## Simple cache
 
-*Milestone "Simple cache".*
+_Milestone "Simple cache"._
 
 One cache with a name, for everything a project wants to keep: package downloads, build
 output and so on. A project chooses the name, so projects can share a cache or have their
@@ -40,7 +40,7 @@ Better caches have to avoid this instead of hoping that it goes well.
 
 ## Better caches
 
-*Milestone "Better caches".*
+_Milestone "Better caches"._
 
 These are ideas and not designed yet.
 

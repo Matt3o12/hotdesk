@@ -1,6 +1,6 @@
 # Configuration
 
-*Milestones "Configuration", "Profiles" and "Nix modules".*
+_Milestones "Configuration", "Profiles" and "Nix modules"._
 
 Configuration is written in TOML. Environment variables and command-line options are for
 exceptions, not for describing a project.

@@ -8,11 +8,11 @@ the host, contain secrets, or depend on host paths.
 
 Everything that reaches a VM is described by a few generic rules:
 
-| Rule         | Meaning                                                                     |
-| ------------ | --------------------------------------------------------------------------- |
-| **Mount**    | A folder that both sides see live                                           |
-| **File**     | Written into the VM at the start, copied from the host or generated         |
-| **Variable** | An environment variable, passed on or set                                   |
+| Rule         | Meaning                                                             |
+| ------------ | ------------------------------------------------------------------- |
+| **Mount**    | A folder that both sides see live                                   |
+| **File**     | Written into the VM at the start, copied from the host or generated |
+| **Variable** | An environment variable, passed on or set                           |
 
 Copied files are independent of the original. Links are resolved first, and changes in the
 VM are lost. The host's file is never modified.
@@ -31,7 +31,7 @@ only produces rules.** The core applies the rules and does not know Git or any o
 
 ## Git
 
-*Milestone "Mounts".* hotdesk generates a small Git configuration for the VM instead of
+_Milestone "Mounts"._ hotdesk generates a small Git configuration for the VM instead of
 copying the user's. Editors, pagers and diff tools in the original are often host programs.
 
 - **Identity:** name and email, as Git on the host resolves them for the project and for
@@ -52,7 +52,7 @@ its own. A rule for a file that contains a token hands that token to the agent.
 
 ## Personal layer
 
-*Milestone "Nix modules".* Generated files cover the basics. Users of Home Manager can go
+_Milestone "Nix modules"._ Generated files cover the basics. Users of Home Manager can go
 further and describe their environment in the VM with the modules they already have: shell,
 editor, Git with its tools, and Claude's settings.
 
