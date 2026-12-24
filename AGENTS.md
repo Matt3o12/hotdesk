@@ -27,5 +27,8 @@ Read `specs/overview.md` first, then the spec for the area you are changing.
   accounts, and do not go looking for them. Everything needed is in this repository or
   publicly available.
 - Build one milestone at a time and keep each as simple as possible.
+- **Keep crates small.** Each crate in `crates/` has one responsibility and a narrow
+  interface. New parts get their own crate instead of growing an existing one. This keeps
+  compile times short and boundaries clear.
 - Nothing specific to one project, agent or platform belongs in the core.
 - Nothing the VM can write may change what the next VM is allowed to do.
