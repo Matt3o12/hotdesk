@@ -9,6 +9,10 @@ programs are in the usual places, downloaded binaries run, and the package manag
 as documented. This matters most for projects without a dev shell. The drawback is that
 we build and tune the system ourselves instead of describing it as a NixOS configuration.
 
+NixOS would make it easier to configure the system with modules. What users mostly want to
+configure is their own environment, and Home Manager can do that on Debian too, see
+[host-configuration](host-configuration.md#personal-layer).
+
 The runtime only depends on an image, a kernel and a way to connect, so this choice can be
 changed later.
 

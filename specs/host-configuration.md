@@ -50,7 +50,18 @@ configuration for the VM, which is applied on top.
 Anything that reaches the VM can be read by the agent. hotdesk does not copy credentials on
 its own. A rule for a file that contains a token hands that token to the agent.
 
-## Later
+## Personal layer
 
-- With Nix, build a Linux version of the user's own setup for the VM, including the tools
-  that it refers to
+*Milestone "Nix modules".* Generated files cover the basics. Users of Home Manager can go
+further and describe their environment in the VM with the modules they already have: shell,
+editor, Git with its tools, and Claude's settings.
+
+- **It is built for Linux**, so programs that a configuration refers to exist in the VM.
+- **It is a layer on top of the image**, not a new image. The base image stays the same for
+  everyone and can be cached, while the layer is small and private.
+- **It is read-only and shared** by all VMs, like a prepared [dev shell](dev-shells.md).
+- **It replaces the matching built-in sections.** Nothing is copied from the host that the
+  layer already provides.
+- It only covers the user's environment. System services belong in the image or in an
+  [extension](extensions.md).
+- Building it needs a Linux builder or a cache, like the image.

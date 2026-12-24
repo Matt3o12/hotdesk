@@ -118,6 +118,8 @@ Other flakes can import hotdesk and configure it for a user or a whole machine.
   configuration is built.
 - **Configurations can be layered.** A shared base can define common settings, and a flake
   that imports it adds or disables profiles for one machine.
+- **The user's environment in the VM** can be described with Home Manager modules, see
+  [host-configuration](host-configuration.md#personal-layer).
 - **Secrets never enter the Nix store.** Only paths to secret files do.
 - A prebuilt image is only found if it was built with the same inputs, see
   [vm-image](vm-image.md#building-it).
