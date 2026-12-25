@@ -77,6 +77,7 @@ the first two, and finds the programs, including `hotdesk-connect`, through `PAT
 | `HOTDESK_TOOLS`          | Folder with the programs that hotdesk runs on the host                                  |
 | `HOTDESK_DEV_SHELL`      | Same values as for the option `--dev-shell`, which wins                                 |
 | `HOTDESK_CACHE_DIR`      | Where hotdesk stores its data. `~/.cache/hotdesk` if it is not set                      |
+| `HOTDESK_STATE_DIR`      | Where hotdesk remembers your answers. `~/.local/state/hotdesk` if it is not set         |
 | `HOTDESK_PROJECT_CONFIG` | The [project file](specs/configuration.md#project-file). It can only list caches so far |
 
 ## License

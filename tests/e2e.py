@@ -56,6 +56,8 @@ ROOT = Path(tempfile.mkdtemp(prefix="hotdesk-")).resolve()
 HOME = ROOT / "home"
 # Most tests share it, so that the disk is only prepared once.
 CACHE = ROOT / "cache"
+# What hotdesk remembers for the user
+STATE = ROOT / "state"
 
 # Where hotdesk starts, unless a test has a project of its own.
 PROJECT = ROOT / "project"
@@ -95,6 +97,7 @@ def environment(cache=CACHE, **variables):
     return kept | {
         "HOME": str(HOME),
         "HOTDESK_CACHE_DIR": str(cache),
+        "HOTDESK_STATE_DIR": str(STATE),
         "TERM": "xterm-256color",
         "COLORTERM": "truecolor",
         "SSH_AUTH_SOCK": str(ROOT / "agent"),

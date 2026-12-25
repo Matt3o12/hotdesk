@@ -8,12 +8,15 @@ use hotdesk_dev_shell::Choice;
 use hotdesk_repository::Git;
 use hotdesk_session::Tools;
 
-/// Where to find what hotdesk needs. The Nix package sets defaults for everything except the
-/// cache.
+/// Where to find what hotdesk needs. The Nix package sets defaults for everything except
+/// hotdesk's own folders.
 #[derive(Debug)]
 pub struct Settings {
     pub home: PathBuf,
+    /// Can be deleted at any time.
     pub cache: PathBuf,
+    /// What the user has decided. Nothing else can restore it.
+    pub state: PathBuf,
     pub kernel: PathBuf,
     pub image: PathBuf,
     pub vfkit: PathBuf,
@@ -26,6 +29,7 @@ impl Settings {
     pub fn from_environment() -> Result<Self> {
         let home = env::home_dir().context("the home folder is unknown")?;
         let cache = path("HOTDESK_CACHE_DIR")?.unwrap_or_else(|| home.join(".cache/hotdesk"));
+        let state = path("HOTDESK_STATE_DIR")?.unwrap_or_else(|| home.join(".local/state/hotdesk"));
         let tools = path("HOTDESK_TOOLS")?;
         let tool = |name: &str| match &tools {
             Some(folder) => folder.join(name),
@@ -35,6 +39,7 @@ impl Settings {
         Ok(Self {
             home,
             cache,
+            state,
             kernel: required("HOTDESK_KERNEL")?,
             image: required("HOTDESK_IMAGE")?,
             vfkit: tool("vfkit"),
@@ -46,6 +51,11 @@ impl Settings {
                 resize2fs: tool("resize2fs"),
             },
         })
+    }
+
+    /// hotdesk's own folders, which no VM may see.
+    pub fn own(&self) -> [&Path; 2] {
+        [&self.cache, &self.state]
     }
 }
 

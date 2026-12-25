@@ -63,18 +63,7 @@ fn run(cli: &Cli, command: &[OsString], settings: &Settings) -> Result<Outcome> 
         Some(choice) => choice.clone(),
         None => settings::dev_shell()?,
     };
-    let folders = hotdesk_folders::find(
-        &Request {
-            current: &env::current_dir().context("cannot use the current folder")?,
-            added: &cli.added(),
-            home: &settings.home,
-            cache: &settings.cache,
-        },
-        &settings.git,
-    )?;
-    hotdesk_folders::check_links(&settings.cache, &folders.rules)
-        .context("cannot use the folder for hotdesk's own data")?;
-    mention(&folders);
+    let folders = folders(cli, settings)?;
     let git = hotdesk_git::rules(&settings.git, &folders.repositories)
         .context("cannot find out who you are for Git")?;
     // A dev shell can take minutes. Find out before that.
@@ -94,7 +83,7 @@ fn run(cli: &Cli, command: &[OsString], settings: &Settings) -> Result<Outcome> 
         project: &folders.project,
         check: &|folder| {
             hotdesk_folders::check_links(folder, &folders.rules)?;
-            hotdesk_folders::check(folder, &settings.home, &settings.cache)
+            hotdesk_folders::check(folder, &settings.home, &settings.own())
         },
     };
     loop {
@@ -168,6 +157,25 @@ fn run(cli: &Cli, command: &[OsString], settings: &Settings) -> Result<Outcome> 
     }
 }
 
+/// Everything of the host that the session sees, except for what belongs to the agent.
+fn folders(cli: &Cli, settings: &Settings) -> Result<Folders> {
+    let folders = hotdesk_folders::find(
+        &Request {
+            current: &env::current_dir().context("cannot use the current folder")?,
+            added: &cli.added(),
+            home: &settings.home,
+            own: &settings.own(),
+        },
+        &settings.git,
+    )?;
+    for own in settings.own() {
+        hotdesk_folders::check_links(own, &folders.rules)
+            .context("cannot use the folder for hotdesk's own data")?;
+    }
+    mention(&folders);
+    Ok(folders)
+}
+
 /// What all VMs have in common.
 fn setup<'a>(
     cli: &Cli,
@@ -222,7 +230,7 @@ fn claude_state(cli: &Cli, settings: &Settings, folders: &Folders) -> Result<Cla
     let state = hotdesk_claude::State::locate(&settings.home)?;
     hotdesk_folders::check_links(&state.folder, &folders.rules)
         .context("cannot use the folder with Claude's state")?;
-    let folder = hotdesk_folders::check(&state.folder, &settings.home, &settings.cache)
+    let folder = hotdesk_folders::check(&state.folder, &settings.home, &settings.own())
         .context("cannot use the folder with Claude's state")?;
     if folder != state.folder {
         notice(format!(

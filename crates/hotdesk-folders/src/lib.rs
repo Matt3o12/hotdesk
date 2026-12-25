@@ -46,8 +46,8 @@ pub struct Request<'a> {
     pub current: &'a Path,
     pub added: &'a [Added],
     pub home: &'a Path,
-    /// hotdesk's own data. A VM that could write to it could change the next one.
-    pub cache: &'a Path,
+    /// hotdesk's own folders. A VM that could write to them could change the next one.
+    pub own: &'a [&'a Path],
 }
 
 /// A folder besides the project.
@@ -111,23 +111,15 @@ pub fn find(request: &Request, git: &Git) -> Result<Folders> {
 
 /// Whether a VM may see a folder that neither is the project nor was added by the user, such as an
 /// agent's state. Returns it without links. It does not have to exist.
-pub fn check(folder: &Path, home: &Path, cache: &Path) -> Result<PathBuf> {
+pub fn check(folder: &Path, home: &Path, own: &[&Path]) -> Result<PathBuf> {
     let folder = real(folder);
-    let limits = Limits {
-        system: SYSTEM,
-        home: real(home),
-        cache: real(cache),
-    };
+    let limits = Limits::new(SYSTEM, home, own);
     limits.check(&folder)?;
     Ok(folder)
 }
 
 fn find_outside(system: &'static [&str], request: &Request, git: &Git) -> Result<Folders> {
-    let limits = Limits {
-        system,
-        home: real(request.home),
-        cache: real(request.cache),
-    };
+    let limits = Limits::new(system, request.home, request.own);
     let current = fs::canonicalize(request.current).context("cannot use the current folder")?;
     let project = project(&current, &limits.home);
     limits.check(project)?;
@@ -337,21 +329,31 @@ fn needs_git_dir(
 struct Limits {
     system: &'static [&'static str],
     home: PathBuf,
-    cache: PathBuf,
+    own: Vec<PathBuf>,
 }
 
 impl Limits {
+    fn new(system: &'static [&'static str], home: &Path, own: &[&Path]) -> Self {
+        Self {
+            system,
+            home: real(home),
+            own: own.iter().map(|folder| real(folder)).collect(),
+        }
+    }
+
     fn check(&self, folder: &Path) -> Result<()> {
         let name = folder.display();
         ensure!(
             !self.home.starts_with(folder),
             "{name} contains the whole home folder, with passwords and keys. Choose a folder in it"
         );
-        ensure!(
-            !self.cache.starts_with(folder) && !folder.starts_with(&self.cache),
-            "{name} cannot be used in a VM, because hotdesk keeps its own data in {}",
-            self.cache.display()
-        );
+        for own in &self.own {
+            ensure!(
+                !own.starts_with(folder) && !folder.starts_with(own),
+                "{name} cannot be used in a VM, because hotdesk keeps its own data in {}",
+                own.display()
+            );
+        }
         // macOS has hidden folders there that contain a second path to every file.
         ensure!(
             !folder
@@ -477,7 +479,10 @@ mod tests {
                 current: &self.path(current),
                 added: &added,
                 home: &self.path(""),
-                cache: &self.path(".cache/hotdesk"),
+                own: &[
+                    &self.path(".cache/hotdesk"),
+                    &self.path(".local/state/hotdesk"),
+                ],
             };
             // Nix runs these tests in a folder that belongs to the system.
             let folders = find_outside(&[], &request, &Git::new("false".into()))?;
@@ -505,7 +510,7 @@ mod tests {
         let limits = Limits {
             system: &[],
             home: home.clone(),
-            cache: root.join("cache"),
+            own: vec![root.join("cache")],
         };
         let missing = real(&root.join("link/a/b"));
         assert_eq!(missing, home.join("a/b"));
@@ -652,14 +657,15 @@ mod tests {
                 .contains("is not a folder")
         );
         fs::create_dir_all(host.path(".cache/hotdesk/runs")).unwrap();
-        for folder in [".cache", ".cache/hotdesk/runs:ro"] {
+        fs::create_dir_all(host.path(".local/state")).unwrap();
+        for folder in [".cache", ".cache/hotdesk/runs:ro", ".local/state:ro"] {
             assert!(host.error("data", &[folder]).contains("its own data"));
         }
 
         let limits = Limits {
             system: SYSTEM,
             home: "/Users/me".into(),
-            cache: "/Users/me/.cache/hotdesk".into(),
+            own: vec!["/Users/me/.cache/hotdesk".into()],
         };
         for folder in [
             "/",
@@ -716,7 +722,7 @@ mod tests {
                 current: &host.path(current),
                 added: &added,
                 home: &host.path(""),
-                cache: &host.path(".cache/hotdesk"),
+                own: &[&host.path(".cache/hotdesk")],
             };
             let folders = find_outside(&[], &request, &Git::new("false".into())).unwrap();
             folders.check_out_of_reach(&host.path(file), &host.path("state"))

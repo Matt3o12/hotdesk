@@ -16,7 +16,7 @@ pub struct Trust {
 impl Trust {
     pub fn new(settings: &Settings, folders: &Folders) -> Self {
         Self {
-            trusted: Trusted::new(settings.cache.join("trusted")),
+            trusted: Trusted::new(settings.state.join("trusted")),
             repository: folders.identity().to_owned(),
         }
     }
