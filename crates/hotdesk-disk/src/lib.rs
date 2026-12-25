@@ -215,6 +215,40 @@ impl Template<'_> {
     }
 }
 
+/// Creates an empty disk for data. It only uses space for what is written, and cannot grow later.
+///
+/// Its file system has no journal, because a disk that was in use during a crash is thrown away. That is also
+/// what [`is_clean`] relies on.
+pub fn create(target: &Path, size: u64, mke2fs: &Path) -> Result<()> {
+    let create = || {
+        File::options()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(target)?
+            .set_len(size)?;
+        let output = Command::new(mke2fs)
+            // The user may have a configuration of their own.
+            .env_remove("MKE2FS_CONFIG")
+            .args(["-q", "-F", "-t", "ext4"])
+            // Nobody else needs the blocks that are usually reserved for root.
+            .args(["-m", "0"])
+            .args(["-O", "^has_journal,^resize_inode"])
+            // Otherwise it writes gigabytes of zeros.
+            .args(["-E", "lazy_itable_init=1,nodiscard,root_owner=0:0"])
+            .arg(target)
+            .output()
+            .with_context(|| format!("cannot run {}", mke2fs.display()))?;
+        ensure!(
+            output.status.success(),
+            "mke2fs failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+        Ok(())
+    };
+    create().with_context(|| format!("cannot create {}", target.display()))
+}
+
 /// Creates a copy that does not use space until one of the two changes, where the file system can do
 /// that. Nobody may write to the disk at the same time.
 pub fn clone(disk: &Path, target: &Path) -> Result<()> {
@@ -333,6 +367,29 @@ mod tests {
         }
         fs::write(&disk, vec![0; 4096]).unwrap();
         assert!(!super::is_clean(&disk).unwrap());
+    }
+
+    #[test]
+    fn a_new_disk_is_large_and_clean() {
+        let folder = tempfile::tempdir().unwrap();
+        let disk = folder.path().join("disk");
+        let mke2fs = Path::new("mke2fs");
+        create(&disk, 64 << 30, mke2fs).unwrap();
+        assert!(is_clean(&disk).unwrap());
+        let metadata = disk.metadata().unwrap();
+        assert_eq!(metadata.len(), 64 << 30);
+        assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+        assert!(metadata.blocks() * 512 < 16 << 20, "{}", metadata.blocks());
+        // The features in the superblock. The first one is the journal.
+        let mut features = [0; 4];
+        let file = File::open(&disk).unwrap();
+        file.read_exact_at(&mut features, 1024 + 0x5c).unwrap();
+        assert_eq!(u32::from_le_bytes(features) & 4, 0);
+        // It never replaces another one.
+        assert!(create(&disk, 64 << 30, mke2fs).is_err());
+
+        let error = create(&folder.path().join("small"), 1, mke2fs).unwrap_err();
+        assert!(format!("{error:#}").contains("mke2fs failed"), "{error:#}");
     }
 
     #[test]

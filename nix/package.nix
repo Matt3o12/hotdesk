@@ -1,6 +1,7 @@
 {
   lib,
   rustPlatform,
+  e2fsprogs,
   jq,
 }:
 
@@ -31,8 +32,12 @@ rustPlatform.buildRustPackage {
     "--package=hotdesk-connect"
   ];
   cargoTestFlags = [ "--workspace" ];
-  # For a script that runs in the VM, which has it as well.
-  nativeCheckInputs = [ jq ];
+  nativeCheckInputs = [
+    # Creates disks. The finished command gets it with the other tools.
+    e2fsprogs
+    # For a script that runs in the VM, which has it as well.
+    jq
+  ];
 
   meta = {
     inherit (manifest) description;

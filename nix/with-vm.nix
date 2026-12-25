@@ -20,6 +20,7 @@ let
     # Reads the user's configuration.
     git = lib.getExe gitMinimal;
     hotdesk-connect = lib.getExe' hotdesk "hotdesk-connect";
+    mke2fs = lib.getExe' e2fsprogs "mke2fs";
     resize2fs = lib.getExe' e2fsprogs "resize2fs";
     ssh = lib.getExe' openssh "ssh";
     vfkit = lib.getExe vfkit;

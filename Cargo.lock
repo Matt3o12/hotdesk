@@ -231,6 +231,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "hotdesk-cache"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "hotdesk-disk",
+ "hotdesk-rules",
+ "rustix",
+ "sha2",
+ "tempfile",
+]
+
+[[package]]
 name = "hotdesk-claude"
 version = "0.1.0"
 dependencies = [

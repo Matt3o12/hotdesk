@@ -1,0 +1,21 @@
+[package]
+name = "hotdesk-cache"
+description = "Keeps the caches of projects, and decides where they can appear in a VM"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+hotdesk-disk.workspace = true
+hotdesk-rules.workspace = true
+rustix.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
