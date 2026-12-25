@@ -1,7 +1,9 @@
 """End-to-end tests: run the real command, which starts real VMs.
 
-Start them with `nix run .#e2e`. Arguments go to unittest, for example `-k signal`. HOTDESK is
-the command to test. All files go to a temporary folder, which also serves as the home folder.
+Start them with `nix run .#e2e`. Without arguments, several groups run at once, each in a process
+and a temporary folder of its own. Arguments go to unittest, for example `-k signal`, and then
+everything runs one after the other. HOTDESK is the command to test. The temporary folder also
+serves as the home folder.
 """
 
 import base64
@@ -21,6 +23,8 @@ import tempfile
 import termios
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import suppress
 from pathlib import Path
 
 import pyte
@@ -28,6 +32,9 @@ import pyte
 HOTDESK = os.environ["HOTDESK"]
 # Generous, because the host may be busy. Nothing waits this long if all is well.
 TIMEOUT = 40
+
+# Each one usually has one VM, and rarely up to four.
+GROUPS_AT_ONCE = 5
 
 ROOT = Path(tempfile.mkdtemp(prefix="hotdesk-")).resolve()
 HOME = ROOT / "home"
@@ -67,30 +74,48 @@ def environment(cache=CACHE, **variables):
     }
 
 
+# Those that a test has started, and that may still run if it fails.
+STARTED = []
+
+
 def run(*arguments, stdin=b"", env=None, cwd=PROJECT):
     """Runs hotdesk without a terminal."""
-    return subprocess.run(
-        [HOTDESK, *arguments],
-        check=False,
-        input=stdin,
-        capture_output=True,
-        timeout=TIMEOUT,
-        env=env or environment(),
-        cwd=cwd,
-    )
+    process = start(*arguments, env=env, cwd=cwd)
+    stdout, stderr = process.communicate(stdin, timeout=TIMEOUT)
+    return subprocess.CompletedProcess(process.args, process.returncode, stdout, stderr)
 
 
-def start(*arguments, cache=CACHE, cwd=PROJECT, **options):
+def start(*arguments, cache=CACHE, env=None, cwd=PROJECT, **options):
     """Starts hotdesk without a terminal and returns immediately."""
-    return subprocess.Popen(
-        [HOTDESK, *arguments],
+    return popen([HOTDESK, *arguments], env or environment(cache), cwd, **options)
+
+
+def popen(command, env, cwd=PROJECT, **options):
+    process = subprocess.Popen(
+        command,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        env=environment(cache),
+        env=env,
         cwd=cwd,
         **options,
     )
+    STARTED.append(process)
+    return process
+
+
+def stop_started():
+    """Gives hotdesk the time to stop its VM, unless it hangs."""
+    while STARTED:
+        process = STARTED.pop()
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.communicate(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                # Its children could keep the pipes open.
+                process.wait()
 
 
 def processes(cache=CACHE):
@@ -130,7 +155,8 @@ class Terminal:
     # Survives the signals of the terminal, and tells how hotdesk left everything.
     SHELL = """
         trap : INT QUIT
-        settings() { stty -a | sed 1d; }
+        # "pendin" is no setting, and changes whenever a program leaves the raw mode.
+        settings() { stty -a | sed '1d; s/-*pendin//'; }
         before=$(settings)
         "$@"
         status=$?
@@ -158,8 +184,17 @@ class Terminal:
         return self
 
     def __exit__(self, *_):
+        # Only after a failure
+        running = self.children()
         self.close()
         os.waitpid(self.pid, 0)
+        end = time.monotonic() + 10
+        for pid in running:
+            with suppress(ProcessLookupError):
+                while time.monotonic() < end:
+                    os.kill(pid, 0)
+                    time.sleep(0.01)
+                os.kill(pid, signal.SIGKILL)
 
     def close(self):
         """Closes the window."""
@@ -206,21 +241,32 @@ class Terminal:
 
     def hotdesk_pid(self):
         """The process ID of hotdesk itself, the only child of the shell."""
-        found = subprocess.check_output(["/usr/bin/pgrep", "-P", str(self.pid)])
-        (pid,) = found.split()
-        return int(pid)
+        (pid,) = self.children()
+        return pid
+
+    def children(self):
+        command = ["/usr/bin/pgrep", "-P", str(self.pid)]
+        found = subprocess.run(command, check=False, capture_output=True)
+        return [int(pid) for pid in found.stdout.split()]
 
 
 class Test(unittest.TestCase):
     maxDiff = None
 
     def assert_nothing_left(self, cache=CACHE):
-        self.assertEqual(runs(cache), [])
-        self.assertEqual(processes(cache), [])
+        left = runs(cache), processes(cache)
+        # Otherwise, all later tests would fail too.
+        for line in left[1]:
+            with suppress(ProcessLookupError):
+                os.kill(int(line.split()[0]), signal.SIGKILL)
+        for folder in left[0]:
+            shutil.rmtree(folder, ignore_errors=True)
+        self.assertEqual(left, ([], []))
 
     def setUp(self):
-        # Runs last, after everything that a test has started was ended.
+        # Run last, in the opposite order.
         self.addCleanup(self.assert_nothing_left)
+        self.addCleanup(stop_started)
 
 
 class Pipes(Test):
@@ -490,20 +536,9 @@ class Ending(Test):
     def test_ignored_signals_stay_ignored(self):
         # As with nohup
         script = 'trap "" HUP; exec "$0" "$@"'
-        process = subprocess.Popen(
-            [
-                "/bin/sh",
-                "-c",
-                script,
-                HOTDESK,
-                "shell",
-                "-c",
-                "echo started; read; exit 4",
-            ],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            env=environment(),
-            cwd=PROJECT,
+        program = "echo started; read; exit 4"
+        process = popen(
+            ["/bin/sh", "-c", script, HOTDESK, "shell", "-c", program], environment()
         )
         self.assertEqual(process.stdout.readline(), b"started\n")
         process.send_signal(signal.SIGHUP)
@@ -536,6 +571,7 @@ class FirstStart(Test):
         self.cache = Path(tempfile.mkdtemp(prefix="c", dir=ROOT))
         self.addCleanup(shutil.rmtree, self.cache)
         self.addCleanup(self.assert_nothing_left, self.cache)
+        self.addCleanup(stop_started)
 
     def templates(self):
         return sorted(p.suffix for p in (self.cache / "templates").iterdir())
@@ -1689,10 +1725,8 @@ class Variables(ClaudeTest):
 
     def test_secrets_are_not_visible(self):
         (self.home / ".claude.json").write_text('{"primaryApiKey": "sk-the-secret"}')
-        process = subprocess.Popen(
-            [HOTDESK, "shell", "-c", "echo started; read line"],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
+        process = start(
+            *("shell", "-c", "echo started; read line"),
             env=self.environment(),
             cwd=self.project,
         )
@@ -1736,7 +1770,55 @@ class StartTime(Test):
         print(file=sys.stderr)
 
 
+def run_group(name):
+    # In its own process, because all tests in one share their folders.
+    begin = time.monotonic()
+    result = subprocess.run(
+        [sys.executable, __file__, name],
+        check=False,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+    )
+    return result, time.monotonic() - begin
+
+
+def run_groups():
+    """Runs everything, and returns the names of the groups that have failed."""
+    names = [
+        name
+        for name, value in globals().items()
+        if isinstance(value, type)
+        and issubclass(value, Test)
+        and unittest.defaultTestLoader.getTestCaseNames(value)
+    ]
+    names.remove(StartTime.__name__)
+    failed = []
+
+    def finish(name, result, seconds):
+        output = result.stdout.decode(errors="replace").strip()
+        print(f"=== {name}, {seconds:.0f} s\n{output}\n", flush=True)
+        if result.returncode != 0:
+            failed.append(name)
+
+    with ThreadPoolExecutor(GROUPS_AT_ONCE) as pool:
+        groups = {pool.submit(run_group, name): name for name in names}
+        try:
+            for group in as_completed(groups):
+                finish(groups[group], *group.result())
+        except KeyboardInterrupt:
+            # Those that run have received the signal too.
+            pool.shutdown(cancel_futures=True)
+            raise
+    # Alone, because the others would slow it down.
+    finish(StartTime.__name__, *run_group(StartTime.__name__))
+    return failed
+
+
 if __name__ == "__main__":
+    # A shell ignores some of them for its background jobs, and hotdesk would inherit that.
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    for number in signal.SIGHUP, signal.SIGQUIT, signal.SIGTERM:
+        signal.signal(number, signal.SIG_DFL)
     HOME.mkdir()
     PROJECT.mkdir()
     GIT_CONFIG.write_text("[user]\n\tname = Global\n\temail = global@example.com\n")
@@ -1744,6 +1826,10 @@ if __name__ == "__main__":
     AGENT.listen()
     AGENT.setblocking(False)
     try:
+        if len(sys.argv) == 1:
+            failed = run_groups()
+            print(f"=== failed: {', '.join(failed)}" if failed else "=== all passed")
+            sys.exit(1 if failed else 0)
         unittest.main(verbosity=2)
     finally:
         shutil.rmtree(ROOT)
