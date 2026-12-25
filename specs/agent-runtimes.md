@@ -24,8 +24,18 @@ not depend on a particular agent. Claude Code is the first and the default.
   creates it, and a plain shell does not.
 - **Claude's own state next to the folder** is only copied, if the environment does not name a
   folder. What Claude changes there is lost. If there is a login, the copy says that Claude's first
-  questions were answered. Otherwise every VM would ask for the login again. Whether to trust a new
-  project is asked again in each VM, until it was answered on the host.
+  questions were answered. Otherwise every VM would ask for the login again.
+- **Whether to trust a project is only asked once.** If the environment names a folder, Claude itself
+  keeps the answer there. The folder is shared, so an agent can write answers for any project into it,
+  and Claude on the host uses them too. Otherwise, hotdesk remembers for later VMs that the user has
+  agreed, and for all worktrees of the repository. It does so when Claude ends. Answers in a plain
+  shell are lost.
+- **Remembering this answer is a deliberate exception** to the rule that nothing a VM writes changes
+  what the next one may do. The answer can be forged: by an agent, or by the project's dev shell, whose
+  start-up hook runs before Claude in the same VM. This is accepted, because both have the same access
+  to the project and the login anyway. An agent cannot give the answer for a repository that it cannot
+  write to, and Claude on the host is not told and asks itself. hotdesk never trusts a project without
+  any answer, because Claude would then run the hooks of a repository that nobody has looked at.
 - **The user's settings apply in the VM too**, because most of them describe how Claude
   should behave. hotdesk only changes what does not fit: Claude's own command sandbox is off,
   since the VM replaces it, and commands that only exist on the host are left out. Rules for files in

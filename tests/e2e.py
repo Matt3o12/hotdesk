@@ -69,6 +69,18 @@ OTHERS = ("AI_AGENT", "PWD", "TZ")
 # hotdesk mentions that it does not use them.
 PROXIES = ("ALL_PROXY", "HTTPS_PROXY", "HTTP_PROXY")
 
+# Claude believes that it is logged in, until it talks to its servers.
+LOGIN = {
+    "claudeAiOauth": {
+        "accessToken": "sk-ant-oat01-invalid",
+        "refreshToken": "sk-ant-ort01-invalid",
+        "expiresAt": 4102444800000,
+        "scopes": ["user:inference", "user:profile"],
+        "subscriptionType": "max",
+    }
+}
+TRUST_QUESTION = "Quick safety check"
+
 # Stands in for the user's SSH agent. The tests check that nobody connects to it.
 AGENT = socket.socket(socket.AF_UNIX)
 
@@ -185,8 +197,17 @@ class Terminal:
         echo "[exit $status, settings $result]"
     """
 
-    def __init__(self, *arguments, rows=24, columns=80, cache=CACHE, **variables):
+    def __init__(
+        self,
+        *arguments,
+        rows=24,
+        columns=80,
+        cache=CACHE,
+        cwd=PROJECT,
+        **variables,
+    ):
         self.raw = b""
+        self.status = None
         self.screen = Screen(columns, rows)
         self.stream = pyte.ByteStream(self.screen)
         self.pid, self.fd = pty.fork()
@@ -196,7 +217,7 @@ class Terminal:
                     0, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0)
                 )
                 command = ["/bin/sh", "-c", self.SHELL, "sh", *HOTDESK, *arguments]
-                os.chdir(PROJECT)
+                os.chdir(cwd)
                 os.execve("/bin/sh", command, environment(cache, **variables))
             finally:
                 os._exit(127)
@@ -208,7 +229,8 @@ class Terminal:
         # Only after a failure
         running = self.children()
         self.close()
-        os.waitpid(self.pid, 0)
+        if self.status is None:
+            os.waitpid(self.pid, 0)
         end = time.monotonic() + 10
         for pid in running:
             with suppress(ProcessLookupError):
@@ -238,20 +260,39 @@ class Terminal:
     def wait_for(self, condition, message):
         end = time.monotonic() + TIMEOUT
         while not condition():
-            if not select.select([self.fd], [], [], max(0, end - time.monotonic()))[0]:
-                raise AssertionError(
-                    f"timeout: {message}. The screen shows:\n{self.text()}"
-                )
+            if time.monotonic() > end:
+                raise self.failure(f"timeout: {message}")
+            # The condition may depend on something else than the screen.
+            if not select.select([self.fd], [], [], 0.1)[0]:
+                continue
             try:
                 data = os.read(self.fd, 65536)
-            except OSError:
-                data = b""
+                reason = "nothing more to read"
+            except OSError as error:
+                data, reason = b"", str(error)
             if not data:
-                raise AssertionError(
-                    f"ended: {message}. The screen shows:\n{self.text()}"
-                )
+                raise self.failure(f"ended: {message} ({reason}, {self.shell_end()})")
             self.raw += data
             self.stream.feed(data)
+
+    def failure(self, message):
+        # What the screen does not show, such as a sequence that was cut off, may be the reason.
+        return AssertionError(
+            f"{message}. The screen shows:\n{self.text()}\n"
+            f"The last output was:\n{self.raw[-1000:]!r}"
+        )
+
+    def shell_end(self):
+        """How the shell has ended, once there is nothing more to read."""
+        end = time.monotonic() + 2
+        while self.status is None and time.monotonic() < end:
+            pid, status = os.waitpid(self.pid, os.WNOHANG)
+            if pid:
+                self.status = os.waitstatus_to_exitcode(status)
+            time.sleep(0.01)
+        if self.status is None:
+            return "the shell still runs"
+        return f"the shell has ended with {self.status}"
 
     def expect(self, text):
         """Waits until the screen shows this text."""
@@ -430,19 +471,10 @@ class InTerminal(Test):
         # Without a login, Claude ends when it does not reach its servers.
         home = Path(tempfile.mkdtemp(prefix="home", dir=ROOT))
         self.addCleanup(shutil.rmtree, home)
-        login = {
-            "accessToken": "sk-ant-oat01-invalid",
-            "refreshToken": "sk-ant-ort01-invalid",
-            "expiresAt": 4102444800000,
-            "scopes": ["user:inference", "user:profile"],
-            "subscriptionType": "max",
-        }
         (home / ".claude").mkdir()
-        (home / ".claude/.credentials.json").write_text(
-            json.dumps({"claudeAiOauth": login})
-        )
+        (home / ".claude/.credentials.json").write_text(json.dumps(LOGIN))
         with Terminal("claude", rows=40, columns=120, HOME=home) as terminal:
-            terminal.expect("Quick safety check")
+            terminal.expect(TRUST_QUESTION)
             os.kill(terminal.hotdesk_pid(), signal.SIGTERM)
             terminal.expect_end(128 + signal.SIGTERM)
 
@@ -1738,6 +1770,103 @@ class ClaudeState(ClaudeTest):
                     # The VM had a copy.
                     output = self.vm("cat ~/.claude.json")
                     self.assertEqual(json.loads(output)["mark"], "kept")
+
+    def start_claude(self, folder, *options, agree=False):
+        """Starts Claude in a terminal and ends it. Returns whether it asks to trust the project."""
+        # Claude runs this as soon as it needs no more answers. That does not depend on what a version
+        # shows then.
+        started = self.state / "started"
+        started.unlink(missing_ok=True)
+        hook = {"type": "command", "command": "touch ~/.claude/started"}
+        self.write("settings.json", {"hooks": {"SessionStart": [{"hooks": [hook]}]}})
+        self.write(".credentials.json", LOGIN)
+        # Not the usual environment, because a key in it leads to another question.
+        with Terminal(
+            *options, "claude", rows=40, columns=120, cwd=folder, HOME=self.home
+        ) as terminal:
+            terminal.wait_for(
+                lambda: TRUST_QUESTION in terminal.text() or started.exists(),
+                f"Claude neither shows {TRUST_QUESTION!r} nor runs its hook",
+            )
+            is_asked = TRUST_QUESTION in terminal.text()
+            if is_asked:
+                # Otherwise, it does not show that Claude has asked for nothing.
+                self.assertFalse(started.exists(), "the hook does not wait")
+            if is_asked and agree:
+                self.agree(terminal, started)
+            os.kill(terminal.hotdesk_pid(), signal.SIGTERM)
+            terminal.expect_end(128 + signal.SIGTERM)
+        return is_asked
+
+    def agree(self, terminal, started):
+        """Answers that the project is trusted, until Claude has accepted it and runs its hook."""
+        size, changed = 0, time.monotonic()
+
+        def is_accepted():
+            nonlocal size, changed
+            if started.exists():
+                return True
+            now = time.monotonic()
+            if len(terminal.raw) != size:
+                size, changed = len(terminal.raw), now
+            # Claude may draw the question again, which resets the selection and ignores keys. So only
+            # press one if nothing has changed for a moment, and look again after each.
+            if now - changed < 0.5 or TRUST_QUESTION not in terminal.text():
+                return False
+            lines = [line.strip(" │") for line in terminal.text().splitlines()]
+            selected = next((line for line in lines if line.startswith("❯")), None)
+            if selected:
+                terminal.send("\r" if "Yes" in selected else "\x1b[B")
+                changed = now
+            return False
+
+        terminal.wait_for(is_accepted, "Claude does not accept that it is trusted")
+
+    def test_trust_in_a_project_is_remembered(self):
+        main = self.repository()
+        tree = self.worktree(main, "tree")
+        (main / "sub").mkdir()
+
+        self.assertTrue(self.start_claude(tree))
+        # Without an answer, nothing is remembered.
+        self.assertTrue(self.start_claude(tree, agree=True))
+        for folder in tree, main, main / "sub":
+            with self.subTest(folder.name):
+                self.assertFalse(self.start_claude(folder))
+        # This only counts for one project.
+        self.assertTrue(self.start_claude(self.project))
+        # Claude on the host has to ask itself.
+        self.assertFalse((self.home / ".claude.json").exists())
+
+    def test_trust_counts_for_all_worktrees_of_a_bare_repository(self):
+        folder = self.folder("bare")
+        self.git("clone", "-q", "--bare", self.repository(), ".bare", cwd=folder)
+        (folder / ".git").write_text("gitdir: ./.bare\n")
+        one, two = (self.worktree(folder, f"bare/{name}") for name in ("one", "two"))
+        self.assertTrue(self.start_claude(one, agree=True))
+        self.assertFalse(self.start_claude(two))
+
+    def test_a_project_cannot_pass_for_another_one(self):
+        trusted = self.repository("trusted")
+        self.worktree(trusted, "tree")
+        # The user allows to read the other project. That is enough for Git, but not to share trust.
+        option = f"--add-dir={trusted}:ro"
+        one, two = self.folder("one"), self.folder("two")
+        (one / ".git").write_text(f"gitdir: {trusted}/.git\n")
+        (two / ".git").write_text(f"gitdir: {trusted}/.git/worktrees/tree\n")
+        self.assertTrue(self.start_claude(one, option, agree=True))
+        self.assertTrue(self.start_claude(trusted, agree=True))
+        self.assertTrue(self.start_claude(two, option))
+
+    def test_a_shell_cannot_say_that_a_project_is_trusted(self):
+        self.write(".credentials.json", LOGIN)
+        output = self.vm("""
+            jq -n --arg folder "$PWD" \
+                '{projects: {($folder): {hasTrustDialogAccepted: true}}}' > ~/.claude.json
+            jq '.projects[].hasTrustDialogAccepted' ~/.claude.json
+        """)
+        self.assertEqual(output, "true\n")
+        self.assertTrue(self.start_claude(self.project))
 
     def test_a_start_changes_nothing(self):
         for named in False, True:

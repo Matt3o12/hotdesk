@@ -1,6 +1,7 @@
 mod cli;
 mod dev_shell;
 mod settings;
+mod trust;
 
 use std::{
     env, ffi::OsString, fs, os::unix::ffi::OsStrExt, path::PathBuf, process::ExitCode, thread,
@@ -11,7 +12,7 @@ use clap::Parser;
 use hotdesk_folders::{Folders, Request};
 use hotdesk_notice::notice;
 use hotdesk_rules::{Plan, Rule};
-use hotdesk_session::{DiskGone, Outcome, Setup, Signals};
+use hotdesk_session::{DiskGone, Outcome, Question, Setup, Signals};
 use hotdesk_vfkit::Vfkit;
 use signal_hook::low_level::emulate_default_handler;
 
@@ -19,6 +20,7 @@ use crate::{
     cli::Cli,
     dev_shell::{DevShell, Wish},
     settings::Settings,
+    trust::Trust,
 };
 
 fn main() -> ExitCode {
@@ -68,19 +70,9 @@ fn start(cli: &Cli) -> Result<Outcome> {
     let signals = Signals::register()?;
     let backend = Vfkit::new(settings.vfkit.clone());
     let nothing = Plan::new(Vec::new())?;
-    let setup = Setup {
-        backend: &backend,
-        tools: settings.tools.clone(),
-        cache: settings.cache.clone(),
-        kernel: settings.kernel.clone(),
-        image: settings.image.clone(),
-        prepared: None,
-        cpus: cli.cpus.unwrap_or_else(cli::default_cpus),
-        memory_mib: cli.memory.mib(),
-        command: Vec::new(),
-        current: folders.current.clone(),
-        plan: &nothing,
-    };
+    let setup = setup(cli, &settings, &folders, &backend, &nothing);
+    let trust = Trust::new(&settings, &folders);
+    let remember = |answer: &[u8]| trust.remember(answer);
     let mut wish = Wish {
         choice: &choice,
         refresh: cli.refresh_dev_shell,
@@ -97,8 +89,11 @@ fn start(cli: &Cli) -> Result<Outcome> {
             DevShell::Ready { disk, programs } => (Some(disk), programs),
             DevShell::Stopped(signal) => return Ok(Outcome::Stopped(signal)),
         };
-        let claude = claude(&settings, &folders, &state, &programs)?;
-        let plan = Plan::new([folders.rules.clone(), git.clone(), claude, terminal()].concat())?;
+        let claude = claude(&settings, &folders, &state, &programs, &trust.known())?;
+        let plan =
+            Plan::new([folders.rules.clone(), git.clone(), claude.rules, terminal()].concat())?;
+        // In a shell, nobody knows whether Claude has asked the user.
+        let question = claude.trust_question.filter(|_| cli.starts_agent());
         if !plan.left_out.is_empty() {
             notice(format!(
                 "{} other worktrees cannot be read in the VM, because there are too many",
@@ -119,6 +114,10 @@ fn start(cli: &Cli) -> Result<Outcome> {
                 prepared: disk,
                 command,
                 plan: &plan,
+                question: question.as_deref().map(|script| Question {
+                    script,
+                    answer: &remember,
+                }),
                 ..setup.clone()
             },
             &signals,
@@ -132,6 +131,30 @@ fn start(cli: &Cli) -> Result<Outcome> {
         }
         // Another hotdesk has cleaned up at the wrong moment.
         wish.refresh = false;
+    }
+}
+
+/// What all VMs have in common.
+fn setup<'a>(
+    cli: &Cli,
+    settings: &Settings,
+    folders: &Folders,
+    backend: &'a Vfkit,
+    nothing: &'a Plan,
+) -> Setup<'a> {
+    Setup {
+        backend,
+        tools: settings.tools.clone(),
+        cache: settings.cache.clone(),
+        kernel: settings.kernel.clone(),
+        image: settings.image.clone(),
+        prepared: None,
+        cpus: cli.cpus.unwrap_or_else(cli::default_cpus),
+        memory_mib: cli.memory.mib(),
+        command: Vec::new(),
+        current: folders.current.clone(),
+        plan: nothing,
+        question: None,
     }
 }
 
@@ -186,7 +209,8 @@ fn claude(
     folders: &Folders,
     ClaudeState { state, folder }: &ClaudeState,
     programs: &[String],
-) -> Result<Vec<Rule>> {
+    trust: &hotdesk_claude::Trust,
+) -> Result<hotdesk_claude::Section> {
     let mut visible: Vec<_> = folders
         .rules
         .iter()
@@ -209,12 +233,13 @@ fn claude(
             visible: &visible,
             programs: &hotdesk_claude::Programs::new(&programs),
         },
+        trust,
         env::vars_os(),
     )?;
     for warning in &section.warnings {
         notice(warning);
     }
-    Ok(section.rules)
+    Ok(section)
 }
 
 /// A variable that tells programs on the host to use a proxy. The VM cannot get it, because its own

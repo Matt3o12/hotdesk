@@ -212,6 +212,7 @@ dependencies = [
  "hotdesk-repository",
  "hotdesk-rules",
  "hotdesk-session",
+ "hotdesk-trust",
  "hotdesk-vfkit",
  "rustix",
  "signal-hook",
@@ -223,6 +224,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "hotdesk-rules",
+ "hotdesk-ssh",
  "rustix",
  "serde_json",
  "tempfile",
@@ -363,6 +365,15 @@ name = "hotdesk-terminal"
 version = "0.1.0"
 dependencies = [
  "rustix",
+]
+
+[[package]]
+name = "hotdesk-trust"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "sha2",
+ "tempfile",
 ]
 
 [[package]]

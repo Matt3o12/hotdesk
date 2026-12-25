@@ -6,7 +6,7 @@ mod signals;
 mod vm;
 
 use std::{
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fmt, fs,
     io::{IsTerminal, stderr},
     os::fd::AsFd,
@@ -66,6 +66,18 @@ pub struct Setup<'a> {
     pub current: PathBuf,
     /// What the VM receives from the host.
     pub plan: &'a Plan,
+    /// Something to find out at the end.
+    pub question: Option<Question<'a>>,
+}
+
+/// A script that runs in the VM after the program has ended. The agent has controlled the VM until then,
+/// so it can choose the answer.
+#[derive(Clone)]
+pub struct Question<'a> {
+    pub script: &'a OsStr,
+    /// Receives what the script prints if it succeeds, up to a small limit. The VM is gone by then, and
+    /// the terminal can be used for messages.
+    pub answer: &'a dyn Fn(&[u8]),
 }
 
 /// What to do with a VM that prepares its own disk.
@@ -104,6 +116,8 @@ struct State {
     connected: bool,
     /// The VM did not confirm that everything is stored in the folders of the host.
     unsaved: bool,
+    /// What the VM says to the question at the end.
+    answer: Option<Vec<u8>>,
 }
 
 impl Setup<'_> {
@@ -158,6 +172,9 @@ pub fn run(setup: &Setup, signals: &Signals) -> Result<Outcome> {
             "the VM did not confirm that everything is stored. What programs have written last \
              may be missing in your folders",
         );
+    }
+    if let (Some(question), Some(answer)) = (&setup.question, &state.answer) {
+        (question.answer)(answer);
     }
     outcome(result, signals)
 }
@@ -340,6 +357,13 @@ fn run_in_vm(
             End::Program(_) | End::Stopped => !vm.flush(setup.plan, &root).unwrap_or(false),
             End::VmLost(_) => true,
         };
+    if let Some(question) = &setup.question
+        && state.connected
+        // Otherwise, the VM does not answer.
+        && !state.unsaved
+    {
+        state.answer = vm.answer(question.script, &root).unwrap_or_default();
+    }
     Ok(end)
 }
 

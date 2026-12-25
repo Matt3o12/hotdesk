@@ -2,9 +2,9 @@
 
 VMs are thrown away, so everything that should be reused is kept on the host. All of it
 can be deleted at any time, at the cost of a slower next start. Nothing here is the only copy of
-the user's work.
+the user's work. If it is deleted, the agent also asks again whether to trust a project.
 
-**Until the first cache exists, nothing of a session is kept.** Only mounted folders, such as the
+**Until the first cache exists, nothing else of a session is kept.** Only mounted folders, such as the
 project and the agent's state, survive it.
 
 ## Prepared dev shells

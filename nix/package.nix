@@ -1,4 +1,8 @@
-{ lib, rustPlatform }:
+{
+  lib,
+  rustPlatform,
+  jq,
+}:
 
 let
   workspace = (lib.importTOML ../Cargo.toml).workspace.package;
@@ -27,6 +31,8 @@ rustPlatform.buildRustPackage {
     "--package=hotdesk-connect"
   ];
   cargoTestFlags = [ "--workspace" ];
+  # For a script that runs in the VM, which has it as well.
+  nativeCheckInputs = [ jq ];
 
   meta = {
     inherit (manifest) description;

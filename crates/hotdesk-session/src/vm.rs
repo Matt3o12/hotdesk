@@ -1,6 +1,7 @@
 //! The running VM, and what can happen while waiting for it.
 
 use std::{
+    ffi::OsStr,
     fs::{self, File},
     io::Read,
     os::{fd::OwnedFd, unix::process::CommandExt},
@@ -28,6 +29,10 @@ const LOST_TIMEOUT: Duration = Duration::from_secs(2);
 /// milliseconds.
 const FLUSH_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// How long the VM may take to answer a question at the end of a session. The user waits for this, and an
+/// agent could have replaced what the VM looks at with something that never ends.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(3);
+
 /// How long the VM may take to store what it still has in memory, and to shut down.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -36,6 +41,9 @@ const MAX_RESULT: u64 = 16 << 20;
 
 /// The same for the reason if it could not finish.
 const MAX_ERRORS: u64 = 1 << 16;
+
+/// More than the answer to a question at the end of a session needs.
+const MAX_ANSWER: u64 = 1 << 10;
 
 /// Why a session has ended. It also tells whether the VM can still be used, for example to finish
 /// writing to folders of the host.
@@ -212,30 +220,49 @@ impl Vm<'_> {
         }
     }
 
-    /// Lets the VM finish writing to folders of the host, and returns whether it has done so. This
-    /// also happens after a signal. Only a second one ends it early.
+    /// Lets the VM finish writing to folders of the host, and returns whether it has done so.
     pub fn flush(&mut self, plan: &Plan, root: &Connection) -> Result<bool> {
-        let deadline = Instant::now() + FLUSH_TIMEOUT;
+        let output = self.finish(&hotdesk_setup::flush(plan), root, FLUSH_TIMEOUT)?;
+        Ok(output.is_some())
+    }
+
+    /// Runs a script that finds something out at the end, and returns what it prints if it succeeds.
+    pub fn answer(&mut self, script: &OsStr, root: &Connection) -> Result<Option<Vec<u8>>> {
+        self.finish(script, root, ANSWER_TIMEOUT)
+    }
+
+    /// Runs a script as root after the program has ended. This also happens after a signal. Only a second
+    /// one ends it early.
+    fn finish(
+        &mut self,
+        script: &OsStr,
+        root: &Connection,
+        timeout: Duration,
+    ) -> Result<Option<Vec<u8>>> {
+        let deadline = Instant::now() + timeout;
         let mut client = Client(
-            root.script(&hotdesk_setup::flush(plan))
+            root.script(script)
                 // Ctrl-C in the terminal should not end it.
                 .process_group(0)
                 .stdin(Stdio::null())
-                .stdout(Stdio::null())
+                .stdout(Stdio::piped())
                 .stderr(Stdio::null())
                 .spawn()?,
         );
+        let output = read(client.0.stdout.take(), MAX_ANSWER);
         let mut is_stopping = self.signals.stop().is_some();
         self.signals.is_impatient();
         while Instant::now() < deadline {
             if self.signals.is_impatient() {
                 if is_stopping {
-                    return Ok(false);
+                    return Ok(None);
                 }
                 is_stopping = true;
             }
             if let Some(status) = client.exit()? {
-                return Ok(status.success());
+                // It ends with ssh.
+                let output = output.join().unwrap_or_default();
+                return Ok(status.success().then_some(output));
             }
             if self.signals.wait(self.console.reader(), Some(deadline))? {
                 self.console.read();
@@ -244,10 +271,10 @@ impl Vm<'_> {
                 || self.console.is_crashed()
                 || self.console.is_restarted()
             {
-                return Ok(false);
+                return Ok(None);
             }
         }
-        Ok(false)
+        Ok(None)
     }
 
     /// The file `login` exists once the login has succeeded, which has to happen before the

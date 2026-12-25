@@ -118,9 +118,7 @@ impl Repository {
             return Ok(true);
         }
         if self.git_dir != self.common_dir {
-            return Ok(is_entry(&self.git_dir, &self.common_dir)
-                && linked_worktree(&self.git_dir)?
-                    .is_some_and(|(folder, _)| folder == self.folder));
+            return self.is_linked();
         }
         // The Git folder of a submodule
         let worktree = git
@@ -130,6 +128,25 @@ impl Repository {
             fs::canonicalize(self.git_dir.join(OsStr::from_bytes(&path)))
                 .is_ok_and(|path| path == self.folder)
         }))
+    }
+
+    /// Whether this is a linked worktree, and the shared Git folder refers back to it.
+    fn is_linked(&self) -> Result<bool> {
+        Ok(is_entry(&self.git_dir, &self.common_dir)
+            && linked_worktree(&self.git_dir)?.is_some_and(|(folder, _)| folder == self.folder))
+    }
+
+    /// Stands for all worktrees of a repository: the main one, or the shared Git folder if that is not
+    /// called `.git`. This is the folder itself if it is no linked worktree, or if only the folder says so.
+    /// Otherwise, an agent could make a project pass for another one.
+    pub fn main_worktree(&self) -> &Path {
+        if !self.is_linked().unwrap_or(false) {
+            return &self.folder;
+        }
+        match self.common_dir.parent() {
+            Some(parent) if self.common_dir.ends_with(DOT_GIT) => parent,
+            _ => &self.common_dir,
+        }
     }
 
     /// How this worktree and its Git folder refer to each other, if they use other paths than the
@@ -388,6 +405,10 @@ mod tests {
             self.open(folder).unwrap().is_confirmed(&no_git()).unwrap()
         }
 
+        fn main_worktree(&self, folder: &str) -> PathBuf {
+            self.open(folder).unwrap().main_worktree().to_owned()
+        }
+
         fn others(&self, folder: &str) -> Vec<PathBuf> {
             let repository = self.open(folder).unwrap();
             let mut others = repository.other_worktrees(&no_git()).unwrap().folders;
@@ -424,6 +445,9 @@ mod tests {
             ["a", "main/nested/b"].map(|p| host.path(p))
         );
         assert!(host.open("main").unwrap().is_self_contained());
+        for folder in ["main", "a", "main/nested/b"] {
+            assert_eq!(host.main_worktree(folder), host.path("main"), "{folder}");
+        }
     }
 
     #[test]
@@ -490,22 +514,46 @@ mod tests {
         host.worktree("other/.git", "tree", "other-tree");
         let root = host.root.display().to_string();
 
+        let assert_refused = || {
+            assert!(!host.is_confirmed("a"));
+            // Even if the user allows to use the Git folder, it remains a project of its own.
+            assert_eq!(host.main_worktree("a"), host.path("a"));
+        };
         host.write("a/.git", &format!("gitdir: {root}/other/.git\n"));
-        assert!(!host.is_confirmed("a"));
+        assert_refused();
         host.write(
             "a/.git",
             &format!("gitdir: {root}/other/.git/worktrees/tree\n"),
         );
-        assert!(!host.is_confirmed("a"));
+        assert_refused();
         // A Git folder in the project that refers back, but shares the data of the other one
         host.write("a/fake/gitdir", &format!("{root}/a/.git\n"));
         host.write("a/fake/commondir", &format!("{root}/other/.git\n"));
         host.write("a/.git", &format!("gitdir: {root}/a/fake\n"));
-        assert!(!host.is_confirmed("a"));
+        assert_refused();
         // The same with a link
         fs::remove_file(host.path("a/.git")).unwrap();
         symlink(host.path("other/.git"), host.path("a/.git")).unwrap();
-        assert!(!host.is_confirmed("a"));
+        assert_refused();
+    }
+
+    #[test]
+    fn a_project_does_not_pass_for_a_repository_inside_it() {
+        let host = Host::new();
+        host.git_dir("a/.git");
+        host.git_dir("a/sub/.git");
+        host.write("a/.git/commondir", "../sub/.git");
+        assert!(host.open("a").unwrap().is_self_contained());
+        assert_eq!(host.main_worktree("a"), host.path("a"));
+    }
+
+    #[test]
+    fn a_submodule_is_no_worktree_of_the_repository_around_it() {
+        let host = Host::new();
+        host.git_dir("main/.git");
+        host.git_dir("main/.git/modules/sub");
+        host.write("main/sub/.git", "gitdir: ../.git/modules/sub\n");
+        assert_eq!(host.main_worktree("main/sub"), host.path("main/sub"));
     }
 
     #[test]
@@ -588,5 +636,9 @@ mod tests {
         host.worktree("project/.bare", "b", "project/b");
         assert_eq!(host.others("project/a"), [host.path("project/b")]);
         assert_eq!(host.others("project/.bare").len(), 2);
+        // So the Git folder stands for them.
+        for folder in ["project/a", "project/b", "project/.bare"] {
+            assert_eq!(host.main_worktree(folder), host.path("project/.bare"));
+        }
     }
 }

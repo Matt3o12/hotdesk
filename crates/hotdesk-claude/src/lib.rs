@@ -13,6 +13,7 @@ mod links;
 mod script;
 mod settings;
 mod store;
+mod trust;
 mod variables;
 
 use std::{
@@ -99,11 +100,24 @@ pub struct Host<'a> {
     pub programs: &'a Programs,
 }
 
+/// Whether the user trusts the project.
+#[derive(Debug)]
+pub struct Trust<'a> {
+    /// The main worktree of the project's repository, for which Claude stores the answer. Outside of Git,
+    /// the project.
+    pub repository: &'a Path,
+    /// The user has said so in an earlier VM.
+    pub is_known: bool,
+}
+
 #[derive(Debug, Default)]
 pub struct Section {
     pub rules: Vec<Rule>,
     /// What does not work as the user may expect.
     pub warnings: Vec<String>,
+    /// A script for the VM after Claude has ended. It prints `true` if the user trusts the project now.
+    /// Missing if this is known, if Claude keeps the answer itself, or if its state is damaged.
+    pub trust_question: Option<OsString>,
 }
 
 /// Creates an empty folder for the state, as Claude Code itself would do. Returns whether it was
@@ -124,6 +138,7 @@ pub fn create(folder: &Path) -> Result<bool> {
 pub fn rules(
     state: &State,
     host: &Host,
+    trust: &Trust,
     environment: impl Iterator<Item = (OsString, OsString)>,
 ) -> Result<Section> {
     let mut section = Section::default();
@@ -173,12 +188,8 @@ pub fn rules(
         };
         let has_login = host.state.join(CREDENTIALS).exists()
             || environment.iter().any(|(name, _)| name == TOKEN);
-        let content = if has_login {
-            without_first_questions(content)
-        } else {
-            content
-        };
         let target = Path::new(HOME).join(".claude.json");
+        let content = section.adjust_state(content, host.project, trust, &target, has_login);
         section.rules.push(Rule::File(File::new(target, content)));
     }
 
@@ -223,20 +234,6 @@ pub fn rules(
     Ok(section)
 }
 
-/// Claude asks its first questions, which include the login, until its own state says that they were
-/// answered. What a VM writes there is lost, but the login stays. So without this, somebody who only
-/// uses Claude in VMs would have to log in again each time.
-fn without_first_questions(content: Vec<u8>) -> Vec<u8> {
-    match serde_json::from_slice(&content) {
-        Ok(Value::Object(mut state)) => {
-            state.insert("hasCompletedOnboarding".to_owned(), true.into());
-            Value::from(state).to_string().into()
-        }
-        // Claude deals with it.
-        _ => content,
-    }
-}
-
 fn has_organization(library: &Path, home: &Path) -> bool {
     // There is also a file for each user.
     let own = home.file_name().map(|user| {
@@ -253,6 +250,37 @@ fn has_organization(library: &Path, home: &Path) -> bool {
 }
 
 impl Section {
+    /// Enters answers that the user has given before, because what a VM writes to its copy is lost.
+    fn adjust_state(
+        &mut self,
+        content: Vec<u8>,
+        project: &Path,
+        trust: &Trust,
+        target: &Path,
+        has_login: bool,
+    ) -> Vec<u8> {
+        let Ok(Value::Object(mut state)) = serde_json::from_slice(&content) else {
+            // Claude deals with it.
+            return content;
+        };
+        if has_login {
+            // Claude's first questions include the login. Without this, somebody who only uses Claude
+            // in VMs would have to log in again each time.
+            state.insert("hasCompletedOnboarding".to_owned(), true.into());
+        }
+        let folders = [project, trust.repository];
+        if trust.is_known {
+            trust::answer(&mut state, project);
+        } else if !trust::is_answered(&state, folders) {
+            self.trust_question = Some(trust::question(target, folders));
+        }
+        if has_login || trust.is_known {
+            Value::from(state).to_string().into()
+        } else {
+            content
+        }
+    }
+
     fn set(&mut self, name: &str, value: &Path) {
         self.rules
             .push(Rule::Variable(name.to_owned(), value.into()));
@@ -455,6 +483,7 @@ mod tests {
     struct Fixture {
         _folder: TempDir,
         home: PathBuf,
+        is_trusted: bool,
     }
 
     impl Fixture {
@@ -468,6 +497,7 @@ mod tests {
             Self {
                 _folder: folder,
                 home,
+                is_trusted: false,
             }
         }
 
@@ -496,7 +526,11 @@ mod tests {
             };
             let environment = environment.iter();
             let environment = environment.map(|(name, value)| (name.into(), value.into()));
-            rules(&state, &host, environment).unwrap()
+            let trust = Trust {
+                repository: &project,
+                is_known: self.is_trusted,
+            };
+            rules(&state, &host, &trust, environment).unwrap()
         }
     }
 
@@ -672,6 +706,29 @@ mod tests {
         assert_eq!(state(&fixture, &[]), both);
         fixture.write(".claude.json", "no JSON");
         assert_eq!(state(&fixture, &[]), "no JSON");
+    }
+
+    #[test]
+    fn trust_is_only_asked_for_once() {
+        let mut fixture = Fixture::new();
+        let target = Path::new("/home/agent/.claude.json");
+        assert!(fixture.section(false).trust_question.is_some());
+        // Then Claude keeps the answer itself.
+        assert_eq!(fixture.section(true).trust_question, None);
+
+        fixture.is_trusted = true;
+        let section = fixture.section(false);
+        assert_eq!(section.trust_question, None);
+        let project = fixture.home.join("project");
+        let answered = json!({ "projects": { project.to_str().unwrap(): { "hasTrustDialogAccepted": true } } });
+        let content = section.content(target).unwrap();
+        assert_eq!(content, answered.to_string().as_bytes());
+        // The host is not told.
+        assert!(!fixture.home.join(".claude.json").exists());
+
+        fixture.is_trusted = false;
+        fixture.write(".claude.json", &answered.to_string());
+        assert_eq!(fixture.section(false).trust_question, None);
     }
 
     #[test]
