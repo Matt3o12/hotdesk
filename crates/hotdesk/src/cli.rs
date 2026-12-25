@@ -154,6 +154,8 @@ fn shared_key(text: &str) -> Result<String, String> {
 
 #[derive(Debug, Clone, PartialEq, Eq, clap::Subcommand)]
 pub enum ProjectsAction {
+    /// Show the project groups. The same as without a command
+    List,
     /// Remember to which group a project belongs
     Set {
         group: String,
@@ -358,6 +360,7 @@ mod tests {
         let parse = |args: &[&str]| parse(&[&["projects"], args].concat());
         for args in [
             &[] as &[&str],
+            &["list"],
             &["set", "work"],
             &["set", "work", "/a"],
             &["forget"],

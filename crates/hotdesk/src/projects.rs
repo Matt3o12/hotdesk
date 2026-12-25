@@ -345,7 +345,7 @@ pub fn command(action: Option<&ProjectsAction>, settings: &Settings) -> Result<(
     let assigned = GroupFolders::load(&settings.home)?;
     let groups = groups(&assigned, settings)?;
     match action {
-        None => list(&assigned, &groups),
+        None | Some(ProjectsAction::List) => list(&assigned, &groups),
         Some(ProjectsAction::Set { group, folder }) => {
             let names = assigned.names();
             ensure!(

@@ -4545,6 +4545,7 @@ class ProjectGroups(ConfigurationTest):
         ]
         self.assertEqual(sorted(listed()), sorted([*configured, *answers]))
 
+        self.assertEqual(self.projects("list"), self.projects())
         hint = b"1 answer is about a folder that no longer exists"
         self.assertNotIn(hint, run("doctor", env=self.variables()).stdout)
         gone.rmdir()

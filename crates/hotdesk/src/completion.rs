@@ -174,6 +174,7 @@ mod tests {
         assert_eq!(completed(&["projects", "set", ""]), ["client", "own"]);
         assert_eq!(completed(&["projects", "f"]), ["forget"]);
         assert_eq!(completed(&["cache", ""]), ["cleanup", "delete", "list"]);
+        assert_eq!(completed(&["projects", "l"]), ["list"]);
         assert_eq!(
             completed(&["cache", "delete", "--key", ""]),
             [":global", "team"]
