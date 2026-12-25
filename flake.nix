@@ -18,13 +18,29 @@
 
       forSystems = names: f: lib.genAttrs names (system: f nixpkgs.legacyPackages.${system});
 
+      # The VM's kernel and system. Macs need a Linux builder or a cache for them.
+      vmPackages =
+        system:
+        let
+          pkgs = import nixpkgs {
+            inherit system;
+            # The agent is the only unfree package.
+            config.allowUnfreePredicate = package: lib.getName package == "claude-code";
+          };
+        in
+        {
+          vm-kernel = pkgs.callPackage ./nix/vm-kernel { };
+        };
+
       hotdesk = pkgs: pkgs.callPackage ./nix/package.nix { };
       formatter = pkgs: pkgs.callPackage ./nix/formatter.nix { };
     in
     {
-      packages = forSystems hosts (pkgs: {
-        default = hotdesk pkgs;
-      });
+      packages =
+        forSystems hosts (pkgs: {
+          default = hotdesk pkgs;
+        })
+        // lib.genAttrs [ "aarch64-linux" ] vmPackages;
 
       formatter = forSystems systems formatter;
 
