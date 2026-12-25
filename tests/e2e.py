@@ -2233,6 +2233,369 @@ class Variables(ClaudeTest):
         process.communicate(b"\n", timeout=TIMEOUT)
 
 
+class CacheTest(ProjectTest):
+    """A repository whose configuration lists caches."""
+
+    TWO = """
+        [caches]
+        downloads = "~/.tool/downloads"
+        build = { path = "rust/target", type = "copy" }
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(stop_started)
+        self.main = self.repository()
+        self.file = self.root / "hotdesk.toml"
+        self.configure(self.TWO)
+
+    def configure(self, text):
+        self.file.write_text(text)
+
+    def variables(self, **variables):
+        return environment(HOTDESK_PROJECT_CONFIG=self.file, **variables)
+
+    # A busy host can take longer than usual, and hotdesk says so then.
+    SAVING = (
+        "hotdesk: saving the caches. Pressing Ctrl-C twice ends this and keeps those from "
+        "before\n"
+    )
+
+    def messages(self, stderr):
+        """What hotdesk says, except that saving takes a moment."""
+        return stderr.decode().replace(self.SAVING, "", 1)
+
+    def use(self, script, cwd=None):
+        """Runs a script in a VM with the caches. Neither may complain."""
+        result = run(
+            *("shell", "-ec", script), cwd=cwd or self.main, env=self.variables()
+        )
+        messages = self.messages(result.stderr)
+        self.assertEqual((result.returncode, messages), (0, ""), result.stdout)
+        return result.stdout.decode()
+
+    def start(self, script):
+        """Starts a session, and returns once the script has printed a line."""
+        process = start("shell", "-ec", script, cwd=self.main, env=self.variables())
+        line = process.stdout.readline()
+        if line != b"ready\n":
+            self.fail(f"{line!r}, {process.communicate(timeout=TIMEOUT)}")
+        return process
+
+    def end(self, process, status=0):
+        """Lets a session go on that waits for input, and returns its messages."""
+        _, stderr = process.communicate(b"\n", timeout=TIMEOUT)
+        self.assertEqual(process.returncode, status, stderr)
+        return self.messages(stderr)
+
+    def cache(self, *arguments, status=0, cwd=None):
+        result = run("cache", *arguments, env=environment(), cwd=cwd or self.main)
+        self.assertEqual(result.returncode, status, result.stderr)
+        return result.stdout.decode(), result.stderr.decode()
+
+    def space(self):
+        """The space on the host that the caches of the project use."""
+        lines = self.cache()[0].splitlines()
+        (line,) = [line for line in lines if line.endswith(f"  {self.main}")]
+        number, unit = line.split()[:2]
+        return float(number) * {"kB": 1e3, "MB": 1e6, "GB": 1e9}[unit]
+
+
+class CacheContent(CacheTest):
+    def test_content_survives(self):
+        output = self.use("""
+            stat -c "%U %F" ~/.tool ~/.tool/downloads rust/target
+            touch rust/file
+            findmnt -no FSTYPE rust/target
+            echo one > ~/.tool/downloads/file
+            echo two > rust/target/file
+            echo lost > ~/.tool/file
+        """)
+        self.assertEqual(output, "agent directory\n" * 3 + "ext4\n")
+        # In another folder of the project, and with a changed path
+        self.configure("""
+            [caches]
+            downloads = "~/elsewhere"
+            build = "rust/target"
+        """)
+        script = "cat ~/elsewhere/file target/file; ls -A ~/.tool || echo none"
+        # hotdesk says that the project is another folder.
+        result = run(
+            *("shell", "-c", script), cwd=self.main / "rust", env=self.variables()
+        )
+        self.assertEqual(result.stdout, b"one\ntwo\nnone\n", result.stderr)
+
+    def test_the_folder_of_the_host_is_covered(self):
+        target = self.main / "rust/target"
+        target.mkdir(parents=True)
+        (target / "host").write_text("host\n")
+        self.assertEqual(self.use("ls -A rust/target; echo vm > rust/target/vm"), "")
+        self.assertEqual(self.use("ls -A rust/target"), "vm\n")
+        self.assertEqual([path.name for path in target.iterdir()], ["host"])
+        self.assertEqual((target / "host").read_text(), "host\n")
+
+    def test_missing_folders_belong_to_the_user_and_others_do_not_change(self):
+        (self.main / "rust").mkdir(mode=0o700)
+        self.configure("""
+            [caches]
+            a = "rust/new/target"
+            b = "~/.tool/a/b"
+        """)
+        output = self.use("""
+            touch rust/file rust/new/file ~/.tool/a/file
+            stat -c "%a" rust rust/new
+            stat -c "%U %a" rust/new/target ~/.tool/a ~/.tool/a/b
+        """)
+        # In a shared folder, the VM shows whoever looked last as the owner.
+        self.assertEqual(output, "700\n755\n" + "agent 755\n" * 3)
+        # Also after root was the first to look at them
+        self.use("sudo ls -laR rust > /dev/null; touch rust/new/other")
+        self.assertEqual((self.main / "rust").stat().st_mode & 0o777, 0o700)
+        self.assertEqual((self.main / "rust/new").stat().st_uid, os.getuid())
+
+    def test_worktrees_share_and_other_projects_do_not(self):
+        tree = self.worktree(self.main, "tree")
+        other = self.repository("other")
+        self.use("echo main > rust/target/file")
+        self.assertEqual(self.use("cat rust/target/file", cwd=tree), "main\n")
+        self.use("echo tree > rust/target/file", cwd=tree)
+        self.assertEqual(self.use("cat rust/target/file"), "tree\n")
+        self.assertEqual(self.use("ls -A rust/target", cwd=other), "")
+
+    def test_claude_learns_about_them(self):
+        output = self.use("tail -n 2 /etc/claude-code/CLAUDE.md")
+        paths = (
+            f"  - `{self.main}/rust/target`\n",
+            "  - `/home/agent/.tool/downloads`\n",
+        )
+        for path in paths:
+            self.assertIn(path, output)
+
+    def test_space_is_given_back(self):
+        self.use("head -c 300M /dev/urandom > rust/target/large")
+        self.assertGreater(self.space(), 300e6)
+        self.use("rm rust/target/large")
+        self.assertLess(self.space(), 100e6)
+
+
+class CacheSaving(CacheTest):
+    ADD = "echo ready; read -r _; touch rust/target/"
+
+    def test_the_last_session_wins(self):
+        self.use("touch rust/target/before")
+        one, two = self.start(f"{self.ADD}one"), self.start(f"{self.ADD}two")
+        self.assertEqual(self.end(two), "")
+        self.assertEqual(self.end(one), "")
+        self.assertEqual(self.use("ls rust/target"), "before\none\n")
+
+    def test_a_session_without_changes_does_not_save(self):
+        self.use("echo old > rust/target/file")
+        # Reading and mounting are no changes.
+        reading = "cat rust/target/file; ls -lAR ~/.tool rust > /dev/null"
+        reader = self.start(f"echo ready; {reading}; read -r _; {reading}")
+        self.use("echo new > rust/target/file")
+        self.assertEqual(self.end(reader), "")
+        self.assertEqual(self.use("cat rust/target/file"), "new\n")
+
+    def test_programs_in_the_background(self):
+        # One that ignores requests to end, one that is stopped, and one of the system
+        self.use("""
+            setsid sh -c 'trap "" TERM HUP; while :; do date >> rust/target/log; done' \\
+                > /dev/null 2>&1 &
+            setsid sh -c 'exec 3> rust/target/open; kill -STOP $$' > /dev/null 2>&1 &
+            sudo systemd-run --quiet --working-directory="$PWD/rust/target" sleep 100
+            echo done > rust/target/file
+            while [ ! -s rust/target/log ] || [ ! -e rust/target/open ]; do sleep 0.1; done
+        """)
+        output = self.use("cat rust/target/file; ls rust/target")
+        self.assertEqual(output, "done\nfile\nlog\nopen\n")
+
+    def test_signals(self):
+        for number in signal.SIGTERM, signal.SIGHUP, signal.SIGINT:
+            with self.subTest(number.name):
+                process = self.start(
+                    f"echo {number.name} > rust/target/file; echo ready; sleep 100"
+                )
+                process.send_signal(number)
+                _, stderr = process.communicate(timeout=TIMEOUT)
+                messages = self.messages(stderr)
+                self.assertEqual((process.returncode, messages), (-number, ""))
+                self.assertEqual(self.use("cat rust/target/file"), f"{number.name}\n")
+
+    def test_a_lost_vm_keeps_the_old_cache(self):
+        self.use("echo old > rust/target/file")
+        change = "echo new > rust/target/file; sync"
+        result = run(
+            *("shell", "-c", f"{change}; sudo poweroff -f; sleep 100"),
+            cwd=self.main,
+            env=self.variables(),
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(b"the caches of this session are not saved", result.stderr)
+        self.assertEqual(self.use("cat rust/target/file"), "old\n")
+
+        process = self.start(f"{change}; echo ready; sleep 100")
+        process.kill()
+        # The next start stops the VM, which keeps the pipes open.
+        self.assertEqual(self.use("cat rust/target/file"), "old\n")
+        process.communicate(timeout=TIMEOUT)
+
+    def test_a_failure_keeps_the_old_cache_and_the_status(self):
+        self.use("echo old > rust/target/file")
+        fake = "/usr/local/bin/umount"
+        process = self.start(f"""
+            echo new > rust/target/file
+            printf '#!/bin/sh\\nexit 1\\n' | sudo tee {fake} > /dev/null
+            sudo chmod +x {fake}
+            echo ready; read -r _; exit 7
+        """)
+        stderr = self.end(process, status=7)
+        self.assertIn("the caches of this session are not saved", stderr)
+        self.assertIn("still uses them", stderr)
+        self.assertEqual(self.use("cat rust/target/file"), "old\n")
+
+    def test_a_further_signal_gives_up(self):
+        self.use("echo old > rust/target/file")
+        # The first script at the end works, and the one for the caches takes forever.
+        process = self.start("""
+            echo new > rust/target/file
+            printf '#!/bin/sh\\nsleep 100\\n' | sudo tee /usr/local/bin/fstrim > /dev/null
+            sudo chmod +x /usr/local/bin/fstrim
+            echo ready; read -r _
+        """)
+        process.stdin.write(b"\n")
+        process.stdin.flush()
+        self.assertIn(b"saving the caches", process.stderr.readline())
+        process.send_signal(signal.SIGINT)
+        time.sleep(0.5)
+        self.assertIsNone(process.poll())
+        begin = time.monotonic()
+        process.send_signal(signal.SIGINT)
+        _, stderr = process.communicate(timeout=TIMEOUT)
+        self.assertLess(time.monotonic() - begin, 3)
+        self.assertIn(b"are not saved", stderr)
+        self.assertEqual(self.use("cat rust/target/file"), "old\n")
+
+
+class CacheLimits(CacheTest):
+    def refuse(self, message, cwd=None):
+        self.assert_refused(message, cwd=cwd or self.main, env=self.variables())
+
+    def test_errors_in_the_file(self):
+        for text, message in (
+            ("[caches", "TOML parse error"),
+            ('memory = "4G"', "unknown field `memory`"),
+            ('[caches]\na = { path = "a", type = "pool" }', "unknown variant `pool`"),
+            ('[caches]\na = { path = "a", size = 1 }', "unknown field `size`"),
+            ("[caches]\na = { }", "missing field `path`"),
+            ('[caches]\n"a/b" = "a"', "cannot be the name of a cache"),
+            ('[caches]\na = "../a"', "must not contain '..'"),
+            ('[caches]\na = "/var/a"', "neither in the project nor in the home folder"),
+            ('[caches]\na = "~"', "would cover all of"),
+            ('[caches]\na = "."', "would cover all of"),
+            ('[caches]\na = ".git/a"', "Git keeps its data there"),
+            ('[caches]\na = "a"\nb = "a/b"', "cannot contain each other"),
+        ):
+            with self.subTest(text):
+                self.configure(text)
+                self.refuse(message)
+
+    def test_the_state_of_claude_cannot_be_covered(self):
+        # Only Claude gets it, not a shell. Claude itself never starts here.
+        home = self.folder("home")
+        (home / ".claude").mkdir()
+        (home / ".claude/.credentials.json").write_text(json.dumps(LOGIN))
+        for path in "~/.claude", "~/.claude/a":
+            with self.subTest(path):
+                self.configure(f'[caches]\na = "{path}"')
+                result = run(
+                    "claude", "--version", cwd=self.main, env=self.variables(HOME=home)
+                )
+                self.assertEqual((result.returncode, result.stdout), (1, b""))
+                self.assertIn(b"the cache 'a'", result.stderr)
+                self.assertIn(b"/home/agent/.claude", result.stderr)
+
+    def test_the_file_has_to_be_out_of_reach(self):
+        tree = self.worktree(self.main, "tree")
+        original = self.file
+        for folder in self.main, self.main / ".git", tree:
+            self.file = folder / "hotdesk.toml"
+            self.file.write_text(self.TWO)
+            for cwd in self.main, tree:
+                with self.subTest(folder=folder.name, cwd=cwd.name):
+                    self.refuse("an agent could change it", cwd=cwd)
+        self.file = original
+        self.file.unlink()
+        self.refuse("which does not exist")
+        self.file.symlink_to(tree / "hotdesk.toml")
+        self.refuse("an agent could change it")
+
+    def test_links_and_files_are_refused(self):
+        (self.main / "rust").symlink_to(self.root)
+        self.refuse("is a link")
+        (self.main / "rust").unlink()
+        (self.main / "rust").mkdir()
+        (self.main / "rust/target").write_text("")
+        self.refuse("is not a folder")
+        self.assertEqual((self.main / "rust/target").read_text(), "")
+        (self.main / "rust/target").unlink()
+
+        # An agent can change the disk itself.
+        disk = "/run/hotdesk/caches/copy"
+        for command in "ln -s /etc", "touch":
+            with self.subTest(command):
+                self.use(f"""
+                    sudo umount rust/target
+                    sudo rm -r {disk}/build
+                    sudo {command} {disk}/build
+                """)
+                self.refuse("is not a folder any more")
+                self.cache("delete")
+                self.assertEqual(self.use("ls -A rust/target"), "")
+
+    def test_without_caches_there_is_no_disk(self):
+        for text in "", "[caches]":
+            self.configure(text)
+            output = self.use("(cat /sys/block/*/serial; ls /run/hotdesk) 2>&1 || true")
+            self.assertNotIn("cache", output)
+        self.assertNotIn(str(self.main), self.cache()[0])
+
+
+class CacheCommand(CacheTest):
+    def test_show_and_delete(self):
+        self.assertNotIn(str(self.main), self.cache()[0])
+        _, stderr = self.cache("delete", status=1)
+        self.assertIn("there are no caches for", stderr)
+
+        self.use("echo a > rust/target/file")
+        self.assertGreater(self.space(), 0)
+        # Any folder in any worktree
+        tree = self.worktree(self.main, "tree")
+        (tree / "sub").mkdir()
+        _, stderr = self.cache("delete", tree / "sub")
+        self.assertIn(f"deleted the caches of {self.main}", stderr)
+        self.assertNotIn(str(self.main), self.cache()[0])
+        self.assertEqual(self.use("ls -A rust/target; touch rust/target/b"), "")
+
+        # The project does not have to exist any more.
+        self.main.rename(self.root / "moved")
+        self.cache("delete", self.main, cwd=self.root)
+        self.assertNotIn(str(self.main), self.cache(cwd=self.root)[0])
+
+    def test_deleted_caches_do_not_come_back(self):
+        self.use("echo old > rust/target/file")
+        # It keeps its copy.
+        script = "echo ready; read -r _; cat rust/target/file; touch rust/target/new"
+        sessions = [self.start(script) for _ in range(2)]
+        self.cache("delete")
+        self.assertIn("were deleted during this session", self.end(sessions[0]))
+        self.assertNotIn(str(self.main), self.cache()[0])
+        # Also not if there is a new one by now
+        self.assertEqual(self.use("ls rust/target; touch rust/target/other"), "")
+        self.assertIn("were deleted during this session", self.end(sessions[1]))
+        self.assertEqual(self.use("ls rust/target"), "other\n")
+
+
 class DevShellTest(ClaudeTest):
     """Projects with small flakes that need no downloads."""
 
@@ -2496,6 +2859,28 @@ class DevShells(DevShellTest):
         boots, _ = self.use("sudo journalctl --quiet --list-boots | wc -l")
         self.assertEqual(int(boots), 1)
 
+    def test_the_preparation_has_no_caches(self):
+        look = "cat /sys/block/*/serial; ls /run/hotdesk; grep ext4 /proc/mounts"
+        (self.project / "build.sh").write_text(
+            f"{self.BUILD}\n({look}) > $out/seen 2>&1 || true\n"
+        )
+        config = self.root / "hotdesk.toml"
+        config.write_text('[caches]\nbuild = "target"\n')
+        output, prepared = self.use(
+            f"""
+                cat "$(dirname "$(type -P tool)")/../seen"
+                echo ---
+                ({look}) 2>&1 || true
+                touch target/file
+            """,
+            HOTDESK_PROJECT_CONFIG=config,
+        )
+        self.assertTrue(prepared)
+        before, after = output.split("---\n")
+        self.assertIn("ext4", before)
+        self.assertNotIn("cache", before)
+        self.assertIn("hotdesk-cache", after)
+
     def test_claude_and_its_hooks_can_use_the_tools(self):
         self.write(
             "settings.json",
@@ -2592,12 +2977,20 @@ class StartTime(DevShellTest):
     def test_start_time_with_a_dev_shell(self):
         self.measure(self.project, self.environment())
 
-    def measure(self, project, env):
+    def test_start_time_with_caches(self):
+        config = self.root / "hotdesk.toml"
+        config.write_text('[caches]\na = "~/.a"\nb = "target"\n')
+        env = environment(HOTDESK_PROJECT_CONFIG=config)
+        self.measure(PROJECT, env)
+        # The end takes longer if there is something to save.
+        self.measure(PROJECT, env, "echo; date > target/file")
+
+    def measure(self, project, env, script="echo"):
         first, total = [], []
         run("shell", "-c", "true", cwd=project, env=env)
         for _ in range(20):
             begin = time.monotonic()
-            process = start("shell", "-c", "echo", cwd=project, env=env)
+            process = start("shell", "-c", script, cwd=project, env=env)
             process.stdout.readline()
             first.append((time.monotonic() - begin) * 1000)
             process.communicate(timeout=TIMEOUT)
