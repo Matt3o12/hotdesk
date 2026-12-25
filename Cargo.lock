@@ -177,6 +177,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "hotdesk-repository"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "tempfile",
+]
+
+[[package]]
 name = "hotdesk-rules"
 version = "0.1.0"
 dependencies = [
