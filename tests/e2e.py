@@ -21,15 +21,30 @@ import subprocess
 import sys
 import tempfile
 import termios
+import threading
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import suppress
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pyte
 
-HOTDESK = os.environ["HOTDESK"]
+# No VM of the tests reaches the internet, whatever runs in it. Its connections are made by hotdesk,
+# and macOS only lets this one, and what it starts, connect to the computer itself.
+ONLY_LOCAL = [
+    "/usr/bin/sandbox-exec",
+    "-p",
+    """
+    (version 1)
+    (allow default)
+    (deny network-outbound (remote ip "*:*"))
+    (allow network-outbound (remote ip "localhost:*"))
+    """,
+]
+HOTDESK = [*ONLY_LOCAL, os.environ["HOTDESK"]]
 # Generous, because the host may be busy. Nothing waits this long if all is well.
 TIMEOUT = 40
 
@@ -50,6 +65,8 @@ GIT_CONFIG = ROOT / "gitconfig"
 # must reach hotdesk or the VMs.
 PRIVATE = ("ANTHROPIC", "CLAUDE", "HOTDESK")
 OTHERS = ("AI_AGENT", "PWD", "TZ")
+# hotdesk mentions that it does not use them.
+PROXIES = ("ALL_PROXY", "HTTPS_PROXY", "HTTP_PROXY")
 
 # Stands in for the user's SSH agent. The tests check that nobody connects to it.
 AGENT = socket.socket(socket.AF_UNIX)
@@ -60,7 +77,7 @@ def environment(cache=CACHE, **variables):
     kept = {
         k: v
         for k, v in os.environ.items()
-        if not k.startswith(PRIVATE) and k not in OTHERS
+        if not k.startswith(PRIVATE) and k not in OTHERS and k.upper() not in PROXIES
     }
     return kept | {
         "HOME": str(HOME),
@@ -70,6 +87,9 @@ def environment(cache=CACHE, **variables):
         "SSH_AUTH_SOCK": str(ROOT / "agent"),
         "GIT_CONFIG_GLOBAL": str(GIT_CONFIG),
         "GIT_CONFIG_SYSTEM": "/dev/null",
+        # Nothing listens there. Claude would not get further than this computer anyway.
+        "ANTHROPIC_BASE_URL": "http://hotdesk:9",
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
         **{name: str(value) for name, value in variables.items()},
     }
 
@@ -87,7 +107,7 @@ def run(*arguments, stdin=b"", env=None, cwd=PROJECT):
 
 def start(*arguments, cache=CACHE, env=None, cwd=PROJECT, **options):
     """Starts hotdesk without a terminal and returns immediately."""
-    return popen([HOTDESK, *arguments], env or environment(cache), cwd, **options)
+    return popen([*HOTDESK, *arguments], env or environment(cache), cwd, **options)
 
 
 def popen(command, env, cwd=PROJECT, **options):
@@ -174,7 +194,7 @@ class Terminal:
                 fcntl.ioctl(
                     0, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0)
                 )
-                command = ["/bin/sh", "-c", self.SHELL, "sh", HOTDESK, *arguments]
+                command = ["/bin/sh", "-c", self.SHELL, "sh", *HOTDESK, *arguments]
                 os.chdir(PROJECT)
                 os.execve("/bin/sh", command, environment(cache, **variables))
             finally:
@@ -406,13 +426,37 @@ class InTerminal(Test):
                 self.assertGreater(terminal.raw.rfind(off), terminal.raw.rfind(on))
 
     def test_claude_shows_its_screen(self):
-        # Without a network, it ends after that.
+        # Without a login, Claude ends when it does not reach its servers.
         home = Path(tempfile.mkdtemp(prefix="home", dir=ROOT))
         self.addCleanup(shutil.rmtree, home)
+        login = {
+            "accessToken": "sk-ant-oat01-invalid",
+            "refreshToken": "sk-ant-ort01-invalid",
+            "expiresAt": 4102444800000,
+            "scopes": ["user:inference", "user:profile"],
+            "subscriptionType": "max",
+        }
+        (home / ".claude").mkdir()
+        (home / ".claude/.credentials.json").write_text(
+            json.dumps({"claudeAiOauth": login})
+        )
         with Terminal("claude", rows=40, columns=120, HOME=home) as terminal:
-            terminal.expect("Welcome to Claude Code")
-            terminal.expect("Unable to connect")
-            terminal.expect_end(1)
+            terminal.expect("Quick safety check")
+            os.kill(terminal.hotdesk_pid(), signal.SIGTERM)
+            terminal.expect_end(128 + signal.SIGTERM)
+
+    def test_a_program_that_stops_itself_goes_on(self):
+        script = "echo one; kill -STOP $$; echo two; read line; echo $line; exit 6"
+        with Terminal("shell", "-c", script) as terminal:
+            terminal.expect("one\ntwo")
+            terminal.send("three\r")
+            terminal.expect("three\nthree")
+            terminal.expect_end(6)
+        with Terminal("shell", "-c", "echo one; sleep 2; echo two") as terminal:
+            terminal.expect("one")
+            terminal.send("\x1a")
+            terminal.expect("two")
+            terminal.expect_end(0)
 
 
 class Ending(Test):
@@ -538,7 +582,8 @@ class Ending(Test):
         script = 'trap "" HUP; exec "$0" "$@"'
         program = "echo started; read; exit 4"
         process = popen(
-            ["/bin/sh", "-c", script, HOTDESK, "shell", "-c", program], environment()
+            ["/bin/sh", "-c", script, *HOTDESK, "shell", "-c", program],
+            environment(),
         )
         self.assertEqual(process.stdout.readline(), b"started\n")
         process.send_signal(signal.SIGHUP)
@@ -617,8 +662,307 @@ class Isolation(Test):
         environment_in_vm = run("shell", "-c", "cd; unset OLDPWD; env").stdout.decode()
         self.assertNotIn(str(ROOT), environment_in_vm)
         self.assertNotIn("SSH_AUTH_SOCK", environment_in_vm)
-        # Only the loopback device, so no way to a network
-        self.assertEqual(run("shell", "-c", "ls /sys/class/net").stdout, b"lo\n")
+        # No network card, only the way to the proxy
+        devices = run("shell", "-c", "ls /sys/class/net").stdout
+        self.assertEqual(devices, b"lo\ntun0\n")
+
+
+class Network(Test):
+    """The servers are on the host, and only listen on its own local address."""
+
+    # Asks the DNS for the address of a name, without /etc/hosts and without understanding the name.
+    LOOKUP = r"""
+        lookup() {
+            perl -MIO::Socket::INET -e '
+                my $s = IO::Socket::INET->new(Proto => "udp", PeerAddr => "172.19.0.2:53") or die;
+                my $name = join "", map { pack "C/a*", $_ } split /\./, $ARGV[0];
+                print $s pack("n6", 1, 256, 1, 0, 0, 0) . "$name\0" . pack("n2", 1, 1);
+                alarm 10;
+                sysread $s, my $answer, 512;
+                # One answer, at the end
+                print join(".", unpack "C4", substr $answer, -4), "\n"
+                    if unpack("x6 n", $answer) == 1' "$1"
+        }
+    """
+    # Programs that do not know the proxy also have to reach servers on the host. "localhost" always
+    # is the VM, but the host takes "127.1" for its own address, and for the VM's DNS it is a name.
+    # $ip becomes the address that the VM has invented for it.
+    TUNNEL = f"""{LOOKUP}
+        ip=$(lookup 127.1)
+    """
+    # curl would not use the proxy for this name.
+    PROXY = 'curl -sS --noproxy "" --proxytunnel --proxy "$HTTPS_PROXY"'
+
+    # Connects to an address, sends "hello", stops sending, and prints the answer. With a port as the
+    # second argument, the address is that of the proxy, and the port belongs to a server on the host.
+    HALF_CLOSE = """
+        use IO::Socket::INET;
+        my ($address, $port) = @ARGV;
+        my $s = IO::Socket::INET->new($address) or die "connect: $@";
+        if ($port) {
+            print $s "CONNECT localhost:$port HTTP/1.1\r\n\r\n"; $s->flush;
+            while (<$s>) { last if /^\r/ }
+        }
+        print $s "hello"; $s->flush; $s->shutdown(1);
+        print while <$s>;
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        # Prepares the disk, which hotdesk mentions.
+        run("shell", "-c", "true")
+
+    def script(self, script, *arguments, env=None):
+        command = ["shell", "-ec", script, "sh", *map(str, arguments)]
+        result = run(*command, env=env)
+        self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
+        return result.stdout.decode()
+
+    def server(self, handle):
+        """Handles each connection in a thread, and returns the port."""
+        listener = socket.create_server(("127.0.0.1", 0), backlog=128)
+        self.addCleanup(listener.close)
+
+        def accept():
+            while True:
+                try:
+                    connection = listener.accept()[0]
+                except OSError:
+                    return
+                threading.Thread(target=handle, args=(connection,), daemon=True).start()
+
+        threading.Thread(target=accept, daemon=True).start()
+        return listener.getsockname()[1]
+
+    def files(self, folder):
+        """Serves a folder over HTTP. The end of the connection is the end of a file."""
+
+        class Handler(SimpleHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+        server = ThreadingHTTPServer(
+            ("127.0.0.1", 0), partial(Handler, directory=folder)
+        )
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        return server.server_port
+
+    def folder(self):
+        folder = Path(tempfile.mkdtemp(dir=ROOT))
+        self.addCleanup(shutil.rmtree, folder)
+        (folder / "file").write_text("from the host\n")
+        return folder
+
+    def test_programs_with_and_without_support_for_the_proxy(self):
+        port = self.files(self.folder())
+        # The first command already needs the network.
+        output = self.script(
+            f"""{self.TUNNEL}
+            curl -sS "http://$ip:$1/file"
+            sudo curl -sS "http://$ip:$1/file"
+            {self.PROXY} "http://localhost:$1/file"
+            {self.PROXY} "http://127.0.0.1:$1/file"
+            """,
+            port,
+        )
+        self.assertEqual(output, "from the host\n" * 4)
+
+    def test_git_ssh_and_nix(self):
+        folder = self.folder()
+        env = environment()
+        git = partial(subprocess.run, check=True, env=env, capture_output=True)
+        git(["git", "init", "-q", "-b", "main", folder / "work"])
+        (folder / "work/file").write_text("from a repository\n")
+        git(["git", "-C", folder / "work", "add", "."])
+        git(["git", "-C", folder / "work", "commit", "-q", "-m", "x"])
+        git(["git", "clone", "-q", "--bare", folder / "work", folder / "bare"])
+        git(["git", "-C", folder / "bare", "update-server-info"])
+        port = self.files(folder)
+
+        greetings = []
+
+        def greet(connection):
+            connection.sendall(b"SSH-2.0-test\r\n")
+            greetings.append(connection.recv(8))
+            connection.close()
+
+        output = self.script(
+            f"""{self.TUNNEL}
+            cd
+            git clone -q "http://$ip:$1/bare" clone
+            cat clone/file
+            ssh -o BatchMode=yes -p "$2" "$ip" 2> /dev/null || true
+            # The daemon loads it.
+            hash=$(printf 'from the host\\n' | sha256sum | cut -d ' ' -f 1)
+            cat "$(nix-build --no-out-link -E "import <nix/fetchurl.nix> {{
+                url = \\"http://$ip:$1/file\\"; sha256 = \\"$hash\\"; }}" 2> /dev/null)"
+            """,
+            port,
+            self.server(greet),
+        )
+        self.assertEqual(output, "from a repository\nfrom the host\n")
+        self.assertEqual(greetings, [b"SSH-2.0-"])
+
+    def test_reasons_for_failures(self):
+        with socket.create_server(("127.0.0.1", 0)) as server:
+            unused = server.getsockname()[1]
+        output = self.script(
+            """
+            for host in "localhost:$1" does-not-exist.invalid:1; do
+                printf 'CONNECT %s HTTP/1.1\\r\\n\\r\\n' "$host" |
+                    socat -t 30 - TCP:127.0.0.1:1080 | head -1
+            done
+            """,
+            unused,
+        )
+        refused, unknown = output.splitlines()
+        self.assertRegex(refused, "^HTTP/1.1 502 .*refused")
+        self.assertRegex(unknown, "^HTTP/1.1 502 .*lookup")
+
+    def test_each_side_can_finish_first(self):
+        def answer_late(connection):
+            data = b""
+            while part := connection.recv(100):
+                data += part
+            time.sleep(2)
+            connection.sendall(data + b" to you\n")
+            connection.close()
+
+        output = self.script(
+            f"""{self.TUNNEL}
+            perl -e "$1" "$ip:$2"
+            perl -e "$1" 127.0.0.1:1080 "$2"
+            """,
+            self.HALF_CLOSE,
+            self.server(answer_late),
+        )
+        self.assertEqual(output, "hello to you\n" * 2)
+
+    def test_much_data_in_both_directions(self):
+        def echo(connection):
+            while part := connection.recv(1 << 16):
+                connection.sendall(part)
+            connection.close()
+
+        data = os.urandom(50_000_000)
+        script = f'{self.TUNNEL} socat -t 30 - "TCP4:$ip:$1"'
+        result = run("shell", "-ec", script, "sh", str(self.server(echo)), stdin=data)
+        self.assertEqual(result.stderr, b"")
+        self.assertTrue(result.stdout == data)
+
+    def test_too_many_connections_and_nonsense(self):
+        # The second group goes around the limit in the VM. The session itself goes on, and once they
+        # are gone, everything works again.
+        output = self.script(
+            f"""
+            perl -e 'use IO::Socket::INET;
+                my @s = map {{ IO::Socket::INET->new("127.0.0.1:1080") or die "$_: $@" }} 1 .. 950;
+                print "open\\n"; sleep 2'
+            {self.PROXY} "http://127.0.0.1:$1/file"
+            for i in $(seq 1300); do
+                socat -u VSOCK-CONNECT:2:1080 /dev/null 2> /dev/null &
+            done
+            sleep 3
+            echo waiting
+            kill $(jobs -p) 2> /dev/null || true
+            wait
+            for i in 1 2 3 4 5; do
+                head -c 200000 /dev/urandom | socat - VSOCK-CONNECT:2:1080 > /dev/null 2>&1 || true
+            done
+            {self.PROXY} --retry 5 --retry-all-errors "http://127.0.0.1:$1/file"
+            """,
+            self.files(self.folder()),
+        )
+        self.assertEqual(output, "open\nfrom the host\nwaiting\nfrom the host\n")
+
+    def test_nothing_else_is_reachable(self):
+        output = self.script(
+            """
+            # Servers in the VM, without those for the tunnel itself
+            ss -Hltn | awk '$4 !~ /^(172\\.19\\.0\\.1|\\[fdfe:)/ { print $4 }'
+            sudo sh -c '
+                for port in $(seq 1 1200) 2375 3000 5000 5432 8000 8080 9000; do
+                    ! socat -T 1 -u /dev/null "VSOCK-CONNECT:2:$port" 2> /dev/null || echo "$port"
+                done
+                systemctl stop hotdesk-tunnel
+                ! curl -s --noproxy "*" --connect-timeout 2 http://192.0.2.1 || echo reached'
+            """
+        )
+        self.assertEqual(output, "127.0.0.1:1080\n1080\n")
+
+    LOCAL = """
+        perl -MIO::Socket::INET -e '
+            my $s = IO::Socket::INET->new(LocalAddr => "127.0.0.1", LocalPort => $ARGV[0],
+                Listen => 5, ReuseAddr => 1) or die;
+            open my $ready, ">", "/tmp/ready";
+            while (my $c = $s->accept) {
+                <$c>; print $c "HTTP/1.0 200 OK\\r\\n\\r\\nfrom the VM\\n"; close $c }' "$1" &
+        until [ -e /tmp/ready ]; do sleep 0.01; done
+        curl -sS "http://localhost:$1/"
+        curl -sS "http://hotdesk:$1/"
+        getent hosts app.localhost || echo no address
+        kill $!
+        lookup localhost
+    """
+
+    def test_localhost_is_the_vm(self):
+        port = self.files(self.folder())
+        output = self.script(self.LOOKUP + self.LOCAL, port)
+        self.assertEqual(output, "from the VM\nfrom the VM\nno address\n127.0.0.1\n")
+
+    def test_an_early_answer_arrives(self):
+        # The server closes the connection, although the client still sends and only reads later.
+        def refuse(connection):
+            connection.recv(1000)
+            connection.sendall(b"x" * 50_000)
+            connection.close()
+
+        client = """
+            my $s = IO::Socket::INET->new($ARGV[0]) or die "connect: $@";
+            $SIG{PIPE} = "IGNORE";
+            if ($ARGV[1]) {
+                print $s "CONNECT localhost:$ARGV[1] HTTP/1.1\r\n\r\n"; $s->flush;
+                while (<$s>) { last if /^\r/ }
+            }
+            for (1 .. 50) { print $s "y" x 100_000 or last }
+            sleep 1;
+            my $answer = join "", <$s>;
+            print length $answer, "\n";
+        """
+        output = self.script(
+            f"""{self.TUNNEL}
+            perl -MIO::Socket::INET -e "$1" "$ip:$2"
+            perl -MIO::Socket::INET -e "$1" 127.0.0.1:1080 "$2"
+            """,
+            client,
+            self.server(refuse),
+        )
+        self.assertEqual(output, "50000\n" * 2)
+
+    def test_a_proxy_of_the_host_is_not_used(self):
+        port = self.files(self.folder())
+        script = f'echo $https_proxy; {self.PROXY} "http://127.0.0.1:$1/file"'
+        env = environment(HTTPS_PROXY="http://127.0.0.1:1", all_proxy="socks5://x")
+        result = run("shell", "-ec", script, "sh", str(port), env=env)
+        self.assertEqual(result.stdout, b"http://127.0.0.1:1080\nfrom the host\n")
+        self.assertRegex(result.stderr, b"(HTTPS_PROXY|all_proxy) is not used")
+
+    def test_connections_end_with_the_session(self):
+        ended = threading.Event()
+
+        def wait(connection):
+            connection.sendall(b"connected\n")
+            connection.recv(1)
+            ended.set()
+
+        script = f"""{self.TUNNEL}
+            nohup socat "TCP4:$ip:$1" "OPEN:/tmp/out,creat" > /dev/null 2>&1 &
+            until grep -s connected /tmp/out; do sleep 0.01; done
+        """
+        self.assertEqual(self.script(script, self.server(wait)), "connected\n")
+        self.assertTrue(ended.wait(10))
 
 
 class ProjectTest(Test):
@@ -1280,7 +1624,9 @@ class ClaudeTest(ProjectTest):
     def environment(self, **variables):
         return environment(
             HOME=self.home,
-            ANTHROPIC_BASE_URL="http://127.0.0.1:8080",
+            # Means the VM, like "localhost". But for that, hotdesk would say that the host is not
+            # reachable this way.
+            ANTHROPIC_BASE_URL="http://hotdesk:8080",
             ANTHROPIC_API_KEY="sk-the-secret",
             CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
             **variables,
@@ -1685,7 +2031,7 @@ class ClaudeSettings(ClaudeTest):
         folder = self.project / ".claude"
         folder.mkdir()
         shutil.copy(self.state / "settings.json", folder)
-        # It does not end by itself without a network.
+        # It does not end by itself without an API.
         self.vm_with_notices("timeout 3 claude -p hi || true")
         self.assertFalse(trace.exists())
 
@@ -1770,6 +2116,17 @@ class StartTime(Test):
         print(file=sys.stderr)
 
 
+def check_only_local():
+    """Fails unless the internet is out of reach. The address is one that nobody has."""
+    script = "import socket; socket.create_connection(('192.0.2.1', 443), 1)"
+    result = subprocess.run(
+        [*ONLY_LOCAL, sys.executable, "-c", script], check=False, capture_output=True
+    )
+    if b"PermissionError" not in result.stderr:
+        error = result.stderr.decode(errors="replace")
+        sys.exit(f"The tests would reach the internet, or macOS refuses:\n{error}")
+
+
 def run_group(name):
     # In its own process, because all tests in one share their folders.
     begin = time.monotonic()
@@ -1819,6 +2176,7 @@ if __name__ == "__main__":
     signal.signal(signal.SIGINT, signal.default_int_handler)
     for number in signal.SIGHUP, signal.SIGQUIT, signal.SIGTERM:
         signal.signal(number, signal.SIG_DFL)
+    check_only_local()
     HOME.mkdir()
     PROJECT.mkdir()
     GIT_CONFIG.write_text("[user]\n\tname = Global\n\temail = global@example.com\n")
