@@ -87,6 +87,7 @@ impl Cli {
             Added {
                 path: PathBuf::from(OsStr::from_bytes(folder.unwrap_or(bytes))),
                 read_only: folder.is_some(),
+                origin: None,
             }
         };
         self.add_dir.iter().map(added).collect()
@@ -177,6 +178,7 @@ mod tests {
         let added = |path: &str, read_only| Added {
             path: path.into(),
             read_only,
+            origin: None,
         };
         assert_eq!(cli.added(), [added("a", false), added("/b", true)]);
     }

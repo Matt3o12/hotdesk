@@ -32,7 +32,7 @@ _Milestone "Mounts"._ Before it, a VM sees nothing of the host.
   VM, and Git's cleanup would remove them from the repository. The agent can also use them for
   reference. This includes files that Git ignores, so the user can switch it off. If there are very
   many, only those that were used last can be read. Git still knows about those that the VM does not see.
-- The user can add further folders. If one is a linked Git worktree, its shared Git data
+- The user can add further folders, with an option or in the [configuration](configuration.md#a-project). If one is a linked Git worktree, its shared Git data
   is mounted as well, so that Git works there. Its other worktrees are not. If the Git data of a
   read-only folder cannot be used, hotdesk warns and only mounts the folder.
 - **Read-only folders are enforced by the host.** Even root in the VM cannot write to them.

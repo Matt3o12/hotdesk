@@ -10,9 +10,9 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail};
-use hotdesk_config::{Config, Layer, Source};
+use hotdesk_config::{Config, Layer, Source, Switch};
 use hotdesk_dev_shell::Choice;
-use hotdesk_folders::Folders;
+use hotdesk_folders::{Added, Folders, real};
 
 use crate::{
     cli::Cli,
@@ -26,10 +26,15 @@ const MEMORY: &str = "HOTDESK_MEMORY";
 const CPUS: &str = "HOTDESK_CPUS";
 const DEV_SHELL: &str = "HOTDESK_DEV_SHELL";
 
+const ADD_DIR: &str = "--add-dir";
+
 pub struct Configuration {
     pub config: Config,
     /// The same as in `config`, but a relative folder starts at the right place.
     pub dev_shell: Choice,
+    /// All folders besides the project: those from options, and the mounts of `config` that have not become
+    /// one of them.
+    pub added: Vec<Added>,
     files: Files,
 }
 
@@ -47,6 +52,7 @@ impl Configuration {
         let mut configuration = Self {
             config: Config::default(),
             dev_shell: Choice::default(),
+            added: cli.added(),
             files,
         };
         // From general to specific
@@ -58,11 +64,12 @@ impl Configuration {
         }
         configuration.add_variables()?;
         configuration.add_options(cli);
+        configuration.add_mounts();
         Ok(configuration)
     }
 
     fn add_file(&mut self, path: &Path, home: &Path) -> Result<()> {
-        let layer = Layer::read(path)?;
+        let layer = Layer::read(path, home)?;
         let choice = layer
             .dev_shell
             .as_deref()
@@ -107,6 +114,33 @@ impl Configuration {
         self.add(layer, None, &Source::Option("--cpus"));
         let choice = cli.dev_shell.clone();
         self.add(Layer::default(), choice, &Source::Option("--dev-shell"));
+    }
+
+    /// An option for the same folder wins, and then decides about the access.
+    fn add_mounts(&mut self) {
+        let options: Vec<_> = self
+            .added
+            .iter()
+            .map(|option| (real(&option.path), option.read_only))
+            .collect();
+        for (name, setting) in &mut self.config.mounts.0 {
+            let Switch(Some(mount)) = &mut setting.value else {
+                continue;
+            };
+            let folder = real(&mount.path);
+            let same = || options.iter().filter(|(option, _)| *option == folder);
+            if same().next().is_some() {
+                // If it is given both ways, it is writable.
+                mount.read_only = same().all(|(_, read_only)| *read_only);
+                setting.source = Source::Option(ADD_DIR);
+            } else {
+                self.added.push(Added {
+                    path: mount.path.clone(),
+                    read_only: mount.read_only,
+                    origin: Some(format!("the mount '{name}' in {}", setting.source)),
+                });
+            }
+        }
     }
 
     fn add(&mut self, mut layer: Layer, dev_shell: Option<Choice>, source: &Source) {
@@ -183,5 +217,85 @@ fn variable<T: FromStr<Err: Display>>(name: &str) -> Result<Option<T>> {
             .map_err(|error| anyhow!("{name} is not usable: {error}")),
         Err(env::VarError::NotUnicode(_)) => bail!("{name} is not usable"),
         _ => Ok(None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+    use std::os::unix::fs::symlink;
+
+    /// Settings from a file and options, without this process's environment.
+    fn configuration(folder: &Path, content: &str, options: &[&str]) -> Configuration {
+        let file = folder.join("hotdesk.toml");
+        fs::write(&file, content).unwrap();
+        let cli = Cli::parse_from([&["hotdesk"], options, &["shell"]].concat());
+        let mut configuration = Configuration {
+            config: Config::default(),
+            dev_shell: Choice::default(),
+            added: cli.added(),
+            files: Files {
+                global: folder.join("missing"),
+                has_global: false,
+                project: Some(file.clone()),
+            },
+        };
+        configuration
+            .add_file(&file, Path::new("/home/me"))
+            .unwrap();
+        configuration.add_options(&cli);
+        configuration.add_mounts();
+        configuration
+    }
+
+    #[test]
+    fn an_option_for_the_same_folder_wins() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(folder.path()).unwrap();
+        fs::create_dir(root.join("data")).unwrap();
+        symlink("data", root.join("link")).unwrap();
+        let content =
+            "[mounts]\na = \"link\"\nb = { path = \"other\", read-only = true }\nc = false";
+        let option = root.join("data").display().to_string();
+        let read_only = format!("{option}:ro");
+        for (options, is_read_only) in [
+            (&["--add-dir", read_only.as_str()] as &[&str], true),
+            (&["--add-dir", &read_only, "--add-dir", &option], false),
+        ] {
+            let configuration = configuration(&root, content, options);
+            let mounts: Vec<_> = configuration
+                .config
+                .mounts
+                .active()
+                .map(|(name, mount, source)| (name, mount.read_only, source.to_string()))
+                .collect();
+            let file = root.join("hotdesk.toml").display().to_string();
+            assert_eq!(
+                mounts,
+                [
+                    ("a", is_read_only, "--add-dir".to_owned()),
+                    ("b", true, file.clone())
+                ]
+            );
+            let added = configuration.added.last().unwrap();
+            assert_eq!(configuration.added.len(), options.len() / 2 + 1);
+            assert_eq!(added.path, root.join("other"));
+            assert_eq!(added.origin, Some(format!("the mount 'b' in {file}")));
+        }
+    }
+
+    #[test]
+    fn a_dev_shell_in_a_file_starts_there() {
+        let folder = tempfile::tempdir().unwrap();
+        let shell = |options: &[&str]| {
+            configuration(folder.path(), "dev-shell = \"./shells#ci\"", options)
+                .config
+                .dev_shell
+                .value
+        };
+        let expected = format!("{}/shells#ci", folder.path().display());
+        assert_eq!(shell(&[]), Some(expected));
+        assert_eq!(shell(&["--dev-shell", "./a"]).as_deref(), Some("./a"));
     }
 }

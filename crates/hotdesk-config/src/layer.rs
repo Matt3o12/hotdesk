@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, fs, num::NonZeroU32, path::Path};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 
-use crate::{Memory, entry::Switch};
+use crate::{Cache, Memory, Mount, Switch, host_path};
 
 /// More than anybody writes by hand.
 const MAX_SIZE: u64 = 1 << 20;
@@ -15,7 +15,8 @@ pub struct Layer {
     pub memory: Option<Memory>,
     pub cpus: Option<NonZeroU32>,
     pub dev_shell: Option<String>,
-    pub caches: BTreeMap<String, Switch<crate::Cache>>,
+    pub mounts: BTreeMap<String, Switch<Mount>>,
+    pub caches: BTreeMap<String, Switch<Cache>>,
     pub git: Git,
 }
 
@@ -27,7 +28,8 @@ pub struct Git {
 }
 
 impl Layer {
-    pub fn read(path: &Path) -> Result<Self> {
+    /// Paths of the host become absolute.
+    pub fn read(path: &Path, home: &Path) -> Result<Self> {
         let read = || {
             let metadata = fs::metadata(path)?;
             // Reading something else could take forever.
@@ -35,12 +37,27 @@ impl Layer {
             ensure!(metadata.len() <= MAX_SIZE, "the file is too large");
             Self::parse(&fs::read_to_string(path)?)
         };
-        read().with_context(|| format!("cannot use the configuration in {}", path.display()))
+        let mut layer = read()
+            .with_context(|| format!("cannot use the configuration in {}", path.display()))?;
+        layer.resolve(path.parent().unwrap_or(path), home);
+        Ok(layer)
+    }
+
+    fn resolve(&mut self, folder: &Path, home: &Path) {
+        for Mount { path, .. } in active(&mut self.mounts) {
+            *path = host_path::resolve(path, folder, home);
+        }
     }
 
     pub(crate) fn parse(content: &str) -> Result<Self> {
         Ok(toml::from_str(content)?)
     }
+}
+
+fn active<T>(entries: &mut BTreeMap<String, Switch<T>>) -> impl Iterator<Item = &mut T> {
+    entries
+        .values_mut()
+        .filter_map(|Switch(value)| value.as_mut())
 }
 
 #[cfg(test)]
@@ -52,7 +69,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("hotdesk.toml");
         fs::write(&path, content).unwrap();
-        Layer::read(&path)
+        Layer::read(&path, Path::new("/home/me"))
     }
 
     #[test]
@@ -91,6 +108,32 @@ mod tests {
     }
 
     #[test]
+    fn mounts_have_a_short_and_a_long_form() {
+        let mut layer = Layer::parse(
+            r#"
+            [mounts]
+            long = { path = "../data", read-only = true }
+            off = false
+            short = "~/notes"
+            "#,
+        )
+        .unwrap();
+        layer.resolve(Path::new("/work/config"), Path::new("/home/me"));
+        let mount = |path: &str, read_only| {
+            let path = path.into();
+            Switch(Some(Mount { path, read_only }))
+        };
+        assert_eq!(
+            layer.mounts.into_iter().collect::<Vec<_>>(),
+            [
+                ("long".to_owned(), mount("/work/data", true)),
+                ("off".to_owned(), Switch(None)),
+                ("short".to_owned(), mount("/home/me/notes", false)),
+            ]
+        );
+    }
+
+    #[test]
     fn mistakes_are_explained() {
         for (content, message) in [
             ("memori = \"4G\"", "unknown field `memori`"),
@@ -117,6 +160,12 @@ mod tests {
             ),
             ("[caches]\na = \"a\"\na = \"b\"", "duplicate key"),
             ("caches = 1", "invalid type"),
+            ("[mounts]\na = \"\"", "the path is empty"),
+            ("[mounts]\na = \"~b\"", "only your own home folder"),
+            (
+                "[mounts]\na = { path = \"/a\", readonly = true }",
+                "unknown field `readonly`, expected `path` or `read-only`",
+            ),
             ("[git]\nignore = true", "unknown field `ignore`"),
             ("[git]\ncopy-ignore = 1", "expected a boolean"),
             ("[caches", "TOML parse error"),
@@ -132,8 +181,8 @@ mod tests {
     #[test]
     fn only_files_are_read() {
         let folder = tempfile::tempdir().unwrap();
-        assert!(Layer::read(folder.path()).is_err());
-        assert!(Layer::read(&folder.path().join("missing")).is_err());
+        assert!(Layer::read(folder.path(), folder.path()).is_err());
+        assert!(Layer::read(&folder.path().join("missing"), folder.path()).is_err());
         assert!(read(&"#".repeat(2 << 20)).is_err());
     }
 }

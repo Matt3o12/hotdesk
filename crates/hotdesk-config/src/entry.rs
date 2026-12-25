@@ -1,11 +1,13 @@
 //! What a named entry can be: a short form, a table, or `false`.
 
-use std::{fmt, marker::PhantomData};
+use std::{fmt, marker::PhantomData, path::PathBuf};
 
 use serde::{
     Deserialize, Deserializer,
     de::{DeserializeOwned, Error, MapAccess, Visitor, value::MapAccessDeserializer},
 };
+
+use crate::host_path;
 
 /// Nothing if the user has switched it off.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,6 +55,32 @@ impl<'de, T: Entry> Visitor<'de> for EntryVisitor<T> {
     fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Switch<T>, A::Error> {
         let table = T::Table::deserialize(MapAccessDeserializer::new(map))?;
         T::long(table).map(Some).map(Switch).map_err(Error::custom)
+    }
+}
+
+/// A folder of the host that the VM sees at the same path.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Mount {
+    pub path: PathBuf,
+    #[serde(default)]
+    pub read_only: bool,
+}
+
+impl Entry for Mount {
+    const EXPECTED: &str = "the path of a folder, a table with a path";
+    type Table = Self;
+
+    fn short(text: &str) -> Result<Self, String> {
+        Self::long(Self {
+            path: text.into(),
+            read_only: false,
+        })
+    }
+
+    fn long(table: Self) -> Result<Self, String> {
+        host_path::check(&table.path.to_string_lossy())?;
+        Ok(table)
     }
 }
 

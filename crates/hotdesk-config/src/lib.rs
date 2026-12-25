@@ -3,6 +3,7 @@
 //! This only says what the user wants. Whether it is possible is decided by those who use it.
 
 mod entry;
+mod host_path;
 mod layer;
 mod memory;
 
@@ -15,7 +16,7 @@ use std::{
 };
 
 pub use crate::{
-    entry::{Cache, Kind, Switch},
+    entry::{Cache, Kind, Mount, Switch},
     layer::Layer,
     memory::Memory,
 };
@@ -99,6 +100,7 @@ pub struct Config {
     pub cpus: Setting<NonZeroU32>,
     /// As the user has written it. Otherwise that of the project.
     pub dev_shell: Setting<Option<String>>,
+    pub mounts: Entries<Mount>,
     pub caches: Entries<Cache>,
     pub git: Git,
 }
@@ -117,6 +119,7 @@ impl Default for Config {
             memory: Setting::default(Memory::DEFAULT),
             cpus: Setting::default(default_cpus()),
             dev_shell: Setting::default(None),
+            mounts: Entries::default(),
             caches: Entries::default(),
             git: Git {
                 copy_ignore: Setting::default(true),
@@ -133,12 +136,14 @@ impl Config {
             memory,
             cpus,
             dev_shell,
+            mounts,
             caches,
             git,
         } = layer;
         self.memory.replace(memory, source);
         self.cpus.replace(cpus, source);
         self.dev_shell.replace(dev_shell.map(Some), source);
+        self.mounts.replace(mounts, source);
         self.caches.replace(caches, source);
         self.git.copy_ignore.replace(git.copy_ignore, source);
         self.git

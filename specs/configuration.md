@@ -168,7 +168,8 @@ a certain tool, see [host-configuration](host-configuration.md).
   and messages can say which one they mean.
 - **`false` switches an entry off** that comes from a more general file, for example `notes = false`.
 - **Mounts** appear at the same path as on the host and are writable, like added folders on the command line,
-  unless they are `read-only`. The same rules apply to them, see [vm-runtime](vm-runtime.md#mounts).
+  unless they are `read-only`. The same rules apply to them, see [vm-runtime](vm-runtime.md#mounts). If an
+  option names the same folder, the option decides. If two entries do, the folder is writable.
 - **Files** are copied at the start. Without a `target`, a file appears at the same place, relative to the home
   folder if it is in there.
 - **Variables** have a fixed value, are read from a file when the VM starts, or are passed on from the host. A

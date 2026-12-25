@@ -7,7 +7,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use hotdesk_repository::{Alias, Git, Lost, Repository, project};
 use hotdesk_rules::{Access, Link, Mount, Rule};
 
@@ -57,6 +57,18 @@ pub struct Request<'a> {
 pub struct Added {
     pub path: PathBuf,
     pub read_only: bool,
+    /// Where the user has asked for it, for messages. Not needed for an option, which the user has just
+    /// written.
+    pub origin: Option<String>,
+}
+
+impl Added {
+    fn explain<T>(&self, result: Result<T>) -> Result<T> {
+        match &self.origin {
+            Some(origin) => result.with_context(|| format!("cannot use {origin}")),
+            None => result,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -172,11 +184,12 @@ fn find_outside(system: &'static [&str], request: &Request, git: &Git) -> Result
         found.repositories.push(repository);
     }
 
-    for Added { path, .. } in added.iter().filter(|added| !added.read_only) {
+    for folder in added.iter().filter(|added| !added.read_only) {
+        let path = &folder.path;
         found.mount(path, Access::Writable);
         writable.push((path.clone(), path.clone()));
-        if let Some(repository) = Repository::open(path)? {
-            if needs_git_dir(&repository, &added, &limits, git)? {
+        if let Some(repository) = folder.explain(Repository::open(path))? {
+            if folder.explain(needs_git_dir(&repository, &added, &limits, git))? {
                 found.mount(&repository.common_dir, Access::Writable);
                 writable.push((repository.common_dir.clone(), path.clone()));
             }
@@ -185,14 +198,16 @@ fn find_outside(system: &'static [&str], request: &Request, git: &Git) -> Result
         }
     }
 
-    for Added { path, .. } in added.iter().filter(|added| added.read_only) {
+    for added_folder in added.iter().filter(|added| added.read_only) {
+        let path = &added_folder.path;
         if let Some((folder, user)) = writable.iter().find(|(outer, _)| path.starts_with(outer)) {
             let reason = if folder == user {
                 format!("{} has to be writable", folder.display())
             } else {
                 format!("{} needs to write to {}", user.display(), folder.display())
             };
-            bail!("{} cannot be read-only, because {reason}", path.display());
+            let error = anyhow!("{} cannot be read-only, because {reason}", path.display());
+            return added_folder.explain(Err(error));
         }
         found.mount(path, Access::ReadOnly);
         // Reading files is still possible without Git.
@@ -220,11 +235,16 @@ fn find_outside(system: &'static [&str], request: &Request, git: &Git) -> Result
 /// Finds the real folders, checks and merges them.
 fn resolve(folders: &[Added], limits: &Limits, warnings: &mut Vec<String>) -> Result<Vec<Added>> {
     let mut added = Vec::<Added>::new();
-    for Added { path, read_only } in folders {
-        let folder =
-            fs::canonicalize(path).with_context(|| format!("cannot add {}", path.display()))?;
-        ensure!(folder.is_dir(), "{} is not a folder", folder.display());
-        limits.check(&folder)?;
+    for wanted in folders {
+        let path = &wanted.path;
+        let find = || {
+            let folder =
+                fs::canonicalize(path).with_context(|| format!("cannot add {}", path.display()))?;
+            ensure!(folder.is_dir(), "{} is not a folder", folder.display());
+            limits.check(&folder)?;
+            Ok(folder)
+        };
+        let folder = wanted.explain(find())?;
         if std::path::absolute(path).is_ok_and(|path| path != folder) {
             // An agent could have replaced it with a link.
             warnings.push(format!(
@@ -235,10 +255,10 @@ fn resolve(folders: &[Added], limits: &Limits, warnings: &mut Vec<String>) -> Re
         }
         match added.iter_mut().find(|other| other.path == folder) {
             // Writable wins.
-            Some(other) => other.read_only &= read_only,
+            Some(other) => other.read_only &= wanted.read_only,
             None => added.push(Added {
                 path: folder,
-                read_only: *read_only,
+                ..wanted.clone()
             }),
         }
     }
@@ -490,6 +510,7 @@ mod tests {
                 .map(|text| Added {
                     path: self.path(text.trim_end_matches(":ro")),
                     read_only: text.ends_with(":ro"),
+                    origin: None,
                 })
                 .collect();
             let request = Request {
@@ -674,6 +695,32 @@ mod tests {
     }
 
     #[test]
+    fn messages_say_where_a_folder_was_asked_for() {
+        let host = Host::new();
+        for (path, reason) in [
+            ("main/sub", "cannot be read-only"),
+            ("missing", "cannot add"),
+        ] {
+            let added = [Added {
+                path: host.path(path),
+                read_only: true,
+                origin: Some("the mount 'a'".to_owned()),
+            }];
+            let request = Request {
+                current: &host.path("main"),
+                added: &added,
+                other_worktrees: true,
+                home: &host.path(""),
+                own: &[],
+            };
+            let error = find_outside(&[], &request, &Git::new("false".into())).unwrap_err();
+            let error = format!("{error:#}");
+            assert!(error.contains("cannot use the mount 'a': "), "{error}");
+            assert!(error.contains(reason), "{error}");
+        }
+    }
+
+    #[test]
     fn unconfirmed_git_data_has_to_be_allowed() {
         let host = Host::new();
         let dot_git = format!("gitdir: {}", host.path("main/.git").display());
@@ -761,6 +808,7 @@ mod tests {
             let added = [Added {
                 path: host.path("data"),
                 read_only: false,
+                origin: None,
             }];
             let request = Request {
                 current: &host.path(current),

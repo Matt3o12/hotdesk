@@ -1,0 +1,67 @@
+//! Paths of the host, as the user writes them in a file.
+
+use std::path::{Component, Path, PathBuf};
+
+/// Finds mistakes while it is still known where they are in the file.
+pub fn check(text: &str) -> Result<(), String> {
+    if text.is_empty() {
+        return Err("the path is empty".to_owned());
+    }
+    if text.contains('\0') {
+        return Err("a path cannot contain a zero".to_owned());
+    }
+    if text.starts_with('~') && text != "~" && !text.starts_with("~/") {
+        return Err("only your own home folder is known, as '~'".to_owned());
+    }
+    Ok(())
+}
+
+/// Makes a path absolute. A relative one starts at the folder of the file that contains it. What `..` leaves
+/// is removed, because the path is shown to the user and also decides about a place in the VM.
+pub fn resolve(path: &Path, folder: &Path, home: &Path) -> PathBuf {
+    let full = match path.strip_prefix("~") {
+        Ok(rest) => home.join(rest),
+        Err(_) => folder.join(path),
+    };
+    let mut plain = PathBuf::new();
+    for part in full.components() {
+        match part {
+            Component::ParentDir => {
+                plain.pop();
+            }
+            Component::CurDir => {}
+            part => plain.push(part),
+        }
+    }
+    plain
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paths_start_at_the_file_or_the_home_folder() {
+        for (path, expected) in [
+            ("a", "/etc/hotdesk/a"),
+            ("./a/", "/etc/hotdesk/a"),
+            ("../a", "/etc/a"),
+            ("../../../../a", "/a"),
+            ("/a/b", "/a/b"),
+            ("~", "/home/me"),
+            ("~/a/../b", "/home/me/b"),
+            ("a/~", "/etc/hotdesk/a/~"),
+        ] {
+            check(path).unwrap();
+            let path = resolve(
+                Path::new(path),
+                Path::new("/etc/hotdesk"),
+                Path::new("/home/me"),
+            );
+            assert_eq!(path, Path::new(expected));
+        }
+        for wrong in ["", "~other/a", "~a", "a\0b"] {
+            assert!(check(wrong).is_err(), "{wrong}");
+        }
+    }
+}

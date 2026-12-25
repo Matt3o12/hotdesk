@@ -230,6 +230,7 @@ dependencies = [
  "hotdesk-vfkit",
  "rustix",
  "signal-hook",
+ "tempfile",
 ]
 
 [[package]]
