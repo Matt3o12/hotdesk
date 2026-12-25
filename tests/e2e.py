@@ -1199,6 +1199,12 @@ class Folders(ProjectTest):
         ' "$1"
     """
 
+    def test_the_cache_cannot_be_moved_by_an_agent(self):
+        project = self.folder("project")
+        (project / "cache").symlink_to(self.folder("target"))
+        env = environment(cache=project / "cache/hotdesk")
+        self.assert_refused("leads through the link", cwd=project, env=env)
+
     def test_everything_written_is_on_the_host_at_the_end(self):
         project = self.folder("project")
         for name, end, status in (

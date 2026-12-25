@@ -57,20 +57,9 @@ fn start(cli: &Cli) -> Result<Outcome> {
         },
         &settings.git,
     )?;
-    // Otherwise the user could expect another folder, or a smaller one.
-    if folders.project != folders.current
-        || env::var_os("PWD").is_some_and(|path| path != *folders.current)
-    {
-        notice(format!("the project is {}", folders.project.display()));
-    }
-    for warning in &folders.warnings {
-        notice(warning);
-    }
-    if let Some(name) = proxy(env::vars_os()) {
-        notice(format!(
-            "{name} is not used. Connections from the VM are made directly by this computer"
-        ));
-    }
+    hotdesk_folders::check_links(&settings.cache, &folders.rules)
+        .context("cannot use the folder for hotdesk's own data")?;
+    mention(&folders);
     let git = hotdesk_git::rules(&settings.git, &folders.repositories)
         .context("cannot find out who you are for Git")?;
     // A dev shell can take minutes. Find out before that.
@@ -143,6 +132,24 @@ fn start(cli: &Cli) -> Result<Outcome> {
         }
         // Another hotdesk has cleaned up at the wrong moment.
         wish.refresh = false;
+    }
+}
+
+/// Tells the user what they may not expect.
+fn mention(folders: &Folders) {
+    // Otherwise the user could expect another folder, or a smaller one.
+    if folders.project != folders.current
+        || env::var_os("PWD").is_some_and(|path| path != *folders.current)
+    {
+        notice(format!("the project is {}", folders.project.display()));
+    }
+    for warning in &folders.warnings {
+        notice(warning);
+    }
+    if let Some(name) = proxy(env::vars_os()) {
+        notice(format!(
+            "{name} is not used. Connections from the VM are made directly by this computer"
+        ));
     }
 }
 
