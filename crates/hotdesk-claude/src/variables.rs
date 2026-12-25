@@ -1,10 +1,13 @@
 //! Which environment variables Claude receives.
 
 use std::{
+    borrow::Cow,
     ffi::{OsStr, OsString},
     net::IpAddr,
     os::unix::ffi::OsStrExt,
 };
+
+use serde_json::Value;
 
 const PREFIXES: &[&str] = &["ANTHROPIC_", "CLAUDE_CODE_"];
 
@@ -104,21 +107,42 @@ pub fn is_cloud(name: &str, value: &OsStr) -> bool {
             .any(|off| value == *off)
 }
 
+/// The value of a variable in the settings. Claude also accepts numbers, `true` and `false`.
+pub fn text(value: &Value) -> Option<Cow<'_, str>> {
+    match value {
+        Value::String(text) => Some(text.into()),
+        Value::Number(_) | Value::Bool(_) => Some(value.to_string().into()),
+        _ => None,
+    }
+}
+
+/// Whether the variable names the place of Claude's API.
+pub fn is_base_url(name: &str) -> bool {
+    BASE_URLS.contains(&name)
+}
+
 /// Whether Claude would look for its API in the VM, although it is on the host.
 pub fn is_local_api(name: &str, value: &str) -> bool {
-    BASE_URLS.contains(&name) && is_local(value)
+    is_base_url(name) && is_local(value)
+}
+
+/// The parts of a URL that say which server it means. The port is empty if there is none.
+pub fn host_and_port(url: &str) -> (&str, &str) {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let address = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let address = address.rsplit('@').next().unwrap_or_default();
+    let (host, rest) = match address.strip_prefix('[') {
+        Some(address) => address.split_once(']').unwrap_or((address, "")),
+        None => address.split_at(address.find(':').unwrap_or(address.len())),
+    };
+    (host, rest.strip_prefix(':').unwrap_or(rest))
 }
 
 /// Whether a URL leads to the computer itself.
 fn is_local(url: &str) -> bool {
-    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
-    let address = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let address = address.rsplit('@').next().unwrap_or_default();
-    let host = match address.strip_prefix('[') {
-        Some(host) => host.split(']').next(),
-        None => address.split(':').next(),
-    };
-    let host = host.unwrap_or_default().to_ascii_lowercase();
+    let host = host_and_port(url).0.to_ascii_lowercase();
+    // A full name can end with a dot.
+    let host = host.strip_suffix('.').unwrap_or(&host);
     match host.parse::<IpAddr>() {
         Ok(address) => address.is_loopback() || address.is_unspecified(),
         Err(_) => host == "localhost" || host.ends_with(".localhost"),
@@ -222,6 +246,7 @@ mod tests {
             "http://[::1]:4000/",
             "http://0.0.0.0:1",
             "http://api.localhost",
+            "http://localhost.:4000",
         ] {
             assert!(is_local(url), "{url}");
         }

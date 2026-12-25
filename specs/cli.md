@@ -100,6 +100,14 @@ with the first problem.
   projects and worktrees that no longer exist, and answers about such projects. Caches can share space with each other.
   This is only a hint, neither a problem nor a warning.
 - **It changes nothing and asks nothing**, and shows no secrets.
+- **It looks at what makes a session useless although it starts:** too little disk space for hotdesk's own data, and a server
+  for the agent's API that cannot be reached. These are warnings, because both can change at any time, for example on a
+  train or without a VPN. It only opens a connection to the server that the profile uses, as a VM would, and sends nothing.
+  It waits for a few seconds at most. Servers of cloud providers are not checked.
+- **It says for each profile whether there is a login**, but not whether it still works. None is no mistake, because the
+  user can log in inside the VM. It never looks into the macOS Keychain, which could ask for permission and does not help
+  in a VM. If hotdesk cannot use Claude's settings, it says nothing about the login and the server, because the settings
+  can decide about both.
 - **It cannot find everything.** What only shows up while the VM or the dev shell is prepared is still found at a start.
 - **It is also useful outside of a project**, for example in the home folder, where no session starts. It says so, which
   is no problem, and still checks everything that does not depend on a project.

@@ -1,0 +1,133 @@
+//! What a start does not check, but what often is the reason if a session is of no use: disk space, logins and the
+//! network. None of this stops a session.
+
+use std::{env, path::Path, time::Duration};
+
+use hotdesk_claude::{Account, Address, Api};
+
+use super::{Report, Status};
+use crate::{caches::size, dev_shell::free_space};
+
+/// The first session of a version copies the system, which is 1.3 GB. A dev shell with two common languages adds 0.6 GB,
+/// larger ones several times that, and what it downloads needs space at the same time. The rest is for the
+/// session itself.
+const ENOUGH_SPACE: u64 = 5_000_000_000;
+
+/// Longer than a slow network needs, and short enough to wait for
+const LIMIT: Duration = Duration::from_secs(5);
+
+/// Replaces the usual address of Claude's API, so that tests do not need the internet. Sessions ignore it.
+const SERVER: &str = "HOTDESK_DOCTOR_SERVER";
+
+/// Everything that hotdesk stores and that can become large is in `cache`: caches, dev shells and running sessions.
+pub fn check_space(cache: &Path, report: &mut Report) {
+    // It is only created by the first session.
+    let folder = cache.ancestors().find(|folder| folder.exists());
+    if let Some(Ok(free)) = folder.map(free_space) {
+        let (status, text) = space(free, cache);
+        report.add(status, "disk space", text);
+    }
+}
+
+fn space(free: u64, cache: &Path) -> (Status, String) {
+    let (free_size, cache) = (size(free), cache.display());
+    if free < ENOUGH_SPACE {
+        let text = format!(
+            "only {free_size} free for {cache}. With less than {}, a new session or dev shell can fail",
+            size(ENOUGH_SPACE)
+        );
+        (Status::Warning, text)
+    } else {
+        (Status::Ok, format!("{free_size} free for {cache}"))
+    }
+}
+
+/// Says whether there is a login. It cannot know whether the login still works.
+pub fn check_login(account: &Account, topic: &str, report: &mut Report) {
+    if account.has_login {
+        report.add(Status::Ok, topic, "has a login");
+    } else if account.api != Api::Cloud {
+        // Not looked for, because the Mac could ask the user for permission.
+        let keychain = if cfg!(target_os = "macos") {
+            ". One in the Keychain of this Mac does not work in a VM"
+        } else {
+            ""
+        };
+        let text = format!("has no login yet. Claude asks for it in the VM{keychain}");
+        report.add(Status::Info, topic, text);
+    }
+}
+
+/// Connects to the server of each profile. Several can have the same.
+pub fn check_network(profiles: &[(String, Api)], report: &mut Report) {
+    const TOPIC: &str = "network";
+    let usual = match env::var(SERVER) {
+        Ok(url) => Address::from_url(&url),
+        Err(_) => Some(Address::usual()),
+    };
+    let Some(usual) = usual else {
+        let text = format!("{SERVER} is not the address of a server");
+        return report.add(Status::Warning, TOPIC, text);
+    };
+    let mut servers: Vec<(&Address, Vec<&str>)> = Vec::new();
+    for (profile, api) in profiles {
+        let address = match api {
+            Api::Usual => &usual,
+            Api::At(address) => address,
+            // Others are responsible for the first. The user is warned about the second if it looks like a mistake.
+            Api::Cloud | Api::InVm => continue,
+            Api::NotAscii => {
+                let text = format!(
+                    "the server in ANTHROPIC_BASE_URL was not checked, because its name is not ASCII (profile {profile})"
+                );
+                report.add(Status::Info, TOPIC, text);
+                continue;
+            }
+            Api::Unusable => {
+                let text = format!(
+                    "ANTHROPIC_BASE_URL is not the address of a server (profile {profile})"
+                );
+                report.add(Status::Warning, TOPIC, text);
+                continue;
+            }
+        };
+        match servers.iter_mut().find(|(other, _)| *other == address) {
+            Some((_, profiles)) => profiles.push(profile),
+            None => servers.push((address, vec![profile])),
+        }
+    }
+    let addresses = servers.iter();
+    let addresses: Vec<_> = addresses
+        .map(|(address, _)| (address.host.as_str(), address.port))
+        .collect();
+    let results = hotdesk_proxy::check(&addresses, LIMIT);
+    for ((address, profiles), result) in servers.iter().zip(results) {
+        let word = if profiles.len() == 1 {
+            "profile"
+        } else {
+            "profiles"
+        };
+        let server = format!("{address} ({word} {})", profiles.join(", "));
+        match result {
+            Ok(()) => report.add(Status::Ok, TOPIC, format!("{server} can be reached")),
+            Err(reason) => {
+                let text = format!("{server} cannot be reached: {reason}");
+                report.add(Status::Warning, TOPIC, text);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn little_space_is_a_warning() {
+        let check = |free| space(free, Path::new("/cache"));
+        let (status, text) = check(ENOUGH_SPACE);
+        assert!(status == Status::Ok && text == "5.0 GB free for /cache");
+        let (status, text) = check(ENOUGH_SPACE - 1);
+        assert!(status == Status::Warning && text.starts_with("only 4.9 GB free for /cache."));
+    }
+}

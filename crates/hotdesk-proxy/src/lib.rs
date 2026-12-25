@@ -8,6 +8,7 @@
 //! or even panics does not affect the others. There is a limit for their number, and further ones
 //! wait until another has ended.
 
+mod check;
 mod connect;
 mod relay;
 mod request;
@@ -23,6 +24,8 @@ use std::{
 
 use anyhow::{Context, Result};
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+
+pub use crate::check::{Unreachable, check};
 
 /// Far more than programs usually need.
 const MAX_CONNECTIONS: usize = 1000;

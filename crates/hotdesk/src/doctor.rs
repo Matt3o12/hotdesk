@@ -3,6 +3,8 @@
 //! The checks themselves belong to those who need them at the start. This only changes nothing, asks nothing, and
 //! goes on after a problem.
 
+mod surroundings;
+
 use std::{
     collections::BTreeMap,
     env,
@@ -14,6 +16,7 @@ use std::{
 };
 
 use anyhow::{Context, Error, Result, anyhow};
+use hotdesk_claude::{Account, Api};
 use hotdesk_config::{Config, EntryError, Section};
 use hotdesk_dev_shell::{Choice, Found, unknown};
 use hotdesk_folders::{Added, AddedError, Folders};
@@ -173,6 +176,9 @@ pub fn everything(cli: &Cli) -> Result<bool> {
     let abilities = settings
         .as_ref()
         .and_then(|settings| check_computer(&settings.backend, &mut report));
+    if let Some(settings) = &settings {
+        surroundings::check_space(&settings.cache, &mut report);
+    }
     let configurations = configurations(cli, &home, &mut report);
 
     if let Some(Abilities { kvm, rosetta }) = &abilities {
@@ -206,15 +212,18 @@ pub fn everything(cli: &Cli) -> Result<bool> {
                 );
                 report.add(Status::Info, "project", text);
             }
+            let mut servers = Vec::new();
             for (configuration, is_blocked) in configurations {
-                Session {
+                let server = Session {
                     configuration: &configuration,
                     settings,
                     has_project: place.is_ok(),
                     is_blocked: is_blocked || abilities.is_none(),
                 }
                 .check(abilities.as_ref(), &mut report);
+                servers.extend(configuration.profile.zip(server));
             }
+            surroundings::check_network(&servers, &mut report);
         }
         _ => report.add(
             Status::Info,
@@ -327,8 +336,8 @@ struct Session<'a> {
 }
 
 impl Session<'_> {
-    /// In the order of a start.
-    fn check(&self, abilities: Option<&Abilities>, report: &mut Report) {
+    /// In the order of a start. Returns where the profile looks for Claude's API, if this is known.
+    fn check(&self, abilities: Option<&Abilities>, report: &mut Report) -> Option<Api> {
         let Self {
             configuration,
             settings,
@@ -369,6 +378,7 @@ impl Session<'_> {
             );
         }
 
+        let mut account = None;
         let mut outcome = self.refusal();
         // What does not fit to this project is no mistake then.
         let session = Session {
@@ -396,12 +406,10 @@ impl Session<'_> {
                 report.add(Status::Warning, "dev shell", reason);
             }
             let has_programs = matches!(dev_shell, Ok(DevShell::Flake | DevShell::Unchecked));
-            session.check_inputs(&folders, state.as_ref(), has_programs, &topic, report);
+            account = session.check_inputs(&folders, state.as_ref(), has_programs, &topic, report);
         }
 
-        if profile.is_none() {
-            return;
-        }
+        profile?;
         if *is_blocked || report.found > earlier {
             report.add(
                 Status::Info,
@@ -418,6 +426,9 @@ impl Session<'_> {
             };
             report.add(Status::Ok, &topic, format!("can start {place}"));
         }
+        let account = account?;
+        surroundings::check_login(&account, &topic, report);
+        Some(account.api)
     }
 
     /// Why the profile does not start in this project, whatever else the session gets. Nothing if this is not certain.
@@ -541,7 +552,8 @@ impl Session<'_> {
         }
     }
 
-    /// Variables, files and caches, and everything else that the session gets.
+    /// Variables, files and caches, and everything else that the session gets. Returns what is known about the agent's
+    /// account.
     fn check_inputs(
         &self,
         folders: &Folders,
@@ -549,10 +561,13 @@ impl Session<'_> {
         has_programs: bool,
         topic: &str,
         report: &mut Report,
-    ) {
+    ) -> Option<Account> {
         let git = match git(&self.configuration.config, self.settings, folders) {
             Ok(git) => git,
-            Err(error) => return report.problem("session", &error),
+            Err(error) => {
+                report.problem("session", &error);
+                return None;
+            }
         };
         let check = |config: &Config| {
             let git = git.clone();
@@ -564,13 +579,12 @@ impl Session<'_> {
             let caches = &mut config.caches.0;
             caches.retain(|_, cache| !cache.value.0.as_ref().is_some_and(caches::needs_project));
         }
-        let Some(planned) = check_entries(&config, &check, report) else {
-            return;
-        };
+        let planned = check_entries(&config, &check, report)?;
         let Planned {
             warnings,
             uncertain_warnings,
             plan,
+            claude,
             ..
         } = planned;
         if let Err(error) = check_devices(plan.mounts.len(), plan.cache_keys().len()) {
@@ -581,6 +595,9 @@ impl Session<'_> {
         if !has_programs {
             report.warnings(topic, uncertain_warnings);
         }
+        // Without a profile, there is none.
+        state?;
+        claude.account(&plan.variables)
     }
 }
 

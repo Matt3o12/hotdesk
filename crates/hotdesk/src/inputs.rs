@@ -3,7 +3,7 @@
 use std::{
     env,
     ffi::OsString,
-    fs,
+    fs, mem,
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
 };
@@ -30,6 +30,8 @@ pub struct Planned {
     pub warnings: Vec<String>,
     /// Only certain if the programs of the dev shell were known
     pub uncertain_warnings: Vec<String>,
+    /// What else is known about Claude. The rules and messages are no longer in it.
+    pub claude: hotdesk_claude::Section,
 }
 
 /// The core does not know which variables belong to a tool.
@@ -109,7 +111,7 @@ impl<'a> Inputs<'a> {
         let variables = self.variables.find(env::vars_os(), &|file, max| {
             self.reader.open(file, max)?.read()
         })?;
-        let claude = claude(
+        let mut claude = claude(
             self.settings,
             self.folders,
             self.state,
@@ -121,7 +123,7 @@ impl<'a> Inputs<'a> {
         let rules = [
             self.folders.rules.clone(),
             self.git.clone(),
-            claude.rules,
+            mem::take(&mut claude.rules),
             terminal(),
             self.files.rules()?,
             self.caches.clone(),
@@ -136,7 +138,7 @@ impl<'a> Inputs<'a> {
         } = variables.combine(rules);
         rules.extend(hotdesk_dev_shell::priorities(&exact, &off, &matching));
         let plan = Plan::new(rules)?;
-        let mut warnings = claude.warnings;
+        let mut warnings = mem::take(&mut claude.warnings);
         if !plan.left_out.is_empty() {
             warnings.push(format!(
                 "{} other worktrees cannot be read in the VM, because there are too many",
@@ -145,9 +147,10 @@ impl<'a> Inputs<'a> {
         }
         Ok(Planned {
             plan,
-            trust_question: claude.trust_question,
+            trust_question: claude.trust_question.take(),
             warnings,
-            uncertain_warnings: claude.uncertain_warnings,
+            uncertain_warnings: mem::take(&mut claude.uncertain_warnings),
+            claude,
         })
     }
 }

@@ -8,6 +8,7 @@
 //! of. The only exception is the Nix store, see [`store`]. Nothing that the settings name is run on
 //! the host.
 
+mod account;
 mod command;
 mod links;
 mod script;
@@ -31,8 +32,11 @@ use hotdesk_rules::{Access, File, HOME, Link, Mount, Rule};
 use rustix::fs::OFlags;
 use serde_json::{Value, json};
 
-pub use crate::command::Programs;
 use crate::store::Copies;
+pub use crate::{
+    account::{Account, Address, Api},
+    command::Programs,
+};
 
 const VARIABLE: &str = "CLAUDE_CONFIG_DIR";
 const SETTINGS: &str = "settings.json";
@@ -151,6 +155,12 @@ pub struct Section {
     pub trust_question: Option<OsString>,
     /// The user has taken care of the login at a cloud provider.
     has_cloud_login: bool,
+    /// Files that can contain a login, each with its key for that. Only [`Section::account`] looks into them.
+    logins: Vec<(PathBuf, &'static str)>,
+    /// Those of the user, as Claude finds them in the VM
+    settings: Option<Value>,
+    /// The user has settings, but hotdesk has not read them.
+    has_unknown_settings: bool,
 }
 
 /// Creates an empty folder for the state, as Claude Code itself would do. Returns whether it was
@@ -226,6 +236,18 @@ pub fn rules(
 ) -> Result<Section> {
     let mut section = Section {
         has_cloud_login: named.iter().any(|name| variables::is_cloud_login(name)),
+        logins: vec![
+            (host.state.join(CREDENTIALS), "claudeAiOauth"),
+            (
+                if state.is_named {
+                    host.state
+                } else {
+                    host.home
+                }
+                .join(".claude.json"),
+                "primaryApiKey",
+            ),
+        ],
         ..Section::default()
     };
     section.rules.extend(managed(host.caches));
@@ -406,6 +428,7 @@ impl Section {
             Content::Missing => return Ok(()),
             Content::File(content) => (content, None),
             Content::TooLarge => {
+                self.has_unknown_settings = true;
                 self.warnings.push(format!(
                     "your settings in {} are too large, so {NOT_ADAPTED}",
                     path.display()
@@ -419,6 +442,7 @@ impl Section {
                     // Broken on the host as well
                     _ if !path.exists() => return Ok(()),
                     _ => {
+                        self.has_unknown_settings = true;
                         self.warnings.push(linked_settings(host, &path));
                         return Ok(());
                     }
@@ -433,8 +457,9 @@ impl Section {
             Some((value, _)) if is_changed => serde_json::to_vec_pretty(value)?,
             _ => content,
         };
-        if let Some((_, changes)) = adjusted {
+        if let Some((value, changes)) = adjusted {
             self.warn_about_settings(&changes);
+            self.settings = Some(value);
         }
         match stored {
             Some(path) => copies.insert(&path, content),
@@ -870,6 +895,48 @@ mod tests {
         assert_eq!(state(&fixture, &[]), both);
         fixture.write(".claude.json", "no JSON");
         assert_eq!(state(&fixture, &[]), "no JSON");
+    }
+
+    #[test]
+    fn the_account_is_that_of_the_state() {
+        let fixture = Fixture::new();
+        let has_login = |is_named| {
+            let account = fixture.section(is_named).account(&[]);
+            account.unwrap().has_login
+        };
+        let login = r#"{"primaryApiKey": "top-secret"}"#;
+        assert!(!has_login(false) && !has_login(true));
+        fixture.write(".claude.json", login);
+        assert!(has_login(false) && !has_login(true));
+        fixture.write(".claude.json", "{}");
+        fixture.write(".claude/.claude.json", login);
+        assert!(!has_login(false) && has_login(true));
+        fixture.write(
+            ".claude/.credentials.json",
+            r#"{"claudeAiOauth": {"a": 1}}"#,
+        );
+        assert!(has_login(false));
+    }
+
+    #[test]
+    fn nothing_is_said_about_the_account_without_the_settings() {
+        let fixture = Fixture::new();
+        let settings = fixture.home.join(".claude/settings.json");
+        fixture.write(
+            ".claude/.credentials.json",
+            r#"{"claudeAiOauth": {"a": 1}}"#,
+        );
+        fixture.write("project/settings.json", "{}");
+        symlink(fixture.home.join("project/settings.json"), &settings).unwrap();
+        assert_eq!(fixture.section(false).account(&[]), None);
+        fs::remove_file(&settings).unwrap();
+        let large = " ".repeat(usize::try_from(MAX_SETTINGS).unwrap() + 1);
+        fixture.write(".claude/settings.json", &large);
+        assert_eq!(fixture.section(false).account(&[]), None);
+        // Claude has none either.
+        fs::remove_file(&settings).unwrap();
+        symlink("missing", &settings).unwrap();
+        assert!(fixture.section(false).account(&[]).is_some());
     }
 
     #[test]

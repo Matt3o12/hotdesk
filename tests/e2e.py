@@ -133,6 +133,8 @@ def environment(cache=CACHE, **variables):
         "GIT_CONFIG_SYSTEM": "/dev/null",
         # Nothing listens there. Claude would not get further than this computer anyway.
         "ANTHROPIC_BASE_URL": "http://hotdesk:9",
+        # The same for `hotdesk doctor` and profiles that do not get the variable above
+        "HOTDESK_DOCTOR_SERVER": "http://127.0.0.1:9",
         "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
         **{name: str(value) for name, value in variables.items()},
     }
@@ -4693,6 +4695,12 @@ class Doctor(ConfigurationTest):
     def setUp(self):
         super().setUp()
         self.main = self.repository()
+        # Stands in for the usual server of Claude's API, so that no test asks for a name on the internet.
+        self.server = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(self.server.close)
+
+    def url(self, server):
+        return f"http://127.0.0.1:{server.getsockname()[1]}"
 
     def files(self):
         """Everything in the folder of this test, with the time of the last change."""
@@ -4704,6 +4712,9 @@ class Doctor(ConfigurationTest):
             **self.variables(),
             "HOTDESK_CACHE_DIR": str(self.root / "cache"),
             "HOTDESK_STATE_DIR": str(self.root / "state"),
+            "HOTDESK_DOCTOR_SERVER": self.url(self.server),
+            # Like a missing one
+            "ANTHROPIC_BASE_URL": "",
             **{name: str(value) for name, value in variables.items()},
         }
         before = self.files()
@@ -4719,8 +4730,9 @@ class Doctor(ConfigurationTest):
             found[kind].append(re.sub("  +", ": ", text, count=1))
         self.kvm = [text for text in found["info"] if text.startswith("KVM")]
         self.rosetta = [text for text in found["info"] if text.startswith("Rosetta")]
-        # Depends on the computer
-        for text in self.kvm + self.rosetta:
+        self.logins = [text for text in found["info"] if "has no login yet" in text]
+        # The first two depend on the computer, and most tests are not about logins.
+        for text in self.kvm + self.rosetta + self.logins:
             found["info"].remove(text)
         return found
 
@@ -4738,6 +4750,147 @@ class Doctor(ConfigurationTest):
         self.assertIn("hypervisor: ", found["ok"][0])
         self.assertIn(f"project: {self.main}", found["ok"])
         self.assertIn("profile claude: can start here", found["ok"])
+        (space,) = [text for text in found["ok"] if text.startswith("disk space")]
+        self.assertRegex(space, r"GB free for .*/cache$")
+
+    def test_logins(self):
+        (self.home / ".claude").mkdir()
+        (self.home / "stored").mkdir()
+        (self.home / "stored/.credentials.json").write_text(json.dumps(LOGIN))
+        (self.home / "account").mkdir()
+        (self.home / "account/.claude.json").write_text(
+            '{"primaryApiKey": "sk-the-secret"}'
+        )
+        # Not logins, and nothing that is shown
+        for name, content in (
+            ("empty", ""),
+            ("broken", "sk-the-secret"),
+            ("mcp", '{"mcpOAuth": {"a": "sk-the-secret"}}'),
+        ):
+            (self.home / name).mkdir()
+            (self.home / name / ".credentials.json").write_text(content)
+        (self.home / "linked").mkdir()
+        (self.home / "linked/.credentials.json").symlink_to(
+            self.home / "stored/.credentials.json"
+        )
+        (self.home / "unknown").mkdir()
+        (self.home / "unknown/settings.json").symlink_to(self.home / "token")
+        (self.home / "settings").mkdir()
+        (self.home / "settings/settings.json").write_text(
+            '{"env": {"ANTHROPIC_AUTH_TOKEN": "sk-the-secret"}}'
+        )
+        (self.home / "token").write_text("sk-the-secret")
+        self.global_file.write_text("""
+            [profiles.none]
+            inherits = "claude"
+            [profiles.stored]
+            inherits = "claude"
+            state = "~/stored"
+            [profiles.settings]
+            inherits = "claude"
+            state = "~/settings"
+            [profiles.account]
+            inherits = "claude"
+            state = "~/account"
+            [profiles.empty]
+            inherits = "claude"
+            state = "~/empty"
+            [profiles.broken]
+            inherits = "claude"
+            state = "~/broken"
+            [profiles.mcp]
+            inherits = "claude"
+            state = "~/mcp"
+            [profiles.linked]
+            inherits = "claude"
+            state = "~/linked"
+            [profiles.unknown]
+            inherits = "claude"
+            state = "~/unknown"
+            [profiles.token]
+            inherits = "claude"
+            env.CLAUDE_CODE_OAUTH_TOKEN = { file = "~/token" }
+            [profiles.off]
+            enable = false
+            inherits = "claude"
+        """)
+
+        def with_login(found):
+            self.assertNotIn("sk-the-secret", str(found))
+            suffix = ": has a login"
+            return {
+                text.removeprefix("profile ").removesuffix(suffix)
+                for text in found["ok"]
+                if text.endswith(suffix)
+            }
+
+        found = self.doctor("doctor", status=0)
+        logins = {"account", "stored", "settings", "token"}
+        self.assertEqual(with_login(found), logins)
+        self.expect(
+            sorted(self.logins),
+            *("profile broken", "profile claude", "profile empty"),
+            *("profile linked", "profile mcp", "profile none"),
+        )
+        # Its settings could say something else.
+        unknown = [text for text in found["warning"] if "profile unknown" in text]
+        self.assertTrue(any("your settings in" in text for text in unknown), unknown)
+        (network,) = [text for text in found["ok"] if text.startswith("network")]
+        self.assertNotIn("unknown", network)
+        # Only the built-in profile gets it from the host.
+        found = self.doctor("doctor", status=0, ANTHROPIC_API_KEY="sk-the-secret")
+        self.assertEqual(with_login(found), logins | {"claude"})
+        self.assertEqual(found["problem"], [])
+
+    def test_the_network(self):
+        (self.home / ".claude").mkdir()
+        closed = socket.create_server(("127.0.0.1", 0))
+        refused = self.url(closed)
+        closed.close()
+        # Too long for a name, so nobody is asked for it.
+        unknown = "x" * 64
+        self.global_file.write_text(f"""
+            [profiles.same]
+            inherits = "claude"
+            [profiles.unknown]
+            inherits = "claude"
+            env.ANTHROPIC_BASE_URL = "https://me:sk-the-secret@{unknown}/v1"
+            [profiles.wrong]
+            inherits = "claude"
+            env.ANTHROPIC_BASE_URL = "sk-the-secret"
+            [profiles.cloud]
+            inherits = "claude"
+            env.CLAUDE_CODE_USE_BEDROCK = "1"
+            [profiles.vm]
+            inherits = "claude"
+            env.ANTHROPIC_BASE_URL = "{self.url(self.server)}"
+        """)
+        found = self.doctor("doctor", status=0, HTTPS_PROXY="http://sk-the-secret")
+        self.assertNotIn("sk-the-secret", str(found))
+        network = [text for text in found["ok"] if text.startswith("network")]
+        server = self.url(self.server).removeprefix("http://")
+        self.assertEqual(
+            network, [f"network: {server} (profiles claude, same) can be reached"]
+        )
+        self.expect(
+            sorted(found["warning"]),
+            "HTTPS_PROXY is not used",
+            "ANTHROPIC_BASE_URL is not the address of a server (profile wrong)",
+            f"{unknown}:443 (profile unknown) cannot be reached: no address was found",
+            "ANTHROPIC_BASE_URL names this computer itself",
+        )
+        # Nothing was sent.
+        connection, _ = self.server.accept()
+        with connection:
+            self.assertEqual(connection.recv(1), b"")
+
+        self.global_file.write_text("")
+        found = self.doctor("doctor", status=0, HOTDESK_DOCTOR_SERVER=refused)
+        refused = refused.removeprefix("http://")
+        self.expect(
+            found["warning"],
+            f"{refused} (profile claude) cannot be reached: the connection was refused",
+        )
 
     def test_all_problems_are_shown_together(self):
         (self.home / "token").write_text("sk-the-secret")

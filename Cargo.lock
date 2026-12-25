@@ -261,6 +261,7 @@ dependencies = [
  "hotdesk-notice",
  "hotdesk-prepared",
  "hotdesk-projects",
+ "hotdesk-proxy",
  "hotdesk-repository",
  "hotdesk-rosetta",
  "hotdesk-rules",

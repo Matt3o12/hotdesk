@@ -83,7 +83,7 @@ pub fn adjust(content: &[u8], host: &Host, copies: &mut Copies) -> Option<(Value
     }
     if let Some(variables) = settings.get_mut("env").and_then(Value::as_object_mut) {
         variables.retain(|name, value| {
-            let value = value.as_str().unwrap_or_default();
+            let value = &*variables::text(value).unwrap_or_default();
             if variables::is_cloud(name, OsStr::new(value)) {
                 changes.cloud.push(name.clone());
             }

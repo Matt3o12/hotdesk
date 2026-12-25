@@ -1,6 +1,7 @@
 //! Connections to servers, over IPv6 or IPv4.
 
 use std::{
+    fmt,
     io::{self, Error, ErrorKind},
     net::{SocketAddr, TcpStream, ToSocketAddrs},
     os::fd::OwnedFd,
@@ -25,11 +26,23 @@ const TIMEOUT: Duration = Duration::from_secs(60);
 /// Keeps routers from forgetting a connection that is idle, and notices if the server is gone.
 const KEEP_ALIVE: Duration = Duration::from_secs(60);
 
+/// Nobody knows an address for the host.
+#[derive(Debug)]
+pub struct UnknownName(Error);
+
+impl fmt::Display for UnknownName {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for UnknownName {}
+
 /// Finds the host as every program on this computer does.
 pub fn connect(host: &str, port: u16) -> io::Result<TcpStream> {
     let addresses = (host, port)
         .to_socket_addrs()
-        .map_err(|error| Error::new(ErrorKind::HostUnreachable, error))?;
+        .map_err(|error| Error::new(ErrorKind::HostUnreachable, UnknownName(error)))?;
     let server = race(&alternate(addresses.collect()), begin)?;
     server.set_nodelay(true)?;
     sockopt::set_socket_keepalive(&server, true)?;

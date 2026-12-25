@@ -2,7 +2,7 @@
 
 use std::{
     ffi::OsString,
-    fs,
+    fs, io,
     path::{Path, PathBuf},
 };
 
@@ -122,8 +122,7 @@ fn find_or_prepare(
     let earlier = prepared.entries()?;
     prepare_shell(wish, flake, system, setup, &lock, &earlier, signals).with_context(|| {
         if !stopped() {
-            let space = statvfs(&setup.cache).map(|stat| stat.f_bavail * stat.f_frsize);
-            if space.is_ok_and(|space| space < LOW_SPACE) {
+            if free_space(&setup.cache).is_ok_and(|space| space < LOW_SPACE) {
                 notice(format!(
                     "there is almost no space left for {}",
                     setup.cache.display()
@@ -133,6 +132,12 @@ fn find_or_prepare(
         }
         "cannot prepare the dev shell"
     })
+}
+
+/// In bytes, for the user
+pub fn free_space(folder: &Path) -> io::Result<u64> {
+    let stat = statvfs(folder)?;
+    Ok(stat.f_bavail * stat.f_frsize)
 }
 
 /// The result that was used last among those that fit.
