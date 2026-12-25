@@ -3,7 +3,7 @@ use std::{
     os::{fd::AsFd, unix::net::UnixStream},
     sync::{
         Arc,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Instant,
 };
@@ -28,6 +28,8 @@ pub struct Signals {
     wake: UnixStream,
     /// The last signal that asked hotdesk to end, or 0.
     stop: Arc<AtomicUsize>,
+    /// Somebody has asked since this was last read.
+    impatient: Arc<AtomicBool>,
 }
 
 impl Signals {
@@ -35,16 +37,25 @@ impl Signals {
         let (wake, sender) = UnixStream::pair()?;
         wake.set_nonblocking(true)?;
         let stop = Arc::new(AtomicUsize::new(0));
+        let impatient = Arc::new(AtomicBool::new(false));
         for signal in [SIGHUP, SIGINT, SIGQUIT, SIGTERM] {
             if is_ignored(signal) {
                 continue;
             }
             flag::register_usize(signal, Arc::clone(&stop), signal.try_into()?)?;
+            // Closing a window can send several of this one, and nobody waits then.
+            if signal != SIGHUP {
+                flag::register(signal, Arc::clone(&impatient))?;
+            }
             pipe::register(signal, sender.try_clone()?)?;
         }
         // The end of a child process
         pipe::register(SIGCHLD, sender)?;
-        Ok(Self { wake, stop })
+        Ok(Self {
+            wake,
+            stop,
+            impatient,
+        })
     }
 
     /// The signal that asked hotdesk to end, if there was one.
@@ -53,6 +64,11 @@ impl Signals {
             0 => None,
             signal => i32::try_from(signal).ok(),
         }
+    }
+
+    /// Whether somebody has asked hotdesk to end since the last call.
+    pub fn is_impatient(&self) -> bool {
+        self.impatient.swap(false, Ordering::SeqCst)
     }
 
     /// Waits until there is a signal, something to read, or the deadline has passed. Returns

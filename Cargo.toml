@@ -13,15 +13,23 @@ publish = false
 anyhow = "1"
 clap = { version = "4.5", features = ["derive"] }
 libc = "0.2"
-rustix = { version = "1", features = ["event", "net", "process", "termios"] }
+rustix = { version = "1", features = [
+  "event",
+  "fs",
+  "net",
+  "process",
+  "termios",
+] }
 signal-hook = "0.3"
 tempfile = "3"
 
 hotdesk-disk.path = "crates/hotdesk-disk"
+hotdesk-folders.path = "crates/hotdesk-folders"
 hotdesk-repository.path = "crates/hotdesk-repository"
 hotdesk-rules.path = "crates/hotdesk-rules"
 hotdesk-run.path = "crates/hotdesk-run"
 hotdesk-session.path = "crates/hotdesk-session"
+hotdesk-setup.path = "crates/hotdesk-setup"
 hotdesk-ssh.path = "crates/hotdesk-ssh"
 hotdesk-terminal.path = "crates/hotdesk-terminal"
 hotdesk-vfkit.path = "crates/hotdesk-vfkit"

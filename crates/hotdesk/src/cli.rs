@@ -1,12 +1,15 @@
 use std::{
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     num::{NonZero, NonZeroU64},
+    os::unix::ffi::OsStrExt,
+    path::PathBuf,
     str::FromStr,
     thread::available_parallelism,
 };
 
 use anyhow::{Result, bail};
 use clap::Parser;
+use hotdesk_folders::Added;
 
 /// Start a coding agent in a disposable Linux VM
 #[derive(Debug, Parser)]
@@ -26,6 +29,11 @@ pub struct Cli {
     #[arg(long, value_name = "NUMBER", value_parser = clap::value_parser!(u32).range(1..))]
     pub cpus: Option<u32>,
 
+    /// Make another folder available in the VM, at the same path. With :ro at the end, the VM can
+    /// only read it
+    #[arg(long, value_name = "FOLDER[:ro]")]
+    add_dir: Vec<OsString>,
+
     // Everything from the first word on is kept as it is, including options and "--".
     #[command(subcommand)]
     start: Start,
@@ -38,6 +46,18 @@ enum Start {
 }
 
 impl Cli {
+    pub fn added(&self) -> Vec<Added> {
+        let added = |argument: &OsString| {
+            let bytes = argument.as_bytes();
+            let folder = bytes.strip_suffix(b":ro");
+            Added {
+                path: PathBuf::from(OsStr::from_bytes(folder.unwrap_or(bytes))),
+                read_only: folder.is_some(),
+            }
+        };
+        self.add_dir.iter().map(added).collect()
+    }
+
     /// The command to run in the VM.
     pub fn program(&self) -> Result<Vec<OsString>> {
         let Start::Name(words) = &self.start;
@@ -126,6 +146,16 @@ mod tests {
             cli.program().unwrap(),
             ["claude", "--memory", "1G", "--", "--help", ""]
         );
+    }
+
+    #[test]
+    fn folders_can_be_added() {
+        let cli = parse(&["--add-dir", "a", "--add-dir", "/b:ro", "shell"]).unwrap();
+        let added = |path: &str, read_only| Added {
+            path: path.into(),
+            read_only,
+        };
+        assert_eq!(cli.added(), [added("a", false), added("/b", true)]);
     }
 
     #[test]

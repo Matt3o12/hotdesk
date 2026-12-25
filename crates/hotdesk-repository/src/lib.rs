@@ -16,7 +16,7 @@ use std::{
     fs,
     io::ErrorKind,
     os::unix::ffi::OsStrExt,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 use anyhow::{Context, Result, bail};
@@ -37,6 +37,29 @@ pub struct Repository {
     pub git_dir: PathBuf,
     /// What all worktrees share. The same as `git_dir` if this is not a linked worktree.
     pub common_dir: PathBuf,
+}
+
+/// The other worktrees of a repository.
+#[derive(Debug, Default)]
+pub struct Worktrees {
+    /// The main one first, then those that were used last.
+    pub folders: Vec<PathBuf>,
+    pub aliases: Vec<Alias>,
+}
+
+/// A path that Git uses for a folder, although it is not the real one. On a host that ignores
+/// upper and lower case, both lead to the folder. In a VM, only the real one does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Alias {
+    pub path: PathBuf,
+    pub real: PathBuf,
+}
+
+/// A folder that has lost its connection to Git.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Lost {
+    Worktree(PathBuf),
+    Submodule(PathBuf),
 }
 
 /// The project that contains this folder: the closest parent with something called `.git`, or
@@ -96,7 +119,8 @@ impl Repository {
         }
         if self.git_dir != self.common_dir {
             return Ok(is_entry(&self.git_dir, &self.common_dir)
-                && linked_worktree(&self.git_dir)?.as_ref() == Some(&self.folder));
+                && linked_worktree(&self.git_dir)?
+                    .is_some_and(|(folder, _)| folder == self.folder));
         }
         // The Git folder of a submodule
         let worktree = git
@@ -108,28 +132,32 @@ impl Repository {
         }))
     }
 
-    /// All other worktrees that exist: the main one first, then those that were used last. Only
-    /// folders that refer to this repository themselves count.
-    pub fn other_worktrees(&self, git: &Git) -> Result<Vec<PathBuf>> {
+    /// How this worktree and its Git folder refer to each other, if they use other paths than the
+    /// real ones.
+    pub fn aliases(&self) -> Vec<Alias> {
+        let mut aliases = Vec::new();
+        // Whatever cannot be read here has no path that Git could use.
+        if let Ok(Some(path)) = git_file(&self.folder.join(DOT_GIT)) {
+            aliases.extend(alias(&path, &self.git_dir));
+        }
+        if self.git_dir != self.common_dir
+            && let Ok(Some((folder, path))) = linked_worktree(&self.git_dir)
+        {
+            aliases.extend(alias(&path, &folder));
+        }
+        aliases
+    }
+
+    /// All other worktrees that exist. Only folders that refer to this repository themselves count.
+    pub fn other_worktrees(&self, git: &Git) -> Result<Worktrees> {
         let mut linked = Vec::new();
-        let entries = self.common_dir.join("worktrees");
-        match fs::read_dir(&entries) {
-            Ok(entries) => {
-                for entry in entries {
-                    let entry = entry?.path();
-                    if !is_entry(&entry, &self.common_dir) {
-                        continue;
-                    }
-                    // A damaged entry does not belong to a worktree that could be mounted.
-                    if let Ok(Some(folder)) = linked_worktree(&entry) {
-                        let used = fs::metadata(&entry)?.modified()?;
-                        linked.push((Reverse(used), folder));
-                    }
-                }
-            }
-            Err(error) if error.kind() == ErrorKind::NotFound => {}
-            Err(error) => {
-                return Err(error).with_context(|| format!("cannot read {}", entries.display()));
+        let mut aliases = Vec::new();
+        for entry in self.entries()? {
+            // A damaged entry does not belong to a worktree that could be mounted.
+            if let Ok(Some((folder, path))) = linked_worktree(&entry) {
+                let used = fs::metadata(&entry)?.modified()?;
+                aliases.extend(alias(&path, &folder));
+                linked.push((Reverse(used), folder));
             }
         }
         linked.sort();
@@ -144,7 +172,71 @@ impl Repository {
         }
         worktrees.extend(linked.into_iter().map(|(_, folder)| folder));
         worktrees.retain(|folder| *folder != self.folder);
-        Ok(worktrees)
+        Ok(Worktrees {
+            folders: worktrees,
+            aliases,
+        })
+    }
+
+    /// The worktree or submodule that contains this folder, if it is inside this worktree but its
+    /// `.git` is missing. Git would take the folder for a part of this worktree.
+    ///
+    /// This finds accidents. An agent can hide them.
+    pub fn lost(&self, folder: &Path, git: &Git) -> Result<Option<Lost>> {
+        let is_between = |path: &Path| {
+            path != self.folder && path.starts_with(&self.folder) && folder.starts_with(path)
+        };
+        if folder == self.folder {
+            return Ok(None);
+        }
+        for entry in self.entries()? {
+            if let Ok(Some(dot_git)) = reference(&entry.join("gitdir"), "")
+                && let Some(Ok(path)) = dot_git.parent().map(fs::canonicalize)
+                && is_between(&path)
+            {
+                return Ok(Some(Lost::Worktree(path)));
+            }
+        }
+        let modules = self.folder.join(".gitmodules");
+        // Reading something else could take forever.
+        if fs::symlink_metadata(&modules).is_ok_and(|metadata| metadata.is_file()) {
+            let paths = git
+                .config_file(&modules, &["--get-regexp", r"^submodule\..*\.path$"])?
+                .values()
+                .unwrap_or_default();
+            for entry in paths {
+                // A key, which has no line breaks, and the path
+                let path = entry
+                    .splitn(2, |byte| *byte == b'\n')
+                    .nth(1)
+                    .unwrap_or_default();
+                let path = self.folder.join(OsStr::from_bytes(path));
+                if is_between(&path) {
+                    return Ok(Some(Lost::Submodule(path)));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// The folders of all linked worktrees in the shared Git folder.
+    fn entries(&self) -> Result<Vec<PathBuf>> {
+        let folder = self.common_dir.join("worktrees");
+        let entries = match fs::read_dir(&folder) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => {
+                return Err(error).with_context(|| format!("cannot read {}", folder.display()));
+            }
+        };
+        let mut found = Vec::new();
+        for entry in entries {
+            let entry = entry?.path();
+            if is_entry(&entry, &self.common_dir) {
+                found.push(entry);
+            }
+        }
+        Ok(found)
     }
 
     fn is_bare(&self, git: &Git) -> Result<bool> {
@@ -162,8 +254,27 @@ fn is_entry(path: &Path, common_dir: &Path) -> bool {
         && fs::canonicalize(path).is_ok_and(|real| real == path)
 }
 
-/// The worktree that belongs to this folder in `worktrees`, if both refer to each other.
-fn linked_worktree(entry: &Path) -> Result<Option<PathBuf>> {
+/// The other path that Git uses, if it is not the real one but leads there.
+fn alias(path: &Path, real: &Path) -> Option<Alias> {
+    // Relative references go through parents.
+    let mut plain = PathBuf::new();
+    for part in path.components() {
+        if part == Component::ParentDir {
+            plain.pop();
+        } else {
+            plain.push(part);
+        }
+    }
+    let leads_there = plain != real && fs::canonicalize(&plain).is_ok_and(|path| path == real);
+    leads_there.then(|| Alias {
+        path: plain,
+        real: real.to_owned(),
+    })
+}
+
+/// The worktree that belongs to this folder in `worktrees`, if both refer to each other: its real
+/// path, and the one that Git has written down.
+fn linked_worktree(entry: &Path) -> Result<Option<(PathBuf, PathBuf)>> {
     let Some(dot_git) = reference(&entry.join("gitdir"), "")? else {
         return Ok(None);
     };
@@ -178,7 +289,8 @@ fn linked_worktree(entry: &Path) -> Result<Option<PathBuf>> {
         // Whatever this is, it is no worktree.
         .unwrap_or_default()
         .and_then(|path| fs::canonicalize(path).ok());
-    Ok((back.as_deref() == Some(entry)).then_some(folder))
+    let written = dot_git.parent().unwrap_or(&dot_git).to_owned();
+    Ok((back.as_deref() == Some(entry)).then_some((folder, written)))
 }
 
 /// What the file `.git` in a worktree refers to.
@@ -278,7 +390,7 @@ mod tests {
 
         fn others(&self, folder: &str) -> Vec<PathBuf> {
             let repository = self.open(folder).unwrap();
-            let mut others = repository.other_worktrees(&no_git()).unwrap();
+            let mut others = repository.other_worktrees(&no_git()).unwrap().folders;
             others.sort();
             others
         }
@@ -323,6 +435,52 @@ mod tests {
         host.write("main/.git/worktrees/a/gitdir", "../../../../a/.git\n");
         assert!(host.is_confirmed("a"));
         assert_eq!(host.others("main"), [host.path("a")]);
+    }
+
+    #[test]
+    fn other_paths_to_a_folder_are_known() {
+        let host = Host::new();
+        host.git_dir("main/.git");
+        host.worktree("main/.git", "a", "a");
+        assert_eq!(host.open("a").unwrap().aliases(), []);
+
+        // Works on every system, while other cases only lead to the same folder on some.
+        symlink(&host.root, host.path("link")).unwrap();
+        let entry = "main/.git/worktrees/a";
+        host.write(&format!("{entry}/gitdir"), "../../../../link/a/.git");
+        let written = format!("gitdir: {}", host.path("link").join(entry).display());
+        host.write("a/.git", &written);
+        let folder = Alias {
+            path: host.path("link/a"),
+            real: host.path("a"),
+        };
+        let git_dir = Alias {
+            path: host.path("link").join(entry),
+            real: host.path(entry),
+        };
+        let a = host.open("a").unwrap();
+        assert_eq!(a.aliases(), [git_dir, folder.clone()]);
+        let main = host.open("main").unwrap();
+        assert_eq!(main.other_worktrees(&no_git()).unwrap().aliases, [folder]);
+    }
+
+    #[test]
+    fn a_worktree_without_its_git_file_is_noticed() {
+        let host = Host::new();
+        host.git_dir("main/.git");
+        host.worktree("main/.git", "a", "main/a");
+        fs::create_dir_all(host.path("main/a/sub")).unwrap();
+        fs::create_dir_all(host.path("main/b")).unwrap();
+        fs::remove_file(host.path("main/a/.git")).unwrap();
+        let main = host.open("main").unwrap();
+        let lost = |folder: &str| main.lost(&host.path(folder), &no_git()).unwrap();
+        assert_eq!(
+            lost("main/a/sub"),
+            Some(Lost::Worktree(host.path("main/a")))
+        );
+        assert_eq!(lost("main/a"), Some(Lost::Worktree(host.path("main/a"))));
+        assert_eq!(lost("main/b"), None);
+        assert_eq!(lost("main"), None);
     }
 
     #[test]

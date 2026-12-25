@@ -17,7 +17,7 @@ configuration. Someone with one account may only have `claude`, while someone el
 - **Options for hotdesk come before the profile.** Everything after it goes to the agent
   unchanged, so `hotdesk --memory 8G claude --resume` needs no separator.
 - **The project is the Git worktree** that contains the current folder, or the current
-  folder outside of Git.
+  folder outside of Git. A repository that contains the user's whole home folder does not count.
 - The exit status is the agent's. If hotdesk itself fails, it says so and returns 1. If a signal
   such as Ctrl-C during the start ends it, it cleans up first.
 - An unknown or disabled name is an error that lists the available profiles.
@@ -42,6 +42,9 @@ Profiles and commands share one namespace. A profile cannot have the name of a c
 The most useful ones set memory and CPUs, add a folder (writable or read-only), choose
 the dev shell, or force it to be prepared again.
 
+`--add-dir FOLDER` can be repeated. `:ro` at the end makes the folder read-only. If the same folder
+is added both ways, it is writable.
+
 ## Completion
 
 Completion for bash, fish and zsh covers commands, options, the profiles that are enabled,
@@ -51,4 +54,4 @@ installs it.
 ## Before there are profiles
 
 `claude` is built in and always available. It arrives with the first VM, together with `shell`
-and the options for memory and CPUs.
+and the options for memory and CPUs. The option for more folders follows with the mounts.

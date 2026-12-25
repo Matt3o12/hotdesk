@@ -22,6 +22,7 @@ const MAX_OPTIONAL: usize = 10;
 pub enum Rule {
     Mount(Mount),
     File(File),
+    Link(Link),
     /// An environment variable. ssh passes it on, so it cannot be one that means something to ssh
     /// itself, such as `HOME`.
     Variable(String, OsString),
@@ -42,6 +43,8 @@ pub enum Access {
     Writable,
     /// The host refuses writes, whatever the VM does. If this is not possible, the plan fails.
     ReadOnly,
+    /// The VM has to see it, but nobody minds if another rule makes it writable.
+    Readable,
     /// Also read-only, but nobody has asked for this folder. It gives way if a writable folder
     /// contains it, or if there are too many.
     Optional {
@@ -55,6 +58,13 @@ pub enum Access {
 pub struct File {
     pub target: PathBuf,
     pub content: Vec<u8>,
+}
+
+/// Makes a folder available under a second path in the VM.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Link {
+    pub path: PathBuf,
+    pub destination: PathBuf,
 }
 
 impl Mount {
@@ -91,6 +101,8 @@ pub struct Plan {
     pub mounts: Vec<Mount>,
     /// None of them is inside a mounted folder.
     pub files: Vec<File>,
+    /// None of them is inside a mounted folder or below another link.
+    pub links: Vec<Link>,
     pub variables: Vec<(String, OsString)>,
     /// Optional folders that the VM does not see, usually because there are too many.
     pub left_out: Vec<PathBuf>,
@@ -105,10 +117,12 @@ impl Plan {
         let mut plan = Self::default();
         let mut mounts = Vec::new();
         let mut files = Vec::new();
+        let mut links = Vec::new();
         for rule in rules {
             match rule {
                 Rule::Mount(mount) => mounts.push(mount),
                 Rule::File(file) => files.push(file),
+                Rule::Link(link) => links.push(link),
                 Rule::Variable(name, value) => {
                     plan.variables.retain(|(other, _)| *other != name);
                     plan.variables.push((name, value));
@@ -129,20 +143,46 @@ impl Plan {
             plan.files.retain(|other| other.target != file.target);
             plan.files.push(file);
         }
+        plan.add_links(links);
         Ok(plan)
+    }
+
+    /// Links only help, so those that would be in the way are left out. Inside a mounted folder,
+    /// the host already resolves the path.
+    fn add_links(&mut self, mut links: Vec<Link>) {
+        links.sort_by(|a, b| a.path.cmp(&b.path));
+        for link in links {
+            let is_used = self.enclosing(&link.path).is_some()
+                || self
+                    .links
+                    .iter()
+                    .any(|other| link.path.starts_with(&other.path))
+                || self
+                    .mounts
+                    .iter()
+                    .any(|mount| mount.target.starts_with(&link.path))
+                || self
+                    .files
+                    .iter()
+                    .any(|file| file.target.starts_with(&link.path));
+            if !is_used {
+                self.links.push(link);
+            }
+        }
     }
 
     fn add_mounts(&mut self, mounts: Vec<Mount>, files: &mut Vec<File>) -> Result<()> {
         let (writable, others): (Vec<_>, Vec<_>) = mounts.into_iter().partition(Mount::is_writable);
-        let (read_only, optional): (Vec<_>, Vec<_>) = others
+        let (optional, required): (Vec<_>, Vec<_>) = others
             .into_iter()
-            .partition(|mount| mount.access == Access::ReadOnly);
+            .partition(|mount| matches!(mount.access, Access::Optional { .. }));
 
         let mut wanted = writable.clone();
-        for mount in read_only {
-            if let Some(outer) = writable
-                .iter()
-                .find(|outer| mount.source.starts_with(&outer.source))
+        for mount in required {
+            if mount.access == Access::ReadOnly
+                && let Some(outer) = writable
+                    .iter()
+                    .find(|outer| mount.source.starts_with(&outer.source))
             {
                 // Root in the VM could write to it through the outer folder.
                 bail!(
@@ -154,7 +194,8 @@ impl Plan {
             wanted.push(mount);
         }
         // Outer folders first. What they already show does not have to be mounted again.
-        wanted.sort_by(|a, b| a.target.cmp(&b.target));
+        // At the same place, writable wins.
+        wanted.sort_by(|a, b| (&a.target, !a.is_writable()).cmp(&(&b.target, !b.is_writable())));
         for mount in wanted {
             if let Some(other) = self.mounts.iter().find(|m| m.target == mount.target) {
                 ensure!(
@@ -318,6 +359,16 @@ mod tests {
     }
 
     #[test]
+    fn a_readable_folder_gives_way_but_is_never_left_out() {
+        let readable = || mount("/a", Access::Readable);
+        assert_eq!(mounts(vec![readable(), writable("/a")]), ["/a w"]);
+        assert_eq!(mounts(vec![read_only("/a"), readable()]), ["/a"]);
+        let mut rules: Vec<_> = (0..12).map(|i| optional(&format!("/o/{i}"))).collect();
+        rules.push(readable());
+        assert!(mounts(rules).contains(&"/a".to_owned()));
+    }
+
+    #[test]
     fn too_many_optional_folders_leave_a_placeholder() {
         let mut rules: Vec<_> = (0..12).map(|i| optional(&format!("/o/{i}"))).collect();
         rules.extend((0..20).map(|i| writable(&format!("/w/{i}"))));
@@ -347,6 +398,29 @@ mod tests {
     fn files_never_change_a_folder_of_the_host() {
         let message = error(vec![file("/a/b", ""), read_only("/a")]);
         assert!(message.contains("/a/b cannot be written"), "{message}");
+    }
+
+    #[test]
+    fn links_are_never_in_the_way() {
+        let link = |path: &str| {
+            Rule::Link(Link {
+                path: path.into(),
+                destination: "/a".into(),
+            })
+        };
+        let rules = vec![
+            writable("/a/b"),
+            file("/f/g", ""),
+            link("/A"),
+            link("/A"),
+            link("/A/b"),
+            link("/a"),
+            link("/a/b/c"),
+            link("/f"),
+        ];
+        let plan = Plan::new(rules).unwrap();
+        let paths: Vec<_> = plan.links.iter().map(|link| &link.path).collect();
+        assert_eq!(paths, [Path::new("/A")]);
     }
 
     #[test]

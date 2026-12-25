@@ -24,15 +24,42 @@ has, so hotdesk should warn about that.
 _Milestone "Mounts"._ Before it, a VM sees nothing of the host.
 
 - The project appears in the VM at the same absolute path as on the host. Paths in
-  messages, Git metadata and session history therefore match on both sides.
+  messages, Git metadata and session history therefore match on both sides. Links in this path
+  are resolved first. The program starts in the folder in which the user started hotdesk. If the
+  project is another folder, or has another path than the user sees, hotdesk says so.
 - If the repository has several Git worktrees, its shared Git data is mounted too, and **the
   other worktrees are mounted read-only**. Otherwise they would look deleted from inside the
   VM, and Git's cleanup would remove them from the repository. The agent can also use them for
-  reference. This includes files that Git ignores, so the user can switch it off.
+  reference. This includes files that Git ignores, so the user can switch it off. If there are very
+  many, only those that were used last can be read. Git still knows about the others.
 - The user can add further folders. If one is a linked Git worktree, its shared Git data
-  is mounted as well, so that Git works there.
+  is mounted as well, so that Git works there. Its other worktrees are not. If the Git data of a
+  read-only folder cannot be used, hotdesk warns and only mounts the folder.
 - **Read-only folders are enforced by the host.** Even root in the VM cannot write to them.
   A platform that cannot guarantee this must refuse a read-only mount.
+- **Folders may contain each other.** A writable folder inside a read-only one stays writable. The
+  reverse cannot be guaranteed, because root could use the outer folder: asking for it is an
+  error, whatever needs the outer one to be writable. A worktree inside a writable folder is simply
+  a part of it.
+- **A session cannot choose what the next one sees.** An agent can change the files with which the
+  parts of a repository refer to each other. hotdesk follows such a reference only if the other
+  side refers back, which a folder outside of the agent's reach does not do. Git data that is
+  stored elsewhere without such a reference has to be added by the user. A folder that is replaced
+  while a VM starts is not followed either. Some exceptions remain:
+  - The project is found by its `.git`. Without it, a repository further out becomes the project.
+    hotdesk notices this for worktrees and submodules of that repository, but only as a
+    protection against accidents. An agent can hide it, and independent repositories inside each
+    other are not noticed.
+  - A shared Git folder can claim to have a main worktree. The next VM can then read the folder
+    around it, but not write to it.
+  - A path that the user adds may lead through a folder that an agent can write to. hotdesk says so
+    if a link takes it elsewhere.
+- **Some folders are refused:** those that contain the whole home folder, hotdesk's own data, or
+  belong to the system of the VM or the host. Folders on volumes that the platform cannot share
+  safely are refused too.
+- **What the agent has written is on the host when the session ends**, also after a signal.
+  hotdesk waits for this, but not forever, and a second signal ends the wait. It says so if it
+  cannot be sure, also when the VM is lost.
 
 ## Terminal
 

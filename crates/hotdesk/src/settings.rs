@@ -4,27 +4,26 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
+use hotdesk_repository::Git;
 use hotdesk_session::Tools;
 
 /// Where to find what hotdesk needs. The Nix package sets defaults for everything except the
 /// cache.
 #[derive(Debug)]
 pub struct Settings {
+    pub home: PathBuf,
     pub cache: PathBuf,
     pub kernel: PathBuf,
     pub image: PathBuf,
     pub vfkit: PathBuf,
+    pub git: Git,
     pub tools: Tools,
 }
 
 impl Settings {
     pub fn from_environment() -> Result<Self> {
-        let cache = match path("HOTDESK_CACHE_DIR")? {
-            Some(path) => path,
-            None => env::home_dir()
-                .context("the home folder is unknown")?
-                .join(".cache/hotdesk"),
-        };
+        let home = env::home_dir().context("the home folder is unknown")?;
+        let cache = path("HOTDESK_CACHE_DIR")?.unwrap_or_else(|| home.join(".cache/hotdesk"));
         let tools = path("HOTDESK_TOOLS")?;
         let tool = |name: &str| match &tools {
             Some(folder) => folder.join(name),
@@ -32,10 +31,12 @@ impl Settings {
             None => Path::new(name).to_owned(),
         };
         Ok(Self {
+            home,
             cache,
             kernel: required("HOTDESK_KERNEL")?,
             image: required("HOTDESK_IMAGE")?,
             vfkit: tool("vfkit"),
+            git: Git::new(tool("git")),
             tools: Tools {
                 ssh: tool("ssh"),
                 connect: tool("hotdesk-connect"),

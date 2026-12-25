@@ -3,13 +3,14 @@ mod settings;
 
 use std::{
     env,
-    ffi::OsString,
     io::{Write, stderr},
     process::ExitCode,
 };
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use clap::Parser;
+use hotdesk_folders::Request;
+use hotdesk_rules::{Plan, Rule};
 use hotdesk_session::{Outcome, Setup};
 use hotdesk_vfkit::Vfkit;
 use signal_hook::low_level::emulate_default_handler;
@@ -39,6 +40,32 @@ fn start(cli: &Cli) -> Result<Outcome> {
     );
     let command = cli.program()?;
     let settings = Settings::from_environment()?;
+    let folders = hotdesk_folders::find(
+        &Request {
+            current: &env::current_dir().context("cannot use the current folder")?,
+            added: &cli.added(),
+            home: &settings.home,
+            cache: &settings.cache,
+        },
+        &settings.git,
+    )?;
+    // Otherwise the user could expect another folder, or a smaller one.
+    if folders.project != folders.current
+        || env::var_os("PWD").is_some_and(|path| path != *folders.current)
+    {
+        notice(&format!("the project is {}", folders.project.display()));
+    }
+    for warning in &folders.warnings {
+        notice(warning);
+    }
+    let plan = Plan::new([folders.rules, terminal()].concat())?;
+    if !plan.left_out.is_empty() {
+        notice(&format!(
+            "{} other worktrees cannot be read in the VM, because there are too many",
+            plan.left_out.len()
+        ));
+    }
+
     hotdesk_session::run(&Setup {
         backend: &Vfkit::new(settings.vfkit),
         tools: settings.tools,
@@ -48,16 +75,22 @@ fn start(cli: &Cli) -> Result<Outcome> {
         cpus: cli.cpus.unwrap_or_else(cli::default_cpus),
         memory_mib: cli.memory.mib(),
         command,
-        environment: environment(),
+        current: folders.current,
+        plan: &plan,
     })
 }
 
+/// Tells the user something while the start goes on.
+fn notice(message: &str) {
+    let _ = writeln!(stderr(), "hotdesk: {message}");
+}
+
 /// Only what a terminal needs. ssh passes on `TERM` itself.
-fn environment() -> Vec<(String, OsString)> {
+fn terminal() -> Vec<Rule> {
     // The host's language is probably not installed in the VM.
-    let mut environment = vec![("LANG".to_owned(), "C.UTF-8".into())];
+    let mut rules = vec![Rule::Variable("LANG".to_owned(), "C.UTF-8".into())];
     if let Some(value) = env::var_os("COLORTERM") {
-        environment.push(("COLORTERM".to_owned(), value));
+        rules.push(Rule::Variable("COLORTERM".to_owned(), value));
     }
-    environment
+    rules
 }

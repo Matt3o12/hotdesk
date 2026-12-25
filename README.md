@@ -11,8 +11,8 @@ The agent sits down at a clean desk, works on your files, and leaves. The VM is
 deleted afterwards. Your project folder, the agent's own state and the caches
 stay.
 
-**Status:** early development. `hotdesk claude` and `hotdesk shell` open in a new VM, but it does
-not see the project yet and has no network.
+**Status:** early development. `hotdesk claude` and `hotdesk shell` open in a new VM that sees
+the project, but it has no network yet.
 
 ## Goals
 

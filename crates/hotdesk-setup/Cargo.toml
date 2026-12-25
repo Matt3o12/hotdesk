@@ -1,0 +1,18 @@
+[package]
+name = "hotdesk-setup"
+description = "Applies rules in a VM"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+hotdesk-rules.workspace = true
+hotdesk-ssh.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

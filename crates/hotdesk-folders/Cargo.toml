@@ -1,0 +1,19 @@
+[package]
+name = "hotdesk-folders"
+description = "Decides which folders of the host a session sees"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+hotdesk-repository.workspace = true
+hotdesk-rules.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

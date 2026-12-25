@@ -1,0 +1,521 @@
+//! Decides which folders of the host a session sees.
+
+use std::{
+    ffi::OsString,
+    fs,
+    os::unix::ffi::OsStrExt,
+    path::{Path, PathBuf},
+};
+
+use anyhow::{Context, Result, bail, ensure};
+use hotdesk_repository::{Alias, Git, Lost, Repository, project};
+use hotdesk_rules::{Access, Link, Mount, Rule};
+
+/// Folders that belong to the system in the VM, or to that of the host. On macOS, `/System` also
+/// contains a second path to every file.
+const SYSTEM: &[&str] = &[
+    "/Applications",
+    "/Library",
+    "/System",
+    "/bin",
+    "/boot",
+    "/dev",
+    "/etc",
+    "/home/agent",
+    "/lib",
+    "/nix",
+    "/private/etc",
+    "/private/var",
+    "/proc",
+    "/root",
+    "/run",
+    "/sbin",
+    "/sys",
+    "/tmp",
+    "/usr",
+    "/var",
+];
+
+/// Exceptions, where macOS keeps temporary files.
+const TEMPORARY: &[&str] = &["/private/var/folders", "/private/var/tmp"];
+
+/// What the user wants.
+#[derive(Debug)]
+pub struct Request<'a> {
+    /// The folder in which the user has started hotdesk.
+    pub current: &'a Path,
+    pub added: &'a [Added],
+    pub home: &'a Path,
+    /// hotdesk's own data. A VM that could write to it could change the next one.
+    pub cache: &'a Path,
+}
+
+/// A folder besides the project.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Added {
+    pub path: PathBuf,
+    pub read_only: bool,
+}
+
+#[derive(Debug)]
+pub struct Folders {
+    /// The folder in which the user has started hotdesk, without links.
+    pub current: PathBuf,
+    /// Also without links
+    pub project: PathBuf,
+    /// Those that the agent can write to, the project first.
+    pub repositories: Vec<Repository>,
+    pub rules: Vec<Rule>,
+    /// What does not work as the user may expect.
+    pub warnings: Vec<String>,
+}
+
+/// Finds everything that has to be mounted so that the project and the added folders work.
+pub fn find(request: &Request, git: &Git) -> Result<Folders> {
+    find_outside(SYSTEM, request, git)
+}
+
+fn find_outside(system: &'static [&str], request: &Request, git: &Git) -> Result<Folders> {
+    let limits = Limits {
+        system,
+        home: real(request.home),
+        cache: real(request.cache),
+    };
+    let current = fs::canonicalize(request.current).context("cannot use the current folder")?;
+    let mut project = project(&current);
+    if limits.home.starts_with(project) {
+        // Some people keep their home folder in Git. Its other folders are no part of that.
+        project = &current;
+    }
+    limits.check(project)?;
+
+    let mut warnings = Vec::new();
+    let added = resolve(request.added, &limits, &mut warnings)?;
+    let mut found = Folders {
+        current: current.clone(),
+        project: project.to_owned(),
+        repositories: Vec::new(),
+        rules: Vec::new(),
+        warnings,
+    };
+    // Folders that have to be writable, and what needs them.
+    let mut writable = vec![(project.to_owned(), project.to_owned())];
+    found.mount(project, Access::Writable);
+    if let Some(repository) = Repository::open(project)? {
+        check_lost(&repository, &current, git)?;
+        if needs_git_dir(&repository, &added, &limits, git)? {
+            found.mount(&repository.common_dir, Access::Writable);
+            writable.push((repository.common_dir.clone(), project.to_owned()));
+        }
+        // Without them, Git would take them for deleted.
+        let worktrees = repository.other_worktrees(git)?;
+        found.link(repository.aliases());
+        found.link(worktrees.aliases);
+        for folder in worktrees.folders {
+            if limits.check(&folder).is_ok() {
+                // The main one contains the shared Git folder.
+                let placeholder =
+                    (!repository.common_dir.starts_with(&folder)).then(|| ".git".into());
+                found.mount(&folder, Access::Optional { placeholder });
+            }
+        }
+        found.repositories.push(repository);
+    }
+
+    for Added { path, .. } in added.iter().filter(|added| !added.read_only) {
+        found.mount(path, Access::Writable);
+        writable.push((path.clone(), path.clone()));
+        if let Some(repository) = Repository::open(path)? {
+            if needs_git_dir(&repository, &added, &limits, git)? {
+                found.mount(&repository.common_dir, Access::Writable);
+                writable.push((repository.common_dir.clone(), path.clone()));
+            }
+            found.link(repository.aliases());
+            found.repositories.push(repository);
+        }
+    }
+
+    for Added { path, .. } in added.iter().filter(|added| added.read_only) {
+        if let Some((folder, user)) = writable.iter().find(|(outer, _)| path.starts_with(outer)) {
+            let reason = if folder == user {
+                format!("{} has to be writable", folder.display())
+            } else {
+                format!("{} needs to write to {}", user.display(), folder.display())
+            };
+            bail!("{} cannot be read-only, because {reason}", path.display());
+        }
+        found.mount(path, Access::ReadOnly);
+        // Reading files is still possible without Git.
+        let repository = Repository::open(path).and_then(|repository| match repository {
+            Some(repository) => {
+                Ok(needs_git_dir(&repository, &added, &limits, git)?.then_some(repository))
+            }
+            None => Ok(None),
+        });
+        match repository {
+            Ok(Some(repository)) => {
+                found.mount(&repository.common_dir, Access::Readable);
+                found.link(repository.aliases());
+            }
+            Ok(None) => {}
+            Err(error) => found.warnings.push(format!(
+                "Git will not work in {}: {error:#}",
+                path.display()
+            )),
+        }
+    }
+    Ok(found)
+}
+
+/// Finds the real folders, checks and merges them.
+fn resolve(folders: &[Added], limits: &Limits, warnings: &mut Vec<String>) -> Result<Vec<Added>> {
+    let mut added = Vec::<Added>::new();
+    for Added { path, read_only } in folders {
+        let folder =
+            fs::canonicalize(path).with_context(|| format!("cannot add {}", path.display()))?;
+        ensure!(folder.is_dir(), "{} is not a folder", folder.display());
+        limits.check(&folder)?;
+        if std::path::absolute(path).is_ok_and(|path| path != folder) {
+            // An agent could have replaced it with a link.
+            warnings.push(format!(
+                "{} is {} in reality",
+                path.display(),
+                folder.display()
+            ));
+        }
+        match added.iter_mut().find(|other| other.path == folder) {
+            // Writable wins.
+            Some(other) => other.read_only &= read_only,
+            None => added.push(Added {
+                path: folder,
+                read_only: *read_only,
+            }),
+        }
+    }
+    Ok(added)
+}
+
+impl Folders {
+    fn mount(&mut self, folder: &Path, access: Access) {
+        self.rules
+            .push(Rule::Mount(Mount::same_path(folder, access)));
+    }
+
+    fn link(&mut self, aliases: Vec<Alias>) {
+        self.rules.extend(aliases.into_iter().map(|alias| {
+            Rule::Link(Link {
+                path: alias.path,
+                destination: alias.real,
+            })
+        }));
+    }
+}
+
+/// Fails if the project is only that large because something in it has lost its `.git`.
+fn check_lost(repository: &Repository, current: &Path, git: &Git) -> Result<()> {
+    let (what, folder, repair) = match repository.lost(current, git)? {
+        None => return Ok(()),
+        Some(Lost::Worktree(folder)) => ("worktree", folder, "git worktree repair"),
+        Some(Lost::Submodule(folder)) => ("submodule", folder, "git submodule update --init"),
+    };
+    bail!(
+        "{} is a {what} without its .git, so the VM could write to all of {project}. Repair it with \
+         '{repair}' in {project}, or start hotdesk there if that is what you want",
+        folder.display(),
+        project = repository.folder.display()
+    );
+}
+
+/// Whether the shared Git folder has to be mounted in addition to the worktree. Fails if it is
+/// not certain that the two belong together.
+fn needs_git_dir(
+    repository: &Repository,
+    added: &[Added],
+    limits: &Limits,
+    git: &Git,
+) -> Result<bool> {
+    let git_dir = &repository.common_dir;
+    if repository.is_self_contained() {
+        return Ok(false);
+    }
+    if !repository.is_confirmed(git)? {
+        ensure!(
+            added.iter().any(|added| git_dir.starts_with(&added.path)),
+            "{folder} uses the Git data in {git_dir}, which does not refer back to it. An agent \
+             could have changed that, so hotdesk does not mount it by itself. If this is right, \
+             allow it with --add-dir {git_dir}. If a worktree was moved, 'git worktree repair' \
+             helps",
+            folder = repository.folder.display(),
+            git_dir = git_dir.display()
+        );
+        return Ok(false);
+    }
+    limits.check(git_dir)?;
+    Ok(true)
+}
+
+/// What no VM may see.
+struct Limits {
+    system: &'static [&'static str],
+    home: PathBuf,
+    cache: PathBuf,
+}
+
+impl Limits {
+    fn check(&self, folder: &Path) -> Result<()> {
+        let name = folder.display();
+        ensure!(
+            !self.home.starts_with(folder),
+            "{name} contains the whole home folder, with passwords and keys. Choose a folder in it"
+        );
+        ensure!(
+            !self.cache.starts_with(folder) && !folder.starts_with(&self.cache),
+            "{name} cannot be used in a VM, because hotdesk keeps its own data in {}",
+            self.cache.display()
+        );
+        // macOS has hidden folders there that contain a second path to every file.
+        ensure!(
+            !folder
+                .iter()
+                .nth(1)
+                .is_some_and(|name| name.as_bytes().starts_with(b".")),
+            "{name} cannot be used in a VM. Use the usual path of this folder"
+        );
+        let is_temporary = TEMPORARY
+            .iter()
+            .any(|parent| folder.starts_with(parent) && folder != Path::new(parent));
+        for system in self.system.iter().map(Path::new) {
+            ensure!(
+                is_temporary || (!system.starts_with(folder) && !folder.starts_with(system)),
+                "{name} cannot be used in a VM, because {} belongs to the system",
+                system.display()
+            );
+        }
+        Ok(())
+    }
+}
+
+/// Resolves links in the part of the path that exists.
+fn real(path: &Path) -> PathBuf {
+    let mut missing = Vec::<OsString>::new();
+    for parent in path.ancestors() {
+        if let Ok(mut real) = fs::canonicalize(parent) {
+            real.extend(missing.iter().rev());
+            return real;
+        }
+        missing.extend(parent.file_name().map(ToOwned::to_owned));
+    }
+    path.to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hotdesk_rules::Plan;
+    use tempfile::TempDir;
+
+    struct Host {
+        _folder: TempDir,
+        root: PathBuf,
+    }
+
+    impl Host {
+        /// Has a home folder, a repository with a linked worktree, and some other folders.
+        fn new() -> Self {
+            let folder = tempfile::tempdir().unwrap();
+            let root = fs::canonicalize(folder.path()).unwrap();
+            for path in [
+                "home/main/.git/objects",
+                "home/main/.git/refs",
+                "home/main/.git/worktrees/tree",
+                "home/main/sub",
+                "home/tree",
+                "home/data/sub",
+            ] {
+                fs::create_dir_all(root.join(path)).unwrap();
+            }
+            let host = Self {
+                _folder: folder,
+                root,
+            };
+            let git_dir = host.path("main/.git");
+            fs::write(git_dir.join("HEAD"), "").unwrap();
+            let entry = git_dir.join("worktrees/tree");
+            fs::write(entry.join("commondir"), "../..").unwrap();
+            let dot_git = host.path("tree/.git");
+            fs::write(entry.join("gitdir"), dot_git.to_str().unwrap()).unwrap();
+            fs::write(dot_git, format!("gitdir: {}", entry.display())).unwrap();
+            host
+        }
+
+        fn path(&self, path: &str) -> PathBuf {
+            self.root.join("home").join(path)
+        }
+
+        /// The folders that are mounted, relative to the home folder. Writable ones are marked.
+        fn mounts(&self, current: &str, added: &[&str]) -> Result<Vec<String>> {
+            let added: Vec<_> = added
+                .iter()
+                .map(|text| Added {
+                    path: self.path(text.trim_end_matches(":ro")),
+                    read_only: text.ends_with(":ro"),
+                })
+                .collect();
+            let request = Request {
+                current: &self.path(current),
+                added: &added,
+                home: &self.path(""),
+                cache: &self.path(".cache/hotdesk"),
+            };
+            // Nix runs these tests in a folder that belongs to the system.
+            let folders = find_outside(&[], &request, &Git::new("false".into()))?;
+            let plan = Plan::new(folders.rules)?;
+            let text = |mount: &Mount| {
+                let path = mount.source.strip_prefix(self.path("")).unwrap().display();
+                let writable = mount.access == Access::Writable;
+                format!("{path}{}", if writable { " w" } else { "" })
+            };
+            Ok(plan.mounts.iter().map(text).collect())
+        }
+
+        fn error(&self, current: &str, added: &[&str]) -> String {
+            self.mounts(current, added).unwrap_err().to_string()
+        }
+    }
+
+    #[test]
+    fn worktrees_get_what_they_need() {
+        let host = Host::new();
+        for (current, added, expected) in [
+            ("data/sub", &[] as &[&str], &["data/sub w"] as &[&str]),
+            ("main/sub", &[], &["main w", "tree"]),
+            ("tree", &[], &["main", "main/.git w", "tree w"]),
+            // Only what Git needs
+            ("data", &["tree"], &["data w", "main/.git w", "tree w"]),
+            ("data", &["tree:ro"], &["data w", "main/.git", "tree"]),
+            ("tree", &["main"], &["main w", "tree w"]),
+            ("tree", &["main:ro"], &["main", "main/.git w", "tree w"]),
+            ("main", &["tree:ro"], &["main w", "tree"]),
+        ] {
+            assert_eq!(
+                host.mounts(current, added).unwrap(),
+                expected,
+                "{current} {added:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn added_folders_are_merged() {
+        let host = Host::new();
+        for (added, expected) in [
+            (
+                &["data", "data:ro"],
+                &["data w", "main w", "tree"] as &[&str],
+            ),
+            (&["data/sub", "data"], &["data w", "main w", "tree"]),
+            (
+                &["data/sub", "data:ro"],
+                &["data", "data/sub w", "main w", "tree"],
+            ),
+            (&["main", "main/sub"], &["main w", "tree"]),
+        ] {
+            assert_eq!(host.mounts("main", added).unwrap(), expected, "{added:?}");
+        }
+    }
+
+    #[test]
+    fn nothing_that_should_be_read_only_becomes_writable() {
+        let host = Host::new();
+        for added in ["main:ro", "main/sub:ro"] {
+            let message = host.error("main", &[added]);
+            assert!(message.contains("cannot be read-only"), "{message}");
+        }
+        let git_dir = host.path("main/.git");
+        for (current, added) in [
+            ("tree", &["main/.git:ro"] as &[&str]),
+            ("data", &["main/.git:ro", "tree"]),
+            ("data", &["tree", "main/.git:ro"]),
+        ] {
+            let message = host.error(current, added);
+            let reason = format!(
+                "{} needs to write to {}",
+                host.path("tree").display(),
+                git_dir.display()
+            );
+            assert!(message.contains(&reason), "{message}");
+        }
+    }
+
+    #[test]
+    fn unconfirmed_git_data_has_to_be_allowed() {
+        let host = Host::new();
+        let dot_git = format!("gitdir: {}", host.path("main/.git").display());
+        fs::write(host.path("data/.git"), dot_git).unwrap();
+        for (current, added) in [("data", &[] as &[&str]), ("tree", &["data"])] {
+            let message = host.error(current, added);
+            assert!(message.contains("does not refer back"), "{message}");
+        }
+        // Reading files works without Git.
+        let mounts = host.mounts("main", &["data:ro"]).unwrap();
+        assert_eq!(mounts, ["data", "main w", "tree"]);
+        let mounts = host.mounts("data", &["main/.git"]).unwrap();
+        assert_eq!(mounts, ["data w", "main", "main/.git w", "tree"]);
+    }
+
+    #[test]
+    fn some_folders_are_never_shared() {
+        let host = Host::new();
+        assert!(host.error("", &[]).contains("whole home folder"));
+        assert!(host.error("data", &["../.."]).contains("whole home folder"));
+        assert!(host.error("data", &["missing"]).contains("cannot add"));
+        assert!(
+            host.error("data", &["main/.git/HEAD"])
+                .contains("is not a folder")
+        );
+        fs::create_dir_all(host.path(".cache/hotdesk/runs")).unwrap();
+        for folder in [".cache", ".cache/hotdesk/runs:ro"] {
+            assert!(host.error("data", &[folder]).contains("its own data"));
+        }
+
+        let limits = Limits {
+            system: SYSTEM,
+            home: "/Users/me".into(),
+            cache: "/Users/me/.cache/hotdesk".into(),
+        };
+        for folder in [
+            "/",
+            "/Users",
+            "/usr/share",
+            "/private",
+            "/private/etc/ssh",
+            "/private/var/db",
+            "/private/var/folders",
+            "/Library/Fonts",
+            "/nix",
+            "/System/Volumes/Data/Users/me/a",
+            "/.nofollow/Users/me",
+            "/.vol/1/2",
+        ] {
+            assert!(limits.check(Path::new(folder)).is_err(), "{folder}");
+        }
+        for folder in [
+            "/Users/me/a",
+            "/Users/other",
+            "/private/tmp/a",
+            "/private/var/folders/ab/cd/T/a",
+            "/Users/me/Library/a",
+            "/Volumes/a",
+            "/opt/a",
+        ] {
+            assert!(limits.check(Path::new(folder)).is_ok(), "{folder}");
+        }
+    }
+
+    #[test]
+    fn a_home_folder_in_git_does_not_become_the_project() {
+        let host = Host::new();
+        fs::create_dir(host.path(".git")).unwrap();
+        assert_eq!(host.mounts("data/sub", &[]).unwrap(), ["data/sub w"]);
+    }
+}

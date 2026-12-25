@@ -10,6 +10,9 @@ publish.workspace = true
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+hotdesk-folders.workspace = true
+hotdesk-repository.workspace = true
+hotdesk-rules.workspace = true
 hotdesk-session.workspace = true
 hotdesk-vfkit.workspace = true
 signal-hook.workspace = true

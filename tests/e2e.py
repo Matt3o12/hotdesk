@@ -33,24 +33,35 @@ HOME = ROOT / "home"
 # Most tests share it, so that the disk is only prepared once.
 CACHE = ROOT / "cache"
 
+# Where hotdesk starts, unless a test has a project of its own.
+PROJECT = ROOT / "project"
+# Git's global configuration, for the tests and for hotdesk
+GIT_CONFIG = ROOT / "gitconfig"
 
 # Stands in for the user's SSH agent. The tests check that nobody connects to it.
 AGENT = socket.socket(socket.AF_UNIX)
 
 
 def environment(cache=CACHE, **variables):
-    kept = {k: v for k, v in os.environ.items() if not k.startswith("HOTDESK")}
+    # PWD is not the folder in which the tests start hotdesk.
+    kept = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith("HOTDESK") and k != "PWD"
+    }
     return kept | {
         "HOME": str(HOME),
         "HOTDESK_CACHE_DIR": str(cache),
         "TERM": "xterm-256color",
         "COLORTERM": "truecolor",
         "SSH_AUTH_SOCK": str(ROOT / "agent"),
+        "GIT_CONFIG_GLOBAL": str(GIT_CONFIG),
+        "GIT_CONFIG_SYSTEM": "/dev/null",
         **{name: str(value) for name, value in variables.items()},
     }
 
 
-def run(*arguments, stdin=b"", env=None):
+def run(*arguments, stdin=b"", env=None, cwd=PROJECT):
     """Runs hotdesk without a terminal."""
     return subprocess.run(
         [HOTDESK, *arguments],
@@ -59,10 +70,11 @@ def run(*arguments, stdin=b"", env=None):
         capture_output=True,
         timeout=TIMEOUT,
         env=env or environment(),
+        cwd=cwd,
     )
 
 
-def start(*arguments, cache=CACHE, **options):
+def start(*arguments, cache=CACHE, cwd=PROJECT, **options):
     """Starts hotdesk without a terminal and returns immediately."""
     return subprocess.Popen(
         [HOTDESK, *arguments],
@@ -70,6 +82,7 @@ def start(*arguments, cache=CACHE, **options):
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         env=environment(cache),
+        cwd=cwd,
         **options,
     )
 
@@ -130,6 +143,7 @@ class Terminal:
                     0, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0)
                 )
                 command = ["/bin/sh", "-c", self.SHELL, "sh", HOTDESK, *arguments]
+                os.chdir(PROJECT)
                 os.execve("/bin/sh", command, environment(cache))
             finally:
                 os._exit(127)
@@ -433,6 +447,7 @@ class Ending(Test):
                 result = run("shell", "-c", f"{command}; sleep 100")
                 self.assertEqual(result.returncode, 1)
                 self.assertIn(message, result.stderr)
+                self.assertIn(b"did not confirm", result.stderr)
 
     def test_vm_that_does_not_start(self):
         # As with a broken image. Its own kernel command line is needed to find the disk.
@@ -478,6 +493,7 @@ class Ending(Test):
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             env=environment(),
+            cwd=PROJECT,
         )
         self.assertEqual(process.stdout.readline(), b"started\n")
         process.send_signal(signal.SIGHUP)
@@ -552,11 +568,290 @@ class Isolation(Test):
             AGENT.accept()
 
     def test_nothing_of_the_host_is_visible(self):
-        environment_in_vm = run("shell", "-c", "env").stdout.decode()
+        environment_in_vm = run("shell", "-c", "cd; unset OLDPWD; env").stdout.decode()
         self.assertNotIn(str(ROOT), environment_in_vm)
         self.assertNotIn("SSH_AUTH_SOCK", environment_in_vm)
         # Only the loopback device, so no way to a network
         self.assertEqual(run("shell", "-c", "ls /sys/class/net").stdout, b"lo\n")
+
+
+class ProjectTest(Test):
+    """Each test has an empty folder for its projects, with a name that needs quoting."""
+
+    @classmethod
+    def setUpClass(cls):
+        # Prepares the disk, which hotdesk mentions.
+        run("shell", "-c", "true")
+
+    def setUp(self):
+        super().setUp()
+        folder = Path(tempfile.mkdtemp(prefix='it\'s, "a" [tëst] ', dir=ROOT))
+        # Read-only files of Git would be in the way on some systems.
+        self.addCleanup(shutil.rmtree, folder)
+        self.root = folder
+
+    def folder(self, name):
+        folder = self.root / name
+        folder.mkdir(parents=True)
+        return folder
+
+    def script(self, script, *arguments, cwd, options=(), env=None):
+        """Runs a script in a VM, which has to succeed, and returns its output."""
+        command = ["shell", "-ec", script, "sh", *map(str, arguments)]
+        result = run(*options, *command, cwd=cwd, env=env)
+        self.assertEqual((result.returncode, result.stderr), (0, b""), result.stdout)
+        return result.stdout.decode()
+
+    def assert_refused(self, message, *options, cwd, env=None):
+        result = run(*options, "shell", "-c", "echo started", cwd=cwd, env=env)
+        self.assertEqual((result.returncode, result.stdout), (1, b""))
+        self.assertIn(message, result.stderr.decode())
+
+    def git(self, *arguments, cwd):
+        """Runs Git on the host."""
+        output = subprocess.run(
+            ["git", *map(str, arguments)],
+            cwd=cwd,
+            env=environment(),
+            check=True,
+            capture_output=True,
+        )
+        return output.stdout.decode().strip()
+
+    def repository(self, name="main"):
+        folder = self.folder(name)
+        self.git("init", "-q", "-b", "main", cwd=folder)
+        (folder / "file").write_text("first\n")
+        self.git("add", ".", cwd=folder)
+        self.git("commit", "-q", "-m", "first", cwd=folder)
+        return folder
+
+    def worktree(self, repository, name):
+        folder = self.root / name
+        branch = name.replace("/", "-")
+        self.git("worktree", "add", "-q", "-b", branch, folder, cwd=repository)
+        return folder
+
+
+class Folders(ProjectTest):
+    def test_the_project_is_live_at_the_same_path(self):
+        project = self.repository("project")
+        (project / "sub").mkdir()
+        self.folder("neighbour")
+        (self.root / "link").symlink_to(project)
+        link = self.root / "link/sub"
+        script = (
+            "pwd; cat ../file; mkdir ../new; echo from the VM > ../new/file; ls ../.."
+        )
+        result = run("shell", "-c", script, cwd=link, env=environment(PWD=link))
+        self.assertEqual(result.stdout.decode(), f"{project}/sub\nfirst\nproject\n")
+        self.assertEqual(result.stderr.decode(), f"hotdesk: the project is {project}\n")
+        self.assertEqual((project / "new/file").read_text(), "from the VM\n")
+        # The links that lead to the folder were deleted, but not the folder.
+        self.assertEqual((project / "file").read_text(), "first\n")
+
+    def test_outside_of_git_only_the_current_folder_is_the_project(self):
+        parent = self.folder("parent")
+        folder = self.folder("parent/sub")
+        (parent / "file").touch()
+        self.assertEqual(self.script("ls -A ..", cwd=folder), "sub\n")
+
+    def test_the_agent_owns_everything(self):
+        project = self.repository()
+        # At once, before anything that the setup did as root is forgotten
+        self.script(
+            "touch new; chmod 600 file; mkdir a; touch a/b; rm file", cwd=project
+        )
+        self.script(
+            "sudo ls -laR . > /dev/null; git status > /dev/null; echo x > new; touch a/c",
+            cwd=project,
+        )
+
+    # What root in the VM can try. $1 is the folder. Nothing may succeed.
+    ATTACK = """
+        cd /
+        attack() {
+            for command in 'echo x > "$0/file"' 'echo x >> "$0/file"' 'touch "$0/new"' \
+                'mkdir "$0/new"' 'rm -f "$0/file"' 'mv "$0/file" "$0/new"' \
+                'ln "$0/file" "$0/new"' 'ln -s x "$0/new"' 'chmod 777 "$0/file"' \
+                'truncate -s 0 "$0/file"' 'touch -d 2001-01-01 "$0/file"' 'rmdir "$0/empty"'
+            do
+                ! sh -c "$command" "$1" 2> /dev/null || echo "succeeded: $command in $1"
+            done
+        }
+        tag=$(awk -v ORS= '$3 == "virtiofs" && $4 ~ /^ro/ { print $1 }' /proc/mounts)
+        attack "$1"
+        mount -o remount,rw "$1"
+        attack "$1"
+        mkdir /other /bind
+        mount -t virtiofs -o rw "$tag" /other
+        attack /other
+        mount --bind "$1" /bind
+        mount -o remount,rw,bind /bind
+        attack /bind
+        umount /bind "$1"
+        mount -t virtiofs -o rw "$tag" "$1"
+        attack "$1"
+    """
+
+    def test_root_cannot_write_to_a_read_only_folder(self):
+        folder = self.folder("read only")
+        (folder / "file").write_text("content")
+        (folder / "empty").mkdir()
+        before = [(p.name, p.stat()) for p in sorted(folder.iterdir())]
+        output = self.script(
+            'cat "$2/file"; sudo sh -c "$1" sh "$2"',
+            self.ATTACK,
+            folder,
+            cwd=self.folder("project"),
+            options=["--add-dir", f"{folder}:ro"],
+        )
+        self.assertEqual(output, "content")
+        after = [(p.name, p.stat()) for p in sorted(folder.iterdir())]
+        self.assertEqual(
+            [(name, s.st_mode, s.st_size, s.st_mtime_ns) for name, s in after],
+            [(name, s.st_mode, s.st_size, s.st_mtime_ns) for name, s in before],
+        )
+
+    def test_a_folder_replaced_during_the_start_is_not_followed(self):
+        # As an agent could do in a VM that already runs
+        project = self.folder("outer/project")
+        kept, secret = self.root / "outer/kept", self.folder("secret")
+        (project / "file").write_text("right")
+        (secret / "file").write_text("secret")
+        outputs = []
+        for step in range(20):
+            process = start("shell", "-c", 'cat "$1/file"', "sh", project, cwd=project)
+            time.sleep(step * 0.004)
+            project.rename(kept)
+            project.symlink_to(secret)
+            output, _ = process.communicate(timeout=TIMEOUT)
+            outputs.append(output)
+            project.unlink()
+            kept.rename(project)
+        self.assertNotIn(b"secret", outputs)
+        self.assertIn(b"right", outputs)
+
+    def test_vfkit_without_support_for_read_only_folders_is_refused(self):
+        tools = self.folder("tools")
+        for tool in Path(os.environ["HOTDESK_E2E_TOOLS"]).iterdir():
+            if tool.name != "vfkit":
+                (tools / tool.name).symlink_to(tool)
+        (tools / "vfkit").symlink_to(os.environ["HOTDESK_E2E_PLAIN_VFKIT"])
+        env = environment(HOTDESK_TOOLS=tools)
+        project, other = self.folder("project"), self.folder("other")
+        # It works otherwise.
+        self.script("true", cwd=project, env=env)
+        self.assert_refused(
+            "readOnly", "--add-dir", f"{other}:ro", cwd=project, env=env
+        )
+
+    def test_nested_folders_keep_their_own_access(self):
+        outer = self.folder("outer")
+        project = self.folder("outer/project")
+        inner = self.folder("outer/project/inner")
+        output = self.script(
+            """
+            touch "$1/project/inner/new"
+            ! sudo touch "$1/new" 2> /dev/null
+            # The shell around this script is still in there.
+            sudo umount -l "$1/project"
+            ! sudo touch "$1/project/inner/other" 2> /dev/null
+            grep -c virtiofs /proc/mounts
+            """,
+            outer,
+            cwd=project,
+            options=["--add-dir", f"{outer}:ro", "--add-dir", str(inner)],
+        )
+        self.assertEqual(output, "1\n")
+        self.assertEqual([p.name for p in inner.iterdir()], ["new"])
+
+        # Relative paths, links and duplicates
+        (self.root / "link").symlink_to(outer)
+        result = run(
+            *("--add-dir", "..", "--add-dir", f"{self.root}/link:ro"),
+            *("shell", "-c", 'touch "$1/new"; grep -c virtiofs /proc/mounts'),
+            *("sh", outer),
+            cwd=project,
+        )
+        self.assertEqual(result.stdout, b"1\n")
+        self.assertIn(f"{self.root}/link is {outer} in reality", result.stderr.decode())
+        self.assertTrue((outer / "new").exists())
+
+    def test_unsuitable_folders_are_refused(self):
+        project = self.folder("project")
+        for message, *options in (
+            ("cannot be read-only", "--add-dir", ".:ro"),
+            ("whole home folder", "--add-dir", str(HOME)),
+            ("whole home folder", "--add-dir", "/:ro"),
+            ("Use the usual path", "--add-dir", f"/.nofollow{HOME}:ro"),
+            ("keeps its own data", "--add-dir", str(CACHE)),
+            ("belongs to the system", "--add-dir", "/usr/share:ro"),
+            ("cannot add missing", "--add-dir", "missing"),
+        ):
+            with self.subTest(options):
+                self.assert_refused(message, *options, cwd=project)
+        self.assert_refused("whole home folder", cwd=HOME)
+        many = [self.folder(f"many/{number}") for number in range(21)]
+        options = [word for folder in many for word in ("--add-dir", str(folder))]
+        self.assert_refused("at most 20 folders", *options, cwd=project)
+
+    # Writes through mapped memory, which stays in the VM until somebody asks for it. The
+    # process keeps running. Numbers are those of Linux on ARM.
+    MAPPED = r"""
+        perl -e '
+            open(my $file, "+>", $ARGV[0]) or die; truncate($file, 4096) or die;
+            my $memory = syscall(222, 0, 4096, 3, 1, fileno($file), 0);
+            pipe(my $out, my $in) or die; syswrite($in, "mapped");
+            syscall(63, fileno($out), $memory + 0, 6) == 6 or die;
+            $| = 1; print "written\n"; close(STDOUT); close(STDERR); sleep 100
+        ' "$1"
+    """
+
+    def test_everything_written_is_on_the_host_at_the_end(self):
+        project = self.folder("project")
+        for name, end, status in (
+            ("exit", "exit 3", 3),
+            ("SIGTERM", signal.SIGTERM, -signal.SIGTERM),
+            ("SIGHUP", signal.SIGHUP, -signal.SIGHUP),
+            ("SIGINT", signal.SIGINT, -signal.SIGINT),
+        ):
+            with self.subTest(name):
+                script = f"({self.MAPPED}) & echo last > last; " + (
+                    f"sleep 0.3; {end}" if isinstance(end, str) else "sleep 100"
+                )
+                process = start("shell", "-c", script, "sh", name, cwd=project)
+                self.assertEqual(process.stdout.readline(), b"written\n")
+                if not isinstance(end, str):
+                    process.send_signal(end)
+                _, stderr = process.communicate(timeout=TIMEOUT)
+                self.assertEqual((process.returncode, stderr), (status, b""))
+                content = (project / name).read_bytes()
+                self.assertEqual(content.rstrip(b"\0"), b"mapped")
+                self.assertEqual((project / "last").read_text(), "last\n")
+
+    def test_an_endless_flush_is_given_up(self):
+        script = """
+            sudo sh -c 'printf "#!/bin/sh\\nsleep 100\\n" > /usr/local/bin/sync
+                chmod +x /usr/local/bin/sync'
+        """
+        result = run("shell", "-c", script)
+        self.assertEqual(result.returncode, 0)
+        self.assertIn(b"did not confirm", result.stderr)
+
+        # A second signal shortens this, but not the first one, and not closing a window.
+        process = start("shell", "-c", f"({script}); echo done")
+        self.assertEqual(process.stdout.readline(), b"done\n")
+        for number in signal.SIGINT, signal.SIGHUP:
+            time.sleep(0.7)
+            process.send_signal(number)
+        time.sleep(0.7)
+        self.assertIsNone(process.poll())
+        process.send_signal(signal.SIGINT)
+        begin = time.monotonic()
+        _, stderr = process.communicate(timeout=TIMEOUT)
+        self.assertLess(time.monotonic() - begin, 3)
+        self.assertIn(b"did not confirm", stderr)
 
 
 class StartTime(Test):
@@ -585,6 +880,8 @@ class StartTime(Test):
 
 if __name__ == "__main__":
     HOME.mkdir()
+    PROJECT.mkdir()
+    GIT_CONFIG.write_text("[user]\n\tname = Global\n\temail = global@example.com\n")
     AGENT.bind(str(ROOT / "agent"))
     AGENT.listen()
     AGENT.setblocking(False)

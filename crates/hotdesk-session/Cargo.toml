@@ -10,14 +10,15 @@ publish.workspace = true
 [dependencies]
 anyhow.workspace = true
 hotdesk-disk.workspace = true
+hotdesk-rules.workspace = true
 hotdesk-run.workspace = true
+hotdesk-setup.workspace = true
 hotdesk-ssh.workspace = true
 hotdesk-terminal.workspace = true
 hotdesk-vm.workspace = true
 libc.workspace = true
 rustix.workspace = true
 signal-hook.workspace = true
-
 
 [lints]
 workspace = true

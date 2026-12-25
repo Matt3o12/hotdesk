@@ -33,6 +33,8 @@ pub struct Connection {
 #[derive(Debug, Clone, Default)]
 pub struct Program {
     pub command: Vec<OsString>,
+    /// Where it starts. Otherwise in the user's home folder.
+    pub folder: Option<PathBuf>,
     /// Set in the VM. The values do not show up in the list of processes. ssh itself sees them
     /// too, so this is not the place for variables that mean something to it, such as `HOME`.
     pub environment: Vec<(String, OsString)>,
@@ -46,7 +48,7 @@ impl Connection {
     ///
     /// The file `connected` is created once the login has succeeded.
     pub fn command(&self, program: &Program, connected: &Path) -> Result<Command> {
-        let script = remote_script(&program.command);
+        let script = remote_script(&program.command, program.folder.as_deref());
         ensure!(
             script.len() <= MAX_SCRIPT,
             "the arguments are too long: {} bytes, and {MAX_SCRIPT} are possible",
@@ -74,11 +76,17 @@ impl Connection {
     /// After a status of 255: this command succeeds if it came from the program. Otherwise the
     /// connection was lost, and the program may still run.
     pub fn check_ended(&self) -> Command {
+        self.script(format!("test -e {ENDED}").as_ref())
+    }
+
+    /// Runs a script for a POSIX shell, without a terminal.
+    pub fn script(&self, script: &OsStr) -> Command {
         let mut command = self.ssh();
         command
             .arg("-T")
             .arg(self.destination())
-            .args(["--", "test", "-e", ENDED]);
+            .arg("--")
+            .arg(script);
         command
     }
 
@@ -123,8 +131,13 @@ impl Connection {
 /// That shell stays until the program has ended. If a signal ended it, ssh would only say that
 /// something went wrong, while the shell turns it into the usual status of 128 plus the signal.
 /// For this, it must survive Ctrl-C itself.
-fn remote_script(command: &[OsString]) -> OsString {
+fn remote_script(command: &[OsString], folder: Option<&Path>) -> OsString {
     let mut script = OsString::from("trap : INT QUIT;");
+    if let Some(folder) = folder {
+        script.push(" cd -- ");
+        script.push(quote(folder.as_os_str()));
+        script.push(" || exit 1;");
+    }
     for argument in command {
         script.push(" ");
         script.push(quote(argument));
@@ -136,7 +149,7 @@ fn remote_script(command: &[OsString]) -> OsString {
 }
 
 /// Quotes a string so that a POSIX shell reads it as a single, unchanged word.
-fn quote(text: &OsStr) -> OsString {
+pub fn quote(text: &OsStr) -> OsString {
     replace(text, b'\'', b"'\\''", "'")
 }
 
@@ -192,7 +205,7 @@ mod tests {
         command.extend(arguments.iter().cloned());
         let output = Command::new("sh")
             .arg("-c")
-            .arg(remote_script(&command))
+            .arg(remote_script(&command, Some(Path::new("/"))))
             .output()
             .unwrap();
         let expected: Vec<u8> = arguments
@@ -208,7 +221,7 @@ mod tests {
             let command = ["sh", "-c", script].map(OsString::from);
             Command::new("sh")
                 .arg("-c")
-                .arg(remote_script(&command))
+                .arg(remote_script(&command, None))
                 .stderr(std::process::Stdio::null())
                 .status()
                 .unwrap()
@@ -231,7 +244,7 @@ mod tests {
         let program = Program {
             command: vec!["true".into()],
             environment: vec![("TOKEN".into(), "secret".into())],
-            terminal: false,
+            ..Program::default()
         };
         let command = connection
             .command(&program, Path::new("/connected"))

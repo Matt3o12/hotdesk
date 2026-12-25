@@ -5,8 +5,9 @@ mod signals;
 
 use std::{
     ffi::OsString,
-    fs,
+    fs::{self, File},
     io::{Write, stderr},
+    os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{Child, ExitStatus, Stdio},
     thread::sleep,
@@ -15,10 +16,11 @@ use std::{
 
 use anyhow::{Context, Error, Result, anyhow, ensure};
 use hotdesk_disk::{Progress, Template};
+use hotdesk_rules::{Access, Mount, Plan, USER};
 use hotdesk_run::{Run, remove_dead};
 use hotdesk_ssh::{Connection, Program};
 use hotdesk_terminal::Terminal;
-use hotdesk_vm::{Backend, Channel, Machine};
+use hotdesk_vm::{Backend, Channel, Machine, Share};
 use rustix::process::{Pid, Signal, kill_process};
 
 use crate::{console::Console, signals::Signals};
@@ -26,7 +28,6 @@ use crate::{console::Console, signals::Signals};
 // What the image promises, see nix/vm-image/default.nix.
 const SSH_PORT: u32 = 22;
 const CLOCK_PORT: u32 = 1024;
-const USER: &str = "agent";
 /// With less, the system in the VM does not start reliably.
 const MIN_MEMORY_MIB: u64 = 128;
 
@@ -44,6 +45,10 @@ const SSH_ERROR: u8 = 255;
 /// How long to look for the reason when the connection is lost.
 const LOST_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// How long the VM may take to finish writing to folders of the host. Usually this is a matter of
+/// milliseconds.
+const FLUSH_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// Everything a session needs to know.
 pub struct Setup<'a> {
     pub backend: &'a dyn Backend,
@@ -57,7 +62,10 @@ pub struct Setup<'a> {
     pub memory_mib: u64,
     /// What to run in the VM.
     pub command: Vec<OsString>,
-    pub environment: Vec<(String, OsString)>,
+    /// Where to run it, a path in the VM.
+    pub current: PathBuf,
+    /// What the VM receives from the host.
+    pub plan: &'a Plan,
 }
 
 /// Programs on the host.
@@ -94,19 +102,34 @@ impl From<Error> for End {
     }
 }
 
+/// What is known about a session, also if it has failed.
+#[derive(Debug, Default)]
+struct State {
+    /// The program has started, or was about to.
+    connected: bool,
+    /// The VM did not confirm that everything is stored in the folders of the host.
+    unsaved: bool,
+}
+
 /// Returns when the VM is gone.
 pub fn run(setup: &Setup) -> Result<Outcome> {
     let signals = Signals::register()?;
     let terminal = Terminal::save();
-    let mut connected = false;
-    let result = run_in_vm(setup, &signals, &terminal, &mut connected);
+    let mut state = State::default();
+    let result = run_in_vm(setup, &signals, &terminal, &mut state);
 
     let stopped = signals.stop();
     let ended_by_itself = matches!(result, Ok(End::Program(_))) && stopped.is_none();
-    if connected && !ended_by_itself {
+    if state.connected && !ended_by_itself {
         terminal.reset();
     } else {
         terminal.restore();
+    }
+    if state.unsaved {
+        notice(
+            "the VM did not confirm that everything is stored. What programs have written last \
+             may be missing in your folders",
+        );
     }
     if let Some(signal) = stopped {
         // Errors are only a consequence.
@@ -123,7 +146,7 @@ fn run_in_vm(
     setup: &Setup,
     signals: &Signals,
     terminal: &Terminal,
-    connected: &mut bool,
+    state: &mut State,
 ) -> Result<End> {
     ensure!(
         setup.memory_mib >= MIN_MEMORY_MIB,
@@ -150,6 +173,7 @@ fn run_in_vm(
             port: SSH_PORT,
             socket: folder.join("ssh.sock"),
         }],
+        shares: shares(setup.plan),
         clock_port: Some(CLOCK_PORT),
     };
     let connection = Connection {
@@ -160,13 +184,19 @@ fn run_in_vm(
     };
     let program = Program {
         command: setup.command.clone(),
-        environment: setup.environment.clone(),
+        folder: Some(setup.current.clone()),
+        environment: setup.plan.variables.clone(),
         terminal: terminal.is_interactive(),
     };
     let login = folder.join("connected");
     // Both can fail because of what the user has asked for. Find out before the slow part.
-    let vm_command = setup.backend.command(&machine)?;
+    let launch = setup.backend.command(&machine)?;
     let mut ssh_command = connection.command(&program, &login)?;
+
+    let root = Connection {
+        user: "root".into(),
+        ..connection.clone()
+    };
 
     let template = Template {
         folder: setup.cache.join("templates"),
@@ -184,11 +214,14 @@ fn run_in_vm(
 
     let deadline = Instant::now() + START_TIMEOUT;
     let mut vm = Vm {
-        console: Console::new(run.start_vm(&vm_command)?),
+        console: Console::new(run.start_vm(&launch.command)?),
         run,
         signals,
     };
-    if let Err(end) = vm.wait_until_ready(deadline) {
+    if let Err(end) = vm
+        .wait_until_ready(deadline)
+        .and_then(|()| vm.set_up(setup.plan, &root, deadline))
+    {
         return Ok(end);
     }
 
@@ -200,8 +233,24 @@ fn run_in_vm(
     let end = vm
         .wait_for_program(&mut client, &connection, &login, deadline)
         .unwrap_or_else(|end| end);
-    *connected = login.exists();
+    state.connected = login.exists();
+    // The program can write until its connection ends.
+    drop(client);
+    state.unsaved = state.connected
+        && match end {
+            End::Program(_) | End::Stopped => !vm.flush(setup.plan, &root).unwrap_or(false),
+            End::VmLost(_) => true,
+        };
     Ok(end)
+}
+
+fn shares(plan: &Plan) -> Vec<Share> {
+    let share = |(position, mount): (usize, &Mount)| Share {
+        tag: hotdesk_setup::tag(position),
+        folder: mount.source.clone(),
+        read_only: mount.access != Access::Writable,
+    };
+    plan.mounts.iter().enumerate().map(share).collect()
 }
 
 /// The running VM, and what can happen while waiting for it.
@@ -248,6 +297,77 @@ impl Vm<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Writes files and mounts folders in the VM.
+    fn set_up(&mut self, plan: &Plan, root: &Connection, deadline: Instant) -> Result<(), End> {
+        let setup = hotdesk_setup::setup(plan);
+        // With files instead of pipes, nobody has to wait for the other side.
+        let input = self.run.path().join("setup");
+        let log = self.run.path().join("setup.log");
+        fs::write(&input, setup.input).context("cannot store files for the VM")?;
+        let mut client = Client(
+            root.script(&setup.command)
+                .stdin(File::open(&input).context("cannot store files for the VM")?)
+                .stdout(Stdio::null())
+                .stderr(File::create(&log).context("cannot store files for the VM")?)
+                .spawn()
+                .context("cannot run ssh")?,
+        );
+        loop {
+            if let Some(status) = client.exit()? {
+                if status.success() {
+                    return Ok(());
+                }
+                let reason = fs::read(&log).unwrap_or_default();
+                return Err(self.lost(&format!(
+                    "cannot set up the folders in the VM: {}",
+                    String::from_utf8_lossy(&reason).trim()
+                )));
+            }
+            self.wait(Some(deadline))?;
+            if Instant::now() >= deadline {
+                return Err(self.timeout());
+            }
+        }
+    }
+
+    /// Lets the VM finish writing to folders of the host, and returns whether it has done so. This
+    /// also happens after a signal. Only a second one ends it early.
+    fn flush(&mut self, plan: &Plan, root: &Connection) -> Result<bool> {
+        let deadline = Instant::now() + FLUSH_TIMEOUT;
+        let mut client = Client(
+            root.script(&hotdesk_setup::flush(plan))
+                // Ctrl-C in the terminal should not end it.
+                .process_group(0)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()?,
+        );
+        let mut is_stopping = self.signals.stop().is_some();
+        self.signals.is_impatient();
+        while Instant::now() < deadline {
+            if self.signals.is_impatient() {
+                if is_stopping {
+                    return Ok(false);
+                }
+                is_stopping = true;
+            }
+            if let Some(status) = client.exit()? {
+                return Ok(status.success());
+            }
+            if self.signals.wait(self.console.reader(), Some(deadline))? {
+                self.console.read();
+            }
+            if self.run.vm_exit()?.is_some()
+                || self.console.is_crashed()
+                || self.console.is_restarted()
+            {
+                return Ok(false);
+            }
+        }
+        Ok(false)
     }
 
     /// The file `login` exists once the login has succeeded, which has to happen before the

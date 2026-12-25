@@ -1,5 +1,7 @@
 //! Describes VMs to vfkit, which runs them with Apple's Virtualization framework.
 
+mod shared;
+
 use std::{
     path::{Path, PathBuf},
     process::Command,
@@ -7,13 +9,17 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use hotdesk_vm::{Backend, Machine};
+use hotdesk_vm::{Backend, Launch, Machine};
 
 /// macOS stores the path of a socket in 104 bytes, including the zero at the end.
 const MAX_SOCKET_PATH: usize = 103;
 
 /// Every supported Mac has at least this much memory.
 const SMALLEST_MAC_MIB: u64 = 8 << 10;
+
+/// Apple's framework accepts 23 next to the other devices, and otherwise only says that something
+/// is invalid.
+const MAX_SHARES: usize = 20;
 
 #[derive(Debug)]
 pub struct Vfkit {
@@ -27,7 +33,7 @@ impl Vfkit {
 }
 
 impl Backend for Vfkit {
-    fn command(&self, machine: &Machine) -> Result<Command> {
+    fn command(&self, machine: &Machine) -> Result<Launch> {
         ensure!(
             !machine.cmdline.contains('"'),
             "vfkit cannot pass on a kernel command line with quotes"
@@ -58,10 +64,26 @@ impl Backend for Vfkit {
                 socket_path(&channel.socket)?
             ));
         }
+        ensure!(
+            machine.shares.len() <= MAX_SHARES,
+            "a VM can use at most {MAX_SHARES} folders of this Mac, and this one needs {}",
+            machine.shares.len()
+        );
+        let mut open = Vec::new();
+        for share in &machine.shares {
+            let (path, file) = shared::open(&share.folder)?;
+            open.push(file);
+            // A vfkit that does not know "readOnly" refuses to start.
+            let read_only = if share.read_only { ",readOnly" } else { "" };
+            command.arg("--device").arg(format!(
+                "virtio-fs,sharedDir={path},mountTag={}{read_only}",
+                share.tag
+            ));
+        }
         if let Some(port) = machine.clock_port {
             command.args(["--timesync", &format!("vsockPort={port}")]);
         }
-        Ok(command)
+        Ok(Launch { command, open })
     }
 }
 
@@ -127,6 +149,17 @@ fn socket_path(path: &Path) -> Result<&str> {
 mod tests {
     use super::*;
     use hotdesk_vm::Channel;
+    #[cfg(target_os = "macos")]
+    use hotdesk_vm::Share;
+
+    #[cfg(target_os = "macos")]
+    fn share(read_only: bool) -> Share {
+        Share {
+            tag: "tag".into(),
+            folder: "/Users".into(),
+            read_only,
+        }
+    }
 
     fn machine() -> Machine {
         Machine {
@@ -139,6 +172,7 @@ mod tests {
                 port: 22,
                 socket: "/run/ssh.sock".into(),
             }],
+            shares: Vec::new(),
             clock_port: Some(1024),
         }
     }
@@ -146,6 +180,7 @@ mod tests {
     fn arguments(machine: &Machine) -> Result<Vec<String>> {
         Ok(Vfkit::new("vfkit".into())
             .command(machine)?
+            .command
             .get_args()
             .map(|arg| arg.to_str().unwrap().to_owned())
             .collect())
@@ -162,6 +197,27 @@ mod tests {
         ] {
             assert!(arguments.iter().any(|a| a == expected), "{expected}");
         }
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn shares_folders() {
+        let with_shares = |shares| {
+            arguments(&Machine {
+                shares,
+                ..machine()
+            })
+        };
+        let arguments = with_shares(vec![share(false), share(true)]).unwrap();
+        let shares: Vec<_> = arguments
+            .iter()
+            .filter(|a| a.starts_with("virtio-fs,sharedDir=/.vol/"))
+            .collect();
+        assert!(shares[0].ends_with(",mountTag=tag"), "{shares:?}");
+        assert!(shares[1].ends_with(",mountTag=tag,readOnly"), "{shares:?}");
+
+        assert!(with_shares(vec![share(false); MAX_SHARES]).is_ok());
+        assert!(with_shares(vec![share(false); MAX_SHARES + 1]).is_err());
     }
 
     #[test]

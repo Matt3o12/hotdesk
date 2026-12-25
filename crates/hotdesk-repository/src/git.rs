@@ -54,6 +54,15 @@ impl Git {
         ask(command, arguments)
     }
 
+    /// Asks for the content of a single file, and nothing that it includes.
+    pub fn config_file(&self, path: &Path, arguments: &[&str]) -> Result<Answer> {
+        let mut command = self.command();
+        command
+            .args(["-C", "/", "config", "--null", "--file"])
+            .arg(path);
+        spawn(command, arguments)
+    }
+
     fn command(&self) -> Command {
         let mut command = Command::new(&self.program);
         // They could refer to another repository. Those that choose the configuration may stay.
@@ -72,8 +81,12 @@ impl Git {
 }
 
 fn ask(mut command: Command, arguments: &[&str]) -> Result<Answer> {
+    command.args(["config", "--null"]);
+    spawn(command, arguments)
+}
+
+fn spawn(mut command: Command, arguments: &[&str]) -> Result<Answer> {
     let mut git = command
-        .args(["config", "--null"])
         .args(arguments)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

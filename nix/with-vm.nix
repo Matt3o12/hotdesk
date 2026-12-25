@@ -6,6 +6,7 @@
   makeBinaryWrapper,
   linkFarm,
   e2fsprogs,
+  gitMinimal,
   openssh,
   vfkit,
   hotdesk,
@@ -16,6 +17,8 @@
 let
   # Not added to PATH, so that programs which hotdesk starts for the user do not see them.
   tools = linkFarm "hotdesk-tools" {
+    # Reads the user's configuration.
+    git = lib.getExe gitMinimal;
     hotdesk-connect = lib.getExe' hotdesk "hotdesk-connect";
     resize2fs = lib.getExe' e2fsprogs "resize2fs";
     ssh = lib.getExe' openssh "ssh";
@@ -26,6 +29,7 @@ runCommand hotdesk.name
   {
     nativeBuildInputs = [ makeBinaryWrapper ];
     inherit (hotdesk) meta version;
+    passthru = { inherit tools; };
     pname = "hotdesk";
   }
   ''

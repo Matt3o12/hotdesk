@@ -155,6 +155,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "hotdesk-folders",
+ "hotdesk-repository",
+ "hotdesk-rules",
  "hotdesk-session",
  "hotdesk-vfkit",
  "signal-hook",
@@ -173,6 +176,16 @@ name = "hotdesk-disk"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "tempfile",
+]
+
+[[package]]
+name = "hotdesk-folders"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "hotdesk-repository",
+ "hotdesk-rules",
  "tempfile",
 ]
 
@@ -206,13 +219,24 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "hotdesk-disk",
+ "hotdesk-rules",
  "hotdesk-run",
+ "hotdesk-setup",
  "hotdesk-ssh",
  "hotdesk-terminal",
  "hotdesk-vm",
  "libc",
  "rustix",
  "signal-hook",
+]
+
+[[package]]
+name = "hotdesk-setup"
+version = "0.1.0"
+dependencies = [
+ "hotdesk-rules",
+ "hotdesk-ssh",
+ "tempfile",
 ]
 
 [[package]]
@@ -235,6 +259,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "hotdesk-vm",
+ "rustix",
+ "tempfile",
 ]
 
 [[package]]
