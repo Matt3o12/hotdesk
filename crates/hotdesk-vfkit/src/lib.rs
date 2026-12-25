@@ -55,9 +55,12 @@ impl Backend for Vfkit {
             .args(["--device", "virtio-rng"])
             .args(["--device", "virtio-serial,logFilePath=/dev/fd/1"]);
         for disk in &machine.disks {
-            command
-                .arg("--device")
-                .arg(format!("virtio-blk,path={}", option_value(disk)?));
+            let serial = disk.serial.map(|serial| format!(",deviceId={serial}"));
+            command.arg("--device").arg(format!(
+                "virtio-blk,path={}{}",
+                option_value(&disk.path)?,
+                serial.unwrap_or_default()
+            ));
         }
         for channel in &machine.channels {
             // vfkit's words say what the host does.
@@ -155,9 +158,9 @@ fn socket_path(path: &Path) -> Result<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hotdesk_vm::Channel;
     #[cfg(target_os = "macos")]
     use hotdesk_vm::Share;
+    use hotdesk_vm::{Channel, Disk};
 
     #[cfg(target_os = "macos")]
     fn share(read_only: bool) -> Share {
@@ -168,13 +171,23 @@ mod tests {
         }
     }
 
+    fn disk(path: &str, serial: Option<&'static str>) -> Disk {
+        Disk {
+            path: path.into(),
+            serial,
+        }
+    }
+
     fn machine() -> Machine {
         Machine {
             kernel: "/kernel".into(),
             cmdline: "console=hvc0 root=/dev/vda".into(),
             cpus: 1,
             memory_mib: 2048,
-            disks: vec!["/run dir/root.img".into(), "/run dir/other.img".into()],
+            disks: vec![
+                disk("/run dir/root.img", None),
+                disk("/run dir/other.img", Some("other")),
+            ],
             channels: vec![
                 Channel {
                     direction: Direction::ToVm,
@@ -207,7 +220,7 @@ mod tests {
         let position = |text: &str| arguments.iter().position(|a| a == text);
         assert!(
             position("virtio-blk,path=/run dir/root.img")
-                < position("virtio-blk,path=/run dir/other.img")
+                < position("virtio-blk,path=/run dir/other.img,deviceId=other")
         );
         for expected in [
             "linux,kernel=/kernel,initrd=/dev/null,cmdline=\"console=hvc0 root=/dev/vda\"",
@@ -261,7 +274,7 @@ mod tests {
     #[test]
     fn refuses_what_vfkit_would_misunderstand() {
         let with_disk = |path: &str| Machine {
-            disks: vec![path.into()],
+            disks: vec![disk(path, None)],
             ..machine()
         };
         assert!(arguments(&with_disk("/a,b/root.img")).is_err());

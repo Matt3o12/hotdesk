@@ -1,3 +1,4 @@
+mod caches;
 mod cli;
 mod dev_shell;
 mod settings;
@@ -17,7 +18,7 @@ use hotdesk_vfkit::Vfkit;
 use signal_hook::low_level::emulate_default_handler;
 
 use crate::{
-    cli::Cli,
+    cli::{CacheAction, Cli, Task},
     dev_shell::{DevShell, Wish},
     settings::Settings,
     trust::Trust,
@@ -44,8 +45,20 @@ fn start(cli: &Cli) -> Result<Outcome> {
         cfg!(target_os = "macos"),
         "hotdesk cannot start VMs on this system yet, only on macOS"
     );
-    let command = cli.program()?;
+    let task = cli.task()?;
     let settings = Settings::from_environment()?;
+    match task {
+        Task::Run(command) => return run(cli, &command, &settings),
+        Task::Cache(None) => caches::list(&settings)?,
+        Task::Cache(Some(CacheAction::Delete { folder })) => {
+            caches::delete(&settings, folder.as_deref())?;
+        }
+    }
+    Ok(Outcome::Exited(0))
+}
+
+/// Runs a command in a VM.
+fn run(cli: &Cli, command: &[OsString], settings: &Settings) -> Result<Outcome> {
     let choice = match &cli.dev_shell {
         Some(choice) => choice.clone(),
         None => settings::dev_shell()?,
@@ -65,13 +78,15 @@ fn start(cli: &Cli) -> Result<Outcome> {
     let git = hotdesk_git::rules(&settings.git, &folders.repositories)
         .context("cannot find out who you are for Git")?;
     // A dev shell can take minutes. Find out before that.
-    let state = claude_state(cli, &settings, &folders)?;
+    let state = claude_state(cli, settings, &folders)?;
+    let caches = caches::rules(&folders, &state.folder, &git)?;
+    let cache_disk = caches::Disk::new(settings, &folders);
 
     let signals = Signals::register()?;
     let backend = Vfkit::new(settings.vfkit.clone());
     let nothing = Plan::new(Vec::new())?;
-    let setup = setup(cli, &settings, &folders, &backend, &nothing);
-    let trust = Trust::new(&settings, &folders);
+    let setup = setup(cli, settings, &folders, &backend, &nothing);
+    let trust = Trust::new(settings, &folders);
     let remember = |answer: &[u8]| trust.remember(answer);
     let mut wish = Wish {
         choice: &choice,
@@ -89,9 +104,24 @@ fn start(cli: &Cli) -> Result<Outcome> {
             DevShell::Ready { disk, programs } => (Some(disk), programs),
             DevShell::Stopped(signal) => return Ok(Outcome::Stopped(signal)),
         };
-        let claude = claude(&settings, &folders, &state, &programs, &trust.known())?;
-        let plan =
-            Plan::new([folders.rules.clone(), git.clone(), claude.rules, terminal()].concat())?;
+        let claude = claude(
+            settings,
+            &folders,
+            &state,
+            &programs,
+            &caches,
+            &trust.known(),
+        )?;
+        let plan = Plan::new(
+            [
+                folders.rules.clone(),
+                git.clone(),
+                claude.rules,
+                terminal(),
+                caches.clone(),
+            ]
+            .concat(),
+        )?;
         // In a shell, nobody knows whether Claude has asked the user.
         let question = claude.trust_question.filter(|_| cli.starts_agent());
         if !plan.left_out.is_empty() {
@@ -105,9 +135,9 @@ fn start(cli: &Cli) -> Result<Outcome> {
         let cache = settings.cache.clone();
         let cleaning = thread::spawn(move || dev_shell::clean(&cache));
         let command = if disk.is_some() && cli.starts_agent() {
-            hotdesk_dev_shell::inside(command.clone())
+            hotdesk_dev_shell::inside(command.to_vec())
         } else {
-            command.clone()
+            command.to_vec()
         };
         let result = hotdesk_session::run(
             &Setup {
@@ -117,6 +147,10 @@ fn start(cli: &Cli) -> Result<Outcome> {
                 question: question.as_deref().map(|script| Question {
                     script,
                     answer: &remember,
+                }),
+                caches: Some(hotdesk_session::Caches {
+                    open: &|disk| cache_disk.open(disk),
+                    keep: &|disk| cache_disk.keep(disk),
                 }),
                 ..setup.clone()
             },
@@ -155,6 +189,7 @@ fn setup<'a>(
         current: folders.current.clone(),
         plan: nothing,
         question: None,
+        caches: None,
     }
 }
 
@@ -209,6 +244,7 @@ fn claude(
     folders: &Folders,
     ClaudeState { state, folder }: &ClaudeState,
     programs: &[String],
+    caches: &[Rule],
     trust: &hotdesk_claude::Trust,
 ) -> Result<hotdesk_claude::Section> {
     let mut visible: Vec<_> = folders
@@ -220,6 +256,13 @@ fn claude(
         })
         .collect();
     visible.push(folder.clone());
+    let caches: Vec<_> = caches
+        .iter()
+        .filter_map(|rule| match rule {
+            Rule::Cache(cache) => Some(cache.target.clone()),
+            _ => None,
+        })
+        .collect();
     let home = fs::canonicalize(&settings.home).unwrap_or_else(|_| settings.home.clone());
     // An image from somewhere else may not have this list.
     let of_image = fs::read_to_string(settings.image.join("programs")).unwrap_or_default();
@@ -231,6 +274,7 @@ fn claude(
             project: &folders.project,
             state: folder,
             visible: &visible,
+            caches: &caches,
             programs: &hotdesk_claude::Programs::new(&programs),
         },
         trust,

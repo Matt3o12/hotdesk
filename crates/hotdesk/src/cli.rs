@@ -19,7 +19,9 @@ use hotdesk_folders::Added;
     arg_required_else_help = true,
     override_usage = "hotdesk [OPTIONS] PROFILE [AGENT ARGUMENTS...]\n       hotdesk [OPTIONS] COMMAND",
     after_help = "Profiles:\n  claude  Claude Code\n\n\
-                  Commands:\n  shell   Open a shell instead of an agent. Its arguments go to Bash"
+                  Commands:\n  shell   Open a shell instead of an agent. Its arguments go to Bash\n  \
+                  cache   Show the caches of all projects, or delete those of one",
+    disable_help_subcommand = true
 )]
 pub struct Cli {
     /// Memory of the VM, for example 512M or 8G
@@ -51,8 +53,31 @@ pub struct Cli {
 
 #[derive(Debug, clap::Subcommand)]
 enum Start {
+    /// Show the caches of all projects and the space that they take
+    #[command(hide = true)]
+    Cache {
+        #[command(subcommand)]
+        action: Option<CacheAction>,
+    },
     #[command(external_subcommand)]
     Name(Vec<OsString>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, clap::Subcommand)]
+pub enum CacheAction {
+    /// Delete the caches of a project. Sessions that still run keep their copies until they end
+    Delete {
+        /// A folder in the project [default: the current one]
+        folder: Option<PathBuf>,
+    },
+}
+
+/// What to do.
+pub enum Task<'a> {
+    /// Run this command in a VM.
+    Run(Vec<OsString>),
+    /// Look after the caches. Without an action, show them.
+    Cache(Option<&'a CacheAction>),
 }
 
 impl Cli {
@@ -70,13 +95,14 @@ impl Cli {
 
     /// Whether an agent runs in the VM, and not only a shell.
     pub fn starts_agent(&self) -> bool {
-        let Start::Name(words) = &self.start;
-        words.first().is_some_and(|name| name != "shell")
+        matches!(&self.start, Start::Name(words) if words.first().is_some_and(|name| name != "shell"))
     }
 
-    /// The command to run in the VM.
-    pub fn program(&self) -> Result<Vec<OsString>> {
-        let Start::Name(words) = &self.start;
+    pub fn task(&self) -> Result<Task<'_>> {
+        let words = match &self.start {
+            Start::Cache { action } => return Ok(Task::Cache(action.as_ref())),
+            Start::Name(words) => words,
+        };
         let (name, arguments) = words
             .split_first()
             .unwrap_or((const { &OsString::new() }, &[]));
@@ -84,12 +110,14 @@ impl Cli {
             Some("claude") => &["claude"],
             Some("shell") => &["bash", "--login"],
             _ => bail!(
-                "there is no profile or command named '{}'. Available are: claude, shell",
+                "there is no profile or command named '{}'. Available are: claude, shell, cache",
                 name.display()
             ),
         };
         let program = program.iter().map(OsString::from);
-        Ok(program.chain(arguments.iter().cloned()).collect())
+        Ok(Task::Run(
+            program.chain(arguments.iter().cloned()).collect(),
+        ))
     }
 }
 
@@ -158,10 +186,27 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(cli.memory.mib(), 8192);
-        assert_eq!(
-            cli.program().unwrap(),
-            ["claude", "--memory", "1G", "--", "--help", ""]
-        );
+        let Task::Run(command) = cli.task().unwrap() else {
+            panic!("no program");
+        };
+        assert_eq!(command, ["claude", "--memory", "1G", "--", "--help", ""]);
+    }
+
+    #[test]
+    fn caches_can_be_shown_and_deleted() {
+        let action = |args: &[&str]| match parse(args).unwrap().task().unwrap() {
+            Task::Cache(action) => action.cloned(),
+            Task::Run(command) => panic!("{command:?}"),
+        };
+        assert_eq!(action(&["cache"]), None);
+        let delete = |folder: Option<&str>| {
+            let folder = folder.map(PathBuf::from);
+            Some(CacheAction::Delete { folder })
+        };
+        assert_eq!(action(&["cache", "delete"]), delete(None));
+        assert_eq!(action(&["cache", "delete", "/a b"]), delete(Some("/a b")));
+        assert!(parse(&["cache", "remove"]).is_err());
+        assert!(!parse(&["cache"]).unwrap().starts_agent());
     }
 
     #[test]
@@ -185,7 +230,7 @@ mod tests {
     #[test]
     fn unknown_names_are_errors() {
         for name in ["claud", "help", ""] {
-            assert!(parse(&[name]).unwrap().program().is_err());
+            assert!(parse(&[name]).unwrap().task().is_err());
         }
         assert!(parse(&["--memory", "2G"]).is_err());
     }

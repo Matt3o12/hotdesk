@@ -15,16 +15,17 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, Result, anyhow, ensure};
+use anyhow::{Context, Error, Result, anyhow, ensure};
 use hotdesk_disk::{Progress, Template};
 use hotdesk_notice::notice;
 use hotdesk_rules::{Access, Mount, Plan, USER};
 use hotdesk_run::{Run, remove_dead};
 use hotdesk_ssh::{Connection, Program};
 use hotdesk_terminal::Terminal;
-use hotdesk_vm::{Backend, Channel, Direction, Launch, Machine, Share};
+use hotdesk_vm::{Backend, Channel, Direction, Disk, Launch, Machine, Share};
 use rustix::termios::tcgetwinsize;
 
+use crate::signals::Patience;
 pub use crate::signals::Signals;
 use crate::{
     console::Console,
@@ -68,6 +69,18 @@ pub struct Setup<'a> {
     pub plan: &'a Plan,
     /// Something to find out at the end.
     pub question: Option<Question<'a>>,
+    /// The disk for the caches in the plan. It is not used if there are none.
+    pub caches: Option<Caches<'a>>,
+}
+
+/// Where the disk with the caches comes from and goes to.
+#[derive(Clone)]
+pub struct Caches<'a> {
+    /// Creates the disk at this path.
+    pub open: &'a dyn Fn(&Path) -> Result<()>,
+    /// Receives the disk at the end and moves it, if the session has changed something. The VM is gone by
+    /// then, and the disk is complete and stored for certain. It is deleted if it is not moved.
+    pub keep: &'a dyn Fn(&Path) -> Result<()>,
 }
 
 /// A script that runs in the VM after the program has ended. The agent has controlled the VM until then,
@@ -118,6 +131,25 @@ struct State {
     unsaved: bool,
     /// What the VM says to the question at the end.
     answer: Option<Vec<u8>>,
+    /// Why the caches of this session are lost.
+    lost_caches: Option<Error>,
+    /// The terminal belongs to hotdesk again.
+    has_left: bool,
+}
+
+impl State {
+    /// Puts the terminal in order once the program does not use it any more.
+    fn leave(&mut self, terminal: &Terminal, ended_by_itself: bool) {
+        if self.has_left {
+            return;
+        }
+        self.has_left = true;
+        if self.connected && !ended_by_itself {
+            terminal.reset();
+        } else {
+            terminal.restore();
+        }
+    }
 }
 
 impl Setup<'_> {
@@ -160,18 +192,19 @@ pub fn run(setup: &Setup, signals: &Signals) -> Result<Outcome> {
     let mut state = State::default();
     let result = run_in_vm(setup, signals, &terminal, &mut state);
 
-    let stopped = signals.stop();
-    let ended_by_itself = matches!(result, Ok(End::Program(_))) && stopped.is_none();
-    if state.connected && !ended_by_itself {
-        terminal.reset();
-    } else {
-        terminal.restore();
-    }
+    let ended_by_itself = matches!(result, Ok(End::Program(_))) && signals.stop().is_none();
+    state.leave(&terminal, ended_by_itself);
     if state.unsaved {
         notice(
             "the VM did not confirm that everything is stored. What programs have written last \
              may be missing in your folders",
         );
+    }
+    if let Some(reason) = &state.lost_caches {
+        notice(format!(
+            "the caches of this session are not saved: {reason:#}. The next one starts with those from \
+             before"
+        ));
     }
     if let (Some(question), Some(answer)) = (&setup.question, &state.answer) {
         (question.answer)(answer);
@@ -200,17 +233,24 @@ fn outcome(result: Result<End>, signals: &Signals) -> Result<Outcome> {
     }
 }
 
+/// A disk besides that of the system.
+struct Extra<'a> {
+    /// The name of its file
+    file: &'static str,
+    serial: Option<&'static str>,
+    create: &'a dyn Fn(&Path) -> Result<()>,
+}
+
 /// A VM that is about to start, with everything that can fail before that.
 struct Prestart {
     run: Run,
-    machine: Machine,
     launch: Launch,
     connection: Connection,
     root: Connection,
 }
 
 impl Prestart {
-    fn new(setup: &Setup, has_other_disk: bool, signals: &Signals) -> Result<Self> {
+    fn new(setup: &Setup, extra: Option<&Extra>, signals: &Signals) -> Result<Self> {
         ensure!(
             setup.memory_mib >= MIN_MEMORY_MIB,
             "the VM needs at least {MIN_MEMORY_MIB} MB of memory"
@@ -226,10 +266,14 @@ impl Prestart {
         let run = Run::create(&runs, &stopped)?;
         let folder = run.path();
 
-        let mut disks = vec![folder.join("root.img")];
-        if has_other_disk {
-            disks.push(folder.join("other.img"));
-        }
+        let mut disks = vec![Disk {
+            path: folder.join("root.img"),
+            serial: None,
+        }];
+        disks.extend(extra.map(|extra| Disk {
+            path: folder.join(extra.file),
+            serial: extra.serial,
+        }));
         let machine = Machine {
             kernel: setup.kernel.clone(),
             cmdline: read_cmdline(&setup.image)?,
@@ -265,7 +309,6 @@ impl Prestart {
         let launch = setup.backend.command(&machine)?;
         Ok(Self {
             run,
-            machine,
             launch,
             connection,
             root,
@@ -276,30 +319,25 @@ impl Prestart {
     fn start<'a>(
         self,
         setup: &Setup,
-        other_disk: Option<&Path>,
+        extra: Option<&Extra>,
         signals: &'a Signals,
         deadline: &mut Instant,
     ) -> Result<Vm<'a>, End> {
         let folder = self.run.path().to_owned();
-        let disks = [setup.prepared.as_deref(), other_disk];
-        for (disk, original) in self.machine.disks.iter().zip(disks) {
-            if let Some(original) = original {
-                hotdesk_disk::clone(original, disk).map_err(|error| {
-                    if original.exists() {
-                        error
-                    } else {
-                        DiskGone.into()
-                    }
-                })?;
-            } else {
-                setup.template().clone_to(
-                    disk,
-                    &Progress {
-                        preparing: &|| notice("preparing the disk for new VMs, once per version"),
-                        stopped: &|| signals.stop().is_some(),
-                    },
-                )?;
-            }
+        let disk = folder.join("root.img");
+        if let Some(prepared) = &setup.prepared {
+            clone_prepared(prepared, &disk)?;
+        } else {
+            setup.template().clone_to(
+                &disk,
+                &Progress {
+                    preparing: &|| notice("preparing the disk for new VMs, once per version"),
+                    stopped: &|| signals.stop().is_some(),
+                },
+            )?;
+        }
+        if let Some(extra) = extra {
+            (extra.create)(&folder.join(extra.file))?;
         }
         hotdesk_proxy::start(&folder.join("net.sock"))
             .context("cannot provide a network for the VM")?;
@@ -317,13 +355,37 @@ impl Prestart {
     }
 }
 
+/// Fails with [`DiskGone`] if somebody has deleted it.
+fn clone_prepared(original: &Path, disk: &Path) -> Result<()> {
+    hotdesk_disk::clone(original, disk).map_err(|error| {
+        if original.exists() {
+            error
+        } else {
+            DiskGone.into()
+        }
+    })
+}
+
 fn run_in_vm(
     setup: &Setup,
     signals: &Signals,
     terminal: &Terminal,
     state: &mut State,
 ) -> Result<End> {
-    let prestart = Prestart::new(setup, false, signals)?;
+    let caches = setup
+        .caches
+        .as_ref()
+        .filter(|_| !setup.plan.caches.is_empty());
+    ensure!(
+        caches.is_some() || setup.plan.caches.is_empty(),
+        "there is no disk for the caches"
+    );
+    let extra = caches.map(|caches| Extra {
+        file: "caches.img",
+        serial: Some(hotdesk_setup::CACHE_DISK),
+        create: caches.open,
+    });
+    let prestart = Prestart::new(setup, extra.as_ref(), signals)?;
     let program = Program {
         command: setup.command.clone(),
         folder: Some(setup.current.clone()),
@@ -337,7 +399,7 @@ fn run_in_vm(
     let mut ssh_command = connection.command(&program, &login)?;
 
     let mut deadline = Instant::now();
-    let mut vm = match prestart.start(setup, None, signals, &mut deadline) {
+    let mut vm = match prestart.start(setup, extra.as_ref(), signals, &mut deadline) {
         Ok(vm) => vm,
         Err(end) => return Ok(end),
     };
@@ -352,24 +414,52 @@ fn run_in_vm(
     state.connected = login.exists();
     // The program can write until its connection ends.
     drop(client);
-    state.unsaved = state.connected
-        && match end {
-            End::Program(_) | End::Stopped => !vm.flush(setup.plan, &root).unwrap_or(false),
-            End::VmLost(_) => true,
-        };
+    if !state.connected {
+        return Ok(end);
+    }
+    let mut patience = Patience::new(signals);
+    let flushed = match end {
+        End::Program(_) | End::Stopped => vm.flush(setup.plan, &root, &mut patience),
+        End::VmLost(_) => Err(anyhow!("the VM was lost")),
+    };
+    state.unsaved = flushed.is_err();
     if let Some(question) = &setup.question
-        && state.connected
         // Otherwise, the VM does not answer.
         && !state.unsaved
     {
-        state.answer = vm.answer(question.script, &root).unwrap_or_default();
+        state.answer = vm.answer(question.script, &root, &mut patience).ok();
+    }
+    // This stops everything in the VM, so it comes last.
+    if let (Some(caches), Some(extra)) = (caches, extra) {
+        // It can take long enough for messages.
+        let ended_by_itself = matches!(end, End::Program(_)) && signals.stop().is_none();
+        state.leave(terminal, ended_by_itself);
+        let disk = vm.run.path().join(extra.file);
+        state.lost_caches = flushed
+            .and_then(|()| vm.save_caches(&root, &disk, &mut patience, caches.keep))
+            .err();
     }
     Ok(end)
 }
 
 fn prepare_in_vm(setup: &Setup, preparation: &Preparation, signals: &Signals) -> Result<End> {
-    let other_disk = preparation.other_disk.as_deref();
-    let prestart = Prestart::new(setup, other_disk.is_some(), signals)?;
+    ensure!(
+        setup.plan.caches.is_empty(),
+        "a VM that prepares its disk must not see caches"
+    );
+    let clone_other;
+    let extra = match &preparation.other_disk {
+        Some(original) => {
+            clone_other = |target: &Path| clone_prepared(original, target);
+            Some(Extra {
+                file: "other.img",
+                serial: None,
+                create: &clone_other,
+            })
+        }
+        None => None,
+    };
+    let prestart = Prestart::new(setup, extra.as_ref(), signals)?;
     let mut environment = setup.plan.variables.clone();
     if let Ok(size) = tcgetwinsize(stderr()) {
         environment.push(("COLUMNS".to_owned(), size.ws_col.to_string().into()));
@@ -391,7 +481,7 @@ fn prepare_in_vm(setup: &Setup, preparation: &Preparation, signals: &Signals) ->
         .stdout(stderr().as_fd().try_clone_to_owned()?);
 
     let mut deadline = Instant::now();
-    let mut vm = match prestart.start(setup, other_disk, signals, &mut deadline) {
+    let mut vm = match prestart.start(setup, extra.as_ref(), signals, &mut deadline) {
         Ok(vm) => vm,
         Err(end) => return Ok(end),
     };

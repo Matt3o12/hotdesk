@@ -215,6 +215,7 @@ mod tests {
             project: Path::new("/Users/me/project"),
             state: Path::new("/Users/me/.claude"),
             visible: &visible,
+            caches: &[],
             programs: &programs,
         };
         let content = settings.to_string();

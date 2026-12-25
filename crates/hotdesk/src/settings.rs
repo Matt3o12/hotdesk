@@ -18,6 +18,7 @@ pub struct Settings {
     pub image: PathBuf,
     pub vfkit: PathBuf,
     pub git: Git,
+    pub mke2fs: PathBuf,
     pub tools: Tools,
 }
 
@@ -38,6 +39,7 @@ impl Settings {
             image: required("HOTDESK_IMAGE")?,
             vfkit: tool("vfkit"),
             git: Git::new(tool("git")),
+            mke2fs: tool("mke2fs"),
             tools: Tools {
                 ssh: tool("ssh"),
                 connect: tool("hotdesk-connect"),
@@ -58,6 +60,14 @@ pub fn dev_shell() -> Result<Choice> {
     }
 }
 
+/// The configuration of the project. There is none without the variable, but a wrong one is an error.
+pub fn project_config() -> Result<Option<PathBuf>> {
+    let variable = "HOTDESK_PROJECT_CONFIG";
+    path(variable)?
+        .map(|path| existing(variable, path))
+        .transpose()
+}
+
 /// An absolute path from a variable. An empty one counts as missing.
 fn path(variable: &str) -> Result<Option<PathBuf>> {
     match env::var_os(variable).filter(|value| !value.is_empty()) {
@@ -74,6 +84,10 @@ fn required(variable: &str) -> Result<PathBuf> {
             "{variable} is not set. The Nix package of hotdesk does that, a plain build does not"
         )
     })?;
+    existing(variable, path)
+}
+
+fn existing(variable: &str, path: PathBuf) -> Result<PathBuf> {
     ensure!(
         path.exists(),
         "{variable} refers to {}, which does not exist",

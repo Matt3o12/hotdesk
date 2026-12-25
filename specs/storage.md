@@ -71,7 +71,8 @@ A cache has a name and a path in the VM at which it appears. The configuration l
 - **The host never reads the content.** It creates an empty disk and from then on only copies it, because an
   agent decides what is on it.
 - A VM that prepares a dev shell gets no caches, because it runs code of the project before the session.
-- It grows until the user deletes it.
+- **The agent is told which folders are caches**, because they are kept but the host does not see what is in them.
+- It grows until the user deletes it. It is not part of the host's backups, as far as the platform allows that.
 
 **A cache belongs to one project**, and all worktrees of a repository are one project, as with dev shells. A
 new worktree therefore starts with the downloads and build output of the others. Projects do not share
@@ -83,9 +84,12 @@ reach other projects.
 - In the project, the cache covers a folder of the host. With a cache at `target`, build output for Linux
   stays apart from that of the host, and no tool has to be told about another folder. The host may get an
   empty folder at this place.
+- Programs can empty the folder of a cache, but not delete or rename it. `cargo clean`, for example, deletes
+  everything in `target`, which gives the space back, and only then reports an error.
 - It cannot be the home folder or the project itself, and caches cannot contain each other.
 - It has to be a real folder. If there is a link or a file at this place, hotdesk refuses to start instead
   of covering something else.
+- The folder in which hotdesk was started cannot be covered.
 - Other mounted folders, such as the agent's state and Git's data, cannot be covered, not even in part.
 - It should not contain logins or settings. Cargo's whole folder, for example, contains both, but its
   downloads have a folder of their own.

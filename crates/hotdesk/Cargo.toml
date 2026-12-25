@@ -10,7 +10,9 @@ publish.workspace = true
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+hotdesk-cache.workspace = true
 hotdesk-claude.workspace = true
+hotdesk-config.workspace = true
 hotdesk-dev-shell.workspace = true
 hotdesk-folders.workspace = true
 hotdesk-git.workspace = true

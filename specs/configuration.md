@@ -122,7 +122,8 @@ cargo-git = "~/.cargo/git"
 build = "target"
 ```
 
-- **The name** identifies the cache within the project, also if its path changes later.
+- **The name** identifies the cache within the project, also if its path changes later. It consists of
+  letters, digits, hyphens and underscores.
 - **The value is a path in the VM.** There is no path on the host, because hotdesk decides where a cache is
   kept. For a folder of the host, use a mount.
 - **A relative path starts at the project**, in whichever worktree the session runs. This is an exception,

@@ -11,13 +11,18 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, Error, Result, anyhow};
+use anyhow::{Context, Error, Result, anyhow, bail, ensure};
+use hotdesk_notice::notice;
 use hotdesk_rules::Plan;
 use hotdesk_run::Run;
 use hotdesk_ssh::Connection;
 use rustix::process::{Pid, Signal, kill_process};
 
-use crate::{START_TIMEOUT, console::Console, signals::Signals};
+use crate::{
+    START_TIMEOUT,
+    console::Console,
+    signals::{Patience, Signals},
+};
 
 /// How ssh reports its own errors.
 const SSH_ERROR: u8 = 255;
@@ -29,9 +34,19 @@ const LOST_TIMEOUT: Duration = Duration::from_secs(2);
 /// milliseconds.
 const FLUSH_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// How long the VM may take to stop everything that still runs and to finish writing to the disk with the
+/// caches. After a large build, that can be a lot.
+const SAVE_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// The user is told if saving the caches takes longer.
+const NOTICEABLE: Duration = Duration::from_secs(1);
+
 /// How long the VM may take to answer a question at the end of a session. The user waits for this, and an
 /// agent could have replaced what the VM looks at with something that never ends.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// How often to look whether the host has stored the disk.
+const STORING_INTERVAL: Duration = Duration::from_millis(5);
 
 /// How long the VM may take to store what it still has in memory, and to shut down.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(120);
@@ -220,25 +235,70 @@ impl Vm<'_> {
         }
     }
 
-    /// Lets the VM finish writing to folders of the host, and returns whether it has done so.
-    pub fn flush(&mut self, plan: &Plan, root: &Connection) -> Result<bool> {
-        let output = self.finish(&hotdesk_setup::flush(plan), root, FLUSH_TIMEOUT)?;
-        Ok(output.is_some())
+    /// Lets the VM finish writing to folders of the host. Fails if it has not confirmed that.
+    pub fn flush(&mut self, plan: &Plan, root: &Connection, patience: &mut Patience) -> Result<()> {
+        let script = hotdesk_setup::flush(plan);
+        let result = self.finish(&script, root, FLUSH_TIMEOUT, patience, None)?;
+        ensure!(result.is_success, "the VM could not store your folders");
+        Ok(())
     }
 
     /// Runs a script that finds something out at the end, and returns what it prints if it succeeds.
-    pub fn answer(&mut self, script: &OsStr, root: &Connection) -> Result<Option<Vec<u8>>> {
-        self.finish(script, root, ANSWER_TIMEOUT)
+    pub fn answer(
+        &mut self,
+        script: &OsStr,
+        root: &Connection,
+        patience: &mut Patience,
+    ) -> Result<Vec<u8>> {
+        let result = self.finish(script, root, ANSWER_TIMEOUT, patience, None)?;
+        ensure!(result.is_success, "the VM has no answer");
+        Ok(result.output)
+    }
+
+    /// Stops everything in the VM, and then the VM itself. If the disk with the caches has changed, `keep`
+    /// receives it. Fails if it is not complete, or if the user does not want to wait.
+    pub fn save_caches(
+        &mut self,
+        root: &Connection,
+        disk: &Path,
+        patience: &mut Patience,
+        keep: &dyn Fn(&Path) -> Result<()>,
+    ) -> Result<()> {
+        let mut slow = Slow::new();
+        let script = hotdesk_setup::SAVE_CACHES.as_ref();
+        let result = self.finish(script, root, SAVE_TIMEOUT, patience, Some(&mut slow))?;
+        let output = String::from_utf8_lossy(&result.output);
+        match (result.is_success, output.trim()) {
+            (true, hotdesk_setup::UNCHANGED) => return Ok(()),
+            (true, hotdesk_setup::READY) => {}
+            (_, "") => bail!("the VM could not finish them"),
+            (_, reason) => bail!("the VM could not finish them ({reason})"),
+        }
+        self.run.stop_vm();
+        ensure!(
+            hotdesk_disk::is_clean(disk)?,
+            "the VM has left their disk in a bad state"
+        );
+        // After a power failure, there must not be a finished name with half the content. The thread only has the
+        // open file. If nobody waits for it, it can do no harm later, because the disk only gets its new name
+        // below.
+        let file = File::open(disk)?;
+        wait_for(move || file.sync_all(), self.signals, patience, &mut slow)?
+            .context("cannot store the disk")?;
+        keep(disk)
     }
 
     /// Runs a script as root after the program has ended. This also happens after a signal. Only a second
-    /// one ends it early.
+    /// one ends it early. Fails with the reason if the script does not come to an end.
     fn finish(
         &mut self,
         script: &OsStr,
         root: &Connection,
         timeout: Duration,
-    ) -> Result<Option<Vec<u8>>> {
+        patience: &mut Patience,
+        mut slow: Option<&mut Slow>,
+    ) -> Result<Finished> {
+        patience.next_step();
         let deadline = Instant::now() + timeout;
         let mut client = Client(
             root.script(script)
@@ -250,31 +310,29 @@ impl Vm<'_> {
                 .spawn()?,
         );
         let output = read(client.0.stdout.take(), MAX_ANSWER);
-        let mut is_stopping = self.signals.stop().is_some();
-        self.signals.is_impatient();
         while Instant::now() < deadline {
-            if self.signals.is_impatient() {
-                if is_stopping {
-                    return Ok(None);
-                }
-                is_stopping = true;
-            }
+            patience.check()?;
             if let Some(status) = client.exit()? {
                 // It ends with ssh.
                 let output = output.join().unwrap_or_default();
-                return Ok(status.success().then_some(output));
+                return Ok(Finished {
+                    is_success: status.success(),
+                    output,
+                });
             }
-            if self.signals.wait(self.console.reader(), Some(deadline))? {
+            let wake = slow.as_mut().and_then(|slow| slow.check());
+            let wake = wake.map_or(deadline, |wake| wake.min(deadline));
+            if self.signals.wait(self.console.reader(), Some(wake))? {
                 self.console.read();
             }
-            if self.run.vm_exit()?.is_some()
-                || self.console.is_crashed()
-                || self.console.is_restarted()
-            {
-                return Ok(None);
-            }
+            ensure!(self.run.vm_exit()?.is_none(), "the VM has stopped");
+            ensure!(!self.console.is_crashed(), "the VM has crashed");
+            ensure!(!self.console.is_restarted(), "the VM was restarted");
         }
-        Ok(None)
+        bail!(
+            "the VM has not finished within {} seconds",
+            timeout.as_secs()
+        )
     }
 
     /// The file `login` exists once the login has succeeded, which has to happen before the
@@ -354,6 +412,60 @@ impl Vm<'_> {
     }
 }
 
+/// What a script at the end has done.
+struct Finished {
+    is_success: bool,
+    output: Vec<u8>,
+}
+
+/// Tells the user once if saving the caches takes long.
+struct Slow {
+    start: Instant,
+    is_mentioned: bool,
+}
+
+impl Slow {
+    fn new() -> Self {
+        Self {
+            start: Instant::now(),
+            is_mentioned: false,
+        }
+    }
+
+    /// Returns when to call this again.
+    fn check(&mut self) -> Option<Instant> {
+        if self.is_mentioned {
+            return None;
+        }
+        let time = self.start + NOTICEABLE;
+        if Instant::now() < time {
+            return Some(time);
+        }
+        self.is_mentioned = true;
+        notice("saving the caches. Pressing Ctrl-C twice ends this and keeps those from before");
+        None
+    }
+}
+
+/// Runs something in the background until it is done. If the user does not want to wait, this fails at once, and
+/// the work goes on by itself.
+fn wait_for<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+    signals: &Signals,
+    patience: &mut Patience,
+    slow: &mut Slow,
+) -> Result<T> {
+    patience.next_step();
+    let work = spawn(work);
+    while !work.is_finished() {
+        patience.check()?;
+        slow.check();
+        signals.wait(None::<&File>, Some(Instant::now() + STORING_INTERVAL))?;
+    }
+    patience.check()?;
+    work.join().map_err(|_| anyhow!("the work has failed"))
+}
+
 /// The local end of the connection. Dropping it stops the process.
 pub struct Client(pub Child);
 
@@ -397,10 +509,32 @@ fn read(pipe: Option<impl Read + Send + 'static>, limit: u64) -> JoinHandle<Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::repeat;
+    use std::{io::repeat, sync::mpsc::channel};
 
     #[test]
     fn endless_output_is_cut_off() {
         assert_eq!(read(Some(repeat(1)), 1000).join().unwrap().len(), 1000);
+    }
+
+    #[test]
+    fn a_further_signal_ends_the_wait() {
+        let signals = Signals::for_tests();
+        let mut patience = Patience::new(&signals);
+        let mut slow = Slow::new();
+        let result = wait_for(|| 5, &signals, &mut patience, &mut slow);
+        assert_eq!(result.unwrap(), 5);
+
+        signals.send(signal_hook::consts::SIGINT);
+        // The first one does not end anything.
+        let result = wait_for(|| 6, &signals, &mut patience, &mut slow);
+        assert_eq!(result.unwrap(), 6);
+        // This work never ends by itself.
+        let (sender, receiver) = channel::<()>();
+        signals.send(signal_hook::consts::SIGINT);
+        let work = move || receiver.recv();
+        assert!(wait_for(work, &signals, &mut patience, &mut slow).is_err());
+        drop(sender);
+        // From now on, nothing waits any more.
+        assert!(wait_for(|| 7, &signals, &mut patience, &mut slow).is_err());
     }
 }

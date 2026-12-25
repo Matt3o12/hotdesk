@@ -215,7 +215,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "hotdesk-cache",
  "hotdesk-claude",
+ "hotdesk-config",
  "hotdesk-dev-shell",
  "hotdesk-folders",
  "hotdesk-git",

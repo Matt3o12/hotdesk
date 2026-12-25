@@ -12,7 +12,8 @@ deleted afterwards. Your project folder, the agent's own state and the caches
 stay.
 
 **Status:** early development. `hotdesk claude` and `hotdesk shell` open in a new VM that sees
-the project, has a network, and brings the tools of the project's Nix dev shell.
+the project, has a network, and brings the tools of the project's Nix dev shell. Downloads and build output
+can be kept in caches.
 
 ## Goals
 
@@ -66,16 +67,17 @@ nix build .#packages.aarch64-linux.vm-kernel
 nix build .#packages.aarch64-linux.vm-image
 ```
 
-The package sets these variables unless they are set already. A command built with Cargo needs
+The package sets the first three of these variables unless they are set already. A command built with Cargo needs
 the first two, and finds the programs, including `hotdesk-connect`, through `PATH` if there is no `HOTDESK_TOOLS`.
 
-| Variable            | Meaning                                                            |
-| ------------------- | ------------------------------------------------------------------ |
-| `HOTDESK_KERNEL`    | The kernel's file                                                  |
-| `HOTDESK_IMAGE`     | Folder with the image                                              |
-| `HOTDESK_TOOLS`     | Folder with the programs that hotdesk runs on the host             |
-| `HOTDESK_DEV_SHELL` | Same values as for the option `--dev-shell`, which wins            |
-| `HOTDESK_CACHE_DIR` | Where hotdesk stores its data. `~/.cache/hotdesk` if it is not set |
+| Variable                 | Meaning                                                                                 |
+| ------------------------ | --------------------------------------------------------------------------------------- |
+| `HOTDESK_KERNEL`         | The kernel's file                                                                       |
+| `HOTDESK_IMAGE`          | Folder with the image                                                                   |
+| `HOTDESK_TOOLS`          | Folder with the programs that hotdesk runs on the host                                  |
+| `HOTDESK_DEV_SHELL`      | Same values as for the option `--dev-shell`, which wins                                 |
+| `HOTDESK_CACHE_DIR`      | Where hotdesk stores its data. `~/.cache/hotdesk` if it is not set                      |
+| `HOTDESK_PROJECT_CONFIG` | The [project file](specs/configuration.md#project-file). It can only list caches so far |
 
 ## License
 

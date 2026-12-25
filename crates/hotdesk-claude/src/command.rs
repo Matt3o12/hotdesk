@@ -561,6 +561,7 @@ mod tests {
             project: Path::new("/Users/me/project"),
             state: Path::new("/Users/me/state"),
             visible: &visible,
+            caches: &[],
             programs: &programs,
         };
         works(command, &host, &mut Copies::new(&programs))
@@ -647,6 +648,7 @@ mod tests {
             project: &home.join("project"),
             state: &state,
             visible: std::slice::from_ref(&state),
+            caches: &[],
             programs: &programs,
         };
         for (start, expected) in [
@@ -702,6 +704,7 @@ mod tests {
             project: &home.join("project"),
             state: &state,
             visible: std::slice::from_ref(&state),
+            caches: &[],
             programs: &programs,
         };
         for (path, expected) in [

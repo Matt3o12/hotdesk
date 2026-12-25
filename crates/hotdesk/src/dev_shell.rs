@@ -1,6 +1,7 @@
 //! Gives a session the dev shell of its project. Prepares it first if nothing fits.
 
 use std::{
+    ffi::OsString,
     fs,
     path::{Path, PathBuf},
 };
@@ -153,6 +154,21 @@ fn fitting(
     Ok(None)
 }
 
+/// A VM like that of the session, which gets nothing that belongs to the session.
+fn preparing<'a>(session: &Setup<'a>, command: Vec<OsString>, plan: &'a Plan) -> Setup<'a> {
+    Setup {
+        prepared: None,
+        memory_mib: session.memory_mib.max(MEMORY_MIB),
+        command,
+        current: PathBuf::new(),
+        plan,
+        question: None,
+        // The project's code runs before the session, and nobody would notice what it does there.
+        caches: None,
+        ..session.clone()
+    }
+}
+
 fn prepare_shell(
     wish: &Wish,
     flake: &Flake,
@@ -189,14 +205,7 @@ fn prepare_shell(
     }
 
     let plan = Plan::new(flake.rules(copy.clone()))?;
-    let setup = Setup {
-        prepared: None,
-        memory_mib: session.memory_mib.max(MEMORY_MIB),
-        command: flake.command(),
-        current: PathBuf::new(),
-        plan: &plan,
-        ..session.clone()
-    };
+    let setup = preparing(session, flake.command(), &plan);
     let saved = std::cell::Cell::new(None);
     let outcome = prepare(
         &setup,
@@ -241,4 +250,51 @@ fn prepare_shell(
         }
     }
     Ok((entry, shell))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hotdesk_rules::Rule;
+    use hotdesk_session::{Caches, Tools};
+    use hotdesk_vfkit::Vfkit;
+
+    #[test]
+    fn the_vm_that_prepares_a_shell_has_no_caches() {
+        let session = Plan::new(vec![Rule::Cache(hotdesk_rules::Cache {
+            name: "a".into(),
+            target: "/home/agent/.a".into(),
+            within: "/home/agent".into(),
+        })])
+        .unwrap();
+        let backend = Vfkit::new("vfkit".into());
+        let session = Setup {
+            backend: &backend,
+            tools: Tools {
+                ssh: "ssh".into(),
+                connect: "connect".into(),
+                resize2fs: "resize2fs".into(),
+            },
+            cache: "/cache".into(),
+            kernel: "/kernel".into(),
+            image: "/image".into(),
+            prepared: Some("/disk".into()),
+            cpus: 1,
+            memory_mib: 1,
+            command: vec!["claude".into()],
+            current: "/project".into(),
+            plan: &session,
+            question: None,
+            caches: Some(Caches {
+                open: &|_| bail!("this is only for the session"),
+                keep: &|_| bail!("this is only for the session"),
+            }),
+        };
+        let plan = Plan::default();
+        let setup = preparing(&session, vec!["prepare".into()], &plan);
+        assert!(setup.caches.is_none());
+        assert_eq!(setup.plan.caches, []);
+        assert_eq!(setup.prepared, None);
+        assert_eq!(setup.command, ["prepare"]);
+    }
 }

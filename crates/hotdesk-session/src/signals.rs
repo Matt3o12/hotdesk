@@ -8,7 +8,7 @@ use std::{
     time::Instant,
 };
 
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     io::Errno,
@@ -92,6 +92,49 @@ impl Signals {
     }
 }
 
+/// Whether the user still waits at the end of a session. The first signal only asks hotdesk to end, which it
+/// does anyway. Another one means that this takes too long. They count for everything at the end together.
+pub struct Patience<'a> {
+    signals: &'a Signals,
+    is_stopping: bool,
+    is_over: bool,
+}
+
+impl<'a> Patience<'a> {
+    pub fn new(signals: &'a Signals) -> Self {
+        let is_stopping = signals.stop().is_some();
+        // Those from before do not count.
+        signals.is_impatient();
+        Self {
+            signals,
+            is_stopping,
+            is_over: false,
+        }
+    }
+
+    /// From the next step on, one more signal is enough if there was any before, also from closing a window.
+    pub fn next_step(&mut self) {
+        // In this order, a signal that arrives right now does not count twice.
+        let is_stopping = self.signals.stop().is_some();
+        self.update();
+        self.is_stopping |= is_stopping;
+    }
+
+    /// Fails if the user does not want to wait any longer.
+    pub fn check(&mut self) -> Result<()> {
+        self.update();
+        ensure!(!self.is_over, "a further signal has ended the wait");
+        Ok(())
+    }
+
+    fn update(&mut self) {
+        if self.signals.is_impatient() {
+            self.is_over |= self.is_stopping;
+            self.is_stopping = true;
+        }
+    }
+}
+
 #[allow(
     unsafe_code,
     reason = "no safe interface tells how a signal is handled"
@@ -103,5 +146,69 @@ fn is_ignored(signal: i32) -> bool {
     unsafe {
         libc::sigaction(signal, std::ptr::null(), action.as_mut_ptr()) == 0
             && action.assume_init().sa_sigaction == libc::SIG_IGN
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    impl Signals {
+        /// Without real signals, which would reach all tests.
+        pub fn for_tests() -> Self {
+            Self {
+                wake: UnixStream::pair().unwrap().0,
+                stop: Arc::default(),
+                impatient: Arc::default(),
+            }
+        }
+
+        pub fn send(&self, signal: i32) {
+            self.stop
+                .store(signal.try_into().unwrap(), Ordering::SeqCst);
+            if signal != SIGHUP {
+                self.impatient.store(true, Ordering::SeqCst);
+            }
+        }
+    }
+
+    #[test]
+    fn signals_count_over_all_steps() {
+        // Each entry is a step with its signals. The last one is where the wait ends.
+        let ends_in = |before: &[i32], steps: &[&[i32]]| {
+            let signals = Signals::for_tests();
+            for signal in before {
+                signals.send(*signal);
+            }
+            let mut patience = Patience::new(&signals);
+            steps.iter().position(|step| {
+                patience.next_step();
+                step.iter().any(|signal| {
+                    signals.send(*signal);
+                    patience.check().is_err()
+                })
+            })
+        };
+        assert_eq!(ends_in(&[], &[&[SIGINT], &[]]), None);
+        assert_eq!(ends_in(&[], &[&[SIGINT, SIGINT]]), Some(0));
+        assert_eq!(ends_in(&[], &[&[SIGINT], &[], &[SIGTERM]]), Some(2));
+        // What has ended the session is the first one.
+        assert_eq!(ends_in(&[SIGTERM], &[&[], &[SIGINT]]), Some(1));
+        assert_eq!(ends_in(&[SIGHUP], &[&[SIGHUP], &[SIGHUP]]), None);
+        assert_eq!(ends_in(&[], &[&[SIGHUP], &[SIGINT]]), Some(1));
+        assert_eq!(ends_in(&[], &[&[SIGINT, SIGHUP], &[]]), None);
+    }
+
+    #[test]
+    fn a_signal_between_two_steps_counts_once() {
+        let signals = Signals::for_tests();
+        let mut patience = Patience::new(&signals);
+        patience.next_step();
+        signals.send(SIGINT);
+        patience.next_step();
+        assert!(patience.check().is_ok());
+        signals.send(SIGINT);
+        assert!(patience.check().is_err());
+        assert!(patience.check().is_err());
     }
 }

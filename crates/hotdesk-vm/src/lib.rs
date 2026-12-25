@@ -10,11 +10,20 @@ pub struct Machine {
     pub cpus: u32,
     pub memory_mib: u64,
     /// Raw images that belong to this VM alone. The first one is the system's.
-    pub disks: Vec<PathBuf>,
+    pub disks: Vec<Disk>,
     pub channels: Vec<Channel>,
     pub shares: Vec<Share>,
     /// The vsock port of a guest agent that can set the clock after the host slept.
     pub clock_port: Option<u32>,
+}
+
+/// A raw image that the VM sees as a disk.
+#[derive(Debug, Clone)]
+pub struct Disk {
+    pub path: PathBuf,
+    /// The VM can recognise the disk by this serial number, which has at most 20 characters. The order of the
+    /// disks is not certain, except for the first one.
+    pub serial: Option<&'static str>,
 }
 
 /// Connects a vsock port with a Unix socket on the host.

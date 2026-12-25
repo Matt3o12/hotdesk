@@ -99,6 +99,7 @@ mod tests {
             project: &home.join("project"),
             state: &state,
             visible: std::slice::from_ref(&state),
+            caches: &[],
             programs: &programs,
         };
         assert_eq!(copy(&host, &mut copies), [Path::new("CLAUDE.md")]);

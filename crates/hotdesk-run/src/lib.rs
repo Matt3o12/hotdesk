@@ -89,15 +89,20 @@ impl Run {
             None => Ok(None),
         }
     }
-}
 
-impl Drop for Run {
-    fn drop(&mut self) {
+    /// Stops the VM and waits until its process is gone. The folder stays, with what the VM has written.
+    pub fn stop_vm(&mut self) {
         if let Some(vm) = &mut self.vm {
             // Fails if it has already ended.
             let _ = vm.kill();
             let _ = vm.wait();
         }
+    }
+}
+
+impl Drop for Run {
+    fn drop(&mut self) {
+        self.stop_vm();
         // Without the lock, another start could take the half-deleted folder for a dead run,
         // remove it, and use its name again. This would then delete the folder of a live run.
         //
@@ -295,6 +300,9 @@ mod tests {
         let mut output = run.start_vm(&sleeper()).unwrap();
         assert!(run.vm_exit().unwrap().is_none());
         let path = run.path().to_owned();
+        run.stop_vm();
+        assert!(run.vm_exit().unwrap().is_some());
+        assert!(path.exists());
         drop(run);
         assert!(!path.exists());
         // The end of the output shows that no process is left that could write to it.

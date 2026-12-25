@@ -19,6 +19,7 @@ mod variables;
 use std::{
     env,
     ffi::OsString,
+    fmt::Write,
     fs::{self, DirBuilder, OpenOptions},
     io::{ErrorKind, Read},
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
@@ -48,6 +49,9 @@ const MANAGED_MEMORY: &str = "/etc/claude-code/CLAUDE.md";
 
 /// What Claude should know about the VM. Has to change together with what the VM can do.
 const SURROUNDINGS: &str = include_str!("surroundings.md");
+
+/// Added to the surroundings, followed by a list of the folders.
+const CACHES: &str = include_str!("caches.md");
 
 /// Where an administrator of the host limits what Claude may do. In `/Library`.
 const ORGANIZATION: &[&str] = &[
@@ -97,6 +101,8 @@ pub struct Host<'a> {
     pub state: &'a Path,
     /// Folders that have the same path in the VM, including the state.
     pub visible: &'a [PathBuf],
+    /// Folders in the VM that are kept for later VMs, but that the host does not see.
+    pub caches: &'a [PathBuf],
     pub programs: &'a Programs,
 }
 
@@ -145,7 +151,7 @@ pub fn rules(
     let managed = json!({ "sandbox": { "enabled": false } });
     section.rules.extend([
         Rule::File(File::new(MANAGED_SETTINGS, managed.to_string())),
-        Rule::File(File::new(MANAGED_MEMORY, SURROUNDINGS)),
+        Rule::File(File::new(MANAGED_MEMORY, surroundings(host.caches))),
         // Nobody can scroll in a pager for Claude.
         Rule::Variable("GIT_PAGER".to_owned(), "cat".into()),
     ]);
@@ -232,6 +238,17 @@ pub fn rules(
     section.warn_about_links(&broken);
     section.rules.extend(copies.into_files().map(Rule::File));
     Ok(section)
+}
+
+fn surroundings(caches: &[PathBuf]) -> String {
+    let mut text = SURROUNDINGS.to_owned();
+    if !caches.is_empty() {
+        text.push_str(CACHES);
+        for cache in caches {
+            let _ = writeln!(text, "  - `{}`", cache.display());
+        }
+    }
+    text
 }
 
 fn has_organization(library: &Path, home: &Path) -> bool {
@@ -518,6 +535,7 @@ mod tests {
                 project: &project,
                 state: &folder,
                 visible: &[project.clone(), folder.clone()],
+                caches: &[],
                 programs: &programs,
             };
             let state = State {
@@ -577,6 +595,14 @@ mod tests {
         assert_eq!(section.content(&source.join(SETTINGS)).unwrap(), b"{}");
         let variable = Rule::Variable(VARIABLE.to_owned(), source.into());
         assert!(section.rules.contains(&variable));
+    }
+
+    #[test]
+    fn claude_learns_which_folders_are_caches() {
+        assert_eq!(surroundings(&[]), SURROUNDINGS);
+        let text = surroundings(&["/work/target".into(), "/home/agent/.a b".into()]);
+        assert!(text.starts_with(SURROUNDINGS));
+        assert!(text.ends_with("again.\n  - `/work/target`\n  - `/home/agent/.a b`\n"));
     }
 
     #[test]
