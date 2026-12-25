@@ -1,0 +1,23 @@
+[package]
+name = "hotdesk-dev-shell"
+description = "Finds the dev shell of a project and everything that decides about it"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+hotdesk-repository.workspace = true
+hotdesk-rules.workspace = true
+rustix.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

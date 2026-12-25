@@ -1,0 +1,518 @@
+//! Finds the dev shell of a project, and tells whether a prepared one still fits.
+//!
+//! The flake is not trusted. Nothing here evaluates it: that happens in a VM, with the scripts next to
+//! this file. The host only compares files.
+//!
+//! A shell depends on all files that Nix has read for it, which the VM reports. Some things can change
+//! a shell without reading a file. Of these, a new file for Nix, a new `flake.lock` and new names in
+//! folders that Nix has listed are noticed too. What remains is a flake that asks whether a certain
+//! other file exists.
+
+mod choice;
+mod folder;
+mod source;
+
+use std::{
+    ffi::OsString,
+    fs,
+    path::{Path, PathBuf},
+};
+
+use anyhow::{Context, Result, bail, ensure};
+use hotdesk_repository::{Git, Repository, project};
+use hotdesk_rules::{Access, File, Mount, Rule};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+pub use crate::choice::Choice;
+pub use crate::source::Copying;
+use crate::source::{Parts, Source, hex};
+
+const FLAKE: &str = "flake.nix";
+
+/// Change this when the same scripts would give another result, or when `Info` changes.
+const FORMAT: u32 = 1;
+
+const PREPARE: &str = include_str!("prepare.sh");
+const ENTER: &str = include_str!("enter.sh");
+
+/// Folder for what the VM needs while it prepares a shell.
+const INPUT: &str = "/run/hotdesk/shell";
+
+/// Where the VM leaves what [`Flake::describe`] needs.
+pub const RESULT: &str = "/run/hotdesk/shell/result.json";
+
+/// Makes the disk usable for other VMs. It runs as root once everything else is done.
+pub const FINISH: &str = include_str!("finish.sh");
+
+/// If more files than this decide about a shell, it is probably built from the whole project.
+const MANY_FILES: usize = 200;
+
+/// A report with more than this makes no sense, and every start would have to compare it.
+const MAX_PARTS: usize = 100_000;
+
+#[derive(Debug)]
+pub enum Found {
+    Nothing,
+    /// There is a flake, but Git does not know it, so Nix would not find it.
+    Unknown(PathBuf),
+    Flake(Flake),
+}
+
+/// A flake with a dev shell, or maybe without one.
+#[derive(Debug)]
+pub struct Flake {
+    /// Only sessions of the same project can use what was prepared for it. For all worktrees of a
+    /// repository, this is the Git folder that they share. An agent in one of them can already change
+    /// what happens in the others through that folder.
+    pub project: PathBuf,
+    /// The folder with `flake.nix`
+    pub folder: PathBuf,
+    source: Source,
+    /// The same folder in the source
+    inside: String,
+    /// What the user has asked for
+    name: Option<String>,
+}
+
+/// The shell on a prepared disk.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Shell {
+    /// Nothing if the flake has no shell.
+    #[serde(rename = "shell")]
+    pub name: Option<String>,
+    /// Paths of its programs in the VM
+    pub programs: Vec<String>,
+}
+
+/// What the VM reports. It ran nothing but Nix, but a flake can have an influence on that. Paths are
+/// only used to compare files of the source.
+#[derive(Debug, Serialize, Deserialize)]
+struct Report {
+    shell: Option<String>,
+    programs: Vec<String>,
+    /// The files that Nix has read
+    files: Vec<PathBuf>,
+    /// The links that it has followed
+    links: Vec<PathBuf>,
+    /// The folders that it has listed
+    folders: Vec<PathBuf>,
+}
+
+/// Everything that is known about a prepared shell.
+#[derive(Debug, Serialize, Deserialize)]
+struct Info {
+    /// The system and hotdesk's scripts
+    system: String,
+    inside: String,
+    name: Option<String>,
+    /// What all of this was like
+    state: String,
+    #[serde(flatten)]
+    report: Report,
+}
+
+/// Finds the flake that the user has chosen, or that of the project. For the latter, it is fine if there
+/// is none. `check` fails if a VM must not see a folder, and otherwise returns it without links.
+pub fn find(
+    choice: &Choice,
+    current_project: &Path,
+    home: &Path,
+    git: &Git,
+    check: &dyn Fn(&Path) -> Result<PathBuf>,
+) -> Result<Found> {
+    let (folder, name) = match choice {
+        Choice::None => return Ok(Found::Nothing),
+        Choice::Project => (None, None),
+        Choice::Named { folder, name } => (folder.as_deref(), name.clone()),
+    };
+    let folder = match folder {
+        Some(folder) => {
+            let folder = std::path::absolute(choice::expand(folder, home))?;
+            check(&folder).context("cannot use the folder of the dev shell")?
+        }
+        None => current_project.to_owned(),
+    };
+    let flake = folder.join(FLAKE);
+    if fs::symlink_metadata(&flake).is_err() {
+        ensure!(
+            *choice == Choice::Project,
+            "there is no dev shell in {}, because it has no {FLAKE}",
+            folder.display()
+        );
+        return Ok(Found::Nothing);
+    }
+
+    let mut root = project(&folder);
+    let home = fs::canonicalize(home).unwrap_or_else(|_| home.to_owned());
+    if home.starts_with(root) {
+        // The whole home folder is in Git. Nothing outside of this folder may get into a VM.
+        root = &folder;
+    }
+    // This can be a folder above the one that the user has named.
+    let checked = check(root).context("cannot use the repository of the dev shell")?;
+    ensure!(
+        checked == root,
+        "{} is changing at the moment",
+        root.display()
+    );
+    let repository = Repository::open(root)?;
+    let files = match &repository {
+        Some(_) => Some(git.files_in(root)?.values()?),
+        None => None,
+    };
+    let project = match repository {
+        Some(repository) if repository.is_confirmed(git)? => repository.common_dir,
+        _ => root.to_owned(),
+    };
+    let source = Source::new(root.to_owned(), files)
+        .with_context(|| format!("cannot use the files in {}", root.display()))?;
+    let inside = folder.strip_prefix(root)?;
+    if !source.has(&inside.join(FLAKE)) {
+        if *choice != Choice::Project {
+            bail!("{}", unknown(&flake));
+        }
+        return Ok(Found::Unknown(flake));
+    }
+    let inside = inside
+        .to_str()
+        .with_context(|| format!("Nix cannot use the path {}", folder.display()))?
+        .to_owned();
+    Ok(Found::Flake(Flake {
+        project,
+        folder,
+        source,
+        inside,
+        name,
+    }))
+}
+
+/// Why a flake is not used.
+pub fn unknown(flake: &Path) -> String {
+    format!(
+        "{} is not used, because Git does not know it, and Nix only sees files that Git knows. 'git \
+         add --intent-to-add' changes that",
+        flake.display()
+    )
+}
+
+impl Flake {
+    /// The shell that was prepared earlier, if everything that decides about it is still the same.
+    /// `system` stands for the system that it was prepared on. Fails soon after `stopped` returns true.
+    pub fn fits(
+        &self,
+        info: &[u8],
+        system: &str,
+        stopped: &dyn Fn() -> bool,
+    ) -> Result<Option<Shell>> {
+        let Ok(info) = serde_json::from_slice::<Info>(info) else {
+            return Ok(None);
+        };
+        let fits = info.system == made_with(system)
+            && info.inside == self.inside
+            && info.name == self.name
+            && info.state == self.source.state(info.report.parts(), false, stopped)?;
+        Ok(fits.then(|| info.report.into()))
+    }
+
+    /// Copies the flake to an empty folder without links on the way, from which a VM can prepare the
+    /// shell. It gets nothing else of the host. Returns how many files are not in the copy, because
+    /// another one has almost the same name.
+    pub fn copy_to(&self, folder: &Path, copying: &Copying) -> Result<usize> {
+        self.source
+            .copy_to(folder, copying)
+            .with_context(|| format!("cannot copy the flake in {}", self.folder.display()))
+    }
+
+    /// What the VM that prepares the shell receives. `copy` is a folder without links.
+    pub fn rules(&self, copy: PathBuf) -> Vec<Rule> {
+        let input = Path::new(INPUT);
+        vec![
+            Rule::Mount(Mount {
+                source: copy,
+                target: input.join("source"),
+                access: Access::ReadOnly,
+            }),
+            Rule::File(File::new(input.join("prepare"), PREPARE)),
+            Rule::File(File::new(input.join("enter"), ENTER)),
+            Rule::Variable("LANG".to_owned(), "C.UTF-8".into()),
+        ]
+    }
+
+    /// The command that prepares the shell.
+    pub fn command(&self) -> Vec<OsString> {
+        let script = Path::new(INPUT).join("prepare");
+        let name = self.name.as_deref().unwrap_or_default();
+        vec![
+            "bash".into(),
+            script.into(),
+            self.inside.as_str().into(),
+            name.into(),
+        ]
+    }
+
+    /// Turns what the VM has left in [`RESULT`] into what has to be stored with the disk. The project
+    /// may have changed in the meantime, so this depends on the copy that the VM has used.
+    pub fn describe(
+        &self,
+        copy: &Path,
+        result: &[u8],
+        system: &str,
+        stopped: &dyn Fn() -> bool,
+    ) -> Result<(Vec<u8>, Shell)> {
+        let report: Report =
+            serde_json::from_slice(result).context("the VM has not described the dev shell")?;
+        ensure!(
+            report.files.len() + report.links.len() + report.folders.len() <= MAX_PARTS
+                && report.programs.len() <= MAX_PARTS,
+            "the dev shell depends on too many files"
+        );
+        let info = Info {
+            system: made_with(system),
+            inside: self.inside.clone(),
+            name: self.name.clone(),
+            state: self.source.at(copy).state(report.parts(), true, stopped)?,
+            report,
+        };
+        Ok((serde_json::to_vec(&info)?, info.report.into()))
+    }
+}
+
+/// How many files decide about a stored shell, if these are so many that it is prepared again after
+/// almost every change.
+pub fn many_files(info: &[u8]) -> Option<usize> {
+    let info: Info = serde_json::from_slice(info).ok()?;
+    Some(info.report.files.len()).filter(|count| *count > MANY_FILES)
+}
+
+/// The command that runs another one in the dev shell. Every login shell enters it.
+pub fn inside(command: Vec<OsString>) -> Vec<OsString> {
+    let shell = ["bash", "--login", "-c", "exec \"$@\"", "bash"].map(OsString::from);
+    shell.into_iter().chain(command).collect()
+}
+
+impl Report {
+    fn parts(&self) -> Parts<'_> {
+        Parts {
+            files: &self.files,
+            links: &self.links,
+            folders: &self.folders,
+        }
+    }
+}
+
+impl From<Report> for Shell {
+    fn from(report: Report) -> Self {
+        Self {
+            name: report.shell,
+            programs: report.programs,
+        }
+    }
+}
+
+fn made_with(system: &str) -> String {
+    let mut hasher = Sha256::new();
+    for part in [&FORMAT.to_string(), system, PREPARE, ENTER, FINISH] {
+        hasher.update(part);
+        hasher.update([0]);
+    }
+    hex(&hasher.finalize())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::os::unix::fs::symlink;
+    use tempfile::TempDir;
+
+    struct Fixture {
+        _folder: TempDir,
+        project: PathBuf,
+    }
+
+    /// Outside of Git, because these tests also run where there is none.
+    fn fixture() -> Fixture {
+        let folder = tempfile::tempdir().unwrap();
+        let project = fs::canonicalize(folder.path()).unwrap().join("project");
+        fs::create_dir_all(project.join("sub")).unwrap();
+        for file in ["flake.nix", "toolchain", "sub/flake.nix", "source.c"] {
+            fs::write(project.join(file), file).unwrap();
+        }
+        symlink("toolchain", project.join("link")).unwrap();
+        Fixture {
+            _folder: folder,
+            project,
+        }
+    }
+
+    impl Fixture {
+        fn find(&self, choice: &str) -> Result<Found> {
+            // Usually somewhere else
+            let home = if choice.starts_with('~') {
+                self.project.join("sub")
+            } else {
+                "/home".into()
+            };
+            let choice = if choice.is_empty() {
+                Choice::Project
+            } else {
+                choice.parse().unwrap()
+            };
+            // Like hotdesk, except for the links
+            let check = |folder: &Path| {
+                ensure!(!home.starts_with(folder), "contains the home folder");
+                Ok(fs::canonicalize(folder).unwrap_or_else(|_| folder.to_owned()))
+            };
+            find(
+                &choice,
+                &self.project,
+                &home,
+                &Git::new("false".into()),
+                &check,
+            )
+        }
+
+        fn flake(&self, choice: &str) -> Flake {
+            match self.find(choice).unwrap() {
+                Found::Flake(flake) => flake,
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    /// A report of the VM about these files.
+    fn result(file: &str) -> Vec<u8> {
+        json!({
+            "shell": "default",
+            "programs": ["/nix/store/x/bin/tool"],
+            "files": ["flake.nix", file],
+            "links": ["link"],
+            "folders": ["sub"],
+        })
+        .to_string()
+        .into()
+    }
+
+    fn describe(flake: &Flake, copy: &Path) -> (Vec<u8>, Shell) {
+        flake
+            .describe(copy, &result("toolchain"), "system", &|| false)
+            .unwrap()
+    }
+
+    fn fits(flake: &Flake, info: &[u8], system: &str) -> Option<Shell> {
+        flake.fits(info, system, &|| false).unwrap()
+    }
+
+    fn copy(flake: &Flake, folder: &Path) {
+        fs::create_dir(folder).unwrap();
+        let copying = Copying {
+            stopped: &|| false,
+            large: &|| {},
+        };
+        assert_eq!(flake.copy_to(folder, &copying).unwrap(), 0);
+    }
+
+    #[test]
+    fn every_change_that_matters_is_noticed() {
+        type Change = fn(&Path) -> std::io::Result<()>;
+        let changes: &[(bool, Change)] = &[
+            (true, |_| Ok(())),
+            (true, |project| fs::write(project.join("source.c"), "new")),
+            (true, |project| fs::write(project.join("new.c"), "new")),
+            (false, |project| fs::write(project.join("flake.nix"), "new")),
+            (false, |project| fs::write(project.join("toolchain"), "new")),
+            (false, |project| fs::remove_file(project.join("toolchain"))),
+            (false, |project| {
+                fs::write(project.join("flake.lock"), "new")
+            }),
+            (false, |project| fs::write(project.join("sub/new"), "new")),
+            (false, |project| {
+                fs::remove_file(project.join("link"))?;
+                symlink("source.c", project.join("link"))
+            }),
+        ];
+        for (number, (is_same, change)) in changes.iter().enumerate() {
+            let fixture = fixture();
+            let flake = fixture.flake("");
+            let (info, shell) = describe(&flake, &fixture.project);
+            assert_eq!(shell.programs, ["/nix/store/x/bin/tool"]);
+            change(&fixture.project).unwrap();
+            let found = fits(&fixture.flake(""), &info, "system");
+            assert_eq!(found, is_same.then_some(shell), "{number}");
+        }
+    }
+
+    #[test]
+    fn a_change_during_the_preparation_is_noticed() {
+        let fixture = fixture();
+        let flake = fixture.flake("");
+        let copied = fixture.project.parent().unwrap().join("copy");
+        copy(&flake, &copied);
+        let (info, _) = describe(&flake, &copied);
+        assert!(fits(&flake, &info, "system").is_some());
+        fs::write(fixture.project.join("sub/new"), "").unwrap();
+        let (info, _) = describe(&flake, &copied);
+        assert_eq!(fits(&flake, &info, "system"), None);
+    }
+
+    #[test]
+    fn a_shell_only_fits_what_it_was_made_for() {
+        let fixture = fixture();
+        let flake = fixture.flake("");
+        let (info, shell) = describe(&flake, &fixture.project);
+        assert_eq!(fits(&flake, &info, "system"), Some(shell));
+        assert_eq!(fits(&flake, &info, "other"), None);
+        assert_eq!(fits(&fixture.flake("ci"), &info, "system"), None);
+        let sub = fixture.project.join("sub").display().to_string();
+        assert_eq!(fits(&fixture.flake(&sub), &info, "system"), None);
+        assert_eq!(fits(&flake, b"{}", "system"), None);
+    }
+
+    #[test]
+    fn a_report_can_only_name_files_of_the_copy() {
+        let fixture = fixture();
+        let flake = fixture.flake("");
+        let outside = fixture.project.parent().unwrap().join("key");
+        fs::write(&outside, "secret").unwrap();
+        for path in ["../key", outside.to_str().unwrap(), "missing", ""] {
+            let result = flake.describe(&fixture.project, &result(path), "system", &|| false);
+            assert!(result.is_err(), "{path}");
+        }
+    }
+
+    #[test]
+    fn folders_that_no_vm_may_see_are_refused() {
+        let fixture = fixture();
+        for choice in ["~", "~/.."] {
+            assert!(fixture.find(choice).is_err(), "{choice}");
+        }
+    }
+
+    #[test]
+    fn only_a_requested_flake_has_to_exist() {
+        let fixture = fixture();
+        fs::remove_file(fixture.project.join("flake.nix")).unwrap();
+        assert!(matches!(fixture.find(""), Ok(Found::Nothing)));
+        assert!(matches!(fixture.find("none"), Ok(Found::Nothing)));
+        for choice in ["ci", "./missing"] {
+            assert!(fixture.find(choice).is_err(), "{choice}");
+        }
+    }
+
+    #[test]
+    fn a_flake_in_the_home_folder_does_not_include_the_rest() {
+        let fixture = fixture();
+        // Like a home folder in Git
+        for path in [".git/objects", ".git/refs", "sub/shells"] {
+            fs::create_dir_all(fixture.project.join(path)).unwrap();
+        }
+        fs::write(fixture.project.join(".git/HEAD"), "").unwrap();
+        fs::write(fixture.project.join("sub/shells/flake.nix"), "").unwrap();
+        let flake = fixture.flake("~/shells");
+        assert_eq!(flake.project, fixture.project.join("sub/shells"));
+        let copied = fixture.project.join("copy");
+        copy(&flake, &copied);
+        assert_eq!(fs::read_dir(copied).unwrap().count(), 1);
+    }
+}

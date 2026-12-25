@@ -35,7 +35,8 @@ in
   '';
 
   shell = check "shell" [ pkgs.shellcheck ] ''
-    shellcheck --shell=bash nix/vm-image/*.sh nix/vm-image/files/usr/lib/hotdesk/*
+    shellcheck --shell=bash nix/vm-image/*.sh nix/vm-image/files/usr/lib/hotdesk/* \
+      crates/*/src/*.sh
   '';
 
   python = check "python" [ pkgs.ruff ] ''
