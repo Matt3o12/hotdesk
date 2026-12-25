@@ -1,0 +1,48 @@
+Tell a VM when the host has finished sending.
+
+Without this patch, the end of a connection never reaches a program in the VM that waits for it. It
+is common that a server just closes the connection after its answer.
+
+Source:  https://github.com/Code-Hex/vz/pull/331 and https://github.com/Code-Hex/vz/pull/334
+License: MIT, like vz itself, a library that vfkit uses. Copyright (c) 2025 codehex. This file is
+         not covered by hotdesk's license.
+
+Can be removed once a released vfkit uses vz 4.0.0 or later.
+
+--- a/vendor/github.com/Code-Hex/vz/v3/socket.go
++++ b/vendor/github.com/Code-Hex/vz/v3/socket.go
+@@ -7,6 +7,7 @@
+ */
+ import "C"
+ import (
++	"errors"
+ 	"fmt"
+ 	"net"
+ 	"os"
+@@ -292,6 +293,26 @@
+ 	return v.rawConn.Close()
+ }
+ 
++// CloseWrite shuts down the writing side of the connection.
++// If the underlying connection does not support CloseWrite, it returns an error
++// wrapping [errors.ErrUnsupported] and leaves the connection open.
++func (v *VirtioSocketConnection) CloseWrite() error {
++	if cw, ok := v.rawConn.(interface{ CloseWrite() error }); ok {
++		return cw.CloseWrite()
++	}
++	return fmt.Errorf("vsock CloseWrite: %w", errors.ErrUnsupported)
++}
++
++// CloseRead shuts down the reading side of the connection.
++// If the underlying connection does not support CloseRead, it returns an error
++// wrapping [errors.ErrUnsupported] and leaves the connection open.
++func (v *VirtioSocketConnection) CloseRead() error {
++	if cr, ok := v.rawConn.(interface{ CloseRead() error }); ok {
++		return cr.CloseRead()
++	}
++	return fmt.Errorf("vsock CloseRead: %w", errors.ErrUnsupported)
++}
++
+ // LocalAddr returns the local network address.
+ func (v *VirtioSocketConnection) LocalAddr() net.Addr { return v.rawConn.LocalAddr() }
+ 
