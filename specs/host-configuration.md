@@ -77,7 +77,8 @@ editor, Git with its tools, and Claude's settings.
 - **It is built for Linux**, so programs that a configuration refers to exist in the VM.
 - **It is a layer on top of the image**, not a new image. The base image stays the same for
   everyone and can be cached, while the layer is small and private.
-- **It is read-only and shared** by all VMs, like a prepared [dev shell](dev-shells.md).
+- **It is read-only and shared** by all VMs, unlike a prepared [dev shell](dev-shells.md), of which
+  each VM gets a copy.
 - **It replaces the matching built-in sections.** Nothing is copied from the host that the
   layer already provides.
 - It only covers the user's environment. System services belong in the image or in an

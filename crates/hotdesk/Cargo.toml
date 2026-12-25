@@ -11,13 +11,16 @@ publish.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 hotdesk-claude.workspace = true
+hotdesk-dev-shell.workspace = true
 hotdesk-folders.workspace = true
 hotdesk-git.workspace = true
 hotdesk-notice.workspace = true
+hotdesk-prepared.workspace = true
 hotdesk-repository.workspace = true
 hotdesk-rules.workspace = true
 hotdesk-session.workspace = true
 hotdesk-vfkit.workspace = true
+rustix.workspace = true
 signal-hook.workspace = true
 
 [lints]

@@ -45,6 +45,11 @@ the dev shell, or force it to be prepared again.
 `--add-dir FOLDER` can be repeated. `:ro` at the end makes the folder read-only. If the same folder
 is added both ways, it is writable.
 
+`--dev-shell` takes the name of a shell in the project's flake, a folder, or `FOLDER#NAME`. A folder
+contains a slash or is `.`, `..` or `~`, so `./tools` is a folder and `tools` a name. `none` means the
+plain system. `HOTDESK_DEV_SHELL` sets the same for all runs, and the option wins.
+`--refresh-dev-shell` prepares the shell again.
+
 ## Completion
 
 Completion for bash, fish and zsh covers commands, options, the profiles that are enabled,

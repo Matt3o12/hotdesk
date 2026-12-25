@@ -12,7 +12,7 @@ deleted afterwards. Your project folder, the agent's own state and the caches
 stay.
 
 **Status:** early development. `hotdesk claude` and `hotdesk shell` open in a new VM that sees
-the project and has a network, but not the tools of the project yet.
+the project, has a network, and brings the tools of the project's Nix dev shell.
 
 ## Goals
 
@@ -74,6 +74,7 @@ the first two, and finds the programs, including `hotdesk-connect`, through `PAT
 | `HOTDESK_KERNEL`    | The kernel's file                                                  |
 | `HOTDESK_IMAGE`     | Folder with the image                                              |
 | `HOTDESK_TOOLS`     | Folder with the programs that hotdesk runs on the host             |
+| `HOTDESK_DEV_SHELL` | Same values as for the option `--dev-shell`, which wins            |
 | `HOTDESK_CACHE_DIR` | Where hotdesk stores its data. `~/.cache/hotdesk` if it is not set |
 
 ## License

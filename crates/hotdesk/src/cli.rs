@@ -9,6 +9,7 @@ use std::{
 
 use anyhow::{Result, bail};
 use clap::Parser;
+use hotdesk_dev_shell::Choice;
 use hotdesk_folders::Added;
 
 /// Start a coding agent in a disposable Linux VM
@@ -33,6 +34,15 @@ pub struct Cli {
     /// only read it
     #[arg(long, value_name = "FOLDER[:ro]")]
     add_dir: Vec<OsString>,
+
+    /// Dev shell for the session: NAME, FOLDER or FOLDER#NAME of a flake, or none for the plain system
+    /// [default: that of the project, if it has one]
+    #[arg(long, value_name = "SHELL")]
+    pub dev_shell: Option<Choice>,
+
+    /// Prepare the dev shell again, for example if it depends on something that hotdesk cannot notice
+    #[arg(long)]
+    pub refresh_dev_shell: bool,
 
     // Everything from the first word on is kept as it is, including options and "--".
     #[command(subcommand)]
@@ -162,6 +172,14 @@ mod tests {
             read_only,
         };
         assert_eq!(cli.added(), [added("a", false), added("/b", true)]);
+    }
+
+    #[test]
+    fn a_dev_shell_can_be_chosen() {
+        let shell = |args: &[&str]| parse(args).unwrap().dev_shell;
+        assert_eq!(shell(&["shell"]), None);
+        assert_eq!(shell(&["--dev-shell", "none", "shell"]), Some(Choice::None));
+        assert!(parse(&["--dev-shell", "", "shell"]).is_err());
     }
 
     #[test]

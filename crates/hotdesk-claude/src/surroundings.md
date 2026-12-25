@@ -21,6 +21,9 @@ is deleted when the session ends.
 https://HOST:PORT` shows the reason in the answer of the proxy, whatever the port is for.
 - `localhost` is this VM, not the user's computer. The user's browser cannot open a server that you
   start here.
+- If `HOTDESK_DEV_SHELL_PATH` is set, you are in the Nix dev shell of the project, and its tools are in
+  `PATH`. Changes of the flake have an effect from the next session on, or in `nix develop`.
+- `nix run nixpkgs#TOOL` and `nix shell nixpkgs#TOOL` provide more tools until the VM is deleted.
 - `sudo apt update` and then `sudo apt install` add Debian packages until the VM is deleted.
 - There are no credentials for pushing to a remote repository. Commit, and leave pushing to the user.
 - The user's computer may run another system, and it sees files that you build in the project. Programs

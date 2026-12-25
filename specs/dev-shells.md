@@ -15,29 +15,63 @@ The first match wins:
 3. The project's default shell
 4. None: the plain Debian system
 
+The user can name a shell of the project's flake, a folder with another flake, or both. `none` starts
+without a dev shell, also if the project has one. A project without a flake starts as fast as before.
+
+A relative folder starts where the user is, also if it comes from a variable. A `.envrc` therefore needs
+an absolute path. The same rules as for other folders apply to it: a flake cannot be the home folder, or
+be reached through a link that an agent can change.
+
+If the user has named a shell that does not exist, that is an error. The same holds for a flake that
+does not work: hotdesk shows Nix's error and how to start without the shell, instead of doing that by
+itself.
+
+A flake in a Git repository consists of the files that Git knows, like for Nix. If Git does not know
+`flake.nix` itself, hotdesk says so and starts without the shell.
+
 hotdesk does not interpret `.envrc` files. They can set hotdesk's environment variables.
 
 ## Preparing it
 
 - **The shell is built inside a VM.** It has to be a Linux shell, and this way the host
   neither evaluates nor builds a flake that an agent may have changed.
+- **That VM has no agent and no secrets.** It gets a read-only copy of the files that belong to the
+  flake, without the Git folder, and nothing else of the project, of the user, or of the agent's state.
+  Outside of Git, that is the whole folder of the flake.
+- **The flake is never changed.** If its lock file is missing or incomplete, Nix chooses the versions
+  while the shell is prepared, and they stay until it is prepared again.
+- **Settings for Nix in the flake are accepted**, such as additional caches. They only have an effect
+  on what is prepared for this project.
 - **The result is kept and reused** until something that defines the shell changes: the
   flake, its lock file, or the Nix files it uses. Other changes in the project do not count,
   and finding out must be quick even in a large project. A normal start does no Nix work.
+- **Changes are noticed by what Nix has read**: the content of these files and whether they are
+  executable, new names in the folders that it has listed, new Nix files anywhere in the flake, and the lock file. What remains is a flake
+  that only asks whether some other file exists. A shell that is built from the whole project is
+  prepared again after almost every change, and hotdesk points that out.
 - **The user can force it to be prepared again**, for changes that hotdesk cannot detect.
 - **An interrupted or failed preparation is never reused.** Two sessions that prepare the
   same shell at once do not damage each other's result.
-- **Old results are removed** once a newer one works. A shell can be many gigabytes.
+- **Old results are removed** if nobody has used them for a while. Of each project, only a few stay,
+  because branches can need different ones. A shell can be many gigabytes.
+- **An earlier shell of the same project speeds up the next one.** Only what has changed is downloaded
+  or built, unless the user has forced it to be prepared again.
 - **The user sees what is happening**, because the first time can take minutes.
-- **The prepared tools are read-only and shared** by all VMs, see [storage](storage.md).
+- **No session can change a prepared shell**, and none is shared between projects, see
+  [storage](storage.md).
 
-If the flake is outside the project, it is made available to the preparation read-only.
+A flake outside of the project counts as a project of its own.
 
 ## Inside the session
 
 The agent, everything it starts, and `hotdesk shell` get the same environment.
 
-- **All of the shell counts**: programs, variables and its start-up hook.
+- **All of the shell counts**: programs, variables and its start-up hook. The hook runs when the
+  session starts, in the project, and cannot ask for input. A hook that ends the shell also ends the
+  session, and hotdesk says so. Replacing the shell with another one (`exec zsh`) is left out.
+- **What hotdesk sets wins** over variables of the shell, for example those for the network and for the
+  agent. Only the language and the editor are up to the shell. An exception are variables that a hook
+  makes read-only.
 - **The interactive shell is a complete one.** Dev shells often bring a minimal Bash without
   history or completion, which must not replace it.
 - **Nothing waits for input by surprise.** Git uses no pager, and an editor is always set.
@@ -56,4 +90,11 @@ a dev shell and belongs in the [image](vm-image.md) or an [extension](extensions
 
 - The shell must support Linux. A shell that only works on macOS is an error, not a silent
   fallback to the plain system.
-- Preparing a large shell may need more memory than a normal session.
+- Preparing a large shell may need more memory than a normal session. The VM for it has more, and the
+  option for memory raises that further.
+- A flake cannot find out which commit it belongs to (`self.rev`), because it is prepared without Git.
+- Without a lock file, `nixpkgs` is the only input that a flake can name without saying where it is.
+- Inputs that need credentials do not work, because the VM has none.
+- A start-up hook can write to the project, for example Git hooks that refer to programs in the VM.
+  Such files do not work on the host.
+- What the hook starts in the background or stores outside of the project ends with the session.

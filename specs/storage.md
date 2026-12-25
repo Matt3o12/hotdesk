@@ -1,17 +1,28 @@
 # Storage
 
 VMs are thrown away, so everything that should be reused is kept on the host. All of it
-can be deleted at any time, at the cost of a slower next start. Source code never lives
-here.
+can be deleted at any time, at the cost of a slower next start. Nothing here is the only copy of
+the user's work.
 
-**Until the first cache exists, nothing is kept.** Only mounted folders, such as the project
-and the agent's state, survive a session.
+**Until the first cache exists, nothing of a session is kept.** Only mounted folders, such as the
+project and the agent's state, survive it.
 
 ## Prepared dev shells
 
-The tools of a dev shell are kept on a disk that is written once and read-only from then
-on. Any number of VMs can use it at the same time. When the shell changes, a new disk is
-created, and VMs that are still running keep the old one.
+A dev shell is kept as a complete system disk on which it is already installed. It is written once, by
+the VM that prepares the shell. Each session gets a copy of it, which takes no time and no space
+until the session changes something. Any number of VMs can therefore use a shell at the same time,
+none can change it for others, and deleting it does not affect those that are still running.
+
+- **It contains nothing that tells VMs apart**, such as a machine's identity or logs.
+- **It does not contain the project**, except for files that the shell itself uses, such as a script that
+  it refers to. The copy of the flake is deleted once the shell is ready.
+- **It belongs to one project.** A flake can influence how Nix works while its shell is prepared, and
+  this must not reach other projects. Two projects with the same flake therefore each have a disk.
+- **All worktrees of a repository are one project here.** They share a Git folder that each of them can
+  write to, so they are not protected from each other anyway.
+- It takes the space of its tools. The system itself is shared with other disks where the file system
+  can do that.
 
 The host's own Nix store is not used, because macOS cannot represent all Linux packages
 in it faithfully: its file names ignore upper and lower case.

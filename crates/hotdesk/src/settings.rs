@@ -3,7 +3,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
+use hotdesk_dev_shell::Choice;
 use hotdesk_repository::Git;
 use hotdesk_session::Tools;
 
@@ -43,6 +44,17 @@ impl Settings {
                 resize2fs: tool("resize2fs"),
             },
         })
+    }
+}
+
+/// The dev shell from the environment. An empty variable counts as missing, like for paths.
+pub fn dev_shell() -> Result<Choice> {
+    match env::var("HOTDESK_DEV_SHELL") {
+        Ok(text) if !text.is_empty() => text
+            .parse()
+            .map_err(|error| anyhow!("HOTDESK_DEV_SHELL is not usable: {error}")),
+        Err(env::VarError::NotUnicode(_)) => bail!("HOTDESK_DEV_SHELL is not usable"),
+        _ => Ok(Choice::Project),
     }
 }
 

@@ -1,18 +1,25 @@
 mod cli;
+mod dev_shell;
 mod settings;
 
-use std::{env, ffi::OsString, fs, os::unix::ffi::OsStrExt, path::PathBuf, process::ExitCode};
+use std::{
+    env, ffi::OsString, fs, os::unix::ffi::OsStrExt, path::PathBuf, process::ExitCode, thread,
+};
 
 use anyhow::{Context, Result, ensure};
 use clap::Parser;
 use hotdesk_folders::{Folders, Request};
 use hotdesk_notice::notice;
 use hotdesk_rules::{Plan, Rule};
-use hotdesk_session::{Outcome, Setup, Signals};
+use hotdesk_session::{DiskGone, Outcome, Setup, Signals};
 use hotdesk_vfkit::Vfkit;
 use signal_hook::low_level::emulate_default_handler;
 
-use crate::{cli::Cli, settings::Settings};
+use crate::{
+    cli::Cli,
+    dev_shell::{DevShell, Wish},
+    settings::Settings,
+};
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
@@ -37,6 +44,10 @@ fn start(cli: &Cli) -> Result<Outcome> {
     );
     let command = cli.program()?;
     let settings = Settings::from_environment()?;
+    let choice = match &cli.dev_shell {
+        Some(choice) => choice.clone(),
+        None => settings::dev_shell()?,
+    };
     let folders = hotdesk_folders::find(
         &Request {
             current: &env::current_dir().context("cannot use the current folder")?,
@@ -62,33 +73,87 @@ fn start(cli: &Cli) -> Result<Outcome> {
     }
     let git = hotdesk_git::rules(&settings.git, &folders.repositories)
         .context("cannot find out who you are for Git")?;
-    let claude = claude(cli, &settings, &folders)?;
-    let plan = Plan::new([folders.rules, git, claude, terminal()].concat())?;
-    if !plan.left_out.is_empty() {
-        notice(format!(
-            "{} other worktrees cannot be read in the VM, because there are too many",
-            plan.left_out.len()
-        ));
-    }
+    // A dev shell can take minutes. Find out before that.
+    let state = claude_state(cli, &settings, &folders)?;
 
+    let signals = Signals::register()?;
+    let backend = Vfkit::new(settings.vfkit.clone());
+    let nothing = Plan::new(Vec::new())?;
     let setup = Setup {
-        backend: &Vfkit::new(settings.vfkit),
-        tools: settings.tools,
-        cache: settings.cache,
-        kernel: settings.kernel,
-        image: settings.image,
+        backend: &backend,
+        tools: settings.tools.clone(),
+        cache: settings.cache.clone(),
+        kernel: settings.kernel.clone(),
+        image: settings.image.clone(),
         prepared: None,
         cpus: cli.cpus.unwrap_or_else(cli::default_cpus),
         memory_mib: cli.memory.mib(),
-        command,
-        current: folders.current,
-        plan: &plan,
+        command: Vec::new(),
+        current: folders.current.clone(),
+        plan: &nothing,
     };
-    hotdesk_session::run(&setup, &Signals::register()?)
+    let mut wish = Wish {
+        choice: &choice,
+        refresh: cli.refresh_dev_shell,
+        project: &folders.project,
+        check: &|folder| {
+            hotdesk_folders::check_links(folder, &folders.rules)?;
+            hotdesk_folders::check(folder, &settings.home, &settings.cache)
+        },
+    };
+    loop {
+        let shell = dev_shell::get(&wish, &settings.home, &settings.git, &setup, &signals)?;
+        let (disk, programs) = match shell {
+            DevShell::Plain => (None, Vec::new()),
+            DevShell::Ready { disk, programs } => (Some(disk), programs),
+            DevShell::Stopped(signal) => return Ok(Outcome::Stopped(signal)),
+        };
+        let claude = claude(&settings, &folders, &state, &programs)?;
+        let plan = Plan::new([folders.rules.clone(), git.clone(), claude, terminal()].concat())?;
+        if !plan.left_out.is_empty() {
+            notice(format!(
+                "{} other worktrees cannot be read in the VM, because there are too many",
+                plan.left_out.len()
+            ));
+        }
+
+        // The start does not wait for this.
+        let cache = settings.cache.clone();
+        let cleaning = thread::spawn(move || dev_shell::clean(&cache));
+        let command = if disk.is_some() && cli.starts_agent() {
+            hotdesk_dev_shell::inside(command.clone())
+        } else {
+            command.clone()
+        };
+        let result = hotdesk_session::run(
+            &Setup {
+                prepared: disk,
+                command,
+                plan: &plan,
+                ..setup.clone()
+            },
+            &signals,
+        );
+        if let Ok(Err(error)) = cleaning.join() {
+            // This does not affect the session.
+            notice(format!("cannot delete old dev shells: {error:#}"));
+        }
+        if !matches!(&result, Err(error) if error.is::<DiskGone>()) {
+            return result;
+        }
+        // Another hotdesk has cleaned up at the wrong moment.
+        wish.refresh = false;
+    }
 }
 
-/// Also for a shell, which has the same environment as an agent.
-fn claude(cli: &Cli, settings: &Settings, folders: &Folders) -> Result<Vec<Rule>> {
+/// Claude's state folder, and the same without links
+struct ClaudeState {
+    state: hotdesk_claude::State,
+    folder: PathBuf,
+}
+
+/// Creates the folder if it is missing and an agent needs it.
+fn claude_state(cli: &Cli, settings: &Settings, folders: &Folders) -> Result<ClaudeState> {
     let state = hotdesk_claude::State::locate(&settings.home)?;
     hotdesk_folders::check_links(&state.folder, &folders.rules)
         .context("cannot use the folder with Claude's state")?;
@@ -104,6 +169,17 @@ fn claude(cli: &Cli, settings: &Settings, folders: &Folders) -> Result<Vec<Rule>
     if cli.starts_agent() && hotdesk_claude::create(&folder)? {
         notice(format!("created {} for Claude's state", folder.display()));
     }
+    Ok(ClaudeState { state, folder })
+}
+
+/// Also for a shell, which has the same environment as an agent. `programs` are those of the dev shell,
+/// and come before others with the same name.
+fn claude(
+    settings: &Settings,
+    folders: &Folders,
+    ClaudeState { state, folder }: &ClaudeState,
+    programs: &[String],
+) -> Result<Vec<Rule>> {
     let mut visible: Vec<_> = folders
         .rules
         .iter()
@@ -115,13 +191,14 @@ fn claude(cli: &Cli, settings: &Settings, folders: &Folders) -> Result<Vec<Rule>
     visible.push(folder.clone());
     let home = fs::canonicalize(&settings.home).unwrap_or_else(|_| settings.home.clone());
     // An image from somewhere else may not have this list.
-    let programs = fs::read_to_string(settings.image.join("programs")).unwrap_or_default();
+    let of_image = fs::read_to_string(settings.image.join("programs")).unwrap_or_default();
+    let programs = format!("{}\n{of_image}", programs.join("\n"));
     let section = hotdesk_claude::rules(
-        &state,
+        state,
         &hotdesk_claude::Host {
             home: &home,
             project: &folders.project,
-            state: &folder,
+            state: folder,
             visible: &visible,
             programs: &hotdesk_claude::Programs::new(&programs),
         },

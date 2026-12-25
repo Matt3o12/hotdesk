@@ -204,13 +204,16 @@ dependencies = [
  "anyhow",
  "clap",
  "hotdesk-claude",
+ "hotdesk-dev-shell",
  "hotdesk-folders",
  "hotdesk-git",
  "hotdesk-notice",
+ "hotdesk-prepared",
  "hotdesk-repository",
  "hotdesk-rules",
  "hotdesk-session",
  "hotdesk-vfkit",
+ "rustix",
  "signal-hook",
 ]
 
