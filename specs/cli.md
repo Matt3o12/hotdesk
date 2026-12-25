@@ -106,8 +106,8 @@ contains a slash or is `.`, `..` or `~`, so `./tools` is a folder and `tools` a 
 plain system. `HOTDESK_DEV_SHELL` sets the same for all runs, and the option wins.
 `--refresh-dev-shell` prepares the shell again.
 
-`--kvm` lets programs in the VM run VMs of their own, and `--rosetta` lets a VM on a Mac run programs for Intel and AMD
-processors, both for this session only. Every
+`--kvm` lets programs in the VM run VMs of their own, `--rosetta` lets a VM on a Mac run programs for Intel and AMD
+processors, and `--docker` lets programs in the VM use Docker, all for this session only. Every
 [extension](extensions.md#what-one-may-do) has such an option with its name.
 
 ## Shells and profiles

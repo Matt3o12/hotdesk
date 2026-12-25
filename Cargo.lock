@@ -253,6 +253,7 @@ dependencies = [
  "hotdesk-cloud-hypervisor",
  "hotdesk-config",
  "hotdesk-dev-shell",
+ "hotdesk-docker",
  "hotdesk-files",
  "hotdesk-folders",
  "hotdesk-git",
@@ -349,6 +350,13 @@ dependencies = [
  "anyhow",
  "rustix",
  "tempfile",
+]
+
+[[package]]
+name = "hotdesk-docker"
+version = "0.1.0"
+dependencies = [
+ "hotdesk-rules",
 ]
 
 [[package]]

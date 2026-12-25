@@ -38,6 +38,7 @@ pub fn is_command(name: &str) -> bool {
                   doctor    Check this computer and the configuration without starting a VM",
     disable_help_subcommand = true
 )]
+#[expect(clippy::struct_excessive_bools, reason = "each one is an option")]
 pub struct Cli {
     /// Open the shell with the settings and the login of this profile. Also for 'config'
     #[arg(long, value_name = "NAME")]
@@ -72,6 +73,10 @@ pub struct Cli {
     /// Run programs for Intel and AMD processors on a Mac, like 'enable = true' in the section [rosetta]
     #[arg(long)]
     pub rosetta: bool,
+
+    /// Let programs in the VM use Docker, like 'enable = true' in the section [docker]
+    #[arg(long)]
+    pub docker: bool,
 
     // Everything from the first word on is kept as it is, including options and "--".
     #[command(subcommand)]
@@ -362,6 +367,8 @@ mod tests {
         }
         // This one is for the agent.
         assert!(!parse(&["claude", "--kvm"]).unwrap().kvm);
+        assert!(parse(&["--docker", "claude"]).unwrap().docker);
+        assert!(!parse(&["claude", "--docker"]).unwrap().docker);
     }
 
     #[test]

@@ -15,6 +15,7 @@ hotdesk-cache.workspace = true
 hotdesk-claude.workspace = true
 hotdesk-config.workspace = true
 hotdesk-dev-shell.workspace = true
+hotdesk-docker.workspace = true
 hotdesk-files.workspace = true
 hotdesk-folders.workspace = true
 hotdesk-git.workspace = true

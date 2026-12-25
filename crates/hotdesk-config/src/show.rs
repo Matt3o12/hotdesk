@@ -27,6 +27,7 @@ impl Config {
             git,
             kvm,
             rosetta,
+            docker,
         } = self;
         line("memory", &quote(&memory.value.to_string()), &memory.source);
         line("cpus", &cpus.value.to_string(), &cpus.source);
@@ -57,16 +58,17 @@ impl Config {
         for (section, settings) in [
             (
                 "git",
-                [
+                &[
                     ("copy-ignore", &git.copy_ignore),
                     ("other-worktrees", &git.other_worktrees),
-                ],
+                ][..],
             ),
-            ("kvm", [("enable", &kvm.enable), ("require", &kvm.require)]),
+            ("kvm", &[("enable", &kvm.enable), ("require", &kvm.require)]),
             (
                 "rosetta",
-                [("enable", &rosetta.enable), ("require", &rosetta.require)],
+                &[("enable", &rosetta.enable), ("require", &rosetta.require)],
             ),
+            ("docker", &[("enable", &docker.enable)]),
         ] {
             let _ = writeln!(text, "\n[{section}]");
             for (name, setting) in settings {
@@ -144,6 +146,8 @@ mod tests {
         copy-ignore = false
         [kvm]
         enable = true
+        [docker]
+        enable = true
     "#;
 
     fn config(content: &str, file: &str) -> Config {
@@ -189,6 +193,9 @@ require = true  # default
 [rosetta]
 enable = false  # default
 require = true  # default
+
+[docker]
+enable = true  # /x.toml
 "#
         );
     }

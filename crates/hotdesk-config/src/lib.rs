@@ -124,6 +124,7 @@ pub struct Config {
     pub git: Git,
     pub kvm: Kvm,
     pub rosetta: Rosetta,
+    pub docker: Docker,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -150,6 +151,12 @@ pub struct Rosetta {
     pub require: Setting<bool>,
 }
 
+/// Whether Docker works in the VM.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Docker {
+    pub enable: Setting<bool>,
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -172,6 +179,9 @@ impl Default for Config {
                 enable: Setting::default(false),
                 require: Setting::default(true),
             },
+            docker: Docker {
+                enable: Setting::default(false),
+            },
         }
     }
 }
@@ -190,6 +200,7 @@ impl Config {
             git,
             kvm,
             rosetta,
+            docker,
         } = layer;
         self.memory.replace(memory, source);
         self.cpus.replace(cpus, source);
@@ -206,6 +217,7 @@ impl Config {
         self.kvm.require.replace(kvm.require, source);
         self.rosetta.enable.replace(rosetta.enable, source);
         self.rosetta.require.replace(rosetta.require, source);
+        self.docker.enable.replace(docker.enable, source);
     }
 }
 

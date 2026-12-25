@@ -19,6 +19,7 @@ pub struct Layer {
     pub git: Git,
     pub kvm: Kvm,
     pub rosetta: Rosetta,
+    pub docker: Docker,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -42,6 +43,12 @@ pub struct Rosetta {
     pub require: Option<bool>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Docker {
+    pub enable: Option<bool>,
+}
+
 /// A table of a file with all settings of a [`Layer`] and some more. Serde can combine two structs by itself, but
 /// then it does not say in which line a mistake is.
 macro_rules! table {
@@ -59,6 +66,7 @@ macro_rules! table {
             git: $crate::layer::Git,
             kvm: $crate::layer::Kvm,
             rosetta: $crate::layer::Rosetta,
+            docker: $crate::layer::Docker,
             $($field: $type,)*
         }
 
@@ -76,6 +84,7 @@ macro_rules! table {
                     git: self.git,
                     kvm: self.kvm,
                     rosetta: self.rosetta,
+                    docker: self.docker,
                 };
                 layer.resolve(folder, home);
                 (layer, $(self.$field,)*)

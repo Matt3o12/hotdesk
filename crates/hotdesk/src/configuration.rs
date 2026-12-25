@@ -359,6 +359,9 @@ impl Configuration {
         let mut layer = Layer::default();
         layer.rosetta.enable = cli.rosetta.then_some(true);
         self.add(layer, None, &Source::Option("--rosetta"));
+        let mut layer = Layer::default();
+        layer.docker.enable = cli.docker.then_some(true);
+        self.add(layer, None, &Source::Option("--docker"));
     }
 
     /// An option for the same folder wins, and then decides about the access.
@@ -928,6 +931,15 @@ mod tests {
             rosetta(content, &["--rosetta"]),
             (true, "--rosetta".to_owned(), false)
         );
+
+        let docker = |content: &str, options: &[&str]| {
+            let config = configuration(folder.path(), content, options).config;
+            assert!(!config.kvm.enable.value);
+            config.docker.enable.value
+        };
+        assert!(!docker("", &[]));
+        assert!(docker("[docker]\nenable = true", &[]));
+        assert!(docker("[docker]\nenable = false", &["--docker"]));
     }
 
     #[test]

@@ -197,10 +197,13 @@ enable = true
 
 [rosetta]
 enable = true
+
+[docker]
+enable = true
 ```
 
 Mounts, files, variables and caches are the generic rules. Sections such as `[git]` produce them for
-a certain tool, see [host-configuration](host-configuration.md). `[kvm]` and `[rosetta]` are
+a certain tool, see [host-configuration](host-configuration.md). `[kvm]`, `[rosetta]` and `[docker]` are
 [extensions](extensions.md).
 
 - **Everything in a list has a name.** A more specific file can therefore replace or switch off a single entry,

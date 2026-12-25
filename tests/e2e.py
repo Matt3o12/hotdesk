@@ -4837,6 +4837,230 @@ class Rosetta(ConfigurationTest):
                 self.assertEqual(result.stderr.count(b"\n"), 1)
 
 
+class Docker(CacheTest):
+    """There is no registry, so the image consists of programs from the VM."""
+
+    PREPARE = """
+        make_image() {
+            root=$(mktemp -d)
+            mkdir -p "$root/tmp" "$root/usr/bin" "$root/usr/lib"
+            ln -s usr/bin usr/lib "$root"
+            for program in sh cat chmod curl date getent grep id ls mkdir rm sleep socat touch; do
+                file=$(type -P "$program")
+                cp -L "$file" "$root/usr/bin/"
+                ldd "$file" | grep -o '/[^ ]*' | xargs cp -L --parents --target-directory "$root"
+            done
+            tar -C "$root" --owner 0 --group 0 -c . | docker import - small > /dev/null
+        }
+        make_image
+    """
+    # What a container runs to answer each connection to port 80 with a line
+    SERVER = "socat TCP-LISTEN:80,fork,reuseaddr SYSTEM:'echo from the server'"
+    ASK = "socat -u TCP:$NAME:80,retry=100,interval=0.05 -"
+
+    def docker(self, script, *arguments):
+        """Runs a script in a VM with Docker and the image."""
+        result = run(
+            *("--docker", "shell", "-ec", self.PREPARE + script, "sh"),
+            *map(str, arguments),
+            cwd=self.main,
+            env=environment(),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        return result.stdout.decode()
+
+    def test_it_only_runs_if_it_is_wanted(self):
+        script = """
+            running() { pgrep 'dockerd|containerd' > /dev/null && echo runs || echo off; }
+            ls /run/docker.sock 2> /dev/null || echo no socket
+            running
+            docker info --format '{{ .DockerRootDir }}' 2> /dev/null | grep . || echo no Docker
+            running
+        """
+        on = "/run/docker.sock\noff\n/var/lib/docker\nruns\n"
+        for content, options, expected in (
+            ("", (), "no socket\noff\nno Docker\noff\n"),
+            ("[docker]\nenable = true\n", (), on),
+            ("[docker]\nenable = false\n", ("--docker",), on),
+        ):
+            with self.subTest(content, options=options):
+                self.configure(content)
+                result = run(
+                    *(*options, "shell", "-c", script),
+                    cwd=self.main,
+                    env=self.variables(),
+                )
+                self.assertEqual(
+                    (result.stdout.decode(), result.stderr), (expected, b"")
+                )
+
+    def test_files_in_the_project_belong_to_the_user(self):
+        (self.main / "private").write_text("private\n")
+        (self.main / "private").chmod(0o600)
+        # On Linux, all files belong to the agent for everyone, so another user could not read this one.
+        user = 1234 if IS_MAC else 1000
+        output = self.docker(
+            """
+            for user in 0 $1; do
+                docker run --rm --user $user -v "$PWD:/work" -w /work small sh -ec '
+                    id -u; cat private; mkdir "$0"; echo "$0" > "$0/file"; chmod 600 "$0/file"' "by-$user"
+            done
+            cat by-*/file
+            echo more >> by-0/file
+            rm "by-$1/file"
+            # Elsewhere, they belong to the user of the container.
+            docker run --rm -v /tmp:/work small touch /work/file
+            stat -c %U /tmp/file
+            """,
+            user,
+        )
+        self.assertEqual(
+            output, f"0\nprivate\n{user}\nprivate\nby-0\nby-{user}\nroot\n"
+        )
+        self.assertEqual((self.main / "by-0/file").read_text(), "by-0\nmore\n")
+        for name in "by-0", "by-0/file", f"by-{user}":
+            self.assertEqual((self.main / name).stat().st_uid, os.getuid())
+
+    def test_every_network_reaches_the_host_and_names(self):
+        folder = self.folder("files")
+        (folder / "file").write_text("from the host\n")
+        output = self.docker(
+            f"""{Network.TUNNEL}
+            # As the VM does, the DNS invents an address for each name.
+            ask='curl -sS "$0"; getent ahostsv4 example.com | grep -q "^198\\.1[89]\\." && echo has names
+                echo "proxy: $HTTPS_PROXY$https_proxy"'
+            docker network create own > /dev/null
+            for network in bridge own host; do
+                docker run --rm --network $network small sh -c "$ask" "http://$ip:$1/file"
+            done
+            printf 'FROM small\nARG URL\nRUN curl -sS "$URL" > /copy\nCMD ["cat", "/copy"]\n' > Dockerfile
+            docker build -q -t built --build-arg "URL=http://$ip:$1/file" . > /dev/null
+            docker run --rm built
+            # localhost is the container.
+            docker run --rm small curl -s http://localhost:1080 || echo refused
+            """,
+            Network.files(self, folder),
+        )
+        once = "from the host\nhas names\nproxy: \n"
+        self.assertEqual(output, once * 3 + "from the host\nrefused\n")
+
+    def test_a_missing_registry_is_explained(self):
+        output = self.docker("docker pull does-not-exist.invalid/image 2>&1 || true")
+        self.assertRegex(output, "lookup")
+
+    def test_containers_reach_each_other_by_name(self):
+        (self.main / "compose.yaml").write_text(f"""
+            services:
+              server:
+                image: small
+                init: true
+                command: {json.dumps(["sh", "-c", self.SERVER])}
+                ports: ["127.0.0.1:8080:80"]
+              client:
+                build: client
+                depends_on: [server]
+        """)
+        self.folder("main/client")
+        ask = json.dumps(["sh", "-c", self.ASK.replace("$NAME", "server")])
+        (self.main / "client/Dockerfile").write_text(f"FROM small\nCMD {ask}\n")
+        output = self.docker(
+            """
+            docker network create own > /dev/null
+            docker run -d --init --network own --name one small sh -c "$1" > /dev/null
+            docker run --rm --network own small sh -c "$2"
+            docker compose build --quiet
+            docker compose run --rm -T client 2> /dev/null
+            socat -u TCP:localhost:8080 -
+            """,
+            self.SERVER,
+            self.ASK.replace("$NAME", "one"),
+        )
+        self.assertEqual(output, "from the server\n" * 3)
+
+    def test_a_dns_server_in_a_container_can_be_reached(self):
+        # The tunnel takes everything else for port 53.
+        output = self.docker("""
+            serve() {
+                docker run -d --init --name "$1" -p "127.0.0.1:5353:53/$1" small \\
+                    socat "$1-LISTEN:53,fork,reuseaddr" "SYSTEM:read -r _; echo $1 from the container" > /dev/null
+            }
+            ask() { echo question | socat -t 5 -T 5 - "$1" | grep . || echo "no answer: $1"; }
+            serve tcp
+            serve udp
+            sleep 1
+            for round in first second; do
+                for protocol in tcp udp; do
+                    ask "$protocol:127.0.0.1:5353"
+                    ask "$protocol:$(docker inspect -f '{{ .NetworkSettings.IPAddress }}' $protocol):53"
+                done
+                getent ahostsv4 example.com | grep -q '^198\\.1[89]\\.' && echo names
+                [ $round = second ] || sudo systemctl restart hotdesk-tunnel
+            done
+        """)
+        answers = "tcp from the container\n" * 2 + "udp from the container\n" * 2
+        self.assertEqual(output, (answers + "names\n") * 2)
+
+    @unittest.skipUnless(has_rosetta(), "this computer has no Rosetta")
+    def test_images_for_x86_64(self):
+        program = self.main / "program"
+        program.write_bytes(program_for_x86_64(b"it runs\n"))
+        program.chmod(0o755)
+        (self.main / "Dockerfile").write_text(
+            'FROM scratch\nCOPY program /\nRUN ["/program"]\nCMD ["/program"]\n'
+        )
+        platform = "--platform linux/amd64"
+        script = f"""
+            docker build -q {platform} -t program . > /dev/null
+            docker run --rm {platform} program
+        """
+        command = "--docker", "--rosetta", "shell", "-ec", script
+        result = run(*command, cwd=self.main, env=environment())
+        self.assertEqual(result.stdout, b"it runs\n", result.stderr.decode())
+
+    def test_caches_that_a_container_uses_are_saved(self):
+        self.configure(f"{self.TWO}\n[docker]\nenable = true")
+        # One that ignores requests to end, and is started again when it is gone
+        process = self.start(f"""{self.PREPARE}
+            docker run -d --restart always -v "$PWD:/work" -w /work/rust/target small sh -c '
+                trap "" TERM; echo complete > file; while :; do date >> log; sleep 0.01; done' > /dev/null
+            until [ -s rust/target/log ]; do sleep 0.01; done
+            echo ready; read -r _
+        """)
+        begin = time.monotonic()
+        self.assertEqual(self.end(process), "")
+        # Docker itself would wait 10 seconds for this container.
+        self.assertLess(time.monotonic() - begin, 8)
+        output = self.use("cat rust/target/file; [ -s rust/target/log ] && echo log")
+        self.assertEqual(output, "complete\nlog\n")
+        self.assertEqual(list((self.main / "rust/target").iterdir()), [])
+
+
+class DockerInDevShell(DevShellTest):
+    def test_only_the_session_and_all_of_its_programs_have_it(self):
+        (self.project / "build.sh").write_text(f"{self.BUILD}\nls /run > $out/seen\n")
+        info = "docker info --format '{{ .DockerRootDir }}'"
+        script = f'{info}; cat "$(dirname "$(type -P tool)")/../seen"'
+        output, prepared = self.use(script, "--docker")
+        self.assertTrue(prepared)
+        root, *before = output.splitlines()
+        self.assertEqual(root, "/var/lib/docker")
+        self.assertIn("hotdesk", before)
+        self.assertNotIn("docker.sock", before)
+
+        hook = {"type": "command", "command": f"{info} > started 2>&1; :"}
+        self.write("settings.json", {"hooks": {"SessionStart": [{"hooks": [hook]}]}})
+        process = start(
+            *("--docker", "claude", "-p", "hi"),
+            cwd=self.project,
+            env=self.environment(),
+        )
+        result = self.project / "started"
+        wait_until(lambda: result.exists() and result.read_text(), "no hook")
+        process.terminate()
+        process.communicate(timeout=TIMEOUT)
+        self.assertEqual(result.read_text(), "/var/lib/docker\n")
+
+
 class ConfiguredDevShell(DevShellTest):
     def test_only_the_session_gets_what_the_file_says(self):
         look = """
@@ -4920,6 +5144,13 @@ class StartTime(DevShellTest):
     def test_start_time_with_a_dev_shell(self):
         self.measure(self.project, self.environment())
 
+    def test_start_time_with_docker(self):
+        env = environment()
+        self.measure(PROJECT, env, options=("--docker",))
+        self.measure(
+            PROJECT, env, "docker info > /dev/null; echo", options=("--docker",)
+        )
+
     def test_start_time_with_caches(self):
         config = self.root / "hotdesk.toml"
         config.write_text('[caches]\na = "~/.a"\nb = "target"\n')
@@ -4928,12 +5159,12 @@ class StartTime(DevShellTest):
         # The end takes longer if there is something to save.
         self.measure(PROJECT, env, "echo; date > target/file")
 
-    def measure(self, project, env, script="echo"):
+    def measure(self, project, env, script="echo", options=()):
         first, total = [], []
         run("shell", "-c", "true", cwd=project, env=env)
         for _ in range(20):
             begin = time.monotonic()
-            process = start("shell", "-c", script, cwd=project, env=env)
+            process = start(*options, "shell", "-c", script, cwd=project, env=env)
             process.stdout.readline()
             first.append((time.monotonic() - begin) * 1000)
             process.communicate(timeout=TIMEOUT)

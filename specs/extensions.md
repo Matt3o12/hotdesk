@@ -92,14 +92,30 @@ enable = true   # default: false
 - **Every VM has a Docker of its own.** The agent cannot see or change containers of the host or of other VMs.
 - **The agent can use it without `sudo`.** It has full rights inside the VM. The VM is the boundary, so
   limiting Docker would add restrictions and no protection.
-- **Containers use the network of the VM**, with the same limits, see [networking](networking.md).
+- **It works on every computer**, so there is no `require`.
+- **Containers use the network of the VM**, with the same limits, see [networking](networking.md). They need no
+  settings for that. `localhost` in a container is the container, so the VM's settings for its proxy
+  are not passed on, and a program that gets them anyway has no connection.
+- **An open port does not show that another container is ready.** Every name seems to exist in the VM, also that of a
+  container that does not run, and connections to it are accepted at first. A `healthcheck` with
+  `condition: service_healthy` works.
+- **What a container writes to the project belongs to the user on the host**, whichever user the container has. On a
+  Mac, every user in a container can also read and change all of the project. On Linux, only root and the user
+  with the agent's ID can, as with any Docker on Linux. A database that runs as another user and has its data in the
+  project therefore only works on a Mac. A volume works everywhere.
+- **Everywhere else in the VM, also in [caches](storage.md), files belong to the user of the container.** The agent
+  may need `sudo` to change or delete them.
+- **A session does not wait for containers when it ends.** They are stopped without a warning, like a computer that loses
+  power. Caches that they use are still saved, with everything that was written until then.
 - **A dev shell is the wrong place for it.** An engine needs a system service, user ID ranges
   and network rules, which a dev shell cannot set up.
 - **At first, everything disappears with the VM.** Later, downloaded images are kept between the sessions of a
   project. Containers and volumes always start fresh.
+- **Only sessions have it.** The VM that prepares a dev shell does not.
 - **There is no login for private registries.** It will come from the host's side of the network, so that the VM never sees
   it.
-- Programs for another processor need [Rosetta](#rosetta).
+- **Images for Intel and AMD processors need [Rosetta](#rosetta)**, to run and to build them. Without it, their programs
+  end with "exec format error".
 
 ## Cargo
 

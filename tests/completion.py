@@ -100,6 +100,7 @@ def main():
             ("hotdesk --mem", "--memory"),
             ("hotdesk --kv", "--kvm"),
             ("hotdesk --ro", "--rosetta"),
+            ("hotdesk --do", "--docker"),
             ("hotdesk do", "doctor"),
             ("hotdesk doctor --c", "--config"),
         ):

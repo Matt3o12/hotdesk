@@ -24,12 +24,13 @@ pub fn extensions(config: &Config, backend: &impl Backend) -> Result<Extensions>
     let rosetta = hotdesk_rosetta::rosetta(settings.enable.value, settings.require.value, || {
         backend.check_translator()
     })?;
+    let docker = hotdesk_docker::rules(config.docker.enable.value);
     for warning in [kvm.warning, rosetta.warning].into_iter().flatten() {
         notice(warning);
     }
     Ok(Extensions {
         nested: kvm.nested,
         translator: rosetta.translator,
-        rules: [kvm.rules, rosetta.rules].concat(),
+        rules: [kvm.rules, rosetta.rules, docker].concat(),
     })
 }
