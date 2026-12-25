@@ -1087,11 +1087,11 @@ class ProjectTest(Test):
         self.assertEqual((result.returncode, result.stdout), (1, b""))
         self.assertIn(message, result.stderr.decode())
 
-    def tools_without_vfkit(self):
-        """A folder with the programs that hotdesk runs on the host, for a test that adds its own vfkit."""
+    def tools_without_hypervisor(self):
+        """A folder with the programs that hotdesk runs on the host, for a test that adds its own hypervisor."""
         tools = self.folder("tools")
         for tool in Path(os.environ["HOTDESK_E2E_TOOLS"]).iterdir():
-            if tool.name != "vfkit":
+            if tool.name != HYPERVISOR:
                 (tools / tool.name).symlink_to(tool)
         return tools
 
@@ -1327,7 +1327,7 @@ class Folders(ProjectTest):
 
     @only_on_macos
     def test_vfkit_without_support_for_read_only_folders_is_refused(self):
-        tools = self.tools_without_vfkit()
+        tools = self.tools_without_hypervisor()
         (tools / "vfkit").symlink_to(os.environ["HOTDESK_E2E_PLAIN_VFKIT"])
         env = environment(HOTDESK_TOOLS=tools)
         project, other = self.folder("project"), self.folder("other")
@@ -3365,7 +3365,12 @@ class ConfigurationLimits(ConfigurationTest):
 
 
 def supports_nesting():
-    """What Apple says, and not what hotdesk finds out: M3 or newer, and macOS 15 or newer."""
+    """What Apple says, and not what hotdesk finds out: M3 or newer, and macOS 15 or newer. On Linux, only the
+    kernel can tell."""
+    if not IS_MAC:
+        check_extension, arm_el2 = 0xAE03, 240
+        with open("/dev/kvm", "rb") as kvm:
+            return fcntl.ioctl(kvm, check_extension, arm_el2) > 0
     command = ["/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string"]
     chip = subprocess.check_output(command).decode()
     release = int(platform.mac_ver()[0].split(".")[0])
@@ -3402,20 +3407,25 @@ class Kvm(ConfigurationTest):
         return run("shell", "-c", script, cwd=self.project, env=env)
 
     def without_nesting(self):
-        """The tools of hotdesk on a Mac that cannot run VMs in a VM."""
-        tools = self.tools_without_vfkit()
-        original = Path(os.environ["HOTDESK_E2E_TOOLS"]) / "vfkit"
-        (tools / "vfkit").write_text(f"""#!/bin/sh
-            case " $* " in *" --nested "*)
-                echo "Error: nested virtualization is not supported" >&2
+        """The tools of hotdesk on a computer that cannot run VMs in a VM."""
+        tools = self.tools_without_hypervisor()
+        original = Path(os.environ["HOTDESK_E2E_TOOLS"]) / HYPERVISOR
+        option, message = (
+            ("--nested", "nested virtualization is not supported")
+            if IS_MAC
+            else ("nested=on", "Nested virtualization requested but not supported")
+        )
+        (tools / HYPERVISOR).write_text(f"""#!/bin/sh
+            case " $* " in *{option}*)
+                echo "Error: {message}" >&2
                 exit 1
             esac
             exec {original} "$@"
         """)
-        (tools / "vfkit").chmod(0o755)
+        (tools / HYPERVISOR).chmod(0o755)
         return tools
 
-    @unittest.skipUnless(supports_nesting(), "needs an M3 or newer, and macOS 15")
+    @unittest.skipUnless(supports_nesting(), "this computer cannot do it")
     def test_the_agent_can_create_a_vm(self):
         self.file.write_text("[kvm]\nenable = true\n")
         result = self.session(self.SCRIPT)
@@ -3439,12 +3449,12 @@ class Kvm(ConfigurationTest):
         self.global_file.write_text("[kvm]\nenable = true\n")
         refused = self.session("echo started", HOTDESK_TOOLS=tools)
         self.assertEqual((refused.returncode, refused.stdout), (1, b""))
-        self.assertIn(b"an M3 chip", refused.stderr)
+        self.assertIn(b"an M3 chip" if IS_MAC else b"a processor", refused.stderr)
         self.assertIn(b"require = false", refused.stderr)
         self.file.write_text("[kvm]\nrequire = false\n")
         result = self.session(self.WITHOUT, HOTDESK_TOOLS=tools)
         self.assertEqual(result.stdout.decode(), self.NOTHING)
-        self.assertIn(b"the VM has no KVM: this Mac cannot", result.stderr)
+        self.assertIn(b"the VM has no KVM: this ", result.stderr)
         self.assertEqual(result.stderr.count(b"\n"), 1)
 
 
