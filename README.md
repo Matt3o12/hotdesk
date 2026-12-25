@@ -46,8 +46,8 @@ Start with the [overview](specs/overview.md). It also lists the milestones.
 | [testing](specs/testing.md)                       | Levels of tests and what they promise     |
 | [extensions](specs/extensions.md)                 | Optional features such as compiler caches |
 
-The [boot time findings](docs/boot-time-findings.md) explain why some of these decisions were
-made.
+The [boot time findings](docs/boot-time-findings.md) and the [nested VM findings](docs/nested-vm-findings.md)
+explain why some of these decisions were made.
 
 ## Development
 
