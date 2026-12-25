@@ -15,15 +15,24 @@ An extension produces the same generic rules as the built-in sections, see
 - Start or change something in the VM before the agent starts
 - Ask the host for an ability of the VM that is usually off
 - Run a service on the host for as long as it is needed
+- Finish its work at the end of a session, before the VM is deleted
 
-An extension is off unless the configuration enables it, and it has its own section there. Apart from
-preparing the VM and asking for such an ability, it cannot do anything that the rest of the
-configuration could not grant. The interface grows with the
-extensions that exist, and is not designed in advance.
+An extension is off unless the configuration enables it, and it has its own section there. The only exception is
+[Nix](#nix), which is a part of every VM. Apart from preparing the VM and asking for such an ability, an extension
+cannot do anything that the rest of the configuration could not grant. The interface grows with the extensions that
+exist, and is not designed in advance.
 
-**Every extension also has an option with the name of its section**, such as `--kvm` for `[kvm]`. It does the same as
-`enable = true`, but only for one session, and wins over the configuration. All other settings of the section
-still count. There is no option that switches an extension off.
+**Every extension that can be switched on also has an option with the name of its section**, such as `--kvm` for
+`[kvm]`. It does the same as `enable = true`, but only for one session, and wins over the configuration. All other
+settings of the section still count. There is no option that switches an extension off.
+
+## Nix
+
+_Milestone "Nix builds"._ Nix does more in a VM than provide the [dev shell](dev-shells.md): agents also build and check
+projects with it. This extension keeps the results.
+
+- **It is always on**, and has neither `enable` nor an option.
+- **What a session builds is kept for the next one**, without any setting. See [storage](storage.md#nix-builds).
 
 ## KVM
 

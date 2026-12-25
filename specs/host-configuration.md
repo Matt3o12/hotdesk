@@ -32,9 +32,9 @@ Tools that need more than a plain copy have their own section, such as `[git]`. 
 only produces rules.** The core applies the rules and does not know Git or any other tool.
 
 - Git and the agents are built in and work without any configuration.
-- [Extensions](extensions.md) work in the same way, but have to be switched on. They can also ask for an
+- [Extensions](extensions.md) work in the same way, but have to be switched on, except for Nix. They can also ask for an
   ability of the VM that is usually off.
-- Every part of a section can be switched off or replaced.
+- Every part of a section can be switched off or replaced, except for the [build cache of Nix](storage.md#nix-builds).
 - `hotdesk config` shows whether each part is on, so that it stays clear what the VM receives.
 
 ## Git

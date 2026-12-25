@@ -21,7 +21,7 @@ is built.
   host.
 - **The project stays unaware.** It provides a normal dev shell and nothing more.
 - **Nix builds everything that hotdesk ships**: the command, the kernel and the image.
-  hotdesk has no binary cache of its own, see [vm-image](vm-image.md#building-it).
+  There is no public binary cache for it, see [vm-image](vm-image.md#building-it).
 - **Platforms, agents and extensions sit behind small interfaces**, so that adding one
   does not touch the core.
 - **An agent cannot raise its own limits.** Configuration is out of the VM's reach.
@@ -58,7 +58,7 @@ malicious agent:
 | 14  | **Network sandbox**           | Only allowed hosts can be reached                                                                                    | [networking](networking.md)                                                                                   |
 | 15  | **Containers**                | A container engine inside the VM                                                                                     | [extensions](extensions.md)                                                                                   |
 | 16  | **Images from the clipboard** | Pasting an image into Claude works, some time after the MVP                                                          | [agent-runtimes](agent-runtimes.md#later)                                                                     |
-| 17  | **Nix builds**                | What Nix builds in a session is kept for the next one                                                                | [storage](storage.md#nix-builds)                                                                              |
+| 17  | **Nix builds**                | What Nix builds in a session is kept for the next one                                                                | [storage](storage.md#nix-builds), [extensions](extensions.md#nix)                                             |
 | 18  | **Rosetta**                   | Programs for Intel and AMD processors run on a Mac                                                                   | [extensions](extensions.md#rosetta)                                                                           |
 
 **Milestones 1 to 5 are the MVP.** After them, hotdesk is useful for daily work in a real

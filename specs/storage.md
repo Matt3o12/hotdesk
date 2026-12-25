@@ -4,8 +4,8 @@ VMs are thrown away, so everything that should be reused is kept on the host. Al
 can be deleted at any time, at the cost of a slower next start. Nothing here is the only copy of
 the user's work.
 
-Of a session itself, only [caches](#simple-cache) and mounted folders, such as the project and the agent's
-state, survive.
+Of a session itself, only [caches](#simple-cache), [what Nix has built](#nix-builds) and mounted folders, such as the
+project and the agent's state, survive.
 
 ## Decisions of the user
 
@@ -105,7 +105,7 @@ projects.
   downloads have a folder of their own.
 
 What Nix has built or downloaded into its store is not covered by this. The store is part of the
-system, and its database has to match it. Keeping it needs more than a path, see [below](#nix-builds).
+system, and its database has to match it. What Nix has built is kept in another way, see [below](#nix-builds).
 
 ## Better caches
 
@@ -131,9 +131,36 @@ a repository.
 
 ## Nix builds
 
-_Milestone "Nix builds"._ What Nix builds in a session is gone at its end, and the next one builds it again. hotdesk will
-keep the results outside of the store, where Nix looks before it builds something. Nix is a part of every VM, so this
-needs no setting to switch it on. The design is open.
+_Milestone "Nix builds"._ What Nix builds in a session is kept for others of the same repository, so `nix build` or
+`nix flake check` only builds what is new. This is the **build cache**, a part of the [Nix extension](extensions.md#nix).
+
+- **It is a binary cache in a folder of the host**, which all sessions of a repository mount at the same time. Nix can
+  use a plain folder in this way, without a server. The store itself stays in the VM and ends with it.
+- **It needs no locks**, unlike other caches. A result appears completely or not at all, and is never changed
+  afterwards. Two sessions can therefore save the same one.
+- **Other sessions can use a result as soon as it is saved**, also those in other worktrees. None replaces the work of
+  another.
+- **Only what Nix has built is kept**, including sources that it has fetched for a build. What comes from another binary
+  cache is not, because Nix can get it there again.
+- **Saving happens in the background**, right after each build, and builds do not wait for it. At the end of a session,
+  hotdesk waits for the rest. A further signal ends the wait. Then, or if the VM crashes, only what was not saved yet is
+  lost.
+- **It only ever costs time.** If something in it is missing or damaged, Nix builds it again.
+- **Its size is limited** to about 10 GB per repository. What was not used for the longest time is deleted first, at the
+  end of a session. During one, it can become larger.
+- **It takes less space than keeping the store.** Results are compressed, and a dev shell or a downloaded package is not
+  in it. While a session runs, its own results exist a second time in its store.
+- **An agent can put a changed result into it**, and other sessions may use it at once. As with other caches, this does
+  not reach other projects. Nix asks the signed caches first, so a changed result cannot replace a package that they
+  have.
+- **The host does not trust the folder.** It only looks at names, sizes and dates, and follows no links.
+- **The VM that prepares a dev shell does not get it.** A session could otherwise change what is prepared.
+
+Keeping the store of a session instead would bind the results to one dev shell and one image. Later sessions would also
+run the agent, Nix and the dev shell from a store that an earlier agent could change.
+
+**Limits:** Nix only reuses complete build steps. If a file changes, every step that uses it is built again. Nix also
+evaluates a flake again in each session.
 
 ## Ideas for caches
 
@@ -141,7 +168,8 @@ These are not designed yet.
 
 - **Shared:** one folder that several VMs write to at once. It cannot be a Linux disk, because two kernels
   would destroy it. It has to be a folder of the host with the limits above, so it only suits tools that
-  need no locks and never change a finished file.
+  need no locks and never change a finished file. The [build cache of Nix](#nix-builds) works like this, but
+  `[caches]` does not offer it.
 - **Service:** a program on the host answers requests from all VMs, for example a compiler
   cache or a package mirror. See [extensions](extensions.md). It is probably better than a shared folder
   wherever a tool supports it.

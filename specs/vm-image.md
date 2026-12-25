@@ -26,7 +26,7 @@ changed later.
   accepts that the lists are old.
 - **The image has the security updates of that day.** Later ones arrive when the date is changed.
 - **The kernel, Nix and the agent come from Nix**, not from Debian.
-- **hotdesk has no binary cache of its own.** Macs cannot build the image themselves, so they
+- **There is no public binary cache with hotdesk's own packages.** Macs cannot build the image themselves, so they
   need either a Linux builder or a cache. A flake that uses hotdesk can build the image in
   its own CI and cache it there.
 - **A cached image only matches if the inputs are the same.** The machine that uses it must

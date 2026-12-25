@@ -41,6 +41,9 @@ single command.
 of the current project, or of the one in a given folder, which does not have to exist any more. Prepared dev
 shells are not included.
 
+_Milestone "Nix builds"_ adds [what Nix has built](storage.md#nix-builds) to all of these commands. It belongs to the
+project, so `hotdesk cache delete` deletes it as well. Sessions that still run can add to it again.
+
 _Milestone "Better caches"_ adds the [keys](configuration.md#who-shares-a-cache):
 
 - `hotdesk cache list` shows all caches with the space they take: those with a common key, those of projects, and
