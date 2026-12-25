@@ -28,8 +28,8 @@ configuration. Someone with one account may only have `claude`, while someone el
 | ---------- | ------------------------------------------------------------ | --------------- |
 | `shell`    | Open a plain shell in the VM an agent would get              | First VM        |
 | `config`   | Print the final configuration and where each value came from | Configuration   |
-| `list`     | List running VMs                                             | Port forwarding |
-| `forward`  | Make a port of a running VM available on the host            | Port forwarding |
+| `list`     | List running sessions                                        | Port forwarding |
+| `forward`  | Make a port of a running session available on the host       | Port forwarding |
 | `cache`    | Show and delete caches                                       | Simple cache    |
 | `projects` | Show and change which group a project belongs to             | Profiles        |
 | `doctor`   | Check the computer and the configuration, without a VM       | Configuration   |
@@ -59,6 +59,21 @@ have no effect because the configuration assigns the folder.
   can be forgotten.
 - `hotdesk projects cleanup` removes the answers for folders that no longer exist, and shows them. That includes folders on
   a disk that is not connected. It needs either `--dry`, which only shows them, or `--force`.
+
+### Running sessions
+
+_Milestone "Port forwarding"._ `hotdesk list` shows the sessions that run: name, project, profile or `shell`, since when, and
+their [ports](networking.md#ports-on-the-host).
+
+- **Every session has a name.** It comes from the folder of the project. If a running session already has it, a number is
+  added, such as `fix-login-2`, also for a second session in the same project. A session keeps its name until it ends.
+- **`--name` chooses one.** It is an error if another session has it.
+- **Names consist of lowercase letters, digits and hyphens**, because they become [names in the
+  browser](networking.md#names-in-the-browser). The name of a folder is converted.
+- **It never shows the arguments of a command.** They can contain prompts or secrets.
+- **It changes nothing**, and shows no sessions that have crashed.
+
+`hotdesk forward` is described in [networking](networking.md#ports-on-the-host).
 
 ### Doctor
 

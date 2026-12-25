@@ -51,17 +51,55 @@ and processes but not the network.
 _Milestone "Port forwarding"._ A server that an agent starts, for example a web application on
 port 3000, only exists inside the VM. Without help, a browser on the host cannot open it.
 
-- **From the host into the VM:** a port in a running VM becomes available on the host, only on the
-  host's own local address. It can be requested while the VM is running or set in the
-  configuration.
-- **Several VMs can use the same port**, because the host port can differ. A name per VM,
-  such as `<vm>.localhost`, would be nicer than remembering numbers.
-- **From the VM to the host:** a special name stands for the host, limited to chosen ports.
-  Example: a database that runs on the host.
-- Forwarding ends with the VM.
+It comes in three steps: a [list of the running sessions](cli.md#running-sessions) with a name for each, ports on the
+host, and names in the browser.
 
-This belongs to the same component as the proxy, so that all connections in either
-direction follow one set of rules.
+### Ports on the host
+
+A port can be made available while a session runs, with `hotdesk forward 3000`, or always, in the configuration:
+
+```toml
+[ports]
+web = 3000
+```
+
+- **Only the host itself can reach it**, no other computer. From elsewhere, SSH to the host can forward it further.
+- **The first session gets the port.** If it is taken, by another session or any other program, hotdesk uses the next
+  free one and says which. `hotdesk list` shows them all.
+- **`hotdesk forward 8080:3000` chooses the port on the host.** If that one is taken, it is an error, because somebody
+  relies on it.
+- **`hotdesk forward` means the session of the current project.** If there are several, it asks which one, and `--vm NAME`
+  answers that in advance. It runs until Ctrl-C or until the session ends.
+- **It works for everything that uses TCP**, such as databases, and also if the server in the VM only listens on the VM's own
+  `localhost` or starts later.
+- **Only the user can open a port.** Nothing in a VM can ask for it.
+- **Forwarding ends with the session.**
+
+There is no service in the background. Each session can be reached by commands of the same user, and by nobody else. The
+[network sandbox](#network-sandbox) can use the same way.
+
+### Names in the browser
+
+With several agents, nobody wants to remember which one has which port. The name of a session therefore leads to it, with
+the port that its server has in the VM:
+
+```
+http://fix-login.hotdesk.localhost:3000
+http://fix-login-2.hotdesk.localhost:3000
+```
+
+- **It works for each port that is forwarded**, also if the session got another one on the host.
+- **Browsers need no setup for such names**, and keep the cookies of each apart. Ports of `localhost` share theirs.
+- **Only websites have names.** Other programs do not say which name they mean, so they need the port.
+- **`localhost:3000` stays with the session that got the port.** When that session ends, the names of the others go on
+  working, but `localhost:3000` does not silently lead to another agent.
+- **An unknown name is answered with the names that exist.**
+- Websites with HTTPS may follow later.
+
+### From the VM to the host
+
+A special name stands for the host, limited to chosen ports. Example: a database that runs on the host. This comes with
+the network sandbox, because it needs the same rules.
 
 ## Network sandbox
 
