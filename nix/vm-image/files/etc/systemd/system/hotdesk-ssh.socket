@@ -1,0 +1,10 @@
+[Unit]
+Description=SSH, only for the host, over vsock
+DefaultDependencies=no
+
+[Socket]
+ListenStream=vsock::22
+Accept=yes
+# Every session of the host is a connection of its own.
+MaxConnections=1024
+TriggerLimitIntervalSec=0

@@ -1,0 +1,101 @@
+# The system inside the VM: Debian with the agent, Nix and what connects it to the host.
+#
+# The result is a folder with
+#
+#   root.img  an ext4 file system without partitions, for the first disk. It is almost full
+#             and meant to be enlarged with resize2fs.
+#   cmdline   the kernel command line that belongs to it
+#
+# What the host can rely on:
+#
+#   - The line @@HOTDESK-READY on the console (hvc0) means that it can connect to the SSH
+#     server. The login itself waits until the basic system is up, usually a few
+#     milliseconds later.
+#   - vsock port 22 is an SSH server. The users root and agent need no password or key.
+#   - vsock port 1024 is a QEMU guest agent that can only set the clock. It starts after the
+#     marker, and earlier connections are closed.
+{
+  lib,
+  buildEnv,
+  callPackage,
+  claude-code,
+  closureInfo,
+  e2fsprogs,
+  fakeroot,
+  ghostty,
+  kitty,
+  nix,
+  runCommand,
+  sing-box,
+  sqlite,
+}:
+
+let
+  debian = callPackage ./debian.nix { };
+
+  # Everything else is a Debian package.
+  tools = buildEnv {
+    name = "hotdesk-tools";
+    paths = [
+      claude-code
+      nix
+      sing-box
+    ];
+    pathsToLink = [
+      "/bin"
+      "/lib/systemd/system"
+    ];
+  };
+
+  cmdline = [
+    "console=hvc0"
+    "root=/dev/vda"
+    "rootfstype=ext4"
+    "rw"
+    # Enlarging the image leaves inode tables to be cleared. Do not write gigabytes of zeros
+    # to every copy for that.
+    "rootflags=noinit_itable"
+    # Stop the VM instead of waiting for someone to look at a crash.
+    "panic=-1"
+    "reboot=t"
+    # Only errors.
+    "quiet"
+    "systemd.show_status=error"
+    "udev.log_level=3"
+    # systemd would ask the console and wait for an answer that never comes.
+    "TERM=dumb"
+    "systemd.tty.term.console=dumb"
+    "systemd.tty.rows.console=24"
+    "systemd.tty.columns.console=80"
+    # systemd pauses for a second after five mounts by default.
+    "SYSTEMD_DEFAULT_MOUNT_RATE_LIMIT_BURST=1000"
+    # Undone by hotdesk-settle.service once the VM is ready.
+    "rcupdate.rcu_expedited=1"
+    "maxcpus=4"
+    # The kernel also has SELinux, which Debian does not set up.
+    "lsm=landlock"
+  ];
+in
+runCommand "hotdesk-vm-image"
+  {
+    nativeBuildInputs = [
+      e2fsprogs
+      fakeroot
+      nix.out
+      sqlite
+    ];
+
+    __structuredAttrs = true;
+    # The programs are inside the image, so it does not need them in the store.
+    unsafeDiscardReferences.out = true;
+
+    passthru = { inherit (debian) packageList; };
+  }
+  ''
+    export debian=${debian} files=${./files} tools=${tools}
+    export closure=${closureInfo { rootPaths = [ tools ]; }}
+    export terminfo="${ghostty.terminfo} ${kitty.terminfo}"
+    export cmdline=${lib.escapeShellArg (toString cmdline)}
+    export out
+    fakeroot bash ${./build.sh}
+  ''

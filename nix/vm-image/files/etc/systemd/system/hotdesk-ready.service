@@ -1,0 +1,9 @@
+[Unit]
+Description=Tell the host that it can log in
+DefaultDependencies=no
+After=hotdesk-ssh.socket
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/hotdesk/ready

@@ -1,0 +1,15 @@
+[Unit]
+Description=SSH connection from the host
+After=hotdesk-ready.service
+
+[Service]
+ExecStart=-/usr/sbin/sshd -i -f /etc/hotdesk/sshd_config
+StandardInput=socket
+RuntimeDirectory=sshd
+RuntimeDirectoryPreserve=yes
+# What a session leaves in the background goes on until the VM ends.
+KillMode=process
+# A session is everything the user does, not one program. If the kernel stops one process
+# because memory ran out, the rest goes on. The VM is the only limit for processes.
+OOMPolicy=continue
+TasksMax=infinity

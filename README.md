@@ -57,6 +57,13 @@ nix flake check  # formatting, lints, unit tests and the specs
 nix run . -- --help
 ```
 
+The VM's kernel and image need an aarch64-linux builder:
+
+```sh
+nix build .#packages.aarch64-linux.vm-kernel
+nix build .#packages.aarch64-linux.vm-image
+```
+
 ## License
 
 [MIT](LICENSE). Patches and configuration files that come from other projects keep their

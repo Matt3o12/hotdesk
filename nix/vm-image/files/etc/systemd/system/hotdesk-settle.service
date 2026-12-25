@@ -1,0 +1,7 @@
+[Unit]
+Description=Undo what only speeds up the start
+After=hotdesk-ready.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/hotdesk/settle

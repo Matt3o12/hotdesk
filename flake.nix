@@ -30,6 +30,7 @@
         in
         {
           vm-kernel = pkgs.callPackage ./nix/vm-kernel { };
+          vm-image = pkgs.callPackage ./nix/vm-image { };
         };
 
       hotdesk = pkgs: pkgs.callPackage ./nix/package.nix { };

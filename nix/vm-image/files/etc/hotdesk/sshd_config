@@ -1,0 +1,16 @@
+# Only for connections over vsock, which nobody but the host can open. That is why it lets
+# everyone in without a password or key. Never use it for a network. An sshd that is started
+# in the usual way reads /etc/ssh/sshd_config and does not see this file.
+PermitRootLogin yes
+PasswordAuthentication yes
+PermitEmptyPasswords yes
+UsePAM no
+
+# New for each VM, see /usr/lib/hotdesk/ready.
+HostKey /run/hotdesk/ssh_host_ed25519_key
+
+# The host decides about the environment of a session.
+AcceptEnv *
+PrintLastLog no
+PrintMotd no
+Subsystem sftp /usr/lib/openssh/sftp-server

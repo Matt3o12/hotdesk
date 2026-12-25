@@ -1,0 +1,8 @@
+#!/bin/sh
+# Everything up to the marker counts towards the start time.
+set -eu
+
+mkdir -p /run/hotdesk
+ssh-keygen -q -t ed25519 -N '' -f /run/hotdesk/ssh_host_ed25519_key
+
+echo "@@HOTDESK-READY" > /dev/hvc0

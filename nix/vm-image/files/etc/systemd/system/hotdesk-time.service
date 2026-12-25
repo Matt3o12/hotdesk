@@ -1,0 +1,7 @@
+[Unit]
+Description=Let the host set the clock after it slept, over vsock
+After=hotdesk-ready.service
+
+[Service]
+ExecStart=/usr/sbin/qemu-ga --method=vsock-listen --path=4294967295:1024 --allow-rpcs=guest-set-time
+Restart=on-failure

@@ -43,6 +43,16 @@ Tools for a language or a project belong in the project's dev shell.
 
 The image holds no credentials and nothing specific to a user.
 
+## Connection to the host
+
+- **The host logs in over a direct channel to the VM**, not over a network. Nothing else can
+  open it, so there is no password and no key to manage.
+- **The agent works as a normal user** who may become administrator at any time. It is the
+  same user for everyone: the owner of a shared folder's files is always whoever looks at
+  them in the VM, so the user does not have to match the one on the host.
+- **The VM says when it is ready**, and what is not needed for that starts afterwards.
+- **The host can correct the clock**, which stops while the host sleeps.
+
 ## Later
 
 - A public binary cache

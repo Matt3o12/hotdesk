@@ -1,0 +1,122 @@
+# Turns the plain Debian into the image. Runs under fakeroot, with variables from default.nix.
+# shellcheck disable=SC2154
+set -euo pipefail
+
+mkdir -p root "$out"
+tar --extract --file "$debian" --directory root --same-permissions
+cd root
+
+### Users
+
+# Rewrites a file without changing its owner and mode.
+edit() {
+  local new
+  new=$(sed "${@:2}" "$1")
+  printf '%s\n' "$new" > "$1"
+}
+
+# Without a password. See etc/hotdesk/sshd_config.
+edit etc/shadow 's/^root:[^:]*:/root::/'
+echo 'agent:x:1000:1000::/home/agent:/bin/bash' >> etc/passwd
+echo 'agent:x:1000:' >> etc/group
+echo 'agent::20000:0:99999:7:::' >> etc/shadow
+# The day of the last change would be that of the build.
+edit etc/shadow 's/^\([^:]*:[^:]*\):[0-9]*:/\1:20000:/'
+rm -f etc/{passwd,group,shadow,gshadow}-
+cp -r etc/skel home/agent
+chown -R 1000:1000 home/agent
+chmod 700 home/agent
+# Only the host may use the empty passwords, and its sshd does not use PAM.
+edit etc/pam.d/common-auth 's/ nullok//'
+
+members=
+for i in {1..32}; do
+  echo "nixbld$i:x:$((30000 + i)):30000:Nix build user:/var/empty:/usr/sbin/nologin" >> etc/passwd
+  members+=${members:+,}nixbld$i
+done
+echo "nixbld:x:30000:$members" >> etc/group
+
+### Our own files
+
+cp -r --no-preserve=mode,ownership "$files"/. .
+chmod 755 usr/lib/hotdesk/*
+chmod 440 etc/sudoers.d/agent
+
+# Terminals that Debian only knows by other names.
+for package in $terminfo; do
+  cp -rL --no-preserve=mode,ownership "$package/share/terminfo/." etc/terminfo/
+done
+
+### Programs from Nix
+
+# The daemon's socket needs its folder to exist.
+mkdir -p nix/store nix/var/nix/{daemon-socket,gcroots}
+xargs cp -a --target-directory nix/store < "$closure/store-paths"
+NIX_REMOTE="local?root=$PWD" USER=nobody nix-store --load-db < "$closure/registration"
+# The same input should give the same image.
+sqlite3 nix/var/nix/db/db.sqlite \
+  "UPDATE ValidPaths SET registrationTime = $SOURCE_DATE_EPOCH; PRAGMA wal_checkpoint(TRUNCATE);" > /dev/null
+rm -f nix/var/nix/db/db.sqlite-{shm,wal}
+chown -R 0:0 nix
+chown 0:30000 nix/store
+chmod 1775 nix/store
+ln -s "$tools" nix/var/nix/gcroots/hotdesk
+ln -s "$tools"/bin/* usr/local/bin/
+
+### Services
+
+units=etc/systemd/system
+enable() {
+  mkdir -p "$units/$1.wants"
+  ln -s "/$units/$2" "$units/$1.wants/$2"
+}
+mask() { ln -sf /dev/null "$units/$1"; }
+
+ln -s "$tools"/lib/systemd/system/nix-daemon.{service,socket} "$units/"
+
+enable sysinit.target hotdesk-ready.service
+enable sysinit.target hotdesk-ssh.socket
+enable multi-user.target hotdesk-settle.service
+enable multi-user.target hotdesk-time.service
+enable sockets.target nix-daemon.socket
+
+# sshd must not listen on the network.
+mask ssh.service
+mask ssh.socket
+# The console only carries messages for the host.
+mask console-getty.service
+mask getty@.service
+mask serial-getty@.service
+# /tmp belongs on the disk, not in memory.
+mask tmp.mount
+# The system does not live long enough for maintenance.
+for timer in usr/lib/systemd/system/*.timer; do mask "${timer##*/}"; done
+# Generators look for things that this system does not have, and cost time.
+mkdir -p etc/systemd/system-generators
+for generator in usr/lib/systemd/system-generators/*; do
+  ln -s /dev/null "etc/systemd/system-generators/${generator##*/}"
+done
+
+### Leftovers of the installation
+
+rm -f etc/ssh/ssh_host_* etc/resolv.conf var/lib/dbus/machine-id
+rm -rf var/cache/apt/* var/cache/ldconfig/* var/lib/apt/lists/* var/log/*.log var/log/apt/*
+# An empty file means that every VM gets an ID of its own.
+: > etc/machine-id
+ln -s /etc/machine-id var/lib/dbus/machine-id
+# Without these, systemd repeats the work of a first start in every VM.
+touch etc/.updated var/.updated
+
+### Disk image
+
+cd ..
+# Little free space, because whoever uses the image enlarges it. The size is counted in
+# blocks of 4 KB, and does not depend on the file system of the machine that builds it.
+size=$(find root -printf '%s\n' | awk '{ n += int(($1 + 4095) / 4096) } END { print int(n / 256 * 1.1) + 64 }')
+truncate --size "${size}M" "$out/root.img"
+# No journal, because the disk is not used again after a crash. The two IDs are arbitrary,
+# but always the same. Nothing uses them, because the kernel is told the device.
+id=9b1d4c1e-6a0f-4a53-8f0e-3d8a6f2b7c55
+mkfs.ext4 -q -L hotdesk -m 0 -O ^has_journal -U "$id" -E "nodiscard,hash_seed=$id" \
+  -d root "$out/root.img"
+printf '%s\n' "$cmdline" > "$out/cmdline"

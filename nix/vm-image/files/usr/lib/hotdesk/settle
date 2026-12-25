@@ -1,0 +1,12 @@
+#!/bin/sh
+# The kernel command line asks for fast RCU, which interrupts all CPUs, and for only a few
+# CPUs, because starting several VMs at once is quicker that way.
+set -eu
+
+# With slow RCU, each CPU takes 40 ms instead of 2.
+for cpu in /sys/devices/system/cpu/cpu[0-9]*/online; do
+  read -r online < "$cpu"
+  [ "$online" = 1 ] || echo 1 > "$cpu"
+done
+
+echo 0 > /sys/kernel/rcu_expedited
