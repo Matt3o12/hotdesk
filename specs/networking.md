@@ -114,6 +114,22 @@ _Milestone "Network sandbox"._
 - **Limits:** an agent can still send data to any allowed service. An allowlist makes leaks
   harder and does not prevent them.
 
+### Logins
+
+The proxy can add a login to requests, so that programs in the VM use a service without having the secret. **Nix is the
+first that needs this**, for [binary caches](extensions.md#nix) that are not public. Registries for Docker come later.
+
+- **The proxy has to open encrypted connections for this.** It does so only for hosts with a login, and the VM trusts it
+  for that. All other connections stay encrypted from the program to the server.
+- **It adds the whole login itself.** A placeholder in the VM that it replaces would not be enough, because programs such
+  as Nix encode a login before they send it.
+- **Only the exact host from the configuration gets the login**, only over an encrypted connection, and only after the
+  proxy has checked the server's certificate. If the server redirects to another host, that one does not get it.
+- **Binary caches in the configuration are allowed hosts by default.** One that redirects downloads to another host
+  needs that host to be allowed as well.
+
+The details are designed with this milestone.
+
 ## Later
 
 - Use the proxy of a host that needs one

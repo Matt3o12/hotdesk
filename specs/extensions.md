@@ -29,10 +29,33 @@ settings of the section still count. There is no option that switches an extensi
 ## Nix
 
 _Milestone "Nix builds"._ Nix does more in a VM than provide the [dev shell](dev-shells.md): agents also build and check
-projects with it. This extension keeps the results.
+projects with it. This extension keeps the results, and lets Nix use the binary caches of the user.
+
+```toml
+[nix.caches.work]
+url = "https://cache.example.org/main"
+public-keys = ["main:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="]
+login = { file = "~/.secrets/nix-cache" }  # only for a cache that needs one
+```
 
 - **It is always on**, and has neither `enable` nor an option.
 - **What a session builds is kept for the next one**, without any setting. See [storage](storage.md#nix-builds).
+- **Every binary cache has a name**, like all entries in the [configuration](configuration.md#a-project). A project can
+  therefore add one to those of the global file, or switch one off. The public cache of Nix is always there.
+- **hotdesk does not take over the host's settings for Nix.** They can contain logins, and caches that only work there.
+- **They are for all VMs**, also for the one that prepares a dev shell, where they save the most time. A change does not
+  prepare a shell again, and applies to the next session.
+- **Sessions only read from them.** hotdesk uploads nothing, because a changed result would otherwise reach every
+  computer that trusts the cache.
+- **If a cache cannot be reached or refuses the login, Nix goes on without it.** It may then build for a long time what
+  it could have downloaded.
+
+**Logins** come with the milestone "Network sandbox". Until then, only caches without one work.
+
+- **`login` names a file of the host with the secret.** The proxy on the host reads it and adds it to the requests, so no
+  VM ever sees it, not even in Nix's own settings. See [networking](networking.md#logins).
+- **It should only allow reading.** The agent cannot see the secret, but can use the cache with it. The same goes for a
+  flake while its shell is prepared.
 
 ## KVM
 

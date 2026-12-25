@@ -40,6 +40,7 @@ hotdesk does not interpret `.envrc` files. They can set hotdesk's environment va
   Outside of Git, that is the whole folder of the flake.
 - **The flake is never changed.** If its lock file is missing or incomplete, Nix chooses the versions
   while the shell is prepared, and they stay until it is prepared again.
+- **It uses the [binary caches](extensions.md#nix) of the user**, but not what sessions have built.
 - **Settings for Nix in the flake are accepted**, such as additional caches. They only have an effect
   on what is prepared for this project.
 - **The result is kept and reused** until something that defines the shell changes: the
@@ -96,7 +97,8 @@ a dev shell and belongs in the [image](vm-image.md) or an [extension](extensions
   option for memory raises that further.
 - A flake cannot find out which commit it belongs to (`self.rev`), because it is prepared without Git.
 - Without a lock file, `nixpkgs` is the only input that a flake can name without saying where it is.
-- Inputs that need credentials do not work, because the VM has none.
+- Inputs that need credentials do not work, because the VM has none. Only binary caches can have a
+  [login](networking.md#logins).
 - A start-up hook can write to the project, for example Git hooks that refer to programs in the VM.
   Such files do not work on the host.
 - What the hook starts in the background or stores outside of the project ends with the session.

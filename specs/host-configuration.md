@@ -64,7 +64,7 @@ configuration for the VM, which is applied on top.
 ## Secrets
 
 Anything that reaches the VM can be read by the agent. A rule for a file that contains a token
-hands that token to the agent.
+hands that token to the agent. The exception is a [login](networking.md#logins) that only the proxy on the host uses.
 
 Claude cannot work without a login, so the VM of a [profile](configuration.md#profiles) gets what belongs
 to Claude: its state with a stored login, also `~/.claude.json`, which may contain keys, and API keys and
