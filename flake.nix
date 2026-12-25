@@ -61,6 +61,8 @@
         }
       )) (lib.genAttrs (lib.attrValues guests) vmPackages);
 
+      homeModules.default = import ./nix/home-module.nix self;
+
       formatter = forSystems systems formatter;
 
       checks = forSystems systems (
@@ -70,6 +72,7 @@
           src = self;
           hotdesk = hotdesk pkgs;
           formatter = formatter pkgs;
+          homeModule = self.homeModules.default;
         }
         // lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin { vfkit = vfkit pkgs; }
       );

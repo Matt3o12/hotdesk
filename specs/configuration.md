@@ -20,8 +20,7 @@ Later sources win:
 `~/.config/hotdesk/config.toml`, or the file named by `HOTDESK_CONFIG`. It does not have to exist, unless the
 variable names it. The file can be a link, for example into the Nix store.
 
-When hotdesk is installed and configured through Nix, the installed command sets
-`HOTDESK_CONFIG` to a file in the Nix store. The user can still override the variable.
+Users of Home Manager can let it [write this file](#nix-modules).
 
 ### Project file
 
@@ -288,20 +287,51 @@ What each type does is described in [storage](storage.md#simple-cache).
 
 ## Nix modules
 
-Other flakes can import hotdesk and configure it for a user or a whole machine.
+_Milestone "Nix modules"._ The flake has a module for Home Manager. It installs hotdesk and writes the
+[global file](#global-file), also where Home Manager is part of NixOS or nix-darwin.
 
-- **Modules** exist for Home Manager first, and for NixOS and nix-darwin if they add
-  something.
-- **The settings are the same as in the file.** The module turns them into the global file,
-  so there is no second set of options to maintain. Mistakes should show up when the
-  configuration is built.
-- **Configurations can be layered.** A shared base can define common settings, and a flake
-  that imports it adds or disables profiles for one machine.
-- **The user's environment in the VM** can be described with Home Manager modules, see
+```nix
+{
+  imports = [ hotdesk.homeModules.default ];
+
+  programs.hotdesk = {
+    enable = true;
+    settings = {
+      profiles.work = {
+        inherits = "claude";
+        state = "~/.local/state/claude/work";
+        allowed-in = [ "work" ];
+      };
+      project-groups.work = [ "~/dev/work" ];
+    };
+  };
+}
+```
+
+- **The settings are the same as in the file**, so there is no second set of options to maintain. Without any, there
+  is no file, and one written by hand can stay.
+- **Mistakes stop the build**, before anything changes, with the same message as from
+  [`hotdesk doctor --config`](cli.md#doctor).
+- **Several modules add up**, for example a shared base and one for a single machine. This follows the rules of Nix
+  and happens before hotdesk sees the file: tables are merged, also within an entry, and lists are joined. A second
+  module can therefore add a folder to a project group, but one that names other groups in `allowed-in` allows more and
+  not less.
+- **If two modules disagree about a value, the build fails.** That includes `false` in one of them and a table in the
+  other. `lib.mkForce` decides, and also replaces a whole list or entry.
+- **Secrets do not belong in the Nix store**, where every user of the computer can read them. Only the paths of secret files
+  go into the settings, as a text in quotes. Without the quotes, Nix would copy the file, so such a path is an error
+  everywhere except in `files`. A variable cannot be read from a file in the store at all. A secret that is itself
+  written into the settings is not noticed.
+- **`files` can copy a file that is next to the Nix configuration**, if it is not secret. It needs a `target`, because
+  the VM has a store of its own at the same place.
+- **The user's environment in the VM** is not part of this yet, see
   [host-configuration](host-configuration.md#personal-layer).
-- **Secrets never enter the Nix store.** Only paths to secret files do.
 - A prebuilt image is only found if it was built with the same inputs, see
   [vm-image](vm-image.md#building-it).
+
+### Later
+
+- Modules for NixOS and nix-darwin, if they add something
 
 ## Rules
 

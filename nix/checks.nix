@@ -3,6 +3,7 @@
   src,
   hotdesk,
   formatter,
+  homeModule,
 }:
 
 let
@@ -65,4 +66,6 @@ in
   toml-examples = check "toml-examples" [ pkgs.python3 ] ''
     python3 ${./check-toml-examples.py} ${hotdesk}/bin/hotdesk specs/*.md
   '';
+
+  home-module = import ./check-home-module.nix { inherit pkgs hotdesk homeModule; };
 }
