@@ -5,6 +5,7 @@
 #   root.img  an ext4 file system without partitions, for the first disk. It is almost full
 #             and meant to be enlarged with resize2fs.
 #   cmdline   the kernel command line that belongs to it
+#   programs  the paths of all programs that are found through PATH, one per line
 #
 # What the host can rely on:
 #

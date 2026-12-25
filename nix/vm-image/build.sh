@@ -107,6 +107,11 @@ ln -s /etc/machine-id var/lib/dbus/machine-id
 # Without these, systemd repeats the work of a first start in every VM.
 touch etc/.updated var/.updated
 
+### Description for the host
+
+# The host does not know otherwise which programs a VM has.
+find usr/local/bin usr/bin -mindepth 1 ! -type d -printf '/%p\n' | LC_ALL=C sort > "$out/programs"
+
 ### Disk image
 
 cd ..
