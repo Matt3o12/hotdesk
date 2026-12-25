@@ -26,7 +26,8 @@ https://HOST:PORT` shows the reason in the answer of the proxy, whatever the por
 - `nix run nixpkgs#TOOL` and `nix shell nixpkgs#TOOL` provide more tools until the VM is deleted.
 - `sudo apt update` and then `sudo apt install` add Debian packages until the VM is deleted.
 - Without `/dev/kvm`, there is no KVM for VMs in here. If the user's computer supports it, they can turn
-  it on for the next session with `enable = true` in the section `[kvm]` of hotdesk's configuration.
+  it on for one session with `hotdesk --kvm` before the name of the profile, or for all with `enable = true`
+  in the section `[kvm]` of hotdesk's configuration.
 - There are no credentials for pushing to a remote repository. Commit, and leave pushing to the user.
 - The user's computer may run another system, and it sees files that you build in the project. Programs
   that were built there may not run here, and the reverse.

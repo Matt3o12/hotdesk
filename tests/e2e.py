@@ -4185,9 +4185,9 @@ class Kvm(ConfigurationTest):
         super().setUp()
         self.project = self.folder("project")
 
-    def session(self, script, **variables):
+    def session(self, script, *options, **variables):
         env = self.variables(**variables)
-        return run("shell", "-c", script, cwd=self.project, env=env)
+        return run(*options, "shell", "-c", script, cwd=self.project, env=env)
 
     def without_nesting(self):
         """The tools of hotdesk on a computer that cannot run VMs in a VM."""
@@ -4210,18 +4210,24 @@ class Kvm(ConfigurationTest):
 
     @unittest.skipUnless(supports_nesting(), "this computer cannot do it")
     def test_the_agent_can_create_a_vm(self):
-        self.file.write_text("[kvm]\nenable = true\n")
-        result = self.session(self.SCRIPT)
-        self.assertEqual(result.stderr, b"")
-        self.assertEqual(
-            result.stdout.decode().splitlines(),
-            [
-                "created",
-                "created",
-                "always [madvise] never",
-                "always within_size [advise] never deny force",
-            ],
-        )
+        for content, options in (
+            ("[kvm]\nenable = true\n", ()),
+            ("", ("--kvm",)),
+            ("[kvm]\nenable = false\n", ("--kvm",)),
+        ):
+            with self.subTest(content, options=options):
+                self.file.write_text(content)
+                result = self.session(self.SCRIPT, *options)
+                self.assertEqual(result.stderr, b"")
+                self.assertEqual(
+                    result.stdout.decode().splitlines(),
+                    [
+                        "created",
+                        "created",
+                        "always [madvise] never",
+                        "always within_size [advise] never deny force",
+                    ],
+                )
 
     def test_it_is_off_by_default(self):
         result = self.session(self.WITHOUT)
@@ -4229,16 +4235,20 @@ class Kvm(ConfigurationTest):
 
     def test_a_computer_that_cannot_do_it(self):
         tools = self.without_nesting()
-        self.global_file.write_text("[kvm]\nenable = true\n")
-        refused = self.session("echo started", HOTDESK_TOOLS=tools)
-        self.assertEqual((refused.returncode, refused.stdout), (1, b""))
-        self.assertIn(b"an M3 chip" if IS_MAC else b"a processor", refused.stderr)
-        self.assertIn(b"require = false", refused.stderr)
-        self.file.write_text("[kvm]\nrequire = false\n")
-        result = self.session(self.WITHOUT, HOTDESK_TOOLS=tools)
-        self.assertEqual(result.stdout.decode(), self.NOTHING)
-        self.assertIn(b"the VM has no KVM: this ", result.stderr)
-        self.assertEqual(result.stderr.count(b"\n"), 1)
+        reason = b"an M3 chip" if IS_MAC else b"a processor"
+        for content, options in (("[kvm]\nenable = true\n", ()), ("", ("--kvm",))):
+            with self.subTest(content, options=options):
+                self.global_file.write_text(content)
+                self.file.write_text("")
+                refused = self.session("echo started", *options, HOTDESK_TOOLS=tools)
+                self.assertEqual((refused.returncode, refused.stdout), (1, b""))
+                self.assertIn(reason, refused.stderr)
+                self.assertIn(b"require = false", refused.stderr)
+                self.file.write_text("[kvm]\nrequire = false\n")
+                result = self.session(self.WITHOUT, *options, HOTDESK_TOOLS=tools)
+                self.assertEqual(result.stdout.decode(), self.NOTHING)
+                self.assertIn(b"the VM has no KVM: this ", result.stderr)
+                self.assertEqual(result.stderr.count(b"\n"), 1)
 
 
 class ConfiguredDevShell(DevShellTest):

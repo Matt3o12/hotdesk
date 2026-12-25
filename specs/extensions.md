@@ -21,9 +21,14 @@ preparing the VM and asking for such an ability, it cannot do anything that the 
 configuration could not grant. The interface grows with the
 extensions that exist, and is not designed in advance.
 
+**Every extension also has an option with the name of its section**, such as `--kvm` for `[kvm]`. It does the same as
+`enable = true`, but only for one session, and wins over the configuration. All other settings of the section
+still count. There is no option that switches an extension off.
+
 ## KVM
 
 With this extension, programs in the VM can run VMs of their own, for example to work on hotdesk itself.
+`--kvm` switches it on for one session.
 
 ```toml
 [kvm]

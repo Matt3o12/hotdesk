@@ -64,6 +64,10 @@ pub struct Cli {
     #[arg(long)]
     pub refresh_dev_shell: bool,
 
+    /// Let programs in the VM run VMs of their own, like 'enable = true' in the section [kvm]
+    #[arg(long)]
+    pub kvm: bool,
+
     // Everything from the first word on is kept as it is, including options and "--".
     #[command(subcommand)]
     start: Start,
@@ -317,6 +321,16 @@ mod tests {
         assert_eq!(shell(&["shell"]), None);
         assert_eq!(shell(&["--dev-shell", "none", "shell"]), Some(Choice::None));
         assert!(parse(&["--dev-shell", "", "shell"]).is_err());
+    }
+
+    #[test]
+    fn an_extension_can_be_switched_on() {
+        assert!(!parse(&["claude"]).unwrap().kvm);
+        for start in ["claude", "work", "shell", "config"] {
+            assert!(parse(&["--kvm", start]).unwrap().kvm);
+        }
+        // This one is for the agent.
+        assert!(!parse(&["claude", "--kvm"]).unwrap().kvm);
     }
 
     #[test]

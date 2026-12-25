@@ -302,6 +302,10 @@ impl Configuration {
         let choice = cli.dev_shell.clone();
         let choice = choice.map(|choice| starting_at(choice, current, home));
         self.add(Layer::default(), choice, &Source::Option("--dev-shell"));
+        // Without the option, the other sources decide.
+        let mut layer = Layer::default();
+        layer.kvm.enable = cli.kvm.then_some(true);
+        self.add(layer, None, &Source::Option("--kvm"));
     }
 
     /// An option for the same folder wins, and then decides about the access.
@@ -758,6 +762,22 @@ mod tests {
             shell(&["--dev-shell", "~/a"]).as_deref(),
             Some("/home/me/a")
         );
+    }
+
+    #[test]
+    fn an_option_switches_on_an_extension_and_nothing_else() {
+        let folder = tempfile::tempdir().unwrap();
+        let kvm = |content: &str, options: &[&str]| {
+            let kvm = configuration(folder.path(), content, options).config.kvm;
+            let source = kvm.enable.source.to_string();
+            (kvm.enable.value, source, kvm.require.value)
+        };
+        let option = || "--kvm".to_owned();
+        assert_eq!(kvm("", &[]), (false, "default".to_owned(), true));
+        assert_eq!(kvm("", &["--kvm"]), (true, option(), true));
+        let content = "[kvm]\nenable = false\nrequire = false";
+        assert_eq!(kvm(content, &["--kvm"]), (true, option(), false));
+        assert!(kvm("[kvm]\nenable = true", &[]).0);
     }
 
     #[test]
