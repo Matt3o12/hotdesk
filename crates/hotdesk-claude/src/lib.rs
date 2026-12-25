@@ -89,12 +89,13 @@ pub struct State {
 }
 
 impl State {
-    /// Finds the folder like Claude Code does, unless the user has named one for hotdesk. It does not have to
-    /// exist.
-    pub fn locate(home: &Path, named: Option<&Path>) -> Result<Self> {
+    /// Finds the folder like Claude Code does, unless the user has named one for hotdesk. `uses_host` is whether the
+    /// environment of the host counts. The folder does not have to exist.
+    pub fn locate(home: &Path, named: Option<&Path>, uses_host: bool) -> Result<Self> {
         let named = match named {
             Some(folder) => Some(folder.into()),
-            None => env::var_os(VARIABLE).filter(|value| !value.is_empty()),
+            None if uses_host => env::var_os(VARIABLE).filter(|value| !value.is_empty()),
+            None => None,
         };
         Ok(Self {
             is_named: named.is_some(),
@@ -162,6 +163,13 @@ pub fn decides(name: &str) -> bool {
     DECIDED
         .iter()
         .any(|pattern| name.starts_with(pattern.trim_end_matches('*')))
+}
+
+/// Whether a pattern with a `*` at the end matches variables that only mean something to Claude.
+pub fn overlaps(pattern: &str) -> bool {
+    let start = pattern.trim_end_matches('*');
+    let mut decided = DECIDED.iter().map(|pattern| pattern.trim_end_matches('*'));
+    decided.any(|other| start.starts_with(other) || other.starts_with(start))
 }
 
 /// For a VM that gets no login, no state and no variables of Claude. The user can still log in there by hand, so

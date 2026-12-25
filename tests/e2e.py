@@ -2434,7 +2434,6 @@ class Accounts(ClaudeTest):
             [profiles.work.env]
             ANTHROPIC_BASE_URL = "http://hotdesk:8000"
             ANTHROPIC_AUTH_TOKEN = { file = "home/token" }
-            ANTHROPIC_API_KEY = false
             ANTHROPIC_CUSTOM_HEADERS = false
         """)
 
@@ -2492,6 +2491,89 @@ class Accounts(ClaudeTest):
         self.assertEqual(
             sorted(os.listdir(self.state)), [".credentials.json"], messages
         )
+
+    def test_only_the_built_in_profile_uses_the_environment_of_the_host(self):
+        self.config.write_text("""
+            [env]
+            ANTHROPIC_CUSTOM_HEADERS = "general: yes"
+            [profiles.own]
+            inherits = "claude"
+            [profiles.named]
+            inherits = "own"
+            [profiles.named.env]
+            ANTHROPIC_BASE_URL = { forward = true }
+            ANTHROPIC_AUTH_TOKEN = { forward = true }
+        """)
+        (self.state / "here").write_text("default")
+        other = self.folder("home/exported")
+        (other / "here").write_text("exported")
+        host = {
+            "ANTHROPIC_AUTH_TOKEN": "exported",
+            "API_TIMEOUT_MS": "1234",
+            "CLAUDE_CONFIG_DIR": other,
+        }
+        address = "ANTHROPIC_BASE_URL=http://hotdesk:8080"
+        general = "ANTHROPIC_CUSTOM_HEADERS=general: yes"
+        token = "ANTHROPIC_AUTH_TOKEN=exported"
+        everything = [
+            "ANTHROPIC_API_KEY=sk-the-secret",
+            token,
+            address,
+            general,
+            "API_TIMEOUT_MS=1234",
+            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
+            "exported",
+        ]
+        # hotdesk itself sets the folder of the plugins.
+        look = """
+            env | grep -E '^(ANTHROPIC|API_|CLAUDE_CODE)' | grep -v PLUGIN_CACHE | LC_ALL=C sort
+            cat ~/.claude/here
+        """
+
+        def session(profile, **variables):
+            env = self.environment(HOTDESK_CONFIG=self.config, **variables)
+            command = ("--profile", profile, "shell", "-c", look)
+            result = run(*command, cwd=self.project, env=env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout.decode().splitlines(), result.stderr.decode()
+
+        for profile, expected in (
+            ("claude", everything),
+            ("own", [general, "default"]),
+            ("named", [token, address, general, "default"]),
+        ):
+            with self.subTest(profile):
+                self.assertEqual(session(profile, **host), (expected, ""))
+        lines, messages = session("named")
+        self.assertEqual(lines, [address, general, "default"])
+        self.assertEqual(
+            messages,
+            "hotdesk: the profile 'named' passes on ANTHROPIC_AUTH_TOKEN, "
+            "but this is missing or empty on the host\n",
+        )
+
+        # The agent itself gets the same.
+        hook = {"type": "command", "command": "env > ~/.claude/seen; :"}
+        settings = {"hooks": {"SessionStart": [{"hooks": [hook]}]}}
+        (self.state / "settings.json").write_text(json.dumps(settings))
+        env = self.environment(HOTDESK_CONFIG=self.config, **host)
+        process = start("own", "-p", "hi", cwd=self.project, env=env)
+        seen = self.state / "seen"
+        wait_until(lambda: seen.exists() and "ANTHROPIC" in seen.read_text(), "no hook")
+        process.terminate()
+        process.communicate(timeout=TIMEOUT)
+        self.assertIn(general, seen.read_text())
+        for value in "exported", "sk-the-secret", "http://hotdesk", "1234":
+            self.assertNotIn(value, seen.read_text())
+
+        for profile, folder, variables in (
+            ("claude", other, "passed on"),
+            ("own", self.state, "only those that are named below"),
+        ):
+            shown = run("--profile", profile, "config", cwd=self.project, env=env)
+            shown = shown.stdout.decode()
+            self.assertIn(f"# Folder with the agent's state: {folder}\n", shown)
+            self.assertIn(f"variables from the host: {variables}\n", shown)
 
     def test_a_limited_profile_starts_where_it_may(self):
         other = self.repository("other")

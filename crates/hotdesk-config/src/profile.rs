@@ -58,6 +58,9 @@ pub struct Chosen {
     pub state: Option<PathBuf>,
     /// Nothing if it starts everywhere
     pub limits: Option<Limits>,
+    /// Whether the user has defined it. Then only the configuration decides which account it uses, and not the
+    /// environment of the host.
+    pub is_own: bool,
 }
 
 impl Default for Profiles {
@@ -156,6 +159,7 @@ impl Profiles {
                 let limits = limits(&profiles);
                 let layers = profiles.into_iter().rev();
                 return Ok(Chosen {
+                    is_own: name != BUILT_IN,
                     limits,
                     layers: layers
                         .map(|(name, profile)| (name.to_owned(), profile.layer.clone()))
@@ -239,6 +243,7 @@ mod tests {
             assert_eq!(profiles.enabled().collect::<Vec<_>>(), ["claude"]);
             let chosen = profiles.choose("claude").unwrap();
             assert_eq!(chosen.state, None);
+            assert!(!chosen.is_own);
             assert_eq!(chosen.layers, [("claude".to_owned(), Layer::default())]);
         }
     }
@@ -269,6 +274,7 @@ mod tests {
             ["other", "work", "work-large"]
         );
         let chosen = profiles.choose("work-large").unwrap();
+        assert!(chosen.is_own);
         assert_eq!(chosen.state.as_deref(), Some(Path::new("/config/work")));
         let layers: Vec<_> = chosen
             .layers

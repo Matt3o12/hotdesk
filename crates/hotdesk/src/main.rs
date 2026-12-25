@@ -67,8 +67,9 @@ fn start(cli: &Cli) -> Result<Outcome> {
         Task::Run(program) => return run(cli, &program, &Settings::from_environment()?),
         // This works everywhere, and without anything that a VM needs.
         Task::Config => {
-            let configuration = Configuration::load(cli, &settings::home()?)?;
-            stdout().write_all(configuration.show().as_bytes())?;
+            let home = settings::home()?;
+            let configuration = Configuration::load(cli, &home)?;
+            stdout().write_all(configuration.show(&home)?.as_bytes())?;
         }
         Task::Cache(None) => caches::list(&Settings::from_environment()?)?,
         Task::Cache(Some(CacheAction::Delete { folder })) => {
@@ -85,11 +86,8 @@ fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
     let configuration = Configuration::load(cli, &settings.home)?;
     let config = &configuration.config;
     let folders = folders(&configuration, settings)?;
-    if !configuration.left_out.is_empty() {
-        notice(format!(
-            "a shell without a profile does not get {}. '--profile NAME' chooses one",
-            configuration.left_out.join(", ")
-        ));
+    for message in configuration.notices(&|name| env::var_os(name)) {
+        notice(message);
     }
     // A dev shell can take minutes. Find out before that whether the rest is possible.
     let state = match configuration.profile {
@@ -97,6 +95,7 @@ fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
             settings,
             &folders,
             configuration.state.as_deref(),
+            !configuration.is_own_profile,
         )?),
         None => None,
     };

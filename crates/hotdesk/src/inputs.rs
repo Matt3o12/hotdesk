@@ -137,15 +137,19 @@ impl<'a> Inputs<'a> {
 pub struct ClaudeState {
     state: hotdesk_claude::State,
     pub folder: PathBuf,
+    /// Whether Claude also gets its variables from the environment of the host
+    uses_host: bool,
 }
 
-/// `named` is the folder that the profile names.
+/// `named` is the folder that the profile names. `uses_host` is whether the environment of the host decides about
+/// what the configuration does not name.
 pub fn claude_state(
     settings: &Settings,
     folders: &Folders,
     named: Option<&Path>,
+    uses_host: bool,
 ) -> Result<ClaudeState> {
-    let state = hotdesk_claude::State::locate(&settings.home, named)?;
+    let state = hotdesk_claude::State::locate(&settings.home, named, uses_host)?;
     hotdesk_folders::check_links(&state.folder, &folders.rules)
         .context("cannot use the folder with Claude's state")?;
     let folder = hotdesk_folders::check(&state.folder, &settings.home, &settings.own())
@@ -157,7 +161,11 @@ pub fn claude_state(
             folder.display()
         ));
     }
-    Ok(ClaudeState { state, folder })
+    Ok(ClaudeState {
+        state,
+        folder,
+        uses_host,
+    })
 }
 
 impl ClaudeState {
@@ -190,7 +198,12 @@ fn claude(
             _ => None,
         })
         .collect();
-    let Some(ClaudeState { state, folder }) = state else {
+    let Some(ClaudeState {
+        state,
+        folder,
+        uses_host,
+    }) = state
+    else {
         return Ok(hotdesk_claude::without_account(&caches));
     };
     let mut visible: Vec<_> = folders
@@ -202,6 +215,11 @@ fn claude(
         })
         .collect();
     visible.push(folder.clone());
+    let environment = if *uses_host {
+        variables.environment.clone()
+    } else {
+        variables.exact().collect()
+    };
     let home = fs::canonicalize(&settings.home).unwrap_or_else(|_| settings.home.clone());
     // An image from somewhere else may not have this list.
     let of_image = fs::read_to_string(settings.image.join("programs")).unwrap_or_default();
@@ -217,7 +235,7 @@ fn claude(
             programs: &hotdesk_claude::Programs::new(&programs),
         },
         trust,
-        variables.environment.iter().cloned(),
+        environment.into_iter(),
         &variables.names(),
     )
 }

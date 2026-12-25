@@ -70,8 +70,15 @@ file.
 - **A profile can set everything that a file can**, such as variables and memory, and also the folder with the
   agent's state. It wins over the rest of the global file, and the project file wins over it.
 - **Mistakes in a profile are errors for every session**, also for those that do not use it.
-- **Claude's variables from the host reach every profile**, see [agent-runtimes](agent-runtimes.md). Somebody who
-  sets an address or a token there for one account has to switch it off in the others.
+- **A profile of the user gets no variables for the agent from the host on its own**, only those that the configuration
+  names: in the general part, in a profile that it inherits from, or in its own. The same holds for a variable with the
+  folder of the agent's state. Otherwise an address or a token for one account would reach all others. Only the
+  built-in `claude` uses what the host has, see [agent-runtimes](agent-runtimes.md#claude-code).
+- **If such a profile passes on a variable that the host does not have, hotdesk says so.** The agent could otherwise
+  use another account or address without anybody noticing. The same goes for a pattern such as `ANTHROPIC_*`: it does
+  not cover the agent's variables, and each of them has to be named.
+- **Each account needs its own `state`.** Without it, a profile of the user works with `~/.claude`, and so with
+  the login and the history there.
 - **Secrets are not written into the file.** A profile can name a file that is read when the
   agent starts, or an environment variable to pass on.
 
@@ -91,11 +98,6 @@ enable = false
 [profiles.claude-private]
 inherits = "claude"
 state = "~/.local/state/claude/private"
-
-# Only needed if the host sets them, for example for work
-[profiles.claude-private.env]
-ANTHROPIC_BASE_URL = false
-ANTHROPIC_AUTH_TOKEN = false
 
 [profiles.claude-work]
 inherits = "claude"
@@ -218,13 +220,14 @@ a certain tool, see [host-configuration](host-configuration.md). `[kvm]` is an
   itself, such as the editor. With `false`, the session does not have the variable at all. Only a
   [shell without a profile](cli.md#shells-and-profiles) never gets the agent's variables.
 - **A pattern only adds variables that nobody else sets.** It gives way to the dev shell and to hotdesk, and leaves
-  the agent's variables to the rules for [the agent](agent-runtimes.md#claude-code). With `false`, it only
+  the agent's variables to the rules for [the agent](agent-runtimes.md#claude-code). A profile of the user has to name
+  each of them. With `false`, a pattern only
   switches off the same pattern from a more general file.
 - **Some variables cannot be changed**, because the session depends on them: the user, the terminal, the shell and its search
   path, folders for temporary files, the proxy, SSH, and what hotdesk needs for Git, for itself and for the
   agent's state. Naming one is an error, and patterns leave them out. Git can be configured with a
   [file](#files-of-the-host).
-- **A variable that the host does not have is not set.** This is no error.
+- **A variable that the host does not have is not set.** This is no error, but see [profiles](#profiles).
 - **Only sessions get them.** The VM that prepares a dev shell does not, and it does not get mounts or files
   either.
 - **Secrets are read as late as possible**, but a missing file is noticed early. For links, the same holds as for

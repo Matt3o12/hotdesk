@@ -223,6 +223,13 @@ impl Found {
         all.map(|(name, _)| name.clone()).collect()
     }
 
+    /// Only those that the user has set by their names, with their values
+    pub fn exact(&self) -> impl Iterator<Item = (OsString, OsString)> {
+        self.exact
+            .iter()
+            .map(|(name, value)| (name.into(), value.clone()))
+    }
+
     /// Adds the variables to rules from everywhere else.
     pub fn combine(mut self, mut rules: Vec<Rule>) -> Combined {
         let names = |variables: &[(String, _)]| -> Vec<_> {

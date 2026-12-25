@@ -12,7 +12,9 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use hotdesk_config::{Chosen, Config, Global, Layer, Limits, Profiles, Source, Switch, resolve};
+use hotdesk_config::{
+    Chosen, Config, Global, Layer, Limits, Profiles, Source, Switch, Variable, resolve,
+};
 use hotdesk_dev_shell::Choice;
 use hotdesk_folders::{Added, Folders, real};
 use hotdesk_notice::printable;
@@ -44,6 +46,9 @@ pub struct Configuration {
     pub left_out: Vec<String>,
     /// The folder with the agent's state, if the profile names one
     pub state: Option<PathBuf>,
+    /// Whether the user has defined the profile. It then gets no variables of the agent from the host, unless the
+    /// configuration names them.
+    pub is_own_profile: bool,
     /// Where the profile starts. Nothing if it starts everywhere
     pub limits: Option<Limits>,
     pub groups: GroupFolders,
@@ -98,6 +103,7 @@ impl Configuration {
             profile: None,
             left_out: Vec::new(),
             state: None,
+            is_own_profile: false,
             limits: None,
             groups: GroupFolders::default(),
             files,
@@ -154,6 +160,7 @@ impl Configuration {
             layers,
             state,
             limits,
+            is_own,
         } = chosen;
         let file = self.files.global.clone();
         for (name, layer) in layers {
@@ -166,6 +173,7 @@ impl Configuration {
         self.profile = Some(name.to_owned());
         self.state = state;
         self.limits = limits;
+        self.is_own_profile = is_own;
         Ok(())
     }
 
@@ -177,6 +185,63 @@ impl Configuration {
                 self.left_out.push(name);
             }
         }
+    }
+
+    /// Which variables of the agent a session does not get, although the user may expect them.
+    pub fn notices(&self, read: &dyn Fn(&str) -> Option<OsString>) -> Vec<String> {
+        let left_out = (!self.left_out.is_empty()).then(|| {
+            format!(
+                "a shell without a profile does not get {}. '--profile NAME' chooses one",
+                self.left_out.join(", ")
+            )
+        });
+        let notices = left_out.into_iter().chain(self.missing(read));
+        notices.chain(self.without_effect()).collect()
+    }
+
+    /// What to say if the user's own profile passes on variables that the host does not have. The agent could
+    /// use another account then, or another address.
+    fn missing(&self, read: &dyn Fn(&str) -> Option<OsString>) -> Option<String> {
+        let profile = self.profile.as_ref().filter(|_| self.is_own_profile)?;
+        let env = self.config.env.0.iter();
+        let missing: Vec<_> = env
+            .filter(|(name, setting)| {
+                matches!(setting.value, Switch(Some(Variable::Forward)))
+                    && !name.contains('*')
+                    && (matches!(setting.source, Source::Profile { .. })
+                        || hotdesk_claude::decides(name))
+                    && read(name).is_none_or(|value| value.is_empty())
+            })
+            .map(|(name, _)| name.as_str())
+            .collect();
+        (!missing.is_empty()).then(|| {
+            format!(
+                "the profile '{profile}' passes on {}, but this is missing or empty on the host",
+                missing.join(", ")
+            )
+        })
+    }
+
+    /// What to say if the user's own profile has a pattern that looks as if it passed on the agent's variables. A `*`
+    /// for all sessions is probably about something else.
+    fn without_effect(&self) -> Option<String> {
+        let profile = self.profile.as_ref().filter(|_| self.is_own_profile)?;
+        let env = self.config.env.0.iter();
+        let patterns: Vec<_> = env
+            .filter(|(name, setting)| {
+                matches!(setting.value, Switch(Some(Variable::Forward)))
+                    && name.contains('*')
+                    && (*name != "*" || matches!(setting.source, Source::Profile { .. }))
+                    && hotdesk_claude::overlaps(name)
+            })
+            .map(|(name, _)| format!("'{name}'"))
+            .collect();
+        (!patterns.is_empty()).then(|| {
+            format!(
+                "{} does not pass on the agent's variables to the profile '{profile}'. Each of them has to be named",
+                patterns.join(", ")
+            )
+        })
     }
 
     /// Adds settings from this file.
@@ -284,7 +349,7 @@ impl Configuration {
     }
 
     /// The settings and their sources, as text for a terminal. Reads nothing that they name.
-    pub fn show(&self) -> String {
+    pub fn show(&self, home: &Path) -> Result<String> {
         let Files {
             global,
             has_global,
@@ -305,10 +370,20 @@ impl Configuration {
                 None => "# Profile: none, as for 'hotdesk shell'. --profile chooses one".to_owned(),
             },
         ];
-        if let Some(state) = &self.state {
+        if self.profile.is_some() {
+            let uses_host = !self.is_own_profile;
+            let state = hotdesk_claude::State::locate(home, self.state.as_deref(), uses_host)?;
             lines.push(format!(
                 "# Folder with the agent's state: {}",
-                state.display()
+                state.folder.display()
+            ));
+            lines.push(format!(
+                "# The agent's variables from the host: {}",
+                if uses_host {
+                    "passed on"
+                } else {
+                    "only those that are named below"
+                }
             ));
         }
         if let Some(Limits { allowed_in, ask_in }) = &self.limits {
@@ -334,7 +409,7 @@ impl Configuration {
             lines.push(format!("# {ADD_DIR}: {}, {access}", option.path.display()));
         }
         let lines: Vec<_> = lines.iter().map(|line| printable(line)).collect();
-        format!("{}\n\n{}", lines.join("\n"), self.config.show())
+        Ok(format!("{}\n\n{}", lines.join("\n"), self.config.show()))
     }
 
     /// Fails if a VM could change what the next one gets: one of the files, also if it is still missing, or a
@@ -547,7 +622,7 @@ mod tests {
                 origin.contains("profile 'work' ('notes = false'"),
                 "{origin}"
             );
-            let shown = configuration.show();
+            let shown = configuration.show(Path::new("/home/me")).unwrap();
             let global = global.display();
             for line in [
                 "# Profile: work".to_owned(),
@@ -559,11 +634,25 @@ mod tests {
                 assert!(shown.lines().any(|other| other == line), "{line}\n{shown}");
             }
         }
+        let text = fs::read_to_string(&global).unwrap();
+        fs::write(
+            &global,
+            text.replace(
+                "A = \"work\"",
+                "A = \"work\"\nD = { forward = true }\nE = { forward = true }",
+            ),
+        )
+        .unwrap();
+        let host = |name: &str| (name == "D").then(|| "value".into());
+        assert_eq!(
+            load(&["work"]).unwrap().notices(&host),
+            ["the profile 'work' passes on E, but this is missing or empty on the host"]
+        );
         let plain = load(&["shell"]).unwrap();
         assert_eq!((plain.config.cpus.value.get(), &plain.state), (1, &None));
         assert_eq!(plain.config.env.active().count(), 2);
         assert_eq!(plain.left_out, ["ANTHROPIC_API_KEY"]);
-        let shown = plain.show();
+        let shown = plain.show(Path::new("/home/me")).unwrap();
         assert!(!shown.contains("a key"), "{shown}");
         assert!(
             shown.contains("# Only with a profile: ANTHROPIC_API_KEY\n"),
@@ -578,6 +667,41 @@ mod tests {
         assert!(error(&["--profile", "a", "shell"]).ends_with("Available are: work"));
         fs::write(&global, "[profiles.list]\ninherits = \"claude\"").unwrap();
         assert!(error(&["shell"]).contains("cannot be named 'list'"));
+    }
+
+    #[test]
+    fn a_pattern_does_not_cover_the_variables_of_the_agent() {
+        let folder = tempfile::tempdir().unwrap();
+        let global = folder.path().join("global.toml");
+        for (section, pattern, is_told) in [
+            ("profiles.work.env", "ANTHROPIC_*", true),
+            ("profiles.work.env", "ANTHROPIC*", true),
+            ("profiles.work.env", "*", true),
+            ("profiles.work.env", "MY_*", false),
+            ("env", "ANTHROPIC_*", true),
+            ("env", "*", false),
+        ] {
+            let text = format!(
+                "[profiles.work]\ninherits = \"claude\"\n[{section}]\n\"{pattern}\" = {{ forward = true }}"
+            );
+            fs::write(&global, text).unwrap();
+            let notices = |profile| {
+                let files = Files {
+                    global: global.clone(),
+                    has_global: true,
+                    project: None,
+                };
+                let cli = Cli::parse_from(["hotdesk", profile]);
+                let configuration = Configuration::from_files(&cli, files, Path::new("/home/me"));
+                configuration.unwrap().notices(&|_| None)
+            };
+            let expected = format!(
+                "'{pattern}' does not pass on the agent's variables to the profile 'work'. Each of them has to be named"
+            );
+            let expected: Vec<_> = is_told.then_some(expected).into_iter().collect();
+            assert_eq!(notices("work"), expected, "{section} {pattern}");
+            assert_eq!(notices("claude"), [""; 0], "{section} {pattern}");
+        }
     }
 
     #[test]
@@ -642,7 +766,9 @@ mod tests {
         let root = folder.path().join("a\n\x1b[2J");
         fs::create_dir(&root).unwrap();
         let options = ["--memory", "3G", "--add-dir", "/b\x07:ro"];
-        let shown = configuration(&root, "cpus = 3\n[mounts]\nnotes = \"/c\"", &options).show();
+        let shown = configuration(&root, "cpus = 3\n[mounts]\nnotes = \"/c\"", &options)
+            .show(Path::new("/home/me"))
+            .unwrap();
         assert!(!shown.contains(['\x1b', '\x07']), "{shown:?}");
         for line in [
             "# Global file: none, there is no",

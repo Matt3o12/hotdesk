@@ -18,8 +18,8 @@ not depend on a particular agent. Claude Code is the first and the default.
 ## Claude Code
 
 - **The host's configuration folder** appears at Claude's usual place in the VM. The
-  profile decides which one it is, or else the environment. Paths of the host that lead into it
-  work too. It has to pass the same checks as other [mounted folders](vm-runtime.md#mounts), and
+  profile decides which one it is. If it names none, the built-in `claude` uses the one in the environment of the
+  host, and profiles of the user use Claude's default. Paths of the host that lead into it work too. It has to pass the same checks as other [mounted folders](vm-runtime.md#mounts), and
   must not be reached through a link that the VM could change. If it does not exist, it is created.
   A shell without a profile gets nothing of all this, see [cli](cli.md#shells-and-profiles).
 - **Claude's own state next to the folder** is only copied, if neither names a folder. What Claude
@@ -51,8 +51,9 @@ not depend on a particular agent. Claude Code is the first and the default.
   it. Every user of the host can as well, but it may hold private things. The number of copies is
   limited. hotdesk names the links that do not work. For the same reason, a script that the settings name is only copied from the store, and
   nothing that they name is run on the host.
-- **Variables for Claude are passed on**, except for those that contain paths of the host or describe
-  a session of Claude in which hotdesk was started. Credentials of cloud providers are not passed
+- **The built-in `claude` passes on the host's variables for Claude**, except for those that contain paths of the host
+  or describe a session of Claude in which hotdesk was started. A [profile](configuration.md#profiles) of the user
+  only gets those that the configuration names. Credentials of cloud providers are not passed
   on either, and hotdesk says so if Claude is set up to use one. The [configuration](configuration.md#variables)
   can pass on any of them.
 - **Logging in:** logins stored in the configuration folder and tokens in the environment
@@ -61,8 +62,8 @@ not depend on a particular agent. Claude Code is the first and the default.
 - **On Linux, the VM and the host share one login**, because Claude always keeps it in the configuration folder. An
   agent can read it, and also replace or delete it, so that Claude on the host uses another account or asks for the
   login again. Claude stores the logins of MCP servers in the same file, so an agent gets them too. If
-  `CLAUDE_CONFIG_DIR` or the `state` of a [profile](configuration.md#profiles) names another folder, VMs have a login
-  of their own there, and settings and sessions of their own as well.
+  the `state` of a [profile](configuration.md#profiles) names another folder, or `CLAUDE_CONFIG_DIR` for the built-in
+  `claude`, VMs have a login of their own there, and settings and sessions of their own as well.
 - **Sessions can be resumed** from another VM or on the host, because project paths match.
 
 Several sessions at once share this folder. If file locks do not work between VMs, they
