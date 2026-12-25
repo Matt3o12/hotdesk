@@ -34,6 +34,10 @@ in
     HOME=$TMPDIR treefmt --ci --walk filesystem
   '';
 
+  shell = check "shell" [ pkgs.shellcheck ] ''
+    shellcheck --shell=bash nix/vm-image/*.sh nix/vm-image/files/usr/lib/hotdesk/*
+  '';
+
   # lychee does not start without certificates, even though it stays offline.
   links = check "links" [ pkgs.lychee ] ''
     export SSL_CERT_FILE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt
