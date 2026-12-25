@@ -128,6 +128,10 @@ impl Caches {
             return Ok(None);
         }
         let _lock = self.lock()?;
+        // Somebody else may have deleted it in the meantime.
+        if !folder.exists() {
+            return Ok(None);
+        }
         let saved = saved(&folder).unwrap_or(Saved {
             project: project.to_owned(),
             space: 0,
@@ -362,6 +366,22 @@ mod tests {
         fs::remove_file(old.folder.join(GENERATION)).unwrap();
         host.caches.delete(Path::new(PROJECT_A)).unwrap().unwrap();
         assert!(!old.folder.exists());
+    }
+
+    #[test]
+    fn two_can_delete_at_once() {
+        let host = host();
+        host.open(PROJECT_A, "1");
+        let lock = host.caches.lock().unwrap();
+        let folder = host.caches.of(Path::new(PROJECT_A));
+        thread::scope(|scope| {
+            let second = scope.spawn(|| host.caches.delete(Path::new(PROJECT_A)));
+            // It waits by now, and the first one is done.
+            sleep(Duration::from_millis(50));
+            fs::remove_dir_all(folder).unwrap();
+            drop(lock);
+            assert_eq!(second.join().unwrap().unwrap(), None);
+        });
     }
 
     #[test]
