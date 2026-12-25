@@ -157,6 +157,31 @@ pub fn create(folder: &Path) -> Result<bool> {
     Ok(true)
 }
 
+/// Whether a variable only means something to Claude, and may contain a login.
+pub fn decides(name: &str) -> bool {
+    DECIDED
+        .iter()
+        .any(|pattern| name.starts_with(pattern.trim_end_matches('*')))
+}
+
+/// For a VM that gets no login, no state and no variables of Claude. The user can still log in there by hand, so
+/// Claude knows where it is.
+pub fn without_account(caches: &[PathBuf]) -> Section {
+    Section {
+        rules: managed(caches),
+        ..Section::default()
+    }
+}
+
+/// What Claude has to know about every VM. Nothing in it comes from the user.
+fn managed(caches: &[PathBuf]) -> Vec<Rule> {
+    let settings = json!({ "sandbox": { "enabled": false } });
+    vec![
+        Rule::File(File::new(MANAGED_SETTINGS, settings.to_string())),
+        Rule::File(File::new(MANAGED_MEMORY, surroundings(caches))),
+    ]
+}
+
 /// `named` are the variables that the user passes on or sets on purpose. They reach the VM anyway.
 ///
 /// Nothing on the host is changed. Without a state folder, the VM only has an empty one of its own.
@@ -171,13 +196,10 @@ pub fn rules(
         has_cloud_login: named.iter().any(|name| variables::is_cloud_login(name)),
         ..Section::default()
     };
-    let managed = json!({ "sandbox": { "enabled": false } });
-    section.rules.extend([
-        Rule::File(File::new(MANAGED_SETTINGS, managed.to_string())),
-        Rule::File(File::new(MANAGED_MEMORY, surroundings(host.caches))),
-        // Nobody can scroll in a pager for Claude.
-        Rule::Variable("GIT_PAGER".to_owned(), "cat".into()),
-    ]);
+    section.rules.extend(managed(host.caches));
+    // Nobody can scroll in a pager for Claude.
+    let pager = Rule::Variable("GIT_PAGER".to_owned(), "cat".into());
+    section.rules.push(pager);
     let environment: Vec<_> = environment.collect();
     for (name, value) in &environment {
         let name = name.to_string_lossy();

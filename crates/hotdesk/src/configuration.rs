@@ -38,7 +38,9 @@ pub struct Configuration {
     /// one of them.
     pub added: Vec<Added>,
     /// The name of the profile that counts
-    profile: Option<String>,
+    pub profile: Option<String>,
+    /// Variables of an agent that a shell without a profile does not get, although the files set them
+    pub left_out: Vec<String>,
     /// The folder with the agent's state, if the profile names one
     pub state: Option<PathBuf>,
     files: Files,
@@ -68,6 +70,7 @@ impl Configuration {
             dev_shell: Choice::default(),
             added: cli.added(),
             profile: None,
+            left_out: Vec::new(),
             state: None,
             files,
         };
@@ -86,6 +89,9 @@ impl Configuration {
         if let Some(project) = configuration.files.project.clone() {
             let layer = Layer::read(&project, home)?;
             configuration.add_layer(layer, &project, &Source::File(project.clone()), home)?;
+        }
+        if configuration.profile.is_none() {
+            configuration.leave_out_agent();
         }
         Ok(configuration)
     }
@@ -120,6 +126,16 @@ impl Configuration {
         self.profile = Some(name.to_owned());
         self.state = state;
         Ok(())
+    }
+
+    /// The variables of an agent can contain a login, so nobody gets them who has not chosen a profile.
+    fn leave_out_agent(&mut self) {
+        let variables = &mut self.config.env.0;
+        for (name, setting) in variables.extract_if(.., |name, _| hotdesk_claude::decides(name)) {
+            if setting.value.0.is_some() {
+                self.left_out.push(name);
+            }
+        }
     }
 
     /// Adds settings from this file.
@@ -254,6 +270,12 @@ impl Configuration {
                 state.display()
             ));
         }
+        if !self.left_out.is_empty() {
+            lines.push(format!(
+                "# Only with a profile: {}",
+                self.left_out.join(", ")
+            ));
+        }
         // They have no name.
         for option in self.added.iter().filter(|added| added.origin.is_none()) {
             let access = if option.read_only {
@@ -269,7 +291,7 @@ impl Configuration {
 
     /// Fails if a VM could change what the next one gets: one of the files, also if it is still missing, or a
     /// link on the way to a mount. `state` is a folder that the VM can write to besides those of the project.
-    pub fn check_out_of_reach(&self, folders: &Folders, state: &Path) -> Result<()> {
+    pub fn check_out_of_reach(&self, folders: &Folders, state: Option<&Path>) -> Result<()> {
         folders.check_added(&self.added, state)?;
         let Files {
             global,
@@ -419,7 +441,11 @@ mod tests {
              [profiles.work.mounts]\nnotes = \"notes\"",
         )
         .unwrap();
-        fs::write(&project, "[env]\nB = \"project\"").unwrap();
+        fs::write(
+            &project,
+            "[env]\nB = \"project\"\nANTHROPIC_API_KEY = \"a key\"\nCLAUDE_CODE_X = false",
+        )
+        .unwrap();
         let load = |args: &[&str]| {
             let cli = Cli::parse_from([&["hotdesk"], args].concat());
             let files = Files {
@@ -456,7 +482,15 @@ mod tests {
             }
         }
         let plain = load(&["shell"]).unwrap();
-        assert_eq!((plain.config.cpus.value.get(), plain.state), (1, None));
+        assert_eq!((plain.config.cpus.value.get(), &plain.state), (1, &None));
+        assert_eq!(plain.config.env.active().count(), 2);
+        assert_eq!(plain.left_out, ["ANTHROPIC_API_KEY"]);
+        let shown = plain.show();
+        assert!(!shown.contains("a key"), "{shown}");
+        assert!(
+            shown.contains("# Only with a profile: ANTHROPIC_API_KEY\n"),
+            "{shown}"
+        );
 
         let error = |args: &[&str]| load(args).err().unwrap().to_string();
         assert_eq!(

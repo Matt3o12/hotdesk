@@ -20,13 +20,13 @@ not depend on a particular agent. Claude Code is the first and the default.
 - **The host's configuration folder** appears at Claude's usual place in the VM. The
   profile decides which one it is, or else the environment. Paths of the host that lead into it
   work too. It has to pass the same checks as other [mounted folders](vm-runtime.md#mounts), and
-  must not be reached through a link that the VM could change. If it does not exist, starting Claude
-  creates it, and a plain shell does not.
-- **Claude's own state next to the folder** is only copied, if neither names a
-  folder. What Claude changes there is lost. If there is a login, the copy says that Claude's first
+  must not be reached through a link that the VM could change. If it does not exist, it is created.
+  A shell without a profile gets nothing of all this, see [cli](cli.md#shells-and-profiles).
+- **Claude's own state next to the folder** is only copied, if neither names a folder. What Claude
+  changes there is lost. If there is a login, the copy says that Claude's first
   questions were answered. Otherwise every VM would ask for the login again.
-- **Whether to trust a project is only asked once.** If one is named, Claude itself
-  keeps the answer there. The folder is shared, so an agent can write answers for any project into it,
+- **Whether to trust a project is only asked once.** If one is named, Claude itself keeps the answer
+  there. The folder is shared, so an agent can write answers for any project into it,
   and Claude on the host uses them too. Otherwise, hotdesk remembers for later VMs that the user has
   agreed, and for all worktrees of the repository. It does so when Claude ends. Answers in a plain
   shell are lost.

@@ -73,14 +73,23 @@ fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
     let configuration = Configuration::load(cli, &settings.home)?;
     let config = &configuration.config;
     let folders = folders(&configuration, settings)?;
+    if !configuration.left_out.is_empty() {
+        notice(format!(
+            "a shell without a profile does not get {}. '--profile NAME' chooses one",
+            configuration.left_out.join(", ")
+        ));
+    }
     // A dev shell can take minutes. Find out before that whether the rest is possible.
-    let state = claude_state(
-        settings,
-        &folders,
-        configuration.state.as_deref(),
-        *is_agent,
-    )?;
-    configuration.check_out_of_reach(&folders, &state.folder)?;
+    let state = match configuration.profile {
+        Some(_) => Some(claude_state(
+            settings,
+            &folders,
+            configuration.state.as_deref(),
+        )?),
+        None => None,
+    };
+    let state = state.as_ref();
+    configuration.check_out_of_reach(&folders, state.map(|state| state.folder.as_path()))?;
     let Kvm {
         nested,
         rules: extensions,
@@ -91,7 +100,7 @@ fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
     if let Some(warning) = warning {
         notice(warning);
     }
-    let inputs = Inputs::new(config, settings, &folders, &state, extensions)?;
+    let inputs = Inputs::new(config, settings, &folders, state, extensions)?;
     let cache_disk = caches::Disk::new(settings, &folders);
 
     let signals = Signals::register()?;

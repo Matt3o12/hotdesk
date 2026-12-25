@@ -16,11 +16,11 @@ const MAX_SIZE: u64 = 16 << 20;
 pub struct Reader<'a> {
     folders: &'a Folders,
     /// A folder that the VM can write to besides those of the project
-    state: &'a Path,
+    state: Option<&'a Path>,
 }
 
 impl<'a> Reader<'a> {
-    pub fn new(folders: &'a Folders, state: &'a Path) -> Self {
+    pub fn new(folders: &'a Folders, state: Option<&'a Path>) -> Self {
         Self { folders, state }
     }
 

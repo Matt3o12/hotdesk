@@ -26,7 +26,7 @@ configuration. Someone with one account may only have `claude`, while someone el
 
 | Command    | Purpose                                                      | Milestone       |
 | ---------- | ------------------------------------------------------------ | --------------- |
-| `shell`    | Open a plain shell in the environment an agent would get     | First VM        |
+| `shell`    | Open a plain shell in the VM an agent would get              | First VM        |
 | `config`   | Print the final configuration and where each value came from | Configuration   |
 | `list`     | List running VMs                                             | Port forwarding |
 | `forward`  | Make a port of a running VM available on the host            | Port forwarding |
@@ -66,9 +66,12 @@ plain system. `HOTDESK_DEV_SHELL` sets the same for all runs, and the option win
 ## Shells and profiles
 
 _Milestone "Profiles"._ `--profile NAME` opens the shell in the environment of a profile, with its login and
-variables. With `config`, it shows the settings of the profile. Everything else refuses the option. The same limits apply as for the agent. **Without it, a shell gets no login, no state and no variables of
-any agent**, so nobody uses the wrong account by accident. The user can still log in by hand there. Before this
-milestone, every shell gets the environment of `claude`, including its login.
+variables. The same limits apply as for the agent. With `config`, it shows the settings of the profile. Everything
+else refuses the option.
+
+**Without it, a shell gets no login, no state and no variables of any agent**, so nobody uses the wrong account by
+accident. This also holds for variables that a file sets by their name, and hotdesk says which ones it leaves out.
+The user can still log in by hand there.
 
 ## Completion
 

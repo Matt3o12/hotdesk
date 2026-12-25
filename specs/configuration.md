@@ -197,7 +197,8 @@ a certain tool, see [host-configuration](host-configuration.md). `[kvm]` is an
 ### Variables
 
 - **An exact name wins over everything else:** over the dev shell, patterns, and what hotdesk sets or passes on
-  itself, such as the editor. With `false`, the session does not have the variable at all.
+  itself, such as the editor. With `false`, the session does not have the variable at all. Only a
+  [shell without a profile](cli.md#shells-and-profiles) never gets the agent's variables.
 - **A pattern only adds variables that nobody else sets.** It gives way to the dev shell and to hotdesk, and leaves
   the agent's variables to the rules for [the agent](agent-runtimes.md#claude-code). With `false`, it only
   switches off the same pattern from a more general file.

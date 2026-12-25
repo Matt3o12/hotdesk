@@ -1058,6 +1058,9 @@ class Network(Test):
 class ProjectTest(Test):
     """Each test has an empty folder for its projects, with a name that needs quoting."""
 
+    # Options with which these tests open a shell. Without a profile, it knows nothing about Claude.
+    PROFILE = ()
+
     @classmethod
     def setUpClass(cls):
         # Prepares the disk, which hotdesk mentions.
@@ -1078,12 +1081,13 @@ class ProjectTest(Test):
     def script(self, script, *arguments, cwd, options=(), env=None):
         """Runs a script in a VM, which has to succeed, and returns its output."""
         command = ["shell", "-ec", script, "sh", *map(str, arguments)]
-        result = run(*options, *command, cwd=cwd, env=env)
+        result = run(*self.PROFILE, *options, *command, cwd=cwd, env=env)
         self.assertEqual((result.returncode, result.stderr), (0, b""), result.stdout)
         return result.stdout.decode()
 
     def assert_refused(self, message, *options, cwd, env=None):
-        result = run(*options, "shell", "-c", "echo started", cwd=cwd, env=env)
+        command = ("shell", "-c", "echo started")
+        result = run(*self.PROFILE, *options, *command, cwd=cwd, env=env)
         self.assertEqual((result.returncode, result.stdout), (1, b""))
         self.assertIn(message, result.stderr.decode())
 
@@ -1812,6 +1816,7 @@ class GitTest(ProjectTest):
 class ClaudeTest(ProjectTest):
     """Each test has a home folder of its own, with a state folder for Claude."""
 
+    PROFILE = ("--profile", "claude")
     STORE = Path(os.environ["HOTDESK_E2E_CLAUDE"])
     API = Path(__file__).with_name("claude-api.pl")
 
@@ -1831,7 +1836,7 @@ class ClaudeTest(ProjectTest):
     def setUp(self):
         super().setUp()
         self.home = self.folder("home")
-        self.state = self.home / ".claude"
+        self.state = self.folder("home/.claude")
         self.project = self.folder("project")
 
     def environment(self, **variables):
@@ -1848,12 +1853,13 @@ class ClaudeTest(ProjectTest):
     def named(self):
         """Uses CLAUDE_CONFIG_DIR."""
         self.state = self.home / "states/named one"
+        self.state.mkdir(parents=True, exist_ok=True)
         return {"CLAUDE_CONFIG_DIR": self.state}
 
     def ask(self, *arguments, stderr="pong\n", options=(), **variables):
         """Asks Claude something in a VM. Returns the bodies of its requests."""
         result = run(
-            *options,
+            *(*self.PROFILE, *options),
             *("shell", "-ec", self.ASK, "sh", self.API.read_text(), "-p", *arguments),
             cwd=self.project,
             env=self.environment(**variables),
@@ -1878,7 +1884,7 @@ class ClaudeTest(ProjectTest):
 
     def vm_with_notices(self, script, **variables):
         result = run(
-            *("shell", "-ec", script),
+            *(*self.PROFILE, "shell", "-ec", script),
             cwd=self.project,
             env=self.environment(**variables),
         )
@@ -2046,7 +2052,7 @@ class ClaudeState(ClaudeTest):
                 (self.home / ".claude.json").write_text("{}")
                 before = self.snapshot()
                 result = run(
-                    *("shell", "-c", "cat ~/.claude/settings.json"),
+                    *(*self.PROFILE, "shell", "-c", "cat ~/.claude/settings.json"),
                     cwd=self.project,
                     env=self.environment(**variables),
                 )
@@ -2079,20 +2085,19 @@ class ClaudeState(ClaudeTest):
         return str(path).replace("'", "'\\''")
 
     def test_a_missing_folder(self):
-        # Only a shell. Nobody has asked for Claude.
-        self.vm("true")
-        self.assertEqual(list(self.home.iterdir()), [])
-        for named in False, True:
-            with self.subTest(named=named):
-                variables = self.named() if named else {}
-                result = run(
-                    *("claude", "--version"),
-                    cwd=self.project,
-                    env=self.environment(**variables),
-                )
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIn(f"created {self.state}", result.stderr.decode())
-                self.assertEqual(self.state.stat().st_mode & 0o777, 0o700)
+        for command in ("claude", "--version"), (*self.PROFILE, "shell", "-c", "true"):
+            for named in False, True:
+                with self.subTest(command=command, named=named):
+                    variables = self.named() if named else {}
+                    self.state.rmdir()
+                    env = self.environment(**variables)
+                    result = run(*command, cwd=self.project, env=env)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn(f"created {self.state}", result.stderr.decode())
+                    self.assertEqual(self.state.stat().st_mode & 0o777, 0o700)
+                    shutil.rmtree(self.state)
+                    self.state = self.home / ".claude"
+                    self.state.mkdir(exist_ok=True)
 
     def test_unsuitable_folders_are_refused(self):
         (self.root / "link").symlink_to(self.home)
@@ -2263,6 +2268,7 @@ class ClaudeSettings(ClaudeTest):
                 self.assertIn("status line from the store", text)
                 result = run(
                     *(
+                        *self.PROFILE,
                         "shell",
                         "-c",
                         """
@@ -2283,7 +2289,6 @@ class ClaudeSettings(ClaudeTest):
         (secret / "settings.json").write_text('{"model": "top-secret"}')
         (secret / "key").write_text("top-secret")
         (secret / "script.sh").chmod(0o755)
-        self.state.mkdir()
 
         # What an agent could do in a session
         attack = """
@@ -2316,7 +2321,9 @@ class ClaudeSettings(ClaudeTest):
                 else:
                     self.write("settings.json", settings)
                 result = run(
-                    *("shell", "-c", find), cwd=self.project, env=self.environment()
+                    *(*self.PROFILE, "shell", "-c", find),
+                    cwd=self.project,
+                    env=self.environment(),
                 )
                 self.assertEqual(result.stdout, b"0\n", result.stderr)
                 self.assertIn(b"cannot use these links", result.stderr)
@@ -2346,7 +2353,6 @@ class ClaudeSettings(ClaudeTest):
         self.assertFalse(trace.exists())
 
     def test_a_pipe_does_not_stop_the_start(self):
-        self.state.mkdir()
         os.mkfifo(self.state / "settings.json")
         self.vm("true")
 
@@ -2382,7 +2388,7 @@ class Variables(ClaudeTest):
     def test_secrets_are_not_visible(self):
         (self.home / ".claude.json").write_text('{"primaryApiKey": "sk-the-secret"}')
         process = start(
-            *("shell", "-c", "echo started; read line"),
+            *(*self.PROFILE, "shell", "-c", "echo started; read line"),
             env=self.environment(),
             cwd=self.project,
         )
@@ -2400,6 +2406,87 @@ class Variables(ClaudeTest):
                 if path.is_file() and not path.name.startswith("root.img"):
                     self.assertNotIn(b"sk-the-secret", path.read_bytes(), path)
         process.communicate(b"\n", timeout=TIMEOUT)
+
+
+class Accounts(ClaudeTest):
+    """A user with an account for work, and another one that Claude uses without hotdesk."""
+
+    def setUp(self):
+        super().setUp()
+        self.write(".credentials.json", LOGIN)
+        (self.home / ".claude.json").write_text('{"primaryApiKey": "sk-the-secret"}')
+        (self.home / "token").write_text("the token for work\n")
+        self.config = self.root / "config.toml"
+        self.config.write_text("""
+            [env]
+            ANTHROPIC_CUSTOM_HEADERS = "sk-the-secret"
+            KEPT = "yes"
+            [profiles.claude]
+            enable = false
+            [profiles.work]
+            inherits = "claude"
+            state = "home/work"
+            [profiles.work.env]
+            ANTHROPIC_BASE_URL = "http://hotdesk:8000"
+            ANTHROPIC_AUTH_TOKEN = { file = "home/token" }
+            ANTHROPIC_API_KEY = false
+            ANTHROPIC_CUSTOM_HEADERS = false
+        """)
+
+    def session(self, *arguments):
+        env = self.environment(HOTDESK_CONFIG=self.config)
+        result = run(*arguments, cwd=self.project, env=env)
+        return result.returncode, result.stdout.decode(), result.stderr.decode()
+
+    def test_a_shell_without_a_profile_has_no_account(self):
+        before = self.snapshot()
+        script = """
+            env | grep -E 'ANTHROPIC|CLAUDE|GIT_PAGER|^KEPT'
+            ls -A ~ | grep claude
+            sudo grep -rIlE 'sk-(ant|the)' /home /etc /run "$PWD" 2> /dev/null
+            grep -c "$1" /proc/mounts
+            claude --version > /dev/null && jq .sandbox.enabled /etc/claude-code/managed-settings.json
+        """
+        status, output, messages = self.session("shell", "-c", script, "sh", self.home)
+        self.assertEqual((status, output), (0, "KEPT=yes\n0\nfalse\n"))
+        self.assertEqual(
+            messages,
+            "hotdesk: a shell without a profile does not get ANTHROPIC_CUSTOM_HEADERS. "
+            "'--profile NAME' chooses one\n",
+        )
+        self.assertEqual(self.snapshot(), before)
+
+    def test_a_profile_has_its_own_account(self):
+        state = self.home / "work"
+        look = "env | grep ANTHROPIC | sort; ls -A ~/.claude/"
+        expected = (
+            "ANTHROPIC_AUTH_TOKEN=the token for work\n"
+            "ANTHROPIC_BASE_URL=http://hotdesk:8000\n"
+        )
+        status, output, messages = self.session(
+            *("--profile", "work", "shell", "-c", look)
+        )
+        self.assertEqual((status, output), (0, expected))
+        self.assertEqual(messages, f"hotdesk: created {state} for Claude's state\n")
+
+        # Claude itself gets the same.
+        hook = {"type": "command", "command": 'env > "$CLAUDE_CONFIG_DIR/seen"; :'}
+        settings = {"hooks": {"SessionStart": [{"hooks": [hook]}]}}
+        (state / "settings.json").write_text(json.dumps(settings))
+        env = self.environment(HOTDESK_CONFIG=self.config)
+        process = start("work", "-p", "hi", cwd=self.project, env=env)
+        seen = state / "seen"
+        wait_until(lambda: seen.exists() and "KEPT" in seen.read_text(), "no hook")
+        process.terminate()
+        process.communicate(timeout=TIMEOUT)
+        lines = seen.read_text().splitlines()
+        for line in (f"CLAUDE_CONFIG_DIR={state}", *expected.splitlines()):
+            self.assertIn(line, lines)
+        self.assertNotIn("sk-the-secret", seen.read_text())
+        # The other account stays as it is.
+        self.assertEqual(
+            sorted(os.listdir(self.state)), [".credentials.json"], messages
+        )
 
 
 class CacheTest(ProjectTest):
@@ -2802,6 +2889,7 @@ class DevShellTest(ClaudeTest):
             };
         }
     """
+    PROFILE = ()
     BUILD = """
         mkdir -p $out/bin
         printf '#!/bin/sh\\necho version %s\\n' "$version" > $out/bin/tool

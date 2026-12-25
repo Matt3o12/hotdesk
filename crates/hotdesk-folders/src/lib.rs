@@ -297,8 +297,8 @@ fn resolve(folders: &[Added], limits: &Limits, warnings: &mut Vec<String>) -> Re
 impl Folders {
     /// Fails if a VM could change this file, which decides what the next one gets, or create it if it does not
     /// exist. That includes the VMs of other sessions in the same repository. `state` is another folder that
-    /// the VM can write to.
-    pub fn check_out_of_reach(&self, file: &Path, state: &Path) -> Result<()> {
+    /// the VM can write to, if there is one.
+    pub fn check_out_of_reach(&self, file: &Path, state: Option<&Path>) -> Result<()> {
         let folders = self.within_reach(state);
         check_links_in(file, &folders)?;
         let real = real(file);
@@ -315,13 +315,13 @@ impl Folders {
     /// Resolves the links on the way to a file that the VM gets a copy of. Fails if a VM could change one of
     /// them, because it could then name any file. The file itself may be within reach: an agent only decides
     /// about its content then.
-    pub fn follow(&self, file: &Path, state: &Path) -> Result<PathBuf> {
+    pub fn follow(&self, file: &Path, state: Option<&Path>) -> Result<PathBuf> {
         follow_in(file, &self.within_reach(state))
     }
 
     /// Fails if an agent could have chosen a folder that a file with settings names, through a link that it can
     /// change. Somebody who writes an option looks at the folder now, but such a file stays the same.
-    pub fn check_added(&self, added: &[Added], state: &Path) -> Result<()> {
+    pub fn check_added(&self, added: &[Added], state: Option<&Path>) -> Result<()> {
         for folder in added.iter().filter(|added| added.origin.is_some()) {
             let check = || {
                 // An agent has no influence on this path. Another session can put a link there at any moment, so
@@ -350,10 +350,10 @@ impl Folders {
     }
 
     /// Everything that a VM of this repository could write to
-    fn within_reach<'a>(&'a self, state: &'a Path) -> Vec<&'a Path> {
+    fn within_reach<'a>(&'a self, state: Option<&'a Path>) -> Vec<&'a Path> {
         let mut folders = writable(&self.rules);
         folders.extend(self.related.iter().map(PathBuf::as_path));
-        folders.push(state);
+        folders.extend(state);
         folders
     }
 
@@ -688,7 +688,7 @@ mod tests {
         symlink("../own", host.path("tree/folder")).unwrap();
         symlink("loop", host.path("own/loop")).unwrap();
         let folders = host.find("main", &[], true).unwrap();
-        let follow = |path: &str| folders.follow(&host.path(path), &host.path("state"));
+        let follow = |path: &str| folders.follow(&host.path(path), Some(&host.path("state")));
         for (path, real) in [
             ("own/file", "own/file"),
             ("own/link", "own/file"),
@@ -746,7 +746,7 @@ mod tests {
                 let state = host.path("state");
                 assert!(
                     folders
-                        .check_out_of_reach(&host.path(file), &state)
+                        .check_out_of_reach(&host.path(file), Some(&state))
                         .is_err()
                 );
             }
@@ -827,7 +827,7 @@ mod tests {
                 own: &[],
             };
             let folders = find_outside(&[], &request, &Git::new("false".into())).unwrap();
-            folders.check_added(&added, &host.path("state"))
+            folders.check_added(&added, Some(&host.path("state")))
         };
         check("main/data", None).unwrap();
         for path in ["own/data", "own/link"] {
@@ -885,7 +885,7 @@ mod tests {
                     reached += 1;
                     // The right moment is short.
                     for _ in 0..50 {
-                        let result = folders.check_added(&added, &host.path("state"));
+                        let result = folders.check_added(&added, Some(&host.path("state")));
                         wrong += usize::from(result.is_ok());
                     }
                 }
@@ -911,12 +911,20 @@ mod tests {
                 if real(&path) == host.path(file) {
                     continue;
                 }
-                assert!(folders.follow(&path, &state).is_err(), "{}", path.display());
-                assert!(folders.check_out_of_reach(&path, &state).is_err());
+                assert!(
+                    folders.follow(&path, Some(&state)).is_err(),
+                    "{}",
+                    path.display()
+                );
+                assert!(folders.check_out_of_reach(&path, Some(&state)).is_err());
                 // Also if only a link leads there
                 let link = host.path("link");
                 symlink(&path, &link).unwrap();
-                assert!(folders.follow(&link, &state).is_err(), "{}", path.display());
+                assert!(
+                    folders.follow(&link, Some(&state)).is_err(),
+                    "{}",
+                    path.display()
+                );
                 fs::remove_file(link).unwrap();
             }
         }
@@ -1092,7 +1100,7 @@ mod tests {
                 own: &[&host.path(".cache/hotdesk")],
             };
             let folders = find_outside(&[], &request, &Git::new("false".into())).unwrap();
-            folders.check_out_of_reach(&host.path(file), &host.path("state"))
+            folders.check_out_of_reach(&host.path(file), Some(&host.path("state")))
         };
         for current in ["main", "tree"] {
             check(current, "own/file").unwrap();

@@ -31,7 +31,8 @@ const CLAIMS: Claims = Claims {
 pub struct Inputs<'a> {
     settings: &'a Settings,
     folders: &'a Folders,
-    state: &'a ClaudeState,
+    /// Missing for a shell without a profile
+    state: Option<&'a ClaudeState>,
     extensions: Vec<Rule>,
     pub trust: Trust,
     git: Vec<Rule>,
@@ -47,7 +48,7 @@ impl<'a> Inputs<'a> {
         config: &'a Config,
         settings: &'a Settings,
         folders: &'a Folders,
-        state: &'a ClaudeState,
+        state: Option<&'a ClaudeState>,
         extensions: Vec<Rule>,
     ) -> Result<Self> {
         let git = hotdesk_git::rules(
@@ -58,7 +59,7 @@ impl<'a> Inputs<'a> {
         .context("cannot find out who you are for Git")?;
         let trust = Trust::new(settings, folders);
         let mut others = [folders.rules.clone(), git.clone()].concat();
-        let reader = Reader::new(folders, &state.folder);
+        let reader = Reader::new(folders, state.map(|state| state.folder.as_path()));
         let variables = Wanted::new(&config.env, CLAIMS)?;
         for (file, max, origin) in variables.files() {
             reader
@@ -138,12 +139,11 @@ pub struct ClaudeState {
     pub folder: PathBuf,
 }
 
-/// `named` is the folder that the profile names. Creates the folder if it is missing and an agent needs it.
+/// `named` is the folder that the profile names. Creates the folder if it is missing.
 pub fn claude_state(
     settings: &Settings,
     folders: &Folders,
     named: Option<&Path>,
-    starts_agent: bool,
 ) -> Result<ClaudeState> {
     let state = hotdesk_claude::State::locate(&settings.home, named)?;
     hotdesk_folders::check_links(&state.folder, &folders.rules)
@@ -157,23 +157,34 @@ pub fn claude_state(
             folder.display()
         ));
     }
-    if starts_agent && hotdesk_claude::create(&folder)? {
+    if hotdesk_claude::create(&folder)? {
         notice(format!("created {} for Claude's state", folder.display()));
     }
     Ok(ClaudeState { state, folder })
 }
 
-/// Also for a shell, which has the same environment as an agent. `programs` are those of the dev shell,
-/// and come before others with the same name.
+/// Also for a shell with a profile, which has the same environment as an agent. Without a profile, there is
+/// nothing of the user in this. `programs` are those of the dev shell, and come before others with the same
+/// name.
 fn claude(
     settings: &Settings,
     folders: &Folders,
-    ClaudeState { state, folder }: &ClaudeState,
+    state: Option<&ClaudeState>,
     programs: &[String],
     caches: &[Rule],
     trust: &hotdesk_claude::Trust,
     variables: &Found,
 ) -> Result<hotdesk_claude::Section> {
+    let caches: Vec<_> = caches
+        .iter()
+        .filter_map(|rule| match rule {
+            Rule::Cache(cache) => Some(cache.target.clone()),
+            _ => None,
+        })
+        .collect();
+    let Some(ClaudeState { state, folder }) = state else {
+        return Ok(hotdesk_claude::without_account(&caches));
+    };
     let mut visible: Vec<_> = folders
         .rules
         .iter()
@@ -183,13 +194,6 @@ fn claude(
         })
         .collect();
     visible.push(folder.clone());
-    let caches: Vec<_> = caches
-        .iter()
-        .filter_map(|rule| match rule {
-            Rule::Cache(cache) => Some(cache.target.clone()),
-            _ => None,
-        })
-        .collect();
     let home = fs::canonicalize(&settings.home).unwrap_or_else(|_| settings.home.clone());
     // An image from somewhere else may not have this list.
     let of_image = fs::read_to_string(settings.image.join("programs")).unwrap_or_default();
