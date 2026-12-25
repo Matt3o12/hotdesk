@@ -18,7 +18,7 @@ use std::{
     net::TcpStream,
     os::unix::net::{UnixListener, UnixStream},
     path::Path,
-    sync::{Arc, Condvar, Mutex, PoisonError},
+    sync::{Arc, Condvar, Mutex, PoisonError, mpsc::channel},
     thread::{Builder, sleep},
     time::Duration,
 };
@@ -48,12 +48,7 @@ const STACK: usize = 256 << 10;
 pub fn start(socket: &Path) -> Result<()> {
     let listener = UnixListener::bind(socket)
         .with_context(|| format!("cannot create the socket {}", socket.display()))?;
-    let slots = Arc::new(Slots::new(max_connections()));
-    Builder::new()
-        .name("proxy".to_owned())
-        .spawn(move || serve(&listener, &slots))
-        .context("cannot start a thread for the network")?;
-    Ok(())
+    serve(listener, max_connections()).context("cannot start a thread for the network")
 }
 
 /// As many as the limit for open files allows.
@@ -76,22 +71,35 @@ fn max_connections() -> usize {
     (files.saturating_sub(OTHER_FILES) / FILES_PER_CONNECTION).clamp(1, MAX_CONNECTIONS)
 }
 
-fn serve(listener: &UnixListener, slots: &Arc<Slots>) {
-    loop {
-        let slot = Slots::take(slots);
-        match listener.accept() {
-            Ok((client, _)) => {
-                // If there cannot be another thread, this closes the connection.
-                let _ = Builder::new().stack_size(STACK).spawn(move || {
-                    let _slot = slot;
-                    // The other side already knows, or is gone.
-                    let _ = handle(&client);
-                });
-            }
-            // Probably, there are too many open files in the whole system.
-            Err(_) => sleep(Duration::from_millis(100)),
+/// Accepts connections in a thread that does nothing else. macOS refuses further ones as soon as 128 wait,
+/// and it can take a while to start a thread for each when a program opens hundreds at once.
+fn serve(listener: UnixListener, max_connections: usize) -> io::Result<()> {
+    let slots = Arc::new(Slots::new(max_connections));
+    let (accepted, clients) = channel();
+    Builder::new().name("proxy".to_owned()).spawn(move || {
+        for (slot, client) in clients {
+            // If there cannot be another thread, this closes the connection.
+            let _ = Builder::new().stack_size(STACK).spawn(move || {
+                let _slot: Slot = slot;
+                // The other side already knows, or is gone.
+                let _ = handle(&client);
+            });
         }
-    }
+    })?;
+    Builder::new().name("accept".to_owned()).spawn(move || {
+        loop {
+            let slot = Slots::take(&slots);
+            match listener.accept() {
+                Ok((client, _)) => {
+                    // The other thread never ends before this one.
+                    let _ = accepted.send((slot, client));
+                }
+                // Probably, there are too many open files in the whole system.
+                Err(_) => sleep(Duration::from_millis(100)),
+            }
+        }
+    })?;
+    Ok(())
 }
 
 fn handle(client: &UnixStream) -> io::Result<()> {
