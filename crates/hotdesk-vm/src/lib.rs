@@ -9,7 +9,7 @@ pub struct Machine {
     pub cmdline: String,
     pub cpus: u32,
     pub memory_mib: u64,
-    /// Raw images that belong to this VM alone. The first one is the system's.
+    /// They belong to this VM alone. The first one is the system's.
     pub disks: Vec<Disk>,
     pub channels: Vec<Channel>,
     pub shares: Vec<Share>,
@@ -19,7 +19,8 @@ pub struct Machine {
     pub nested: bool,
 }
 
-/// A raw image that the VM sees as a disk.
+/// A file that the VM sees as a disk, in the format that `hotdesk-disk` uses for VMs on this platform. It does
+/// not have to exist before the VM starts.
 #[derive(Debug, Clone)]
 pub struct Disk {
     pub path: PathBuf,
@@ -80,4 +81,10 @@ pub trait Backend {
 
     /// Fails with the reason if VMs of this platform cannot run VMs of their own. This is quick, but not free.
     fn check_nesting(&self) -> anyhow::Result<()>;
+
+    /// What the host has to send first on each connection to this port of the VM. One line comes back, and only
+    /// then the connection belongs to the server in the VM.
+    fn greeting(&self, _port: u32) -> Option<String> {
+        None
+    }
 }

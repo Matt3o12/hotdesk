@@ -303,6 +303,7 @@ impl Prestart {
             ssh: setup.tools.ssh.clone(),
             connect: setup.tools.connect.clone(),
             socket: folder.join("ssh.sock"),
+            greeting: setup.backend.greeting(SSH_PORT),
             user: USER.into(),
         };
         let root = Connection {

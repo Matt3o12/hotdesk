@@ -6,7 +6,7 @@
 
 use std::{
     env,
-    io::{IoSlice, stdout},
+    io::{IoSlice, Read, Write, stdout},
     mem::MaybeUninit,
     os::{
         fd::{AsFd, BorrowedFd},
@@ -14,20 +14,41 @@ use std::{
     },
 };
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, sendmsg};
 
 fn main() -> Result<()> {
-    let socket = env::args_os()
-        .nth(1)
-        .context("usage: hotdesk-connect SOCKET (only meant to be run by ssh)")?;
-    let connection = UnixStream::connect(&socket)
+    let mut arguments = env::args_os().skip(1);
+    let socket = arguments
+        .next()
+        .context("usage: hotdesk-connect SOCKET [GREETING] (only meant to be run by ssh)")?;
+    let mut connection = UnixStream::connect(&socket)
         .with_context(|| format!("cannot connect to {}", socket.display()))?;
+    if let Some(greeting) = arguments.next() {
+        greet(&mut connection, greeting.as_encoded_bytes()).context("the VM does not answer")?;
+    }
     pass(stdout().as_fd(), connection.as_fd()).context("cannot pass the connection to ssh")?;
 
     // macOS sometimes closes a connection that is on its way and that no process has open.
     // ssh closes its end of standard output after it has received the connection.
     let _ = rustix::io::read(stdout(), &mut [0]);
+    Ok(())
+}
+
+/// More than an answer needs.
+const LONGEST_ANSWER: usize = 100;
+
+/// Sends a line, and reads the one that comes back. What follows is for ssh.
+fn greet(connection: &mut UnixStream, greeting: &[u8]) -> Result<()> {
+    connection.write_all(&[greeting, b"\n"].concat())?;
+    let mut answer = Vec::new();
+    while !answer.ends_with(b"\n") {
+        ensure!(answer.len() < LONGEST_ANSWER, "its answer is too long");
+        let mut byte = [0];
+        connection.read_exact(&mut byte)?;
+        answer.extend(byte);
+    }
+    ensure!(answer.starts_with(b"OK "), "it refuses the connection");
     Ok(())
 }
 
@@ -51,7 +72,32 @@ fn pass(receiver: BorrowedFd, connection: BorrowedFd) -> Result<()> {
 mod tests {
     use super::*;
     use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, recvmsg};
-    use std::io::{IoSliceMut, Read, Write};
+    use std::io::IoSliceMut;
+
+    #[test]
+    fn only_the_answer_to_the_greeting_is_read() {
+        let (mut connection, mut other_end) = UnixStream::pair().unwrap();
+        other_end.write_all(b"OK 5\nSSH-2.0").unwrap();
+        greet(&mut connection, b"CONNECT 22").unwrap();
+        let mut found = [0; 11];
+        other_end.read_exact(&mut found).unwrap();
+        assert_eq!(&found, b"CONNECT 22\n");
+        drop(other_end);
+        let mut rest = String::new();
+        connection.read_to_string(&mut rest).unwrap();
+        assert_eq!(rest, "SSH-2.0");
+
+        for answer in ["SSH-2.0\n".into(), "OK\n".into(), "OK ".repeat(100)] {
+            let (mut connection, mut other_end) = UnixStream::pair().unwrap();
+            other_end.write_all(answer.as_bytes()).unwrap();
+            assert!(greet(&mut connection, b"CONNECT 22").is_err(), "{answer}");
+        }
+
+        // Nobody listens.
+        let (mut connection, other_end) = UnixStream::pair().unwrap();
+        drop(other_end);
+        assert!(greet(&mut connection, b"CONNECT 23").is_err());
+    }
 
     #[test]
     fn the_receiver_can_use_the_connection() {

@@ -29,6 +29,8 @@ pub struct Connection {
     /// The helper `hotdesk-connect`.
     pub connect: PathBuf,
     pub socket: PathBuf,
+    /// What the helper has to send before the connection leads to the VM, if anything.
+    pub greeting: Option<String>,
     pub user: String,
 }
 
@@ -122,6 +124,16 @@ impl Connection {
 
     /// What all connections have in common.
     fn ssh(&self) -> Command {
+        let mut connect = join([
+            "ProxyCommand=".as_ref(),
+            &literal(self.connect.as_os_str()),
+            " ".as_ref(),
+            &literal(self.socket.as_os_str()),
+        ]);
+        if let Some(greeting) = &self.greeting {
+            connect.push(" ");
+            connect.push(literal(greeting.as_ref()));
+        }
         let mut command = Command::new(&self.ssh);
         command
             // No configuration, neither the user's nor the system's.
@@ -138,12 +150,7 @@ impl Connection {
             .args(["-o", "EscapeChar=none"])
             .args(["-o", "ProxyUseFdpass=yes"])
             .arg("-o")
-            .arg(join([
-                "ProxyCommand=".as_ref(),
-                &literal(self.connect.as_os_str()),
-                " ".as_ref(),
-                &literal(self.socket.as_os_str()),
-            ]))
+            .arg(connect)
             // ssh runs commands on the host with this shell. The user's could be slow to start
             // or have another syntax.
             .env("SHELL", "/bin/sh")
@@ -276,6 +283,7 @@ mod tests {
             ssh: "ssh".into(),
             connect: "connect".into(),
             socket: "/50% off/it's.sock".into(),
+            greeting: Some("HELLO 1".into()),
             user: "agent".into(),
         };
         let program = Program {
@@ -289,7 +297,7 @@ mod tests {
         let arguments: Vec<_> = command.get_args().filter_map(OsStr::to_str).collect();
         assert!(arguments.contains(&"SendEnv=TOKEN"));
         assert!(!arguments.iter().any(|a| a.contains("secret")));
-        assert!(arguments.contains(&"ProxyCommand='connect' '/50%% off/it'\\''s.sock'"));
+        assert!(arguments.contains(&"ProxyCommand='connect' '/50%% off/it'\\''s.sock' 'HELLO 1'"));
     }
 
     #[test]
@@ -298,6 +306,7 @@ mod tests {
             ssh: "ssh".into(),
             connect: "connect".into(),
             socket: "/ssh.sock".into(),
+            greeting: None,
             user: "agent".into(),
         };
         let error = |environment| {
@@ -322,6 +331,7 @@ mod tests {
             ssh: "ssh".into(),
             connect: "connect".into(),
             socket: "/ssh.sock".into(),
+            greeting: None,
             user: "agent".into(),
         };
         let result = |length| {
