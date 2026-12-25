@@ -219,6 +219,7 @@ dependencies = [
  "hotdesk-claude",
  "hotdesk-config",
  "hotdesk-dev-shell",
+ "hotdesk-files",
  "hotdesk-folders",
  "hotdesk-git",
  "hotdesk-notice",
@@ -294,6 +295,16 @@ name = "hotdesk-disk"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "tempfile",
+]
+
+[[package]]
+name = "hotdesk-files"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "hotdesk-rules",
+ "rustix",
  "tempfile",
 ]
 

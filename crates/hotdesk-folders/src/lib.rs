@@ -106,8 +106,13 @@ fn writable(rules: &[Rule]) -> Vec<&Path> {
 }
 
 fn check_links_in(path: &Path, writable: &[&Path]) -> Result<()> {
+    let (links, _) = links(path);
+    refuse_links(path, links, writable)
+}
+
+fn refuse_links(path: &Path, links: Vec<PathBuf>, writable: &[&Path]) -> Result<()> {
     let is_writable = |link: &Path| writable.iter().any(|folder| link.starts_with(folder));
-    if let Some(link) = links(path).into_iter().find(|link| is_writable(link)) {
+    if let Some(link) = links.into_iter().find(|link| is_writable(link)) {
         bail!(
             "{} leads through the link {}, which an agent can change, because the VM can write to \
              that folder. Use the path of the real folder instead",
@@ -270,9 +275,7 @@ impl Folders {
     /// exist. That includes the VMs of other sessions in the same repository. `state` is another folder that
     /// the VM can write to.
     pub fn check_out_of_reach(&self, file: &Path, state: &Path) -> Result<()> {
-        let mut folders = writable(&self.rules);
-        folders.extend(self.related.iter().map(PathBuf::as_path));
-        folders.push(state);
+        let folders = self.within_reach(state);
         check_links_in(file, &folders)?;
         let real = real(file);
         for folder in folders {
@@ -283,6 +286,23 @@ impl Folders {
             );
         }
         Ok(())
+    }
+
+    /// Resolves the links on the way to a file that the VM gets a copy of. Fails if a VM could change one of
+    /// them, because it could then name any file. The file itself may be within reach: an agent only decides
+    /// about its content then.
+    pub fn follow(&self, file: &Path, state: &Path) -> Result<PathBuf> {
+        let (links, real) = links(file);
+        refuse_links(file, links, &self.within_reach(state))?;
+        Ok(real)
+    }
+
+    /// Everything that a VM of this repository could write to
+    fn within_reach<'a>(&'a self, state: &'a Path) -> Vec<&'a Path> {
+        let mut folders = writable(&self.rules);
+        folders.extend(self.related.iter().map(PathBuf::as_path));
+        folders.push(state);
+        folders
     }
 
     /// Stands for the project in everything that hotdesk keeps for it. All worktrees of a repository are
@@ -416,9 +436,9 @@ pub fn real(path: &Path) -> PathBuf {
     path.to_owned()
 }
 
-/// Every link on the way to an absolute path, also those that other links lead to. Each is where it
-/// really is.
-fn links(path: &Path) -> Vec<PathBuf> {
+/// Every link on the way to an absolute path, also those that other links lead to, and where the path leads
+/// in the end. Each link is where it really is.
+fn links(path: &Path) -> (Vec<PathBuf>, PathBuf) {
     // As in the system. More only happen in a circle.
     const MAX: usize = 40;
     let mut links = Vec::new();
@@ -436,16 +456,19 @@ fn links(path: &Path) -> Vec<PathBuf> {
             // An absolute path replaces the one before.
             real.push(part);
         }
-        rest = match fs::read_link(&real) {
+        let link = real.clone();
+        rest = match fs::read_link(&link) {
             Ok(destination) => {
-                links.push(real.clone());
                 real.pop();
+                // A host that ignores upper and lower case could make it look like another folder.
+                let folder = fs::canonicalize(&real).unwrap_or_else(|_| real.clone());
+                links.push(folder.join(link.file_name().unwrap_or_default()));
                 destination.join(after)
             }
             Err(_) => after,
         };
     }
-    links
+    (links, real)
 }
 
 #[cfg(test)]
@@ -596,6 +619,42 @@ mod tests {
             let error = check(path).unwrap_err().to_string();
             assert!(error.contains("project/"), "{path}: {error}");
         }
+    }
+
+    #[test]
+    fn a_file_is_followed_unless_an_agent_can_change_the_way() {
+        let host = Host::new();
+        fs::create_dir(host.path("own")).unwrap();
+        for file in ["own/file", "main/file", "tree/file"] {
+            fs::write(host.path(file), "").unwrap();
+        }
+        symlink("file", host.path("own/link")).unwrap();
+        symlink("../main/file", host.path("own/in")).unwrap();
+        symlink("../own/file", host.path("main/out")).unwrap();
+        symlink("../own", host.path("tree/folder")).unwrap();
+        symlink("loop", host.path("own/loop")).unwrap();
+        let folders = host.find("main", &[], true).unwrap();
+        let follow = |path: &str| folders.follow(&host.path(path), &host.path("state"));
+        for (path, real) in [
+            ("own/file", "own/file"),
+            ("own/link", "own/file"),
+            // What an agent writes there is no secret for it.
+            ("main/file", "main/file"),
+            ("own/in", "main/file"),
+            ("missing", "missing"),
+        ] {
+            assert_eq!(follow(path).unwrap(), host.path(real), "{path}");
+        }
+        for path in ["main/out", "tree/folder/file"] {
+            let error = follow(path).unwrap_err().to_string();
+            assert!(error.contains("an agent can change"), "{path}: {error}");
+        }
+        // Only on a host that ignores upper and lower case
+        if host.path("MAIN/out").exists() {
+            assert!(follow("MAIN/out").is_err());
+        }
+        // Reading fails then, because the way ends in a folder.
+        assert!(follow("own/loop").is_ok());
     }
 
     #[test]

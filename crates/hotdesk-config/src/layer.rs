@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, fs, num::NonZeroU32, path::Path};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 
-use crate::{Cache, Memory, Mount, Switch, host_path};
+use crate::{Cache, File, Memory, Mount, Switch, host_path};
 
 /// More than anybody writes by hand.
 const MAX_SIZE: u64 = 1 << 20;
@@ -16,6 +16,7 @@ pub struct Layer {
     pub cpus: Option<NonZeroU32>,
     pub dev_shell: Option<String>,
     pub mounts: BTreeMap<String, Switch<Mount>>,
+    pub files: BTreeMap<String, Switch<File>>,
     pub caches: BTreeMap<String, Switch<Cache>>,
     pub git: Git,
 }
@@ -46,6 +47,9 @@ impl Layer {
     fn resolve(&mut self, folder: &Path, home: &Path) {
         for Mount { path, .. } in active(&mut self.mounts) {
             *path = host_path::resolve(path, folder, home);
+        }
+        for File { source, .. } in active(&mut self.files) {
+            *source = host_path::resolve(source, folder, home);
         }
     }
 
@@ -134,6 +138,32 @@ mod tests {
     }
 
     #[test]
+    fn files_have_a_short_and_a_long_form() {
+        let mut layer = Layer::parse(
+            r#"
+            [files]
+            npm = { source = "npmrc", target = "~/.npmrc" }
+            ripgrep = "~/.config/ripgrep/config"
+            "#,
+        )
+        .unwrap();
+        layer.resolve(Path::new("/work"), Path::new("/home/me"));
+        let files: Vec<_> = layer
+            .files
+            .values()
+            .flat_map(|Switch(file)| file)
+            .map(|file| (file.source.to_str().unwrap(), file.target.as_deref()))
+            .collect();
+        assert_eq!(
+            files,
+            [
+                ("/work/npmrc", Some("~/.npmrc")),
+                ("/home/me/.config/ripgrep/config", None),
+            ]
+        );
+    }
+
+    #[test]
     fn mistakes_are_explained() {
         for (content, message) in [
             ("memori = \"4G\"", "unknown field `memori`"),
@@ -165,6 +195,10 @@ mod tests {
             (
                 "[mounts]\na = { path = \"/a\", readonly = true }",
                 "unknown field `readonly`, expected `path` or `read-only`",
+            ),
+            (
+                "[files]\na = { target = \"~/.a\" }",
+                "missing field `source`",
             ),
             ("[git]\nignore = true", "unknown field `ignore`"),
             ("[git]\ncopy-ignore = 1", "expected a boolean"),

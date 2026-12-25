@@ -16,7 +16,7 @@ use std::{
 };
 
 pub use crate::{
-    entry::{Cache, Kind, Mount, Switch},
+    entry::{Cache, File, Kind, Mount, Switch},
     layer::Layer,
     memory::Memory,
 };
@@ -101,6 +101,7 @@ pub struct Config {
     /// As the user has written it. Otherwise that of the project.
     pub dev_shell: Setting<Option<String>>,
     pub mounts: Entries<Mount>,
+    pub files: Entries<File>,
     pub caches: Entries<Cache>,
     pub git: Git,
 }
@@ -120,6 +121,7 @@ impl Default for Config {
             cpus: Setting::default(default_cpus()),
             dev_shell: Setting::default(None),
             mounts: Entries::default(),
+            files: Entries::default(),
             caches: Entries::default(),
             git: Git {
                 copy_ignore: Setting::default(true),
@@ -137,6 +139,7 @@ impl Config {
             cpus,
             dev_shell,
             mounts,
+            files,
             caches,
             git,
         } = layer;
@@ -144,6 +147,7 @@ impl Config {
         self.cpus.replace(cpus, source);
         self.dev_shell.replace(dev_shell.map(Some), source);
         self.mounts.replace(mounts, source);
+        self.files.replace(files, source);
         self.caches.replace(caches, source);
         self.git.copy_ignore.replace(git.copy_ignore, source);
         self.git

@@ -1,0 +1,193 @@
+//! Everything that a session gets from the host.
+
+use std::{env, ffi::OsString, fs, os::unix::ffi::OsStrExt, path::PathBuf};
+
+use anyhow::{Context, Result};
+use hotdesk_config::Config;
+use hotdesk_folders::Folders;
+use hotdesk_notice::notice;
+use hotdesk_rules::{Plan, Rule};
+
+use crate::{
+    caches,
+    files::{Files, Reader},
+    settings::Settings,
+    trust::Trust,
+};
+
+pub struct Inputs<'a> {
+    settings: &'a Settings,
+    folders: &'a Folders,
+    state: &'a ClaudeState,
+    pub trust: Trust,
+    git: Vec<Rule>,
+    files: Files<'a>,
+    caches: Vec<Rule>,
+}
+
+impl<'a> Inputs<'a> {
+    /// Preparing a dev shell can take minutes. This finds out before that whether the rest is possible.
+    pub fn new(
+        config: &Config,
+        settings: &'a Settings,
+        folders: &'a Folders,
+        state: &'a ClaudeState,
+    ) -> Result<Self> {
+        let git = hotdesk_git::rules(
+            &settings.git,
+            &folders.repositories,
+            config.git.copy_ignore.value,
+        )
+        .context("cannot find out who you are for Git")?;
+        let trust = Trust::new(settings, folders);
+        let mut others = [folders.rules.clone(), git.clone()].concat();
+        if config.files.active().next().is_some() {
+            // The programs of the dev shell are missing, but they make no difference for the places.
+            let claude = claude(settings, folders, state, &[], &[], &trust.known())?;
+            others.extend(claude.rules);
+        }
+        let reader = Reader::new(folders, &state.folder);
+        let files = Files::new(config, reader, &settings.home, others)?;
+        let caches = caches::rules(config, folders, &[git.clone(), files.places()].concat())?;
+        Ok(Self {
+            settings,
+            folders,
+            state,
+            trust,
+            git,
+            files,
+            caches,
+        })
+    }
+
+    /// Reads the rest and combines everything. `programs` are those of the dev shell. Also returns a script
+    /// that asks Claude at the end whether the user trusts the project.
+    pub fn plan(&self, programs: &[String]) -> Result<(Plan, Option<OsString>)> {
+        let claude = claude(
+            self.settings,
+            self.folders,
+            self.state,
+            programs,
+            &self.caches,
+            &self.trust.known(),
+        )?;
+        for warning in &claude.warnings {
+            notice(warning);
+        }
+        let plan = Plan::new(
+            [
+                self.folders.rules.clone(),
+                self.git.clone(),
+                claude.rules,
+                terminal(),
+                self.files.rules()?,
+                self.caches.clone(),
+            ]
+            .concat(),
+        )?;
+        Ok((plan, claude.trust_question))
+    }
+}
+
+/// Claude's state folder, and the same without links
+pub struct ClaudeState {
+    state: hotdesk_claude::State,
+    pub folder: PathBuf,
+}
+
+/// Creates the folder if it is missing and an agent needs it.
+pub fn claude_state(
+    settings: &Settings,
+    folders: &Folders,
+    starts_agent: bool,
+) -> Result<ClaudeState> {
+    let state = hotdesk_claude::State::locate(&settings.home)?;
+    hotdesk_folders::check_links(&state.folder, &folders.rules)
+        .context("cannot use the folder with Claude's state")?;
+    let folder = hotdesk_folders::check(&state.folder, &settings.home, &settings.own())
+        .context("cannot use the folder with Claude's state")?;
+    if folder != state.folder {
+        notice(format!(
+            "Claude's state in {} is {} in reality",
+            state.folder.display(),
+            folder.display()
+        ));
+    }
+    if starts_agent && hotdesk_claude::create(&folder)? {
+        notice(format!("created {} for Claude's state", folder.display()));
+    }
+    Ok(ClaudeState { state, folder })
+}
+
+/// Also for a shell, which has the same environment as an agent. `programs` are those of the dev shell,
+/// and come before others with the same name.
+fn claude(
+    settings: &Settings,
+    folders: &Folders,
+    ClaudeState { state, folder }: &ClaudeState,
+    programs: &[String],
+    caches: &[Rule],
+    trust: &hotdesk_claude::Trust,
+) -> Result<hotdesk_claude::Section> {
+    let mut visible: Vec<_> = folders
+        .rules
+        .iter()
+        .filter_map(|rule| match rule {
+            Rule::Mount(mount) => Some(mount.source.clone()),
+            _ => None,
+        })
+        .collect();
+    visible.push(folder.clone());
+    let caches: Vec<_> = caches
+        .iter()
+        .filter_map(|rule| match rule {
+            Rule::Cache(cache) => Some(cache.target.clone()),
+            _ => None,
+        })
+        .collect();
+    let home = fs::canonicalize(&settings.home).unwrap_or_else(|_| settings.home.clone());
+    // An image from somewhere else may not have this list.
+    let of_image = fs::read_to_string(settings.image.join("programs")).unwrap_or_default();
+    let programs = format!("{}\n{of_image}", programs.join("\n"));
+    hotdesk_claude::rules(
+        state,
+        &hotdesk_claude::Host {
+            home: &home,
+            project: &folders.project,
+            state: folder,
+            visible: &visible,
+            caches: &caches,
+            programs: &hotdesk_claude::Programs::new(&programs),
+        },
+        trust,
+        env::vars_os(),
+    )
+}
+
+/// Only what a terminal needs. ssh passes on `TERM` itself.
+fn terminal() -> Vec<Rule> {
+    // The host's language is probably not installed in the VM.
+    let mut rules = vec![
+        Rule::Variable("LANG".to_owned(), "C.UTF-8".into()),
+        Rule::Variable("EDITOR".to_owned(), "vim".into()),
+    ];
+    if let Some(zone) = time_zone() {
+        rules.push(Rule::Variable("TZ".to_owned(), zone));
+    }
+    if let Some(value) = env::var_os("COLORTERM") {
+        rules.push(Rule::Variable("COLORTERM".to_owned(), value));
+    }
+    rules
+}
+
+/// The name of the host's time zone, such as `Europe/Vienna`. The VM has its own data for it.
+fn time_zone() -> Option<OsString> {
+    if let Some(zone) = env::var_os("TZ").filter(|zone| !zone.is_empty()) {
+        return (!zone.as_bytes().contains(&b':') && !zone.as_bytes().starts_with(b"/"))
+            .then_some(zone);
+    }
+    let file = fs::read_link("/etc/localtime").ok()?;
+    let mut parts = file.iter().skip_while(|part| *part != "zoneinfo");
+    parts.next()?;
+    Some(parts.collect::<PathBuf>().into()).filter(|zone: &OsString| !zone.is_empty())
+}

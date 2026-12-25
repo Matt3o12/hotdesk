@@ -84,6 +84,32 @@ impl Entry for Mount {
     }
 }
 
+/// A file of the host that the VM gets a copy of.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct File {
+    pub source: PathBuf,
+    /// A place in the VM, as the user has written it. Otherwise it is the same as on the host.
+    pub target: Option<String>,
+}
+
+impl Entry for File {
+    const EXPECTED: &str = "the path of a file, a table with a source";
+    type Table = Self;
+
+    fn short(text: &str) -> Result<Self, String> {
+        Self::long(Self {
+            source: text.into(),
+            target: None,
+        })
+    }
+
+    fn long(table: Self) -> Result<Self, String> {
+        host_path::check(&table.source.to_string_lossy())?;
+        Ok(table)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Cache {

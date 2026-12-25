@@ -45,6 +45,8 @@ repository. Otherwise an agent could give the next VM access to more of the host
   and the agent's state. A link on the way to a file counts as well.
 - **This also holds for a global file that does not exist**, because an agent could create it. Somebody who
   works on `~/.config` itself has to name a file elsewhere with `HOTDESK_CONFIG`, which can be empty.
+- **hotdesk only knows the folders of this session.** A file in the folder of another project can be changed by
+  the agents there.
 
 ### What may be in them
 
@@ -171,13 +173,46 @@ a certain tool, see [host-configuration](host-configuration.md).
   unless they are `read-only`. The same rules apply to them, see [vm-runtime](vm-runtime.md#mounts). If an
   option names the same folder, the option decides. If two entries do, the folder is writable.
 - **Files** are copied at the start. Without a `target`, a file appears at the same place, relative to the home
-  folder if it is in there.
+  folder if it is in there. See [below](#files-of-the-host).
 - **Variables** have a fixed value, are read from a file when the VM starts, or are passed on from the host. A
   name can contain `*` if it is passed on. A variable with its exact name always wins over such a pattern,
   whichever file they are in.
 - **A file for a variable contains only its value.** A line break at the end does not count.
 
-The examples show the intended shape. Names may still change until this is built.
+### Variables
+
+- **An entry with an exact name wins over everything else**, also over what hotdesk sets itself, such as the
+  editor, or passes on for the agent. With `false`, the VM does not get the variable at all.
+- **A pattern only adds variables.** It never replaces what hotdesk sets, and leaves the agent's variables to the
+  rules for [the agent](agent-runtimes.md#claude-code). A pattern with `false` also excludes what it matches from
+  other patterns and from what hotdesk passes on by itself.
+- **Some variables cannot be changed**, because the session depends on them: the user, the shell and its search
+  path, folders for temporary files, the proxy, SSH, and what hotdesk needs for Git, for itself and for the
+  agent's state. Naming one is an error, and patterns leave them out. Git can be configured with a
+  [file](#files-of-the-host).
+- **A variable that the host does not have is not set.** This is no error.
+- **Only sessions get them.** The VM that prepares a dev shell does not, and it does not get mounts or files
+  either. A dev shell can still decide about the language, the editor and its search paths.
+- **Secrets are read as late as possible**, but a missing file is noticed early. For links, the same holds as for
+  [other files of the host](#files-of-the-host).
+- On the host, values are not visible to other users, and hotdesk never prints one that comes from a file or is
+  passed on.
+
+### Files of the host
+
+- **A copy only goes where nothing else is.** It cannot replace a file that hotdesk generates, such as Git's
+  configuration or Claude's own state, and cannot be in a mounted folder or a cache. A Git configuration in the
+  home folder is possible, and has priority over the generated one.
+- **It cannot be in a folder of the VM's system**, such as `/etc`. hotdesk relies on what is there. A file from
+  such a folder of the host needs a `target`.
+- **It has to be a file.** Folders can be mounted. A program stays executable. The size is limited, because the
+  copy would slow down every start.
+- **A link that an agent can change is an error**, because the agent could then choose any file of the user.
+  This covers links in everything that the session can write to, and in other worktrees. Links elsewhere are
+  followed, for example into the Nix store, also if an agent in another project can change them.
+- **The file itself can be in a folder that an agent can write to.** The agent then decides what the next VM
+  gets, but it can only choose what it has written itself.
+- **Mistakes show at the start**, before a dev shell is prepared. The content is read as late as possible.
 
 ## Caches
 
