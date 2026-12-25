@@ -48,7 +48,11 @@ impl Connection {
     ///
     /// The file `connected` is created once the login has succeeded.
     pub fn command(&self, program: &Program, connected: &Path) -> Result<Command> {
-        let script = remote_script(&program.command, program.folder.as_deref());
+        let script = remote_script(
+            &program.command,
+            program.folder.as_deref(),
+            program.terminal,
+        );
         ensure!(
             script.len() <= MAX_SCRIPT,
             "the arguments are too long: {} bytes, and {MAX_SCRIPT} are possible",
@@ -130,9 +134,16 @@ impl Connection {
 ///
 /// That shell stays until the program has ended. If a signal ended it, ssh would only say that
 /// something went wrong, while the shell turns it into the usual status of 128 plus the signal.
-/// For this, it must survive Ctrl-C itself.
-fn remote_script(command: &[OsString], folder: Option<&Path>) -> OsString {
-    let mut script = OsString::from("trap : INT QUIT;");
+///
+/// In a terminal, a program can stop itself, usually after Ctrl-Z, and expects a shell where the user
+/// can continue it. There is none, so it continues at once. This needs Bash with job control, which
+/// also keeps Ctrl-C away from the shell. Otherwise, the shell has to survive that itself.
+fn remote_script(command: &[OsString], folder: Option<&Path>, terminal: bool) -> OsString {
+    let mut script = OsString::from(if terminal {
+        "set -m;"
+    } else {
+        "trap : INT QUIT;"
+    });
     if let Some(folder) = folder {
         script.push(" cd -- ");
         script.push(quote(folder.as_os_str()));
@@ -142,7 +153,11 @@ fn remote_script(command: &[OsString], folder: Option<&Path>) -> OsString {
         script.push(" ");
         script.push(quote(argument));
     }
-    script.push("; status=$?; [ $status != 255 ] || : > ");
+    script.push("; status=$?; ");
+    if terminal {
+        script.push("while [ -n \"$(jobs -s)\" ]; do fg > /dev/null; status=$?; done; ");
+    }
+    script.push("[ $status != 255 ] || : > ");
     script.push(ENDED);
     script.push("; exit $status");
     script
@@ -205,7 +220,7 @@ mod tests {
         command.extend(arguments.iter().cloned());
         let output = Command::new("sh")
             .arg("-c")
-            .arg(remote_script(&command, Some(Path::new("/"))))
+            .arg(remote_script(&command, Some(Path::new("/")), false))
             .output()
             .unwrap();
         let expected: Vec<u8> = arguments
@@ -221,7 +236,7 @@ mod tests {
             let command = ["sh", "-c", script].map(OsString::from);
             Command::new("sh")
                 .arg("-c")
-                .arg(remote_script(&command, None))
+                .arg(remote_script(&command, None, false))
                 .stderr(std::process::Stdio::null())
                 .status()
                 .unwrap()
