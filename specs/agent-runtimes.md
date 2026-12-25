@@ -69,3 +69,7 @@ sessions load, on the host as well.
 
 - Other agents
 - Letting the host add credentials to requests, so that the VM never sees them
+- **Images from the clipboard** (milestone of the same name): pasting text works, but pasting an image
+  into Claude does not, because Claude in the VM cannot reach the host's clipboard. An agent must not
+  be able to read the clipboard whenever it wants, since it may contain passwords. Only what the user
+  pastes should reach the VM.
