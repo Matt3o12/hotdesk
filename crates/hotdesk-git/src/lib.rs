@@ -94,10 +94,7 @@ pub fn rules(git: &Git, repositories: &[Repository]) -> Result<Vec<Rule>> {
 }
 
 fn file(target: &str, content: Vec<u8>) -> Rule {
-    Rule::File(File {
-        target: target.into(),
-        content,
-    })
+    Rule::File(File::new(target, content))
 }
 
 fn variable(name: &str, value: &str) -> Rule {

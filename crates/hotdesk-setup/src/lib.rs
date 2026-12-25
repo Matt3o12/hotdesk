@@ -20,6 +20,9 @@ pub fn tag(position: usize) -> String {
 /// Exists in the VM once it is ready, and belongs to root.
 const SCRIPT: &str = "/run/hotdesk/setup";
 
+/// Holds the files that cover others.
+const COVERS: &str = "/etc/hotdesk/covers";
+
 /// `mkdir` gets this many folders at once. All arguments together must not be too long.
 const FOLDERS_AT_ONCE: usize = 500;
 
@@ -56,13 +59,21 @@ fn script(plan: &Plan) -> (OsString, Vec<u8>) {
         .iter()
         .filter_map(|file| file.target.parent())
         .chain(plan.links.iter().filter_map(|link| link.path.parent()))
-        .chain(targets.filter(|target| !is_inside(target)));
+        .chain(targets.filter(|target| !is_inside(target)))
+        .chain((!plan.covers.is_empty()).then_some(Path::new(COVERS)));
 
     let mut script = Script("set -eu; umask 022\n".into());
     script.create(folders);
     let mut contents = Vec::new();
-    for file in &plan.files {
-        let target = file.target.as_os_str();
+    let covers: Vec<_> = (0..plan.covers.len())
+        .map(|position| Path::new(COVERS).join(position.to_string()))
+        .collect();
+    let covering = plan.covers.iter().zip(&covers);
+    let files = plan.files.iter().map(|file| (file, &file.target));
+    for (file, target) in files.chain(covering.clone()) {
+        // As everything in a shared folder does
+        let belongs_to_user = file.target.starts_with(HOME) || target.starts_with(COVERS);
+        let target = target.as_os_str();
         // There can be many empty files, and this does not start a program.
         let source = match file.content.len() {
             0 => ":".to_owned(),
@@ -70,7 +81,11 @@ fn script(plan: &Plan) -> (OsString, Vec<u8>) {
         };
         script.0.push(format!("{source} > "));
         script.line(&[target]);
-        if file.target.starts_with(HOME) {
+        if file.executable {
+            script.0.push("chmod +x ");
+            script.line(&[target]);
+        }
+        if belongs_to_user {
             script.0.push(format!("chown {USER}: "));
             script.line(&[target]);
         }
@@ -98,6 +113,10 @@ fn script(plan: &Plan) -> (OsString, Vec<u8>) {
             .0
             .push(format!("mount -t virtiofs -o {access} {tag} "));
         script.line(&[mount.target.as_os_str()]);
+    }
+    for (file, cover) in covering {
+        script.0.push("mount --bind -- ");
+        script.line(&[cover.as_os_str(), file.target.as_os_str()]);
     }
     (script.0, contents)
 }
@@ -158,7 +177,7 @@ impl Script {
 mod tests {
     use super::*;
     use hotdesk_rules::{File, Link, Mount};
-    use std::{fs, process::Command};
+    use std::{fs, os::unix::fs::PermissionsExt, process::Command};
 
     fn lines(plan: &Plan) -> Vec<String> {
         let script = script(plan).0.into_string().unwrap();
@@ -188,10 +207,7 @@ mod tests {
     #[test]
     fn everything_in_the_home_folder_belongs_to_the_user() {
         let plan = Plan {
-            files: vec![File {
-                target: "/home/agent/.a/b/file".into(),
-                content: b"four".into(),
-            }],
+            files: vec![File::new("/home/agent/.a/b/file", "four")],
             ..Plan::default()
         };
         assert_eq!(
@@ -205,12 +221,31 @@ mod tests {
     }
 
     #[test]
+    fn covers_come_after_the_folders() {
+        let plan = Plan {
+            mounts: vec![Mount::same_path(Path::new("/a"), Access::Writable)],
+            covers: vec![File::new("/a/file", "four")],
+            ..Plan::default()
+        };
+        assert_eq!(
+            lines(&plan),
+            [
+                "mkdir -p -- '/a' '/etc/hotdesk/covers' ",
+                "head -c 4 > '/etc/hotdesk/covers/0' ",
+                "chown agent: '/etc/hotdesk/covers/0' ",
+                "mount -t virtiofs -o rw share-0 '/a' ",
+                "mount --bind -- '/etc/hotdesk/covers/0' '/a/file' ",
+            ]
+        );
+    }
+
+    #[test]
     fn files_and_links_are_created() {
         let folder = tempfile::tempdir().unwrap();
         let contents: [&[u8]; 3] = [b"no line break", b"", b"\0\xff\n\n"];
         let files = contents.iter().enumerate().map(|(number, content)| File {
-            target: folder.path().join(format!("new/{number}")),
-            content: content.to_vec(),
+            executable: number == 2,
+            ..File::new(folder.path().join(format!("new/{number}")), *content)
         });
         // The second path is taken.
         let links = ["link", "new"].map(|path| Link {
@@ -234,6 +269,8 @@ mod tests {
         assert!(status.success());
         for file in &plan.files {
             assert_eq!(fs::read(&file.target).unwrap(), file.content);
+            let mode = fs::metadata(&file.target).unwrap().permissions().mode();
+            assert_eq!(mode & 0o100 != 0, file.executable);
         }
         assert_eq!(fs::read_dir(folder.path().join("link")).unwrap().count(), 3);
     }

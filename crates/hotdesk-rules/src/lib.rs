@@ -4,6 +4,7 @@
 //! of all of them and refuses what cannot work or would not be safe.
 
 use std::{
+    collections::HashSet,
     ffi::OsString,
     path::{Path, PathBuf},
 };
@@ -22,6 +23,8 @@ const MAX_OPTIONAL: usize = 10;
 pub enum Rule {
     Mount(Mount),
     File(File),
+    /// The VM sees this instead of a file in a mounted folder. The host's file stays as it is.
+    Cover(File),
     Link(Link),
     /// An environment variable. ssh passes it on, so it cannot be one that means something to ssh
     /// itself, such as `HOME`.
@@ -58,6 +61,18 @@ pub enum Access {
 pub struct File {
     pub target: PathBuf,
     pub content: Vec<u8>,
+    pub executable: bool,
+}
+
+impl File {
+    /// A file that is no program.
+    pub fn new(target: impl Into<PathBuf>, content: impl Into<Vec<u8>>) -> Self {
+        Self {
+            target: target.into(),
+            content: content.into(),
+            executable: false,
+        }
+    }
 }
 
 /// Makes a folder available under a second path in the VM.
@@ -101,6 +116,8 @@ pub struct Plan {
     pub mounts: Vec<Mount>,
     /// None of them is inside a mounted folder.
     pub files: Vec<File>,
+    /// All of them are inside a mounted folder, and exist there.
+    pub covers: Vec<File>,
     /// None of them is inside a mounted folder or below another link.
     pub links: Vec<Link>,
     pub variables: Vec<(String, OsString)>,
@@ -117,11 +134,13 @@ impl Plan {
         let mut plan = Self::default();
         let mut mounts = Vec::new();
         let mut files = Vec::new();
+        let mut covers = Vec::new();
         let mut links = Vec::new();
         for rule in rules {
             match rule {
                 Rule::Mount(mount) => mounts.push(mount),
                 Rule::File(file) => files.push(file),
+                Rule::Cover(file) => covers.push(file),
                 Rule::Link(link) => links.push(link),
                 Rule::Variable(name, value) => {
                     plan.variables.retain(|(other, _)| *other != name);
@@ -131,7 +150,12 @@ impl Plan {
         }
 
         plan.add_mounts(mounts, &mut files)?;
-        for file in files {
+        // There can be thousands, so do not compare all with each other.
+        let mut targets = HashSet::new();
+        files.reverse();
+        files.retain(|file| targets.insert(file.target.clone()));
+        files.reverse();
+        for file in &files {
             if let Some(mount) = plan.enclosing(&file.target) {
                 // It would change the host's folder.
                 bail!(
@@ -140,8 +164,16 @@ impl Plan {
                     mount.target.display()
                 );
             }
-            plan.files.retain(|other| other.target != file.target);
-            plan.files.push(file);
+        }
+        plan.files = files;
+        for file in covers {
+            ensure!(
+                plan.enclosing(&file.target).is_some(),
+                "{} cannot be replaced, because the VM does not see its folder",
+                file.target.display()
+            );
+            plan.covers.retain(|other| other.target != file.target);
+            plan.covers.push(file);
         }
         plan.add_links(links);
         Ok(plan)
@@ -234,10 +266,7 @@ impl Plan {
             } = &mount.access
                 && self.enclosing(&mount.target).is_none()
             {
-                files.push(File {
-                    target: mount.target.join(name),
-                    content: Vec::new(),
-                });
+                files.push(File::new(mount.target.join(name), []));
             }
             self.left_out.push(mount.source);
         }
@@ -290,10 +319,7 @@ mod tests {
     }
 
     fn file(target: &str, content: &str) -> Rule {
-        Rule::File(File {
-            target: target.into(),
-            content: content.into(),
-        })
+        Rule::File(File::new(target, content))
     }
 
     /// The targets in their order, with a mark for writable ones.
@@ -398,6 +424,15 @@ mod tests {
     fn files_never_change_a_folder_of_the_host() {
         let message = error(vec![file("/a/b", ""), read_only("/a")]);
         assert!(message.contains("/a/b cannot be written"), "{message}");
+    }
+
+    #[test]
+    fn only_files_in_a_folder_of_the_host_can_be_covered() {
+        let cover = || Rule::Cover(File::new("/a/b", "x"));
+        let plan = Plan::new(vec![cover(), writable("/a"), cover()]).unwrap();
+        assert_eq!(plan.covers.len(), 1);
+        assert_eq!(plan.files, []);
+        error(vec![cover()]);
     }
 
     #[test]
