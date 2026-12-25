@@ -2,10 +2,18 @@
 
 VMs are thrown away, so everything that should be reused is kept on the host. All of it
 can be deleted at any time, at the cost of a slower next start. Nothing here is the only copy of
-the user's work. If it is deleted, the agent also asks again whether to trust a project.
+the user's work.
 
 Of a session itself, only [caches](#simple-cache) and mounted folders, such as the project and the agent's
 state, survive.
+
+## Decisions of the user
+
+What the user has answered is not a cache and is kept separately, in `~/.local/state/hotdesk`: which projects the
+agent may trust, and to which [group](configuration.md#project-groups) a project belongs. Freeing space does
+not touch it. If it is deleted, hotdesk or the agent asks again.
+
+Like all of hotdesk's own data, it never appears in a VM. An agent could otherwise answer for the user.
 
 ## Prepared dev shells
 

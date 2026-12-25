@@ -10,8 +10,8 @@ exceptions, not for describing a project.
 Later sources win:
 
 1. Built-in defaults
-2. The global file: everything that belongs to the user or the machine, such as profiles
-3. The project file: what one project needs, such as memory, dev shell and mounts
+2. The global file: what belongs to the user or the machine
+3. The project file: what one project needs
 4. Environment variables
 5. Command-line options
 
@@ -37,10 +37,13 @@ lives outside the project, for example next to several worktrees or in the user'
 configuration folder. This is also the reason why hotdesk does not pick up a file from the
 project by itself.
 
+Both files accept the same settings, except that profiles and project groups are only allowed in the global
+one. A cache in the global file applies to every project, but each project still has its own.
+
 ### Environment variables
 
-A few settings that often change for a single run have a variable, such as memory, CPUs,
-dev shell and image. Everything else is only available in the files.
+A few settings that often change for a single run have a variable: memory, CPUs, dev shell and image.
+Everything else is only available in the files.
 
 ## Profiles
 
@@ -74,46 +77,99 @@ state = "~/.local/state/claude/private"
 [profiles.claude-work]
 inherits = "claude"
 state = "~/.local/state/claude/work"
-env = { ANTHROPIC_BASE_URL = "https://llm.example.com" }
-env-files = { ANTHROPIC_AUTH_TOKEN = "~/.secrets/llm-token" }
+
+[profiles.claude-work.env]
+ANTHROPIC_BASE_URL = "https://llm.example.com"
+ANTHROPIC_AUTH_TOKEN = { file = "~/.secrets/llm-token" }
 ```
 
-Later, a profile could be limited to certain projects, so that a private account is never
-used for work by accident.
+### Project groups
+
+A profile can be limited to certain projects, so that a private account is never used for work by accident.
+
+```toml
+[project-groups]
+work = ["~/Development/work"]
+personal = ["~/Development/personal", "~/notes"]
+
+[profiles.claude-private]
+inherits = "claude"
+allowed-in = ["personal"]
+
+[profiles.claude-work]
+inherits = "claude"
+allowed-in = ["work"]
+ask-in = ["personal"]
+```
+
+- **A group lists folders.** A project belongs to the group of the innermost folder that contains it. All
+  worktrees of a repository are one project.
+- **`allowed-in`** names the groups in which the profile starts, and **`ask-in`** those in which the user has to
+  confirm it each time. In all others it is refused. A profile with neither is not limited.
+- **For a project without a group, hotdesk asks once** which one it belongs to, and remembers the answer. It only
+  asks if the profile is limited. Without a terminal, it refuses to start.
+- **An answer can be corrected.** If a profile is refused because of an answer, hotdesk offers to choose again. If
+  it is refused because of the configuration, the message says so, and only the configuration can change it.
+- **Added folders count as well**, whether they come from an option or a file. Otherwise a private account could
+  see the files of work through them. hotdesk asks about those without a group in the same way, and each has to be
+  allowed.
+- **A shell with a profile is limited in the same way**, because the user can start the agent in it. A shell
+  without one contains no account, see [cli](cli.md#shells-and-profiles).
+- **All of this is optional.** Without groups in the configuration, hotdesk asks nothing and remembers nothing, and
+  every profile starts everywhere.
+- `hotdesk projects` shows and changes the answers, see [cli](cli.md#commands).
+
+This protects against mistakes of the user. It is not a protection against somebody who changes the
+configuration.
 
 ## A project
 
 ```toml
-dev-shell = "~/shells#my-project"
 memory = "16G"
+cpus = 8
+dev-shell = "~/shells#my-project"
+
+[mounts]
+notes = "~/notes"
+reference = { path = "~/reference-data", read-only = true }
+
+[files]
+ripgrep = "~/.config/ripgrep/config"
+npm = { source = "~/.config/vm/npmrc", target = "~/.npmrc" }
 
 [env]
-forward = ["RUST_*"]
-
-[[mounts]]
-path = "~/reference-data"
-read-only = true
-
-[[files]]
-source = "~/.config/ripgrep/config"
-target = "~/.config/ripgrep/config"
+RUST_LOG = "debug"
+MY_TOKEN = { file = "~/.secrets/token" }
+"RUST_*" = { forward = true }
 
 [caches]
 downloads = "~/.cache/some-tool"
 
 [git]
-copy-ignore = true   # the default
+copy-ignore = true      # the default
+other-worktrees = true  # the default
 ```
 
-Mounts, files and variables are the generic rules. Sections such as `[git]` produce them for
+Mounts, files, variables and caches are the generic rules. Sections such as `[git]` produce them for
 a certain tool, see [host-configuration](host-configuration.md).
+
+- **Everything in a list has a name.** A more specific file can therefore replace or switch off a single entry,
+  and messages can say which one they mean.
+- **`false` switches an entry off** that comes from a more general file, for example `notes = false`.
+- **Mounts** appear at the same path as on the host and are writable, like added folders on the command line,
+  unless they are `read-only`. The same rules apply to them, see [vm-runtime](vm-runtime.md#mounts).
+- **Files** are copied at the start. Without a `target`, a file appears at the same place, relative to the home
+  folder if it is in there.
+- **Variables** have a fixed value, are read from a file when the VM starts, or are passed on from the host. A
+  name can contain `*` if it is passed on. A variable with its exact name always wins over such a pattern,
+  whichever file they are in.
+- **A file for a variable contains only its value.** A line break at the end does not count.
 
 The examples show the intended shape. Names may still change until this is built.
 
 ## Caches
 
-_Milestone "Simple cache"._ This section arrives before the others: until the milestone "Configuration",
-the project file can contain nothing else. Without it, there are no caches.
+_Milestone "Simple cache"._ Without this section, there are no caches.
 
 ```toml
 [caches]
@@ -165,12 +221,13 @@ Other flakes can import hotdesk and configure it for a user or a whole machine.
 
 ## Rules
 
-- Single values replace each other. Lists of mounts, files and forwarded
-  variables add up, and so do caches with different names.
+- Single values and entries with the same name replace each other. An entry is replaced as a whole. Entries with
+  different names add up.
 - From general to specific, the order is: global settings, profile, project, environment,
   options.
 - Inheriting from a disabled profile is allowed. Being disabled is not inherited.
 - Relative paths start at the file that contains them, except for those of [caches](#caches).
 - Names use hyphens, like Cargo's files and hotdesk's own options.
 - Unknown settings are errors, and so is a variable that points to a missing file.
-- hotdesk can print the final configuration and where each value came from.
+- `hotdesk config` prints the final configuration and where each value came from. It names files with secrets but
+  does not read them, and does not show the values of variables that are passed on.
