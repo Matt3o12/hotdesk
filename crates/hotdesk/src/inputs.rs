@@ -22,8 +22,18 @@ use crate::{
     trust::Trust,
 };
 
+/// Everything that a session gets, and what the user should know about it
+pub struct Planned {
+    pub plan: Plan,
+    /// A script that asks Claude at the end whether the user trusts the project
+    pub trust_question: Option<OsString>,
+    pub warnings: Vec<String>,
+    /// Only certain if the programs of the dev shell were known
+    pub uncertain_warnings: Vec<String>,
+}
+
 /// The core does not know which variables belong to a tool.
-const CLAIMS: Claims = Claims {
+pub const CLAIMS: Claims = Claims {
     reserved: &[hotdesk_git::RESERVED, hotdesk_claude::RESERVED],
     decided: &[hotdesk_claude::DECIDED],
 };
@@ -93,9 +103,8 @@ impl<'a> Inputs<'a> {
         })
     }
 
-    /// Reads the rest and combines everything. `programs` are those of the dev shell. Also returns a script
-    /// that asks Claude at the end whether the user trusts the project.
-    pub fn plan(&self, programs: &[String]) -> Result<(Plan, Option<OsString>)> {
+    /// Reads the rest and combines everything. `programs` are those of the dev shell.
+    pub fn plan(&self, programs: &[String]) -> Result<Planned> {
         let variables = self.variables.find(env::vars_os(), &|file, max| {
             self.reader.open(file, max)?.read()
         })?;
@@ -108,9 +117,6 @@ impl<'a> Inputs<'a> {
             &self.trust.known(),
             &variables,
         )?;
-        for warning in &claude.warnings {
-            notice(warning);
-        }
         let rules = [
             self.folders.rules.clone(),
             self.git.clone(),
@@ -128,8 +134,12 @@ impl<'a> Inputs<'a> {
             matching,
         } = variables.combine(rules);
         rules.extend(hotdesk_dev_shell::priorities(&exact, &off, &matching));
-        let plan = Plan::new(rules)?;
-        Ok((plan, claude.trust_question))
+        Ok(Planned {
+            plan: Plan::new(rules)?,
+            trust_question: claude.trust_question,
+            warnings: claude.warnings,
+            uncertain_warnings: claude.uncertain_warnings,
+        })
     }
 }
 
@@ -137,6 +147,8 @@ impl<'a> Inputs<'a> {
 pub struct ClaudeState {
     state: hotdesk_claude::State,
     pub folder: PathBuf,
+    /// What the user may not expect
+    pub warning: Option<String>,
     /// Whether Claude also gets its variables from the environment of the host
     uses_host: bool,
 }
@@ -154,16 +166,17 @@ pub fn claude_state(
         .context("cannot use the folder with Claude's state")?;
     let folder = hotdesk_folders::check(&state.folder, &settings.home, &settings.own())
         .context("cannot use the folder with Claude's state")?;
-    if folder != state.folder {
-        notice(format!(
+    let warning = (folder != state.folder).then(|| {
+        format!(
             "Claude's state in {} is {} in reality",
             state.folder.display(),
             folder.display()
-        ));
-    }
+        )
+    });
     Ok(ClaudeState {
         state,
         folder,
+        warning,
         uses_host,
     })
 }
@@ -202,6 +215,7 @@ fn claude(
         state,
         folder,
         uses_host,
+        ..
     }) = state
     else {
         return Ok(hotdesk_claude::without_account(&caches));

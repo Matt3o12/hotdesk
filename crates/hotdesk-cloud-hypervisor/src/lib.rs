@@ -17,7 +17,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use hotdesk_vm::{Backend, Direction, Launch, Machine};
+use hotdesk_vm::{Backend, Direction, Launch, Machine, check_program, compare_resources};
 
 /// Linux stores the path of a socket in 108 bytes, including the zero at the end.
 const MAX_SOCKET_PATH: usize = 107;
@@ -105,8 +105,19 @@ impl Backend for CloudHypervisor {
     fn command(&self, machine: &Machine) -> Result<Launch> {
         check_kvm(Path::new(KVM))?;
         confine::check()?;
-        machine.check_resources("this computer", host_memory_mib())?;
+        self.check_resources(machine.cpus, machine.memory_mib)?;
         self.describe(machine)
+    }
+
+    fn check(&self) -> Result<()> {
+        check_kvm(Path::new(KVM))?;
+        confine::check()?;
+        check_program(&self.program)?;
+        check_program(&self.virtiofsd)
+    }
+
+    fn check_resources(&self, cpus: u32, memory_mib: u64) -> Result<()> {
+        compare_resources(cpus, memory_mib, "this computer", host_memory_mib())
     }
 
     /// The hypervisor creates a VM before it looks at the kernel, which is empty here, so nothing ever runs.

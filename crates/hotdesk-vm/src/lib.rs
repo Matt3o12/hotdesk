@@ -1,8 +1,13 @@
 //! What hotdesk wants from a VM, without saying how a platform provides it.
 
-use std::{os::fd::OwnedFd, path::PathBuf, process::Command, thread::available_parallelism};
+use std::{
+    os::fd::OwnedFd,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    thread::available_parallelism,
+};
 
-use anyhow::ensure;
+use anyhow::{Context, ensure};
 
 /// A VM as the rest of hotdesk sees it.
 #[derive(Debug, Clone)]
@@ -21,26 +26,44 @@ pub struct Machine {
     pub nested: bool,
 }
 
-impl Machine {
-    /// Fails if the host has less than the VM should get. `host` is what messages call it. Its memory is not
-    /// compared if it is not known.
-    pub fn check_resources(&self, host: &str, memory_mib: Option<u64>) -> anyhow::Result<()> {
-        if let Ok(cpus) = available_parallelism() {
-            ensure!(
-                usize::try_from(self.cpus)? <= cpus.get(),
-                "a VM with {} CPUs is not possible, {host} has {cpus}",
-                self.cpus
-            );
-        }
-        if let Some(memory_mib) = memory_mib {
-            ensure!(
-                self.memory_mib <= memory_mib,
-                "a VM with {} MB of memory is not possible, {host} has {memory_mib} MB",
-                self.memory_mib
-            );
-        }
-        Ok(())
+/// Fails if the host has less than a VM should get. `host` is what messages call it. Its memory is not compared if
+/// it is not known.
+pub fn compare_resources(
+    cpus: u32,
+    memory_mib: u64,
+    host: &str,
+    host_memory_mib: Option<u64>,
+) -> anyhow::Result<()> {
+    if let Ok(available) = available_parallelism() {
+        ensure!(
+            usize::try_from(cpus)? <= available.get(),
+            "a VM with {cpus} CPUs is not possible, {host} has {available}"
+        );
     }
+    if let Some(available) = host_memory_mib {
+        ensure!(
+            memory_mib <= available,
+            "a VM with {memory_mib} MB of memory is not possible, {host} has {available} MB"
+        );
+    }
+    Ok(())
+}
+
+/// Fails if a program that a backend needs does not run. It has to know the option `--version`.
+pub fn check_program(program: &Path) -> anyhow::Result<()> {
+    let output = Command::new(program)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .output()
+        .with_context(|| format!("cannot run {}", program.display()))?;
+    ensure!(
+        output.status.success(),
+        "{} does not work ({}): {}",
+        program.display(),
+        output.status,
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    Ok(())
 }
 
 /// A file that the VM sees as a disk, in the format that `hotdesk-disk` uses for VMs on this platform. It does
@@ -103,6 +126,12 @@ pub trait Backend {
     /// Fails if the platform cannot provide such a VM, for example because it has less memory.
     fn command(&self, machine: &Machine) -> anyhow::Result<Launch>;
 
+    /// Fails with the reason if this computer cannot run VMs. Starts none, so another reason can still show later.
+    fn check(&self) -> anyhow::Result<()>;
+
+    /// Fails if this computer has less than a VM should get. [`Backend::command`] does the same.
+    fn check_resources(&self, cpus: u32, memory_mib: u64) -> anyhow::Result<()>;
+
     /// Fails with the reason if VMs of this platform cannot run VMs of their own. This is quick, but not free.
     fn check_nesting(&self) -> anyhow::Result<()>;
 
@@ -120,18 +149,7 @@ mod tests {
     #[test]
     fn refuses_more_than_the_host_has() {
         let check = |cpus, memory_mib, host| {
-            let machine = Machine {
-                kernel: PathBuf::new(),
-                cmdline: String::new(),
-                cpus,
-                memory_mib,
-                disks: Vec::new(),
-                channels: Vec::new(),
-                shares: Vec::new(),
-                clock_port: None,
-                nested: false,
-            };
-            let result = machine.check_resources("this computer", host);
+            let result = compare_resources(cpus, memory_mib, "this computer", host);
             result.map_err(|error| error.to_string())
         };
         let error = check(100_000, 1, None).unwrap_err();
@@ -146,5 +164,15 @@ mod tests {
         );
         assert_eq!(check(1, 100, Some(100)), Ok(()));
         assert_eq!(check(1, 200, None), Ok(()));
+    }
+
+    #[test]
+    fn a_program_has_to_run() {
+        let check = |name: &str| check_program(Path::new(name));
+        let error = check("/missing/program").unwrap_err().to_string();
+        assert_eq!(error, "cannot run /missing/program");
+        // It fails with every argument.
+        assert!(check("false").is_err());
+        assert!(check("true").is_ok());
     }
 }

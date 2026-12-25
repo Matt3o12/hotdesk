@@ -15,6 +15,7 @@ use std::{
     env,
     ffi::OsString,
     io::{Write, stdout},
+    path::{Path, PathBuf},
     process::ExitCode,
     thread,
 };
@@ -22,7 +23,7 @@ use std::{
 use anyhow::{Context, Result};
 use clap::Parser;
 use hotdesk_config::Config;
-use hotdesk_folders::{Folders, Request};
+use hotdesk_folders::{Added, Folders, Request};
 use hotdesk_kvm::Kvm;
 use hotdesk_notice::notice;
 use hotdesk_rules::Plan;
@@ -34,7 +35,7 @@ use crate::{
     cli::{CacheAction, Cli, Program, Task},
     configuration::Configuration,
     dev_shell::{DevShell, Wish},
-    inputs::{Inputs, claude_state},
+    inputs::{Inputs, Planned, claude_state},
     settings::Settings,
 };
 
@@ -85,7 +86,8 @@ fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
     let Program { is_agent, command } = program;
     let configuration = Configuration::load(cli, &settings.home)?;
     let config = &configuration.config;
-    let folders = folders(&configuration, settings)?;
+    let folders = folders(&configuration, &configuration.added, settings)?;
+    mention(&folders);
     for message in configuration.notices(&|name| env::var_os(name)) {
         notice(message);
     }
@@ -100,6 +102,9 @@ fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
         None => None,
     };
     let state = state.as_ref();
+    if let Some(warning) = state.and_then(|state| state.warning.as_ref()) {
+        notice(warning);
+    }
     configuration.check_out_of_reach(&folders, state.map(|state| state.folder.as_path()))?;
     // Before this, nothing of the project may reach a VM.
     projects::check(&configuration, settings, &folders)?;
@@ -127,10 +132,7 @@ fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
         choice: &configuration.dev_shell,
         refresh: cli.refresh_dev_shell,
         project: &folders.project,
-        check: &|folder| {
-            hotdesk_folders::check_links(folder, &folders.rules)?;
-            hotdesk_folders::check(folder, &settings.home, &settings.own())
-        },
+        check: &|folder| check_dev_shell(folder, &folders, settings),
     };
     loop {
         let shell = dev_shell::get(&wish, &settings.home, &settings.git, &setup, &signals)?;
@@ -139,9 +141,13 @@ fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
             DevShell::Ready { disk, programs } => (Some(disk), programs),
             DevShell::Stopped(signal) => return Ok(Outcome::Stopped(signal)),
         };
-        let (plan, question) = inputs.plan(&programs)?;
+        let planned = inputs.plan(&programs)?;
+        for warning in planned.uncertain_warnings.iter().chain(&planned.warnings) {
+            notice(warning);
+        }
+        let Planned { plan, .. } = planned;
         // In a shell, nobody knows whether Claude has asked the user.
-        let question = question.filter(|_| *is_agent);
+        let question = planned.trust_question.filter(|_| *is_agent);
         if !plan.left_out.is_empty() {
             notice(format!(
                 "{} other worktrees cannot be read in the VM, because there are too many",
@@ -187,12 +193,13 @@ fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
     }
 }
 
-/// Everything of the host that the session sees, except for what belongs to the agent.
-fn folders(configuration: &Configuration, settings: &Settings) -> Result<Folders> {
+/// Everything of the host that the session sees, except for what belongs to the agent. `added` are the folders besides
+/// the project.
+fn folders(configuration: &Configuration, added: &[Added], settings: &Settings) -> Result<Folders> {
     let folders = hotdesk_folders::find(
         &Request {
             current: &env::current_dir().context("cannot use the current folder")?,
-            added: &configuration.added,
+            added,
             other_worktrees: configuration.config.git.other_worktrees.value,
             home: &settings.home,
             own: &settings.own(),
@@ -203,8 +210,13 @@ fn folders(configuration: &Configuration, settings: &Settings) -> Result<Folders
         hotdesk_folders::check_links(own, &folders.rules)
             .context("cannot use the folder for hotdesk's own data")?;
     }
-    mention(&folders);
     Ok(folders)
+}
+
+/// Returns the folder of a dev shell without links, or fails if a VM must not see it.
+fn check_dev_shell(folder: &Path, folders: &Folders, settings: &Settings) -> Result<PathBuf> {
+    hotdesk_folders::check_links(folder, &folders.rules)?;
+    hotdesk_folders::check(folder, &settings.home, &settings.own())
 }
 
 /// What all VMs have in common.
@@ -241,14 +253,17 @@ fn mention(folders: &Folders) {
     {
         notice(format!("the project is {}", folders.project.display()));
     }
-    for warning in &folders.warnings {
-        notice(warning);
+    for message in mentions(folders) {
+        notice(message);
     }
-    if let Some(name) = proxy(env::vars_os()) {
-        notice(format!(
-            "{name} is not used. Connections from the VM are made directly by this computer"
-        ));
-    }
+}
+
+/// What the user may not expect of these folders and of the network.
+fn mentions(folders: &Folders) -> Vec<String> {
+    let proxy = proxy(env::vars_os()).map(|name| {
+        format!("{name} is not used. Connections from the VM are made directly by this computer")
+    });
+    folders.warnings.iter().cloned().chain(proxy).collect()
 }
 
 /// A variable that tells programs on the host to use a proxy. The VM cannot get it, because its own

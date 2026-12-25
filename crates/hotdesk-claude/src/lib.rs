@@ -137,6 +137,8 @@ pub struct Section {
     pub rules: Vec<Rule>,
     /// What does not work as the user may expect.
     pub warnings: Vec<String>,
+    /// The same, but only certain if all programs of the VM are known.
+    pub uncertain_warnings: Vec<String>,
     /// A script for the VM after Claude has ended. It prints `true` if the user trusts the project now.
     /// Missing if this is known, if Claude keeps the answer itself, or if its state is damaged.
     pub trust_question: Option<OsString>,
@@ -425,19 +427,19 @@ impl Section {
             self.warn_about_local_api(name);
         }
         if !changes.left_out.is_empty() {
-            self.warnings.push(format!(
+            self.uncertain_warnings.push(format!(
                 "some of your settings for Claude do not work in the VM and are left out: {}",
                 changes.left_out.join(", ")
             ));
         }
         if !changes.blocking.is_empty() {
-            self.warnings.push(format!(
+            self.uncertain_warnings.push(format!(
                 "the VM lacks a program for a hook that must not fail, so Claude will be blocked: {}",
                 changes.blocking.join(", ")
             ));
         }
         if !changes.unchecked.is_empty() {
-            self.warnings.push(format!(
+            self.uncertain_warnings.push(format!(
                 "cannot tell whether all of your hooks work in the VM. Not checked: {}",
                 changes.unchecked.join(", ")
             ));
@@ -639,7 +641,8 @@ mod tests {
         }
 
         fn has_warning(&self, text: &str) -> bool {
-            self.warnings.iter().any(|warning| warning.contains(text))
+            let warnings = self.warnings.iter().chain(&self.uncertain_warnings);
+            warnings.into_iter().any(|warning| warning.contains(text))
         }
     }
 

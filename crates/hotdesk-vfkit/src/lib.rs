@@ -8,7 +8,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use hotdesk_vm::{Backend, Direction, Launch, Machine};
+use hotdesk_vm::{Backend, Direction, Launch, Machine, check_program, compare_resources};
 
 /// macOS stores the path of a socket in 104 bytes, including the zero at the end.
 const MAX_SOCKET_PATH: usize = 103;
@@ -40,11 +40,7 @@ impl Backend for Vfkit {
             !machine.cmdline.contains('"'),
             "vfkit cannot pass on a kernel command line with quotes"
         );
-        // vfkit would refuse these as well, but bury the reason under its usage text.
-        let memory_mib = (machine.memory_mib > SMALLEST_MAC_MIB)
-            .then(host_memory_mib)
-            .flatten();
-        machine.check_resources("this Mac", memory_mib)?;
+        self.check_resources(machine.cpus, machine.memory_mib)?;
 
         let mut command = Command::new(&self.program);
         command
@@ -103,6 +99,18 @@ impl Backend for Vfkit {
             command.args(["--timesync", &format!("vsockPort={port}")]);
         }
         Ok(Launch { command, open })
+    }
+
+    fn check(&self) -> Result<()> {
+        check_program(&self.program)
+    }
+
+    /// vfkit would refuse these as well, but bury the reason under its usage text.
+    fn check_resources(&self, cpus: u32, memory_mib: u64) -> Result<()> {
+        let available = (memory_mib > SMALLEST_MAC_MIB)
+            .then(host_memory_mib)
+            .flatten();
+        compare_resources(cpus, memory_mib, "this Mac", available)
     }
 
     /// Only vfkit can ask Apple's framework. It does so before it looks at the option for the clock, which is wrong
