@@ -34,9 +34,16 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pyte
+from virtiofs import ROOT as SHARED
+from virtiofs import Virtiofs
+
+IS_MAC = sys.platform == "darwin"
+only_on_macos = unittest.skipUnless(IS_MAC, "only exists on macOS")
+only_on_linux = unittest.skipIf(IS_MAC, "only exists on Linux")
 
 # No VM of the tests reaches the internet, whatever runs in it. Its connections are made by hotdesk,
-# and macOS only lets this one, and what it starts, connect to the computer itself.
+# and macOS only lets this one, and what it starts, connect to the computer itself. On Linux, all of the
+# tests run in a network of their own, see leave_network().
 ONLY_LOCAL = [
     "/usr/bin/sandbox-exec",
     "-p",
@@ -47,6 +54,8 @@ ONLY_LOCAL = [
     (allow network-outbound (remote ip "localhost:*"))
     """,
 ]
+if not IS_MAC:
+    ONLY_LOCAL = []
 HOTDESK = [*ONLY_LOCAL, os.environ["HOTDESK"]]
 # Generous, because the host may be busy. Nothing waits this long if all is well.
 TIMEOUT = 40
@@ -54,7 +63,13 @@ TIMEOUT = 40
 # Each one usually has one VM, and rarely up to four.
 GROUPS_AT_ONCE = 5
 
-ROOT = Path(tempfile.mkdtemp(prefix="hotdesk-")).resolve()
+# The process that is the VM
+HYPERVISOR = "vfkit" if IS_MAC else "cloud-hypervisor"
+
+# On Linux, the usual folder is /tmp, which belongs to the VM's system.
+ROOT = Path(
+    tempfile.mkdtemp(prefix="hotdesk-", dir=None if IS_MAC else Path.home())
+).resolve()
 HOME = ROOT / "home"
 # Most tests share it, so that the disk is only prepared once.
 CACHE = ROOT / "cache"
@@ -156,9 +171,18 @@ def stop_started():
                 process.wait()
 
 
+def vm_processes():
+    """The only VM on Linux, and what shares its only folder: the process that watches, and virtiofsd."""
+    (vm,) = [line.split()[0] for line in processes() if HYPERVISOR in line]
+    found = [vm]
+    for _ in range(2):
+        found += subprocess.check_output(["pgrep", "-P", found[-1]], text=True).split()
+    return found
+
+
 def processes(cache=CACHE):
     """All processes that belong to VMs of this cache. Their arguments contain its path."""
-    lines = subprocess.check_output(["/bin/ps", "-axww", "-o", "pid=,command="])
+    lines = subprocess.check_output(["ps", "-axww", "-o", "pid=,command="])
     return [
         line
         for line in lines.decode(errors="replace").splitlines()
@@ -312,7 +336,7 @@ class Terminal:
         return pid
 
     def children(self):
-        command = ["/usr/bin/pgrep", "-P", str(self.pid)]
+        command = ["pgrep", "-P", str(self.pid)]
         found = subprocess.run(command, check=False, capture_output=True)
         return [int(pid) for pid in found.stdout.split()]
 
@@ -550,7 +574,7 @@ class Ending(Test):
 
         self.assertEqual(run("shell", "-c", "true").returncode, 0)
         self.assertEqual(len(runs()), 1)
-        vms = [line for line in processes() if "vfkit" in line]
+        vms = [line for line in processes() if HYPERVISOR in line]
         self.assertEqual(len(vms), 1)
         killed.communicate(timeout=TIMEOUT)
 
@@ -561,9 +585,33 @@ class Ending(Test):
         live.stdin.close()
         self.assertEqual(live.wait(timeout=TIMEOUT), 0)
 
+    @only_on_linux
+    def test_nothing_survives_a_killed_hotdesk(self):
+        killed = start("shell", "-c", "echo started; sleep 100")
+        self.assertEqual(killed.stdout.readline(), b"started\n")
+        vm, *others = vm_processes()
+        self.assertEqual(len(others), 2)
+        killed.kill()
+        killed.communicate(timeout=TIMEOUT)
+        for pid in vm, *others:
+            wait_until(lambda pid=pid: not Path("/proc", pid).exists(), "still there")
+        self.assertEqual(run("shell", "-c", "true").returncode, 0)
+
+    @only_on_linux
+    def test_a_folder_that_is_no_longer_shared_ends_the_session(self):
+        session = start("shell", "-c", "echo started; sleep 100")
+        self.assertEqual(session.stdout.readline(), b"started\n")
+        *_, virtiofsd = vm_processes()
+        os.kill(int(virtiofsd), signal.SIGKILL)
+        _, errors = session.communicate(timeout=TIMEOUT)
+        self.assertEqual(session.returncode, 1)
+        self.assertIn(
+            f"the program that shares {PROJECT} with the VM has failed", errors.decode()
+        )
+
     def test_reused_process_id(self):
         # This process has the ID that a VM had whose hotdesk was killed.
-        unrelated = subprocess.Popen(["/bin/sleep", "100"])
+        unrelated = subprocess.Popen(["sleep", "100"])
         self.addCleanup(unrelated.wait)
         self.addCleanup(unrelated.kill)
         dead = CACHE / "runs" / "1"
@@ -576,7 +624,10 @@ class Ending(Test):
     def test_stopped_vm(self):
         for command, message in (
             ("sudo poweroff -f", b"the VM has stopped"),
-            ("sudo reboot -f", b"the VM was restarted"),
+            (
+                "sudo reboot -f",
+                b"the VM was restarted" if IS_MAC else b"the VM has stopped",
+            ),
             # These end the connection first. The reason may only be known later.
             ("sudo reboot", b"hotdesk: the "),
             ("sudo pkill sshd", b"hotdesk: the connection to the VM was lost"),
@@ -607,7 +658,8 @@ class Ending(Test):
             (["--memory", "1M", "shell"], b"needs at least"),
             (["--memory", "9000G", "shell"], b"9216000 MB of memory is not possible"),
             (["--cpus", "500", "shell"], b"500 CPUs is not possible"),
-            (["shell", "-c", "true", "a" * 200_000], b"arguments are too long"),
+            # Linux allows less for a single one.
+            (["shell", "-c", "true", *["a" * 100_000] * 2], b"arguments are too long"),
         ):
             with self.subTest(message):
                 result = run(*arguments)
@@ -1168,6 +1220,112 @@ class Folders(ProjectTest):
         self.assertNotIn(b"secret", outputs)
         self.assertIn(b"right", outputs)
 
+    def test_everything_that_programs_do_with_files_works(self):
+        project = self.repository()
+        output = self.script(
+            """
+            mkdir -p a/deep b; echo one > a/deep/file; mv a/deep b/moved; mv b/moved/file file2
+            ln file2 hard; ln -s file2 soft; mkfifo pipe; echo two >> soft; truncate -s 4 hard
+            touch -d 2001-01-01 b; chmod 700 b; mv -T b c; cp -r c d; rm -r d; cat file2; stat -c %h file2
+            sed -i s/one/three/ file2; cat file2 hard
+            git add file2; git -c user.name=x -c user.email=x commit -qm test; git gc -q; git status --short
+            """,
+            cwd=project,
+        )
+        self.assertEqual(output, "one\n2\nthree\none\n?? hard\n?? soft\n")
+        self.assertEqual((project / "c").stat().st_mode & 0o777, 0o700)
+        self.git("fsck", cwd=project)
+
+    @only_on_linux
+    def test_root_in_the_vm_cannot_leave_a_folder(self):
+        for access in "rw", "ro":
+            with self.subTest(access=access):
+                self.leave_a_folder(self.folder(access), access)
+
+    def leave_a_folder(self, home, access):
+        project = home / "project"
+        for name in ".ssh", "readonly", "project/sub":
+            (home / name).mkdir(parents=True)
+        for name in (
+            ".ssh/id",
+            ".bashrc",
+            "readonly/file",
+            "project/evil",
+            "project/mine",
+        ):
+            (home / name).write_text(name)
+
+        def outside():
+            files = [
+                path for path in home.rglob("*") if not path.is_relative_to(project)
+            ]
+            return {path: path.is_dir() or path.read_text() for path in files}
+
+        before = outside()
+        # Like hotdesk does it, but with another program instead of the hypervisor. The shell takes the place of
+        # hotdesk, because the tests have rights in their network that keep others from seeing their files.
+        tools, path = Path(os.environ["HOTDESK_E2E_TOOLS"]), ROOT / f"{access}.sock"
+        script = """
+            exec 9< "$3"
+            "$1/hotdesk-start-vm" vm $$ "$1/virtiofsd" "$2" /proc/$$/fd/9/. "$4" -- sleep 100 &
+            wait
+        """
+        vm = subprocess.Popen(
+            ["bash", "-c", script, "bash", tools, path, project, access],
+            stderr=subprocess.DEVNULL,
+        )
+        self.addCleanup(vm.wait)
+        self.addCleanup(vm.kill)
+        client = Virtiofs(path)
+        self.addCleanup(client.close)
+
+        mine, sub = client.lookup("mine"), client.lookup("sub")
+        self.assertEqual(client.read(mine), b"project/mine")
+        exchange, fifo, file = 2, 0o010644, 0o100644
+        for name, *arguments in (
+            ("rename", "../.ssh/id", "stolen"),
+            ("rename", "evil", "../.bashrc"),
+            ("rename", "../../.ssh/id", "stolen", sub, sub),
+            ("rename_with", exchange, "evil", "../.bashrc"),
+            ("unlink", "../readonly/file"),
+            ("unlink", str(home / ".bashrc")),
+            ("rmdir", "../readonly"),
+            ("mkdir", "../new"),
+            ("mkdir", str(home / "new")),
+            ("symlink", "../new", "evil"),
+            ("link", mine, "../new"),
+            ("mknod", "../new", fifo),
+            ("mknod", "../new", file),
+        ):
+            with (
+                self.subTest(name=name, arguments=arguments),
+                self.assertRaises(OSError),
+            ):
+                getattr(client, name)(*arguments)
+        # It takes this for a name in the folder.
+        with suppress(OSError):
+            client.create("../new")
+        self.assertEqual(outside(), before)
+
+        inside = [
+            (client.write, mine, b"changed"),
+            (client.rename, "mine", "mine", SHARED, sub),
+            (client.link, mine, "link"),
+            (client.symlink, "soft", "link"),
+            (client.mkdir, "folder"),
+            (client.rename_with, exchange, "folder", "link"),
+            (client.rmdir, "link"),
+            (client.mknod, "fifo", fifo),
+        ]
+        for action, *arguments in inside:
+            if access == "ro":
+                self.assertRaises(OSError, action, *arguments)
+            else:
+                action(*arguments)
+        if access == "rw":
+            self.assertEqual((project / "sub/mine").read_text(), "changed")
+
+    @only_on_macos
     def test_vfkit_without_support_for_read_only_folders_is_refused(self):
         tools = self.tools_without_vfkit()
         (tools / "vfkit").symlink_to(os.environ["HOTDESK_E2E_PLAIN_VFKIT"])
@@ -1217,7 +1375,7 @@ class Folders(ProjectTest):
             ("cannot be read-only", "--add-dir", ".:ro"),
             ("whole home folder", "--add-dir", str(HOME)),
             ("whole home folder", "--add-dir", "/:ro"),
-            ("Use the usual path", "--add-dir", f"/.nofollow{HOME}:ro"),
+            *([("Use the usual path", "--add-dir", f"/.nofollow{HOME}:ro")] * IS_MAC),
             ("keeps its own data", "--add-dir", str(CACHE)),
             ("belongs to the system", "--add-dir", "/usr/share:ro"),
             ("cannot add missing", "--add-dir", "missing"),
@@ -1560,6 +1718,7 @@ class GitTest(ProjectTest):
             "does not refer back", "--add-dir", f"{self.root}/moved", cwd=project
         )
 
+    @only_on_macos
     def test_other_cases_lead_to_the_same_folder(self):
         main = self.repository()
         project = self.worktree(main, "project")
@@ -2231,14 +2390,14 @@ class Variables(ClaudeTest):
         listed = "\n".join(
             line.decode()
             for line in subprocess.check_output(
-                ["/bin/ps", "-axww", "-o", "command="]
+                ["ps", "-axww", "-o", "command="]
             ).splitlines()
         )
         self.assertIn("SendEnv=ANTHROPIC_API_KEY", listed)
         self.assertNotIn("sk-the-secret", listed)
         for run_folder in runs():
             for path in run_folder.iterdir():
-                if path.is_file() and path.name != "root.img":
+                if path.is_file() and not path.name.startswith("root.img"):
                     self.assertNotIn(b"sk-the-secret", path.read_bytes(), path)
         process.communicate(b"\n", timeout=TIMEOUT)
 
@@ -3179,7 +3338,7 @@ class ConfigurationLimits(ConfigurationTest):
         # macOS shows every file here as well.
         file = self.main / "hotdesk.toml"
         file.write_text("")
-        for start in "/System/Volumes/Data", "/.nofollow":
+        for start in ("/System/Volumes/Data", "/.nofollow") if IS_MAC else ():
             with self.subTest(start):
                 self.refuse(
                     "Use the usual path", HOTDESK_PROJECT_CONFIG=f"{start}{file}"
@@ -3396,15 +3555,34 @@ class StartTime(DevShellTest):
         print(file=sys.stderr)
 
 
+def leave_network():
+    """Moves this process, and what it starts, to a new network that only consists of the computer itself."""
+    user, group = os.getuid(), os.getgid()
+    os.unshare(os.CLONE_NEWUSER | os.CLONE_NEWNET)
+    # Nobody becomes anyone else. Only this process may change the new network.
+    for name, content in (
+        ("setgroups", "deny"),
+        ("uid_map", f"{user} {user} 1"),
+        ("gid_map", f"{group} {group} 1"),
+    ):
+        Path("/proc/self", name).write_text(content)
+    get_flags, set_flags, is_up = 0x8913, 0x8914, 1
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as any_socket:
+        request = fcntl.ioctl(any_socket, get_flags, struct.pack("16sh14x", b"lo", 0))
+        flags = struct.unpack("16sh14x", request)[1] | is_up
+        fcntl.ioctl(any_socket, set_flags, struct.pack("16sh14x", b"lo", flags))
+
+
 def check_only_local():
     """Fails unless the internet is out of reach. The address is one that nobody has."""
     script = "import socket; socket.create_connection(('192.0.2.1', 443), 1)"
     result = subprocess.run(
         [*ONLY_LOCAL, sys.executable, "-c", script], check=False, capture_output=True
     )
-    if b"PermissionError" not in result.stderr:
+    expected = b"PermissionError" if IS_MAC else b"Network is unreachable"
+    if expected not in result.stderr:
         error = result.stderr.decode(errors="replace")
-        sys.exit(f"The tests would reach the internet, or macOS refuses:\n{error}")
+        sys.exit(f"The tests would reach the internet, or something fails:\n{error}")
 
 
 def run_group(name):
@@ -3456,6 +3634,8 @@ if __name__ == "__main__":
     signal.signal(signal.SIGINT, signal.default_int_handler)
     for number in signal.SIGHUP, signal.SIGQUIT, signal.SIGTERM:
         signal.signal(number, signal.SIG_DFL)
+    if not IS_MAC:
+        leave_network()
     check_only_local()
     HOME.mkdir()
     PROJECT.mkdir()
