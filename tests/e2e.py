@@ -77,9 +77,15 @@ elif MACOS < 26:
 else:
     WITHOUT_ROSETTA = "softwareupdate --install-rosetta"
 
-# On Linux, the usual folder is /tmp, which belongs to the VM's system.
+# On Linux, the usual folder is /tmp, which belongs to the VM's system. On a Mac, this is the usual one of the user, also
+# if TMPDIR says something else: Claude Code sets it for its commands, and ignores every CLAUDE.md below its own
+# "scratchpad", also in a VM. The name of a socket could also become too long.
+DARWIN_USER_TEMP_DIR = 65537
 ROOT = Path(
-    tempfile.mkdtemp(prefix="hotdesk-", dir=None if IS_MAC else Path.home())
+    tempfile.mkdtemp(
+        prefix="hotdesk-",
+        dir=os.confstr(DARWIN_USER_TEMP_DIR) if IS_MAC else Path.home(),
+    )
 ).resolve()
 HOME = ROOT / "home"
 # Most tests share it, so that the disk is only prepared once.
