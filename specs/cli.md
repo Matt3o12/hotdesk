@@ -24,13 +24,14 @@ configuration. Someone with one account may only have `claude`, while someone el
 
 ## Commands
 
-| Command   | Purpose                                                      | Milestone       |
-| --------- | ------------------------------------------------------------ | --------------- |
-| `shell`   | Open a plain shell in the environment an agent would get     | First VM        |
-| `config`  | Print the final configuration and where each value came from | Configuration   |
-| `list`    | List running VMs                                             | Port forwarding |
-| `forward` | Make a port of a running VM available on the host            | Port forwarding |
-| `cache`   | Show and delete caches                                       | Simple cache    |
+| Command    | Purpose                                                      | Milestone       |
+| ---------- | ------------------------------------------------------------ | --------------- |
+| `shell`    | Open a plain shell in the environment an agent would get     | First VM        |
+| `config`   | Print the final configuration and where each value came from | Configuration   |
+| `list`     | List running VMs                                             | Port forwarding |
+| `forward`  | Make a port of a running VM available on the host            | Port forwarding |
+| `cache`    | Show and delete caches                                       | Simple cache    |
+| `projects` | Show and change which group a project belongs to             | Profiles        |
 
 Everything after `shell` goes to the shell unchanged, so `hotdesk shell -c 'make test'` runs a
 single command.
@@ -38,6 +39,11 @@ single command.
 `hotdesk cache` lists the projects that have caches and the space they take. `hotdesk cache delete` deletes those
 of the current project, or of the one in a given folder, which does not have to exist any more. Prepared dev
 shells are not included.
+
+`hotdesk projects` lists the projects whose [group](configuration.md#project-groups) hotdesk has remembered, and the
+folders that the configuration assigns. `hotdesk projects set GROUP` and `hotdesk projects forget` change the
+answer for the current project, or for the one in a given folder. What the configuration assigns can only be
+changed there.
 
 Profiles and commands share one namespace. A profile cannot have the name of a command.
 
@@ -53,6 +59,13 @@ is added both ways, it is writable.
 contains a slash or is `.`, `..` or `~`, so `./tools` is a folder and `tools` a name. `none` means the
 plain system. `HOTDESK_DEV_SHELL` sets the same for all runs, and the option wins.
 `--refresh-dev-shell` prepares the shell again.
+
+## Shells and profiles
+
+_Milestone "Profiles"._ `--profile NAME` opens the shell in the environment of a profile, with its login and
+variables. The same limits apply as for the agent. **Without it, a shell gets no login, no state and no variables of
+any agent**, so nobody uses the wrong account by accident. The user can still log in by hand there. Before this
+milestone, every shell gets the environment of `claude`, including its login.
 
 ## Completion
 
