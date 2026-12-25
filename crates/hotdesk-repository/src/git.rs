@@ -17,11 +17,12 @@ const NOT_FOUND: i32 = 1;
 /// or never begins.
 const TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Reads Git's configuration on the host.
+/// Reads Git's configuration and its list of files on the host.
 ///
 /// An agent may have changed the configuration of a repository, and much in it names programs
 /// that Git runs. That is why nothing else is offered here. `git config` only reads: it looks at
 /// no files of the project, has no hooks, and cannot be replaced by an alias. Its pager is off.
+/// The same holds for `git ls-files`, except for one program that would watch the files.
 #[derive(Debug, Clone)]
 pub struct Git {
     program: PathBuf,
@@ -61,6 +62,23 @@ impl Git {
             .args(["-C", "/", "config", "--null", "--file"])
             .arg(path);
         spawn(command, arguments)
+    }
+
+    /// The files that Git knows in a worktree, relative to it. They may be deleted, and a submodule
+    /// counts as a file. Several stages of a conflict give the same file more than once.
+    pub fn files_in(&self, worktree: &Path) -> Result<Answer> {
+        let mut command = self.command();
+        command
+            .args([
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+            ])
+            .arg("-C")
+            .arg(worktree)
+            .args(["ls-files", "--cached", "-z"]);
+        spawn(command, &[])
     }
 
     fn command(&self) -> Command {
@@ -112,14 +130,14 @@ impl Answer {
         let (text, errors) = self
             .output
             .recv_timeout(TIMEOUT)
-            .context("Git does not finish reading its configuration")?;
+            .context("Git does not finish reading")?;
         let status = self.git.wait()?;
         if status.code() == Some(NOT_FOUND) {
             return Ok(Vec::new());
         }
         if !status.success() {
             bail!(
-                "Git cannot read its configuration: {}",
+                "Git cannot read the repository: {}",
                 String::from_utf8_lossy(&errors).trim()
             );
         }

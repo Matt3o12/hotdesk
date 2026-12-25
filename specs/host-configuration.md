@@ -52,7 +52,8 @@ copying the user's. Editors, pagers and diff tools in the original are often hos
   cannot see.
 
 An agent can write to a repository's configuration, and Git runs programs that are named there.
-hotdesk therefore only uses Git on the host to read settings, which runs none of them.
+hotdesk therefore only uses Git on the host to read settings and the list of files in a repository,
+in a way that runs none of them.
 
 Aliases and other preferences are not passed on. A user who wants them can provide a Git
 configuration for the VM, which is applied on top.
