@@ -13,6 +13,25 @@ impl HostPath {
     pub fn resolve(&self, folder: &Path, home: &Path) -> PathBuf {
         resolve(&self.0, folder, home)
     }
+
+    /// The same for a path that has to name the same folder as for other programs. They follow links before `..`,
+    /// so it is refused.
+    pub fn resolve_plain(&self, folder: &Path, home: &Path) -> Result<PathBuf, &'static str> {
+        if full(&self.0, folder, home)
+            .components()
+            .any(|part| part == Component::ParentDir)
+        {
+            return Err("a path here cannot contain '..'");
+        }
+        Ok(self.resolve(folder, home))
+    }
+}
+
+fn full(path: &Path, folder: &Path, home: &Path) -> PathBuf {
+    match path.strip_prefix("~") {
+        Ok(rest) => home.join(rest),
+        Err(_) => folder.join(path),
+    }
 }
 
 impl TryFrom<String> for HostPath {
@@ -42,12 +61,8 @@ pub fn check(text: &str) -> Result<(), String> {
 /// user is. What `..` leaves
 /// is removed, because the path is shown to the user and also decides about a place in the VM.
 pub fn resolve(path: &Path, folder: &Path, home: &Path) -> PathBuf {
-    let full = match path.strip_prefix("~") {
-        Ok(rest) => home.join(rest),
-        Err(_) => folder.join(path),
-    };
     let mut plain = PathBuf::new();
-    for part in full.components() {
+    for part in full(path, folder, home).components() {
         match part {
             Component::ParentDir => {
                 plain.pop();

@@ -13,7 +13,8 @@ stay.
 
 **Status:** early development. `hotdesk claude` and `hotdesk shell` open in a new VM that sees
 the project, has a network, and brings the tools of the project's Nix dev shell. Downloads and build output
-can be kept in caches. Settings come from a file for the user and one for the project.
+can be kept in caches. Settings come from a file for the user and one for the project. Profiles separate several
+accounts, and can be limited to some projects.
 
 ## Goals
 

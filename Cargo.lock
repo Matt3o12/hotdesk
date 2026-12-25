@@ -246,6 +246,7 @@ dependencies = [
  "hotdesk-kvm",
  "hotdesk-notice",
  "hotdesk-prepared",
+ "hotdesk-projects",
  "hotdesk-repository",
  "hotdesk-rules",
  "hotdesk-session",
@@ -383,6 +384,16 @@ name = "hotdesk-prepared"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "sha2",
+ "tempfile",
+]
+
+[[package]]
+name = "hotdesk-projects"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "hotdesk-config",
  "sha2",
  "tempfile",
 ]

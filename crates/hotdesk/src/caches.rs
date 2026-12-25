@@ -4,7 +4,7 @@ use std::{
     cell::RefCell,
     env,
     io::{Write, stdout},
-    path::{Path, PathBuf},
+    path::Path,
 };
 
 use anyhow::{Context, Result, bail};
@@ -12,10 +12,9 @@ use hotdesk_cache::{Caches, Places, Saved, Ticket};
 use hotdesk_config::{Cache, Config, Kind};
 use hotdesk_folders::Folders;
 use hotdesk_notice::{notice, printable};
-use hotdesk_repository::{Repository, project};
 use hotdesk_rules::{Plan, Rule};
 
-use crate::settings::Settings;
+use crate::{projects::identity, settings::Settings};
 
 /// The caches that the configuration lists. `others` are rules that they have to fit to.
 pub fn rules(config: &Config, folders: &Folders, others: &[Rule]) -> Result<Vec<Rule>> {
@@ -124,16 +123,6 @@ pub fn delete(settings: &Settings, folder: Option<&Path>) -> Result<()> {
         size(space)
     ));
     Ok(())
-}
-
-/// The same as [`Folders::identity`], without looking at anything else.
-fn identity(folder: &Path, home: &Path) -> Result<PathBuf> {
-    let folder = project(folder, &hotdesk_folders::real(home));
-    let repository = Repository::open(folder)?;
-    Ok(repository
-        .as_ref()
-        .map_or(folder, Repository::main_worktree)
-        .to_owned())
 }
 
 /// As the Finder shows it

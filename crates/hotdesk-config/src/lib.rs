@@ -24,7 +24,7 @@ pub use crate::{
     host_path::resolve,
     layer::Layer,
     memory::Memory,
-    profile::{Chosen, Profiles},
+    profile::{Chosen, Limits, Profiles, is_name},
 };
 
 /// Where a setting comes from.

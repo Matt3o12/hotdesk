@@ -11,7 +11,8 @@ state, survive.
 
 What the user has answered is not a cache and is kept separately, in `~/.local/state/hotdesk`: which projects the
 agent may trust, and to which [group](configuration.md#project-groups) a project belongs. Freeing space does
-not touch it. If it is deleted, hotdesk or the agent asks again.
+not touch it. If it is deleted, hotdesk or the agent asks again. If the answer about a group is damaged, hotdesk
+refuses to start instead, because it no longer knows what the user has said.
 
 Like all of hotdesk's own data, it never appears in a VM. An agent could otherwise answer for the user.
 

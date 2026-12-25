@@ -1,0 +1,415 @@
+//! Whether a profile may start here, and the commands for the groups of projects.
+
+use std::{
+    collections::BTreeMap,
+    env,
+    io::{ErrorKind, Write, stdout},
+    path::{Path, PathBuf},
+};
+
+use anyhow::{Context, Result, bail, ensure};
+use hotdesk_config::Limits;
+use hotdesk_dev_shell::Choice;
+use hotdesk_folders::{Folders, real};
+use hotdesk_notice::{notice, printable};
+use hotdesk_projects::{Answers, Groups, Project, Reason, Verdict, verdict};
+use hotdesk_repository::{Git, Repository};
+
+use crate::{
+    cli::ProjectsAction,
+    configuration::{Configuration, GroupFolders},
+    question::with_terminal,
+    settings::Settings,
+};
+
+/// Stands for the project that contains this folder in everything that hotdesk keeps for it.
+pub fn identity(folder: &Path, home: &Path) -> Result<PathBuf> {
+    let root = root(folder, home);
+    let repository = Repository::open(root)?;
+    let identity = repository.as_ref().map_or(root, Repository::main_worktree);
+    Ok(identity.to_owned())
+}
+
+/// The folder must be free of links.
+fn root<'a>(folder: &'a Path, home: &Path) -> &'a Path {
+    hotdesk_repository::project(folder, &real(home))
+}
+
+/// Why a session has to do with a folder.
+#[derive(Clone, Copy)]
+enum Use {
+    Project,
+    /// The VM does not get the other worktrees, but their commits, which are in the Git folder that they share.
+    Added,
+    /// The VM only gets a copy of the files that belong to the flake, without the Git folder.
+    DevShell,
+}
+
+/// Finds everything that a session in this folder has to do with. It must be free of links.
+fn project(folder: &Path, home: &Path, git: &Git, used: Use) -> Result<Project> {
+    let root = root(folder, home);
+    // The main worktree first, because its answer can make other questions superfluous.
+    let mut folders = Vec::new();
+    let mut covering = vec![root.to_owned()];
+    let mut others = Vec::new();
+    if let Some(repository) = Repository::open(root)? {
+        let main = repository.main_worktree().to_owned();
+        let owner = owner(&repository.common_dir).to_owned();
+        if repository.is_confirmed(git)? {
+            covering.extend([main.clone(), owner.clone()]);
+        }
+        folders.extend([main, owner]);
+        match used {
+            Use::Project => folders.extend(repository.other_worktrees(git)?.folders),
+            Use::Added => others = repository.other_worktrees(git)?.folders,
+            Use::DevShell => {}
+        }
+    }
+    folders.extend([root.to_owned(), folder.to_owned()]);
+    Ok(Project {
+        folders,
+        covering,
+        others,
+    })
+}
+
+/// The project that contains a Git folder, for example that of a submodule.
+fn owner(git_dir: &Path) -> &Path {
+    let inside = git_dir.ancestors().filter(|path| path.ends_with(".git"));
+    inside.last().and_then(Path::parent).unwrap_or(git_dir)
+}
+
+fn answers(settings: &Settings) -> Answers {
+    Answers::new(settings.state.join("projects"))
+}
+
+fn groups(groups: &GroupFolders, settings: &Settings) -> Result<Groups> {
+    Groups::new(&groups.folders, answers(settings).read()?, real)
+        .with_context(|| format!("cannot use the configuration in {}", groups.file.display()))
+}
+
+/// Fails if the profile must not start with these folders. Asks the user if that is not known.
+pub fn check(configuration: &Configuration, settings: &Settings, folders: &Folders) -> Result<()> {
+    let (Some(profile), Some(limits)) = (&configuration.profile, &configuration.limits) else {
+        return Ok(());
+    };
+    let find = |folder: &Path, used| {
+        project(folder, &settings.home, &settings.git, used).with_context(|| {
+            format!(
+                "cannot find out to which project {} belongs",
+                folder.display()
+            )
+        })
+    };
+    let mut projects = vec![find(&folders.project, Use::Project)?];
+    for folder in &folders.added {
+        projects.push(find(folder, Use::Added)?);
+    }
+    if let Choice::Named {
+        folder: Some(folder),
+        ..
+    } = &configuration.dev_shell
+    {
+        let folder = folder
+            .canonicalize()
+            .with_context(|| format!("cannot use the dev shell in {}", folder.display()))?;
+        projects.push(find(&folder, Use::DevShell)?);
+    }
+    let mut check = Check {
+        profile,
+        limits,
+        file: &configuration.groups.file,
+        names: configuration.groups.names(),
+        groups: groups(&configuration.groups, settings)?,
+        answers: answers(settings),
+    };
+    loop {
+        // Nobody has to answer a question if the profile is refused anyway.
+        for project in &projects {
+            check.refuse(project)?;
+        }
+        let is_unknown = |project: &&Project| !check.groups.unknown(project).is_empty();
+        match projects.iter().find(is_unknown) {
+            Some(project) => check.find_out(project)?,
+            None => break,
+        }
+    }
+    // Only the project itself. An added folder from a group in `ask-in` is accepted without a question. That is fine
+    // for work with a public project as a reference, but a private profile should not have a client's group there.
+    projects.truncate(1);
+    let mut to_confirm = Vec::<Reason>::new();
+    for reason in projects
+        .iter()
+        .flat_map(|project| check.groups.reasons(project))
+    {
+        if verdict(limits, &reason.group) == Verdict::Ask
+            && !to_confirm.iter().any(|other| other.group == reason.group)
+        {
+            to_confirm.push(reason);
+        }
+    }
+    for reason in to_confirm {
+        check.confirm(&reason)?;
+    }
+    Ok(())
+}
+
+struct Check<'a> {
+    profile: &'a str,
+    limits: &'a Limits,
+    /// Contains the groups.
+    file: &'a Path,
+    names: Vec<&'a str>,
+    groups: Groups,
+    answers: Answers,
+}
+
+impl Check<'_> {
+    /// Fails if a group is known in which the profile does not start.
+    fn refuse(&self, project: &Project) -> Result<()> {
+        let reasons = self.groups.reasons(project);
+        let is_refused = |reason: &&Reason| verdict(self.limits, &reason.group) == Verdict::Refused;
+        match reasons.iter().find(is_refused) {
+            Some(reason) => bail!("{}", self.refusal(reason)),
+            None => Ok(()),
+        }
+    }
+
+    fn refusal(&self, reason: &Reason) -> String {
+        let Reason {
+            group,
+            folder,
+            is_answer,
+        } = reason;
+        let folder = folder.display();
+        let refused = format!(
+            "the profile '{}' is not allowed with {folder}",
+            self.profile
+        );
+        if !is_answer {
+            return format!(
+                "{refused}, which belongs to the project group '{group}'. Only the configuration in {} can change \
+                 that",
+                self.file.display()
+            );
+        }
+        let mut allowed = self.limits.allowed_in.iter().chain(&self.limits.ask_in);
+        let allowed = allowed.next().map_or("GROUP", String::as_str);
+        format!(
+            "{refused}, because you have answered that it belongs to the project group '{group}'. If that is wrong, \
+             'hotdesk projects set {allowed}' in this folder changes it"
+        )
+    }
+
+    /// Asks once for the group of all folders of a project that have none, and remembers the answer.
+    fn find_out(&mut self, project: &Project) -> Result<()> {
+        let unknown = self.groups.unknown(project);
+        let to_answer = project.without_covered(&unknown);
+        // An agent can add worktrees. The user has to see each folder that gets the answer, and no others, because a
+        // long list could hide one.
+        let question = if let [folder] = to_answer.as_slice() {
+            vec![format!(
+                "{} is in no project group yet. Which one does it belong to?",
+                folder.display()
+            )]
+        } else {
+            let mut lines =
+                vec!["these folders of a repository are in no project group yet:".to_owned()];
+            lines.extend(
+                to_answer
+                    .iter()
+                    .map(|folder| format!("  {}", folder.display())),
+            );
+            lines.push("Which one do they belong to?".to_owned());
+            lines
+        };
+        let answer = with_terminal(|terminal| terminal.choose(&question, &self.names));
+        let Some(answer) = answer else {
+            let shown = to_answer.first().map(|folder| folder.display().to_string());
+            let shown = shown.unwrap_or_default();
+            bail!(
+                "{shown} is in no project group yet, and there is no terminal to ask in. 'hotdesk projects set GROUP' \
+                 in this folder adds it to one of these: {}",
+                self.names.join(", ")
+            );
+        };
+        let group = answer.with_context(|| {
+            format!(
+                "the profile '{}' does not start without the project group",
+                self.profile
+            )
+        })?;
+        let answers = self.answers.add(&to_answer, group)?;
+        for folder in to_answer {
+            if let Some(earlier) = answers.get(folder).filter(|earlier| *earlier != group) {
+                notice(format!(
+                    "{} was added to the project group '{earlier}' in the meantime, and that counts",
+                    folder.display()
+                ));
+            }
+        }
+        self.groups.update(answers);
+        Ok(())
+    }
+
+    fn confirm(&self, reason: &Reason) -> Result<()> {
+        let belongs = format!(
+            "{} belongs to the project group '{}'",
+            reason.folder.display(),
+            reason.group
+        );
+        let question = format!("{belongs}. Start {} anyway?", self.profile);
+        match with_terminal(|terminal| terminal.confirm(&question)) {
+            Some(answer) => ensure!(answer?, "the profile '{}' was not started", self.profile),
+            None => bail!(
+                "{belongs}, where you have to confirm each start of the profile '{}'. That needs a terminal",
+                self.profile
+            ),
+        }
+        Ok(())
+    }
+}
+
+/// Runs a command that shows or changes the answers. Without one, shows them.
+pub fn command(action: Option<&ProjectsAction>, settings: &Settings) -> Result<()> {
+    let assigned = GroupFolders::load(&settings.home)?;
+    let groups = groups(&assigned, settings)?;
+    match action {
+        None => list(&assigned, &groups),
+        Some(ProjectsAction::Set { group, folder }) => {
+            let names = assigned.names();
+            ensure!(
+                !names.is_empty(),
+                "there are no project groups in {}",
+                assigned.file.display()
+            );
+            ensure!(
+                names.contains(&group.as_str()),
+                "there is no project group named '{group}'. Available are: {}",
+                names.join(", ")
+            );
+            let folder = absolute(folder.as_deref())?;
+            ensure!(folder.is_dir(), "{} is not a folder", folder.display());
+            let project = root(&folder, &settings.home);
+            refuse_assigned(&groups, project, &assigned.file)?;
+            answers(settings).set(project, group)?;
+            notice(format!(
+                "{} belongs to the project group '{group}' now",
+                project.display()
+            ));
+            Ok(())
+        }
+        Some(ProjectsAction::Forget { folder }) => {
+            // Also if it does not exist any more
+            let folder = absolute(folder.as_deref())?;
+            let project = root(&folder, &settings.home);
+            for folder in [&folder, project] {
+                if answers(settings).forget(folder)? {
+                    notice(format!("forgot the answer for {}", folder.display()));
+                    return Ok(());
+                }
+            }
+            refuse_assigned(&groups, project, &assigned.file)?;
+            bail!(
+                "there is no answer for {}. 'hotdesk projects' lists those that exist",
+                project.display()
+            );
+        }
+        Some(ProjectsAction::Cleanup { dry, .. }) => cleanup(&answers(settings), *dry),
+    }
+}
+
+fn absolute(folder: Option<&Path>) -> Result<PathBuf> {
+    let folder = match folder {
+        Some(folder) => std::path::absolute(folder)?,
+        None => env::current_dir().context("cannot use the current folder")?,
+    };
+    Ok(real(&folder))
+}
+
+fn refuse_assigned(groups: &Groups, project: &Path, file: &Path) -> Result<()> {
+    if let Some(Reason { group, folder, .. }) = groups.assigned(project) {
+        bail!(
+            "{} belongs to the project group '{group}', because the configuration in {} assigns {}. Only the \
+             configuration can change that",
+            project.display(),
+            file.display(),
+            folder.display()
+        );
+    }
+    Ok(())
+}
+
+fn list(assigned: &GroupFolders, groups: &Groups) -> Result<()> {
+    if assigned.folders.is_empty() {
+        notice(format!(
+            "there are no project groups in {}",
+            assigned.file.display()
+        ));
+        return Ok(());
+    }
+    let is_missing = |reason: &Reason| !reason.is_answer && !reason.folder.is_dir();
+    let mut lines: Vec<_> = groups
+        .all()
+        .map(|reason| {
+            let remark = is_missing(&reason).then(|| "missing".to_owned());
+            (reason, remark)
+        })
+        .collect();
+    lines.extend(groups.overridden().map(|(answer, reason)| {
+        let remark = format!("without effect, the configuration says '{}'", reason.group);
+        (answer, Some(remark))
+    }));
+    lines.sort();
+    let width = lines.iter().map(|(reason, _)| reason.group.len()).max();
+    let width = width.unwrap_or_default();
+    let mut stdout = stdout();
+    for (reason, remark) in lines {
+        let source = if reason.is_answer {
+            "answer"
+        } else {
+            "configuration"
+        };
+        let folder = printable(&reason.folder.display().to_string());
+        let remark = remark.map_or_else(String::new, |remark| format!("  ({remark})"));
+        writeln!(
+            stdout,
+            "{:width$}  {source:13}  {folder}{remark}",
+            reason.group
+        )?;
+    }
+    Ok(())
+}
+
+/// Removes the answers for folders that are gone, or only shows them.
+fn cleanup(answers: &Answers, is_dry: bool) -> Result<()> {
+    let is_gone = |folder: &Path| {
+        let found = folder.symlink_metadata();
+        // If it is there but cannot be reached, the answer still counts.
+        found.is_err_and(|error| {
+            matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
+        })
+    };
+    let gone: BTreeMap<_, _> = answers
+        .read()?
+        .into_iter()
+        .filter(|(folder, _)| is_gone(folder))
+        .collect();
+    if gone.is_empty() {
+        notice("there is no answer for a folder that no longer exists");
+        return Ok(());
+    }
+    for (folder, group) in gone {
+        if !is_dry {
+            answers.forget(&folder)?;
+        }
+        let folder = printable(&folder.display().to_string());
+        writeln!(stdout(), "{group}  {folder}")?;
+    }
+    notice(if is_dry {
+        "nothing was removed. '--force' removes these answers"
+    } else {
+        "these answers were removed"
+    });
+    Ok(())
+}

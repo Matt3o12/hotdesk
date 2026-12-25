@@ -1,0 +1,19 @@
+[package]
+name = "hotdesk-projects"
+description = "Which group a project belongs to, and which profiles may start there"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+hotdesk-config.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

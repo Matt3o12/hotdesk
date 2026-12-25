@@ -5,6 +5,8 @@ mod configuration;
 mod dev_shell;
 mod files;
 mod inputs;
+mod projects;
+mod question;
 mod settings;
 mod trust;
 
@@ -63,6 +65,7 @@ fn start(cli: &Cli) -> Result<Outcome> {
         Task::Cache(Some(CacheAction::Delete { folder })) => {
             caches::delete(&Settings::from_environment()?, folder.as_deref())?;
         }
+        Task::Projects(action) => projects::command(action, &Settings::from_environment()?)?,
     }
     Ok(Outcome::Exited(0))
 }
@@ -90,6 +93,11 @@ fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
     };
     let state = state.as_ref();
     configuration.check_out_of_reach(&folders, state.map(|state| state.folder.as_path()))?;
+    // Before this, nothing of the project may reach a VM.
+    projects::check(&configuration, settings, &folders)?;
+    if let Some(state) = state {
+        state.create()?;
+    }
     let Kvm {
         nested,
         rules: extensions,

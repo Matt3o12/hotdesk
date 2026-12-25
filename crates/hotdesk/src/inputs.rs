@@ -139,7 +139,7 @@ pub struct ClaudeState {
     pub folder: PathBuf,
 }
 
-/// `named` is the folder that the profile names. Creates the folder if it is missing.
+/// `named` is the folder that the profile names.
 pub fn claude_state(
     settings: &Settings,
     folders: &Folders,
@@ -157,10 +157,18 @@ pub fn claude_state(
             folder.display()
         ));
     }
-    if hotdesk_claude::create(&folder)? {
-        notice(format!("created {} for Claude's state", folder.display()));
-    }
     Ok(ClaudeState { state, folder })
+}
+
+impl ClaudeState {
+    /// Creates the folder if it is missing.
+    pub fn create(&self) -> Result<()> {
+        if hotdesk_claude::create(&self.folder)? {
+            let folder = self.folder.display();
+            notice(format!("created {folder} for Claude's state"));
+        }
+        Ok(())
+    }
 }
 
 /// Also for a shell with a profile, which has the same environment as an agent. Without a profile, there is

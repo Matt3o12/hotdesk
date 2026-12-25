@@ -1,14 +1,19 @@
 //! The files with settings: one for the user, and one for a project.
 
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, anyhow, ensure};
 use serde::de::DeserializeOwned;
 
 use crate::{
     Layer,
+    host_path::HostPath,
     layer::table,
-    profile::{ProfileTable, Profiles},
+    profile::{ProfileTable, Profiles, check_name},
 };
 
 /// More than anybody writes by hand.
@@ -16,6 +21,7 @@ const MAX_SIZE: u64 = 1 << 20;
 
 table!(Table {
     profiles: Option<BTreeMap<String, ProfileTable>>,
+    project_groups: Option<BTreeMap<String, Vec<HostPath>>>,
 });
 
 /// What the global file says.
@@ -23,15 +29,29 @@ table!(Table {
 pub struct Global {
     pub layer: Layer,
     pub profiles: Profiles,
+    /// The folders of each project group, as the user has written them
+    pub groups: BTreeMap<String, Vec<PathBuf>>,
 }
 
 impl Global {
     pub fn read(path: &Path, home: &Path) -> Result<Self> {
         read(path, |table: Table, folder| {
-            let (layer, profiles) = table.split(folder, home);
+            let (layer, profiles, groups) = table.split(folder, home);
+            let mut resolved = BTreeMap::new();
+            for (name, folders) in groups.unwrap_or_default() {
+                check_name("project group", &name)?;
+                let folders = folders.iter().map(|path| path.resolve_plain(folder, home));
+                let folders: Result<_, _> = folders.collect();
+                let folders = folders
+                    .map_err(|error| anyhow!("cannot use the project group '{name}': {error}"))?;
+                resolved.insert(name, folders);
+            }
+            let profiles = Profiles::new(profiles.unwrap_or_default(), folder, home)?;
+            profiles.check_groups(|group| resolved.contains_key(group))?;
             Ok(Self {
                 layer,
-                profiles: Profiles::new(profiles.unwrap_or_default(), folder, home)?,
+                profiles,
+                groups: resolved,
             })
         })
     }
@@ -41,10 +61,10 @@ impl Layer {
     /// Reads the file of a project.
     pub fn read(path: &Path, home: &Path) -> Result<Self> {
         read(path, |table: Table, folder| {
-            let (layer, profiles) = table.split(folder, home);
+            let (layer, profiles, groups) = table.split(folder, home);
             ensure!(
-                profiles.is_none(),
-                "profiles are only possible in the global file"
+                profiles.is_none() && groups.is_none(),
+                "profiles and project groups are only possible in the global file"
             );
             Ok(layer)
         })
@@ -100,13 +120,50 @@ mod tests {
 
     #[test]
     fn some_settings_are_only_for_the_global_file() {
-        for content in ["[profiles]", "[profiles.claude]\nmemory = \"4G\""] {
+        for content in [
+            "[profiles]",
+            "[profiles.claude]\nmemory = \"4G\"",
+            "[project-groups]",
+        ] {
             assert!(read_global(content).is_ok());
             let error = format!("{:#}", read(content).unwrap_err());
             assert!(
                 error.contains("only possible in the global file"),
                 "{error}"
             );
+        }
+    }
+
+    #[test]
+    fn groups_have_folders() {
+        let groups = |content: &str| {
+            let global = read_global(&format!("[project-groups]\n{content}"));
+            global.map(|global| global.groups)
+        };
+        let found = groups("work = [\"~/work\", \"/a/./b\"]\nother = []").unwrap();
+        let expected = [
+            ("other".to_owned(), vec![]),
+            (
+                "work".to_owned(),
+                vec!["/home/me/work".into(), "/a/b".into()],
+            ),
+        ];
+        assert_eq!(found, BTreeMap::from(expected));
+        for (content, message) in [
+            ("work = \"/a\"", "line 2"),
+            ("work = [\"\"]", "the path is empty"),
+            (
+                "work = [\"~/a/../b\"]",
+                "'work': a path here cannot contain '..'",
+            ),
+            ("work = [\"../b\"]", "cannot contain '..'"),
+            (
+                "\"a b\" = []",
+                "the project group 'a b' has an unusual name",
+            ),
+        ] {
+            let error = format!("{:#}", groups(content).unwrap_err());
+            assert!(error.contains(message), "{content}: {error}");
         }
     }
 

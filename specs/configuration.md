@@ -126,25 +126,43 @@ ask-in = ["personal"]
 ```
 
 - **A group lists folders.** What is in them belongs to the group, and the innermost folder wins. This is final:
-  only the configuration can change it. All worktrees of a repository are one project.
+  only the configuration can change it.
+- **Every folder of a project is decided by itself, and the profile has to be allowed in all of them.** All worktrees
+  of a repository belong to a project, and what the configuration says about one says nothing about the others. An
+  agent could otherwise connect a client's folder with a private one. A folder can also contain one of another group,
+  and the VM would see that as well.
 - **`allowed-in`** names the groups in which the profile starts. In those of **`ask-in`**, hotdesk asks each time
   whether to start it anyway, and Enter means no. In all others it is refused. A profile with neither is not
   limited.
-- **For a project that is in none of these folders, hotdesk asks once** which group it belongs to, and remembers
-  the answer. Then the same rules apply. It only asks if the profile is limited, but there are no exceptions, for
-  example for temporary folders. Without a terminal, it refuses to start.
+- **For a folder that is in none of these, hotdesk asks once** which group it belongs to, and remembers the answer.
+  Then the same rules apply. It asks once per repository, and shows exactly the folders for which it remembers the
+  answer. A long list could otherwise hide one of them. An answer also counts for worktrees inside such a folder, also
+  if they are added later, but not for those elsewhere.
+  hotdesk only asks if the profile is limited, but there are no exceptions, for example for temporary folders. Without
+  a terminal, it refuses to start.
+- **An answer belongs to a path.** Another project that is moved there later gets the same answer.
 - **An answer can only be changed with a command**, see [cli](cli.md#commands). After a refusal, hotdesk does not
   offer to choose again. It names the reason, and for an answer also the command.
-- **Added folders count as well**, whether they come from an option or a file. Otherwise a private account could
-  see the files of work through them. hotdesk asks about those without a group in the same way, and refuses to
-  start if the profile is not allowed in one of them. It never asks whether to start anyway.
+- **Added folders count as well**, whether they come from an option or a file, and so does the folder of a dev shell.
+  Otherwise a private account could see the files of work through them. hotdesk asks about those without a group in
+  the same way, and refuses to start if the profile is not allowed in one of them. A folder from a group in `ask-in`
+  is accepted without a question: work may use a public repository as a reference. hotdesk does not ask about
+  other worktrees of an added folder, because the VM does not get them. It gets their commits, though, so their groups
+  count if they are known. For a dev shell they do not count at all, because the VM only gets a copy of its files.
+- **A private profile should never have a client's group in `ask-in`**, because added folders from there would reach the
+  private account without a question. For folders that are only a reference, `:ro` is recommended, so that nothing from
+  work is written into them.
 - **A shell with a profile is limited in the same way**, because the user can start the agent in it. A shell
   without one contains no account, see [cli](cli.md#shells-and-profiles).
 - **All of this is optional.** Without groups in the configuration, hotdesk asks nothing and remembers nothing, and
   every profile starts everywhere.
+- **Mistakes never open a door.** Groups that do not exist, a folder in two groups, or an answer that cannot be read
+  are errors. For a profile with limits, the same goes for a group whose folder does not exist or is found through a
+  link that an agent can change. If a client's folder has a new name, its projects would otherwise look unknown.
 
 This protects against mistakes of the user. It is not a protection against somebody who changes the
-configuration.
+configuration. hotdesk finds the worktrees of a repository through files that an agent can change, so an agent can hide
+one of them. The folder itself is still decided, whatever these files say.
 
 ## A project
 

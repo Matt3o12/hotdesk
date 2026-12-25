@@ -7,7 +7,7 @@ use std::{
 };
 
 use anyhow::{Result, ensure};
-use clap::Parser;
+use clap::{ArgGroup, Parser};
 use hotdesk_config::Memory;
 use hotdesk_dev_shell::Choice;
 use hotdesk_folders::Added;
@@ -15,9 +15,9 @@ use hotdesk_folders::Added;
 const SHELL: &str = "shell";
 
 /// All commands. A profile cannot have the same name.
-pub const COMMANDS: &[&str] = &[SHELL, "config", "cache"];
+pub const COMMANDS: &[&str] = &[SHELL, "config", "cache", "projects"];
 /// They do not exist yet, but profiles should not be in their way later.
-const LATER: &[&str] = &["forward", "list", "projects"];
+const LATER: &[&str] = &["forward", "list"];
 
 /// Whether a profile could not be started, because the name means something else.
 pub fn is_command(name: &str) -> bool {
@@ -31,9 +31,10 @@ pub fn is_command(name: &str) -> bool {
     arg_required_else_help = true,
     override_usage = "hotdesk [OPTIONS] PROFILE [AGENT ARGUMENTS...]\n       hotdesk [OPTIONS] COMMAND",
     after_help = "Profiles:\n  claude  Claude Code. The global file can change or disable it, and add others\n\n\
-                  Commands:\n  shell   Open a shell instead of an agent. Its arguments go to Bash\n  \
-                  config  Print the settings for a session here, and where each one comes from\n  \
-                  cache   Show the caches of all projects, or delete those of one",
+                  Commands:\n  shell     Open a shell instead of an agent. Its arguments go to Bash\n  \
+                  config    Print the settings for a session here, and where each one comes from\n  \
+                  cache     Show the caches of all projects, or delete those of one\n  \
+                  projects  Show or change which project group a project belongs to",
     disable_help_subcommand = true
 )]
 pub struct Cli {
@@ -79,6 +80,12 @@ enum Start {
         #[command(subcommand)]
         action: Option<CacheAction>,
     },
+    /// Show the project groups: which folders they have, and what you have answered
+    #[command(hide = true)]
+    Projects {
+        #[command(subcommand)]
+        action: Option<ProjectsAction>,
+    },
     #[command(external_subcommand)]
     Name(Vec<OsString>),
 }
@@ -89,6 +96,31 @@ pub enum CacheAction {
     Delete {
         /// A folder in the project [default: the current one]
         folder: Option<PathBuf>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, clap::Subcommand)]
+pub enum ProjectsAction {
+    /// Remember to which group a project belongs
+    Set {
+        group: String,
+        /// A folder in the project [default: the current one]
+        folder: Option<PathBuf>,
+    },
+    /// Forget to which group a project belongs. hotdesk asks again when it has to know
+    Forget {
+        /// A folder in the project [default: the current one]
+        folder: Option<PathBuf>,
+    },
+    /// Remove what you have answered for folders that no longer exist
+    #[command(group = ArgGroup::new("how").required(true))]
+    Cleanup {
+        /// Only show them
+        #[arg(long, group = "how")]
+        dry: bool,
+        /// Remove them
+        #[arg(long, group = "how")]
+        force: bool,
     },
 }
 
@@ -107,6 +139,8 @@ pub enum Task<'a> {
     Config,
     /// Look after the caches. Without an action, show them.
     Cache(Option<&'a CacheAction>),
+    /// Look after the groups of projects. Without an action, show them.
+    Projects(Option<&'a ProjectsAction>),
 }
 
 impl Cli {
@@ -144,6 +178,10 @@ impl Cli {
             Start::Cache { action } => {
                 self.refuse_profile("cache")?;
                 return Ok(Task::Cache(action.as_ref()));
+            }
+            Start::Projects { action } => {
+                self.refuse_profile("projects")?;
+                return Ok(Task::Projects(action.as_ref()));
             }
             Start::Name(words) => words,
         };
@@ -216,7 +254,7 @@ mod tests {
     fn caches_can_be_shown_and_deleted() {
         let action = |args: &[&str]| match parse(args).unwrap().task().unwrap() {
             Task::Cache(action) => action.cloned(),
-            Task::Run(_) | Task::Config => panic!("not the caches"),
+            _ => panic!("not the caches"),
         };
         assert_eq!(action(&["cache"]), None);
         let delete = |folder: Option<&str>| {
@@ -226,6 +264,30 @@ mod tests {
         assert_eq!(action(&["cache", "delete"]), delete(None));
         assert_eq!(action(&["cache", "delete", "/a b"]), delete(Some("/a b")));
         assert!(parse(&["cache", "remove"]).is_err());
+    }
+
+    #[test]
+    fn cleaning_up_needs_a_decision() {
+        let parse = |args: &[&str]| parse(&[&["projects"], args].concat());
+        for args in [
+            &[] as &[&str],
+            &["set", "work"],
+            &["set", "work", "/a"],
+            &["forget"],
+            &["forget", "/a"],
+            &["cleanup", "--dry"],
+            &["cleanup", "--force"],
+        ] {
+            let cli = parse(args).unwrap();
+            assert!(matches!(cli.task().unwrap(), Task::Projects(_)));
+        }
+        for wrong in [
+            &["cleanup"] as &[&str],
+            &["cleanup", "--dry", "--force"],
+            &["set"],
+        ] {
+            assert!(parse(wrong).is_err(), "{wrong:?}");
+        }
     }
 
     #[test]
@@ -277,7 +339,7 @@ mod tests {
             assert_eq!(profile(&args), Some(("work".into(), false)));
             assert!(parse(&args).unwrap().task().is_ok());
         }
-        for command in ["cache", "claude", "work"] {
+        for command in ["cache", "projects", "claude", "work"] {
             let cli = parse(&["--profile", "work", command]).unwrap();
             let error = cli.task().err().unwrap().to_string();
             assert!(error.contains(&format!("not for '{command}'")), "{error}");

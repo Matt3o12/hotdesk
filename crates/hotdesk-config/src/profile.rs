@@ -17,6 +17,8 @@ table!(Table {
     inherits: Option<String>,
     enable: Option<bool>,
     state: Option<HostPath>,
+    allowed_in: Option<Vec<String>>,
+    ask_in: Option<Vec<String>>,
 });
 
 /// A profile as it is in the file
@@ -30,7 +32,17 @@ struct Profile {
     inherits: Option<String>,
     is_disabled: bool,
     state: Option<PathBuf>,
+    allowed_in: Option<Vec<String>>,
+    ask_in: Option<Vec<String>>,
     layer: Layer,
+}
+
+/// The project groups in which a profile starts.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Limits {
+    pub allowed_in: Vec<String>,
+    /// Only after a question each time
+    pub ask_in: Vec<String>,
 }
 
 /// All profiles, also those that are disabled.
@@ -44,6 +56,8 @@ pub struct Chosen {
     pub layers: Vec<(String, Layer)>,
     /// The folder with the agent's state, if it is not the usual one
     pub state: Option<PathBuf>,
+    /// Nothing if it starts everywhere
+    pub limits: Option<Limits>,
 }
 
 impl Default for Profiles {
@@ -61,8 +75,8 @@ impl Profiles {
     ) -> Result<Self> {
         let mut profiles = Self::default();
         for (name, ProfileTable(table)) in tables {
-            check_name(&name)?;
-            let (layer, inherits, enable, state) = table.split(folder, home);
+            check_name("profile", &name)?;
+            let (layer, inherits, enable, state, allowed_in, ask_in) = table.split(folder, home);
             if name == BUILT_IN {
                 ensure!(
                     inherits.is_none(),
@@ -78,6 +92,8 @@ impl Profiles {
                 inherits,
                 is_disabled: enable == Some(false),
                 state: state.map(|path| path.resolve(folder, home)),
+                allowed_in,
+                ask_in,
                 layer,
             };
             profiles.0.insert(name, profile);
@@ -86,6 +102,35 @@ impl Profiles {
             profiles.with_ancestors(name)?;
         }
         Ok(profiles)
+    }
+
+    /// Fails if a profile names a group that does not exist, or limits that make no sense.
+    pub(crate) fn check_groups(&self, exists: impl Fn(&str) -> bool) -> Result<()> {
+        for name in self.0.keys() {
+            let Some(Limits { allowed_in, ask_in }) = limits(&self.with_ancestors(name)?) else {
+                continue;
+            };
+            if let Some(group) = allowed_in
+                .iter()
+                .chain(&ask_in)
+                .find(|group| !exists(group))
+            {
+                bail!(
+                    "the profile '{name}' names the project group '{group}', which does not exist"
+                );
+            }
+            if let Some(group) = allowed_in.iter().find(|group| ask_in.contains(group)) {
+                bail!(
+                    "the profile '{name}' has the project group '{group}' in allowed-in and in ask-in"
+                );
+            }
+            ensure!(
+                !allowed_in.is_empty() || !ask_in.is_empty(),
+                "the profile '{name}' starts nowhere, because its allowed-in or ask-in is empty. To switch it off, \
+                 use enable = false"
+            );
+        }
+        Ok(())
     }
 
     pub fn names(&self) -> impl Iterator<Item = &str> {
@@ -108,8 +153,10 @@ impl Profiles {
                 let state = profiles
                     .iter()
                     .find_map(|(_, profile)| profile.state.clone());
+                let limits = limits(&profiles);
                 let layers = profiles.into_iter().rev();
                 return Ok(Chosen {
+                    limits,
                     layers: layers
                         .map(|(name, profile)| (name.to_owned(), profile.layer.clone()))
                         .collect(),
@@ -144,12 +191,35 @@ impl Profiles {
     }
 }
 
-/// The name is a word on the command line, and must not look like an option.
-fn check_name(name: &str) -> Result<()> {
+/// What the profiles say, the most specific first. Each of the two settings is inherited by itself.
+fn limits(profiles: &[(&str, &Profile)]) -> Option<Limits> {
+    let find = |setting: fn(&Profile) -> &Option<Vec<String>>| {
+        profiles
+            .iter()
+            .find_map(|(_, profile)| setting(profile).clone())
+    };
+    let allowed_in = find(|profile| &profile.allowed_in);
+    let ask_in = find(|profile| &profile.ask_in);
+    if allowed_in.is_none() && ask_in.is_none() {
+        return None;
+    }
+    Some(Limits {
+        allowed_in: allowed_in.unwrap_or_default(),
+        ask_in: ask_in.unwrap_or_default(),
+    })
+}
+
+/// Whether this can be the name of a profile or a group. It is a word on the command line, and must not look like
+/// an option.
+pub fn is_name(name: &str) -> bool {
     let is_plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+    !name.is_empty() && !name.starts_with('-') && name.chars().all(is_plain)
+}
+
+pub(crate) fn check_name(what: &str, name: &str) -> Result<()> {
     ensure!(
-        !name.is_empty() && !name.starts_with('-') && name.chars().all(is_plain),
-        "the profile '{name}' has an unusual name. Only letters, digits, hyphens and underscores are possible"
+        is_name(name),
+        "the {what} '{name}' has an unusual name. Only letters, digits, hyphens and underscores are possible"
     );
     Ok(())
 }
@@ -219,6 +289,42 @@ mod tests {
         assert_eq!(*work, expected);
         let state = profiles.choose("other").unwrap().state;
         assert_eq!(state.as_deref(), Some(Path::new("/home/me/state")));
+    }
+
+    #[test]
+    fn limits_are_inherited_and_make_sense() {
+        let base = "[base]\ninherits = \"claude\"\nallowed-in = [\"a\"]\n\
+                    [child]\ninherits = \"base\"\n";
+        let limits = |more: &str| {
+            let profiles = profiles(&format!("{base}{more}"))?;
+            profiles.check_groups(|group| ["a", "b"].contains(&group))?;
+            Ok::<_, anyhow::Error>(profiles.choose("child")?.limits)
+        };
+        let expected = |allowed_in: &[&str], ask_in: &[&str]| {
+            let own = |groups: &[&str]| groups.iter().map(ToString::to_string).collect();
+            Some(Limits {
+                allowed_in: own(allowed_in),
+                ask_in: own(ask_in),
+            })
+        };
+        assert_eq!(limits("").unwrap(), expected(&["a"], &[]));
+        assert_eq!(
+            limits("ask-in = [\"b\"]").unwrap(),
+            expected(&["a"], &["b"])
+        );
+        assert_eq!(
+            limits("allowed-in = [\"b\"]").unwrap(),
+            expected(&["b"], &[])
+        );
+        assert_eq!(profiles("").unwrap().choose("claude").unwrap().limits, None);
+        for (more, message) in [
+            ("ask-in = [\"c\"]", "'c', which does not exist"),
+            ("ask-in = [\"a\"]", "'a' in allowed-in and in ask-in"),
+            ("allowed-in = []", "starts nowhere"),
+        ] {
+            let error = limits(more).unwrap_err().to_string();
+            assert!(error.contains(message), "{more}: {error}");
+        }
     }
 
     #[test]

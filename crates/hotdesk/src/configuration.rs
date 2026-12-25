@@ -1,6 +1,7 @@
 //! Collects the settings of all sources. From here on, nobody has to know where they come from.
 
 use std::{
+    collections::BTreeMap,
     env,
     ffi::OsString,
     fmt::{Display, Write},
@@ -10,8 +11,8 @@ use std::{
     str::FromStr,
 };
 
-use anyhow::{Context, Result, anyhow, bail};
-use hotdesk_config::{Chosen, Config, Global, Layer, Profiles, Source, Switch, resolve};
+use anyhow::{Context, Result, anyhow, bail, ensure};
+use hotdesk_config::{Chosen, Config, Global, Layer, Limits, Profiles, Source, Switch, resolve};
 use hotdesk_dev_shell::Choice;
 use hotdesk_folders::{Added, Folders, real};
 use hotdesk_notice::printable;
@@ -43,7 +44,35 @@ pub struct Configuration {
     pub left_out: Vec<String>,
     /// The folder with the agent's state, if the profile names one
     pub state: Option<PathBuf>,
+    /// Where the profile starts. Nothing if it starts everywhere
+    pub limits: Option<Limits>,
+    pub groups: GroupFolders,
     files: Files,
+}
+
+/// The project groups in the global file. There are none without that file.
+#[derive(Default)]
+pub struct GroupFolders {
+    pub file: PathBuf,
+    /// As the user has written them
+    pub folders: BTreeMap<String, Vec<PathBuf>>,
+}
+
+impl GroupFolders {
+    /// Only needs the global file.
+    pub fn load(home: &Path) -> Result<Self> {
+        let (file, exists) = find_global(home)?;
+        let folders = if exists {
+            Global::read(&file, home)?.groups
+        } else {
+            BTreeMap::new()
+        };
+        Ok(Self { file, folders })
+    }
+
+    pub fn names(&self) -> Vec<&str> {
+        self.folders.keys().map(String::as_str).collect()
+    }
 }
 
 /// The files with settings.
@@ -72,6 +101,8 @@ impl Configuration {
             profile: None,
             left_out: Vec::new(),
             state: None,
+            limits: None,
+            groups: GroupFolders::default(),
             files,
         };
         // From general to specific
@@ -102,7 +133,11 @@ impl Configuration {
             return Ok(Profiles::default());
         }
         let path = self.files.global.clone();
-        let Global { layer, profiles } = Global::read(&path, home)?;
+        let Global {
+            layer,
+            profiles,
+            groups,
+        } = Global::read(&path, home)?;
         if let Some(name) = profiles.names().find(|name| is_command(name)) {
             bail!(
                 "a profile in {} cannot be named '{name}', because that is a command",
@@ -110,11 +145,19 @@ impl Configuration {
             );
         }
         self.add_layer(layer, &path, &Source::File(path.clone()), home)?;
+        self.groups = GroupFolders {
+            file: path,
+            folders: groups,
+        };
         Ok(profiles)
     }
 
     fn add_profile(&mut self, name: &str, chosen: Chosen, home: &Path) -> Result<()> {
-        let Chosen { layers, state } = chosen;
+        let Chosen {
+            layers,
+            state,
+            limits,
+        } = chosen;
         let file = self.files.global.clone();
         for (name, layer) in layers {
             let source = Source::Profile {
@@ -125,6 +168,7 @@ impl Configuration {
         }
         self.profile = Some(name.to_owned());
         self.state = state;
+        self.limits = limits;
         Ok(())
     }
 
@@ -270,6 +314,13 @@ impl Configuration {
                 state.display()
             ));
         }
+        if let Some(Limits { allowed_in, ask_in }) = &self.limits {
+            for (name, groups) in [("allowed-in", allowed_in), ("ask-in", ask_in)] {
+                if !groups.is_empty() {
+                    lines.push(format!("# Limited by {name}: {}", groups.join(", ")));
+                }
+            }
+        }
         if !self.left_out.is_empty() {
             lines.push(format!(
                 "# Only with a profile: {}",
@@ -290,7 +341,8 @@ impl Configuration {
     }
 
     /// Fails if a VM could change what the next one gets: one of the files, also if it is still missing, or a
-    /// link on the way to a mount. `state` is a folder that the VM can write to besides those of the project.
+    /// link on the way to a mount or a project group. `state` is a folder that the VM can write to besides those
+    /// of the project.
     pub fn check_out_of_reach(&self, folders: &Folders, state: Option<&Path>) -> Result<()> {
         folders.check_added(&self.added, state)?;
         let Files {
@@ -312,39 +364,60 @@ impl Configuration {
                 .check_out_of_reach(file, state)
                 .with_context(|| format!("cannot use the configuration in {}", file.display()))?;
         }
+        if self.limits.is_some() {
+            for (group, path) in self.groups.folders.iter().flat_map(|(group, paths)| {
+                let group = move |path| (group, path);
+                paths.iter().map(group)
+            }) {
+                let check = || {
+                    folders.follow(path, state)?;
+                    // The name may be wrong, or the folder may have a new one. Its projects would look unknown then.
+                    ensure!(
+                        path.is_dir(),
+                        "the folder {} of the project group '{group}' does not exist",
+                        path.display()
+                    );
+                    Ok(())
+                };
+                check().with_context(|| {
+                    format!("cannot use the project groups in {}", global.display())
+                })?;
+            }
+        }
         Ok(())
     }
 }
 
 impl Files {
     fn find(home: &Path) -> Result<Self> {
-        let named = |variable| {
-            path(variable)?
-                .map(|path| existing(variable, path))
-                .transpose()
-        };
         let project = named(PROJECT)?;
-        if let Some(global) = named(GLOBAL)? {
-            return Ok(Self {
-                global,
-                has_global: true,
-                project,
-            });
-        }
-        let global = home.join(".config/hotdesk/config.toml");
-        // A link that leads nowhere is a mistake, and not a missing file.
-        let has_global = match fs::symlink_metadata(&global) {
-            Ok(_) => true,
-            Err(error) if error.kind() == ErrorKind::NotFound => false,
-            Err(error) => {
-                return Err(error).with_context(|| format!("cannot use {}", global.display()));
-            }
-        };
+        let (global, has_global) = find_global(home)?;
         Ok(Self {
             global,
             has_global,
             project,
         })
+    }
+}
+
+/// The file that a variable names. It must not be missing.
+fn named(variable: &str) -> Result<Option<PathBuf>> {
+    path(variable)?
+        .map(|path| existing(variable, path))
+        .transpose()
+}
+
+/// The global file, and whether it exists.
+fn find_global(home: &Path) -> Result<(PathBuf, bool)> {
+    if let Some(global) = named(GLOBAL)? {
+        return Ok((global, true));
+    }
+    let global = home.join(".config/hotdesk/config.toml");
+    // A link that leads nowhere is a mistake, and not a missing file.
+    match fs::symlink_metadata(&global) {
+        Ok(_) => Ok((global, true)),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok((global, false)),
+        Err(error) => Err(error).with_context(|| format!("cannot use {}", global.display())),
     }
 }
 
@@ -495,7 +568,7 @@ mod tests {
         let error = |args: &[&str]| load(args).err().unwrap().to_string();
         assert_eq!(
             error(&["claude"]),
-            "the profile 'claude' is disabled. Available are: work. Commands are: shell, config, cache"
+            "the profile 'claude' is disabled. Available are: work. Commands are: shell, config, cache, projects"
         );
         assert!(error(&["--profile", "a", "shell"]).ends_with("Available are: work"));
         fs::write(&global, "[profiles.list]\ninherits = \"claude\"").unwrap();

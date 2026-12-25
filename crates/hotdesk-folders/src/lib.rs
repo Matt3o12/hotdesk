@@ -77,6 +77,8 @@ pub struct Folders {
     pub current: PathBuf,
     /// Also without links
     pub project: PathBuf,
+    /// All others that the user has asked for, without links
+    pub added: Vec<PathBuf>,
     /// Those that the agent can write to, the project first.
     pub repositories: Vec<Repository>,
     /// Everything else that belongs to the repository of the project: its worktrees and the shared Git
@@ -112,7 +114,7 @@ fn check_links_in(path: &Path, writable: &[&Path]) -> Result<()> {
 /// Resolves the links. Fails if one of them is in a folder that a VM can write to, or if this cannot be found
 /// out.
 fn follow_in(path: &Path, writable: &[&Path]) -> Result<PathBuf> {
-    let (links, end) = links(path);
+    let (links, end) = links(path)?;
     for place in links.iter().chain([&real(&end)]) {
         ensure!(
             !is_second_path(place),
@@ -164,6 +166,7 @@ fn find_outside(system: &'static [&str], request: &Request, git: &Git) -> Result
     let mut found = Folders {
         current: current.clone(),
         project: project.to_owned(),
+        added: added.iter().map(|added| added.path.clone()).collect(),
         repositories: Vec::new(),
         related: Vec::new(),
         rules: Vec::new(),
@@ -491,18 +494,23 @@ pub fn real(path: &Path) -> PathBuf {
 }
 
 /// Every link on the way to an absolute path, also those that other links lead to, and where the path leads
-/// in the end. Each link is where it really is.
-fn links(path: &Path) -> (Vec<PathBuf>, PathBuf) {
+/// in the end. Each link is where it really is. Fails for a circle, because that leads nowhere.
+fn links(path: &Path) -> Result<(Vec<PathBuf>, PathBuf)> {
     // As in the system. More only happen in a circle.
     const MAX: usize = 40;
     let mut links = Vec::new();
     let mut real = PathBuf::new();
     let mut rest = path.to_owned();
-    while links.len() < MAX {
+    loop {
         let mut parts = rest.components();
         let Some(part) = parts.next() else {
-            break;
+            return Ok((links, real));
         };
+        ensure!(
+            links.len() <= MAX,
+            "{} leads through too many links",
+            path.display()
+        );
         let after = parts.as_path().to_owned();
         if part == Component::ParentDir {
             real.pop();
@@ -522,7 +530,6 @@ fn links(path: &Path) -> (Vec<PathBuf>, PathBuf) {
             Err(_) => after,
         };
     }
-    (links, real)
 }
 
 #[cfg(test)]
@@ -658,9 +665,12 @@ mod tests {
             "to-project",
             "to-project/state",
             "missing/state",
-            "circle",
         ] {
             assert!(check(path).is_ok(), "{path}");
+        }
+        for path in ["circle", "circle/state"] {
+            let error = check(path).unwrap_err().to_string();
+            assert!(error.contains("too many links"), "{path}: {error}");
         }
         for path in [
             "project/link",
@@ -707,8 +717,8 @@ mod tests {
         if host.path("MAIN/out").exists() {
             assert!(follow("MAIN/out").is_err());
         }
-        // Reading fails then, because the way ends in a folder.
-        assert!(follow("own/loop").is_ok());
+        // This leads nowhere.
+        assert!(follow("own/loop").is_err());
     }
 
     #[test]

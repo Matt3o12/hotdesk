@@ -41,12 +41,14 @@ of the current project, or of the one in a given folder, which does not have to 
 shells are not included.
 
 `hotdesk projects` lists folders with their [group](configuration.md#project-groups) and where it comes from: the
-configuration, or an answer of the user.
+configuration, or an answer of the user. It also shows which folders of the configuration are missing, and which answers
+have no effect because the configuration assigns the folder.
 
 - `hotdesk projects set GROUP` and `hotdesk projects forget` change the answer for the current project, or for the
-  one in a given folder. For a folder that the configuration assigns, they are an error.
-- `hotdesk projects cleanup` removes the answers for folders that no longer exist. It needs either `--dry`, which only
-  shows them, or `--force`.
+  one in a given folder. For a folder that the configuration assigns, they are an error, but an answer without effect
+  can be forgotten.
+- `hotdesk projects cleanup` removes the answers for folders that no longer exist, and shows them. That includes folders on
+  a disk that is not connected. It needs either `--dry`, which only shows them, or `--force`.
 
 Profiles and commands share one namespace. A profile cannot have the name of a command.
 
