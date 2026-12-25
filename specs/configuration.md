@@ -31,7 +31,7 @@ variable is usually set by the project's `.envrc`:
 export HOTDESK_PROJECT_CONFIG=~/Development/my-project/hotdesk.toml
 ```
 
-**A file that the VM can write must not be used.** Otherwise an agent could give the next
+**A file that the VM can write must not be used**, nor one in any worktree of the repository. Otherwise an agent could give the next
 VM access to more of the host. hotdesk refuses to start in that case. The file therefore
 lives outside the project, for example next to several worktrees or in the user's
 configuration folder. This is also the reason why hotdesk does not pick up a file from the
@@ -98,6 +98,9 @@ read-only = true
 source = "~/.config/ripgrep/config"
 target = "~/.config/ripgrep/config"
 
+[caches]
+downloads = "~/.cache/some-tool"
+
 [git]
 copy-ignore = true   # the default
 ```
@@ -106,6 +109,41 @@ Mounts, files and variables are the generic rules. Sections such as `[git]` prod
 a certain tool, see [host-configuration](host-configuration.md).
 
 The examples show the intended shape. Names may still change until this is built.
+
+## Caches
+
+_Milestone "Simple cache"._ This section arrives before the others: until the milestone "Configuration",
+the project file can contain nothing else. Without it, there are no caches.
+
+```toml
+[caches]
+cargo-registry = "~/.cargo/registry"
+cargo-git = "~/.cargo/git"
+build = "target"
+```
+
+- **The name** identifies the cache within the project, also if its path changes later.
+- **The value is a path in the VM.** There is no path on the host, because hotdesk decides where a cache is
+  kept. For a folder of the host, use a mount.
+- **A relative path starts at the project**, in whichever worktree the session runs. This is an exception,
+  because the path does not refer to a file next to the configuration.
+- There is no variable or option for caches, because they describe a project and not a single run.
+
+**Each cache can choose its type.** The short form means `copy`, which is the only type at first. Others are an
+error until they exist:
+
+```toml
+[caches]
+cargo-registry = "~/.cargo/registry"
+cargo-git = "~/.cargo/git"
+build = { path = "target", type = "pool" }
+```
+
+The type is a setting of the cache and not a section of its own, such as `[caches.pool]`. A name then exists
+only once, a more specific file can replace the whole entry, and there is room for further
+settings.
+
+What each type does is described in [storage](storage.md#simple-cache).
 
 ## Nix modules
 
@@ -127,11 +165,11 @@ Other flakes can import hotdesk and configure it for a user or a whole machine.
 ## Rules
 
 - Single values replace each other. Lists of mounts, files and forwarded
-  variables add up.
+  variables add up, and so do caches with different names.
 - From general to specific, the order is: global settings, profile, project, environment,
   options.
 - Inheriting from a disabled profile is allowed. Being disabled is not inherited.
-- Relative paths start at the file that contains them.
+- Relative paths start at the file that contains them, except for those of [caches](#caches).
 - Names use hyphens, like Cargo's files and hotdesk's own options.
 - Unknown settings are errors, and so is a variable that points to a missing file.
 - hotdesk can print the final configuration and where each value came from.

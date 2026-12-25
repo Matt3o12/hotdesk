@@ -4,8 +4,8 @@ VMs are thrown away, so everything that should be reused is kept on the host. Al
 can be deleted at any time, at the cost of a slower next start. Nothing here is the only copy of
 the user's work. If it is deleted, the agent also asks again whether to trust a project.
 
-**Until the first cache exists, nothing else of a session is kept.** Only mounted folders, such as the
-project and the agent's state, survive it.
+Of a session itself, only [caches](#simple-cache) and mounted folders, such as the project and the agent's
+state, survive.
 
 ## Prepared dev shells
 
@@ -27,39 +27,109 @@ none can change it for others, and deleting it does not affect those that are st
 The host's own Nix store is not used, because macOS cannot represent all Linux packages
 in it faithfully: its file names ignore upper and lower case.
 
+## Mount or cache?
+
+|                 | Mount                                | Cache                                     |
+| --------------- | ------------------------------------ | ----------------------------------------- |
+| **Belongs to**  | The user. It is a folder on the host | hotdesk. The host only sees a closed file |
+| **Use it for**  | Files that the host needs as well    | Files that a tool can create again        |
+| **Several VMs** | See each other's changes at once     | Do not see each other                     |
+| **File system** | The host's, reached through the VM   | Linux's own, inside the VM                |
+| **If deleted**  | The user's data is lost              | The next session is slower                |
+
+A cache is not a mount of a folder such as the host's `~/.cache`. Programs for macOS and Linux would mix
+there, file names on a Mac usually ignore upper and lower case, and file locks may not work between VMs.
+Every VM has its own kernel, unlike containers, and tools such as Cargo or Nix rely on locks when several
+processes use one folder.
+
 ## Simple cache
 
 _Milestone "Simple cache"._
 
-One cache with a name, for everything a project wants to keep: package downloads, build
-output and so on. A project chooses the name, so projects can share a cache or have their
-own.
+A cache has a name and a path in the VM at which it appears. The configuration lists them, see
+[configuration](configuration.md#caches). There is only one type at first, called **copy**:
 
-- **Only one VM uses a cache at a time.** The user is responsible for this, and hotdesk
-  refuses to attach a cache that is in use, because that would damage it.
-- A second agent can use another cache or start without one.
-- Changes are kept as they happen. There is nothing to save at the end.
+- **Each session starts with its own copy** of what was saved last. Like the copy of a dev shell, it takes
+  no time and no space until something changes. Any number of VMs can use a cache at the same time, and
+  none has to wait.
+- **When a session ends, its copy replaces the saved one.** The session that ends last wins. Copies are not
+  merged: if two sessions run at the same time and each downloads something, only the downloads of the one
+  that ends last are kept.
+- **At the end, everything that still runs in the VM is stopped**, such as a server in the background. Only then
+  can the copy be saved completely. This also happens if the user closes the terminal or hotdesk receives a
+  signal. A further signal ends the wait, and the copy is lost.
+- **It is replaced completely or not at all.** If a VM crashes or is killed, or the copy cannot be saved, the next
+  session starts with what was saved before. hotdesk says so if it can.
+- **A session that has not changed anything does not save.** A short look around next to a long session
+  therefore does not undo its work.
+- **A session only sees what was saved when it started.** Next to a long session, a second one builds again what
+  the first has already built.
+- **All caches of this type are saved together**, so they always fit each other. They share one disk, and
+  each appears at its own path. More caches therefore do not make the start slower.
+- **Deleting is final, and applies to all caches of a project.** Sessions that still run keep their copy, but
+  do not bring it back.
+- **The host never reads the content.** It creates an empty disk and from then on only copies it, because an
+  agent decides what is on it.
+- A VM that prepares a dev shell gets no caches, because it runs code of the project before the session.
 - It grows until the user deletes it.
 
-This is meant to be simple, not final.
+**A cache belongs to one project**, and all worktrees of a repository are one project, as with dev shells. A
+new worktree therefore starts with the downloads and build output of the others. Projects do not share
+caches: an agent can put a changed program into a cache, and the next session may run it. This must not
+reach other projects.
 
-## Why sharing is hard
+**The path** is in the home folder or in the project:
 
-Every VM has its own kernel, unlike containers. File locks may therefore not work between
-VMs, and tools such as Cargo or Nix rely on them when several processes use one folder.
-Better caches have to avoid this instead of hoping that it goes well.
+- In the project, the cache covers a folder of the host. With a cache at `target`, build output for Linux
+  stays apart from that of the host, and no tool has to be told about another folder. The host may get an
+  empty folder at this place.
+- It cannot be the home folder or the project itself, and caches cannot contain each other.
+- It has to be a real folder. If there is a link or a file at this place, hotdesk refuses to start instead
+  of covering something else.
+- Other mounted folders, such as the agent's state and Git's data, cannot be covered, not even in part.
+- It should not contain logins or settings. Cargo's whole folder, for example, contains both, but its
+  downloads have a folder of their own.
+
+What Nix has built or downloaded into its store is not covered by this. The store is part of the
+system, and its database has to match it. Keeping it needs more than a path.
 
 ## Better caches
 
 _Milestone "Better caches"._
 
-These are ideas and not designed yet.
+A project can choose the type for each cache:
 
-- **Shared:** one folder for several VMs at once, for tools that can cope with it.
-- **Snapshot:** each VM starts from a copy of a cache and may save it back when it ends.
-- **Revolving:** each agent gets a folder to itself. It may be new or left over from an
-  earlier agent, and hotdesk recycles them.
+| Type     | Suits                                              | Example          |
+| -------- | -------------------------------------------------- | ---------------- |
+| **copy** | Downloads: quick to replace and the same for all   | Cargo's registry |
+| **pool** | Results that took long and differ between branches | Cargo's `target` |
+
+### Pool
+
+A session borrows one of several disks, changes it directly and gives it back at the end.
+
+- **Nothing is lost if sessions run at the same time**, because each has a disk to itself. If all are in use,
+  hotdesk adds one.
+- **A disk is kept after a crash.** For the files on it, a crash is like a power failure: the file system repairs
+  itself, but files written in the last moments can be incomplete. Tools usually cope with that, and
+  otherwise the user deletes the cache. hotdesk only deletes a disk that it can no longer mount.
+- **A worktree gets the disk that it used last**, if that is free. Otherwise it gets the one that was used most
+  recently.
+- As with copies, one disk holds all caches of this type.
+- hotdesk deletes disks that have not been used for a while. It needs more space than copies.
+
+Open: whether a new disk starts empty or as a copy of another one. A simpler design with the same result
+could also be possible: copies that are saved per worktree and kept after a crash.
+
+### Ideas
+
+These are not designed yet.
+
+- **Shared:** one folder that several VMs write to at once. It cannot be a Linux disk, because two kernels
+  would destroy it. It has to be a folder of the host with the limits above, so it only suits tools that
+  need no locks and never change a finished file.
 - **Service:** a program on the host answers requests from all VMs, for example a compiler
-  cache or a package mirror. See [extensions](extensions.md).
-- Build output per worktree, with a warm start for new worktrees
-- Size limits and automatic cleanup
+  cache or a package mirror. See [extensions](extensions.md). It is probably better than a shared folder
+  wherever a tool supports it.
+
+Also size limits, automatic cleanup, and saving a cache during a long session.

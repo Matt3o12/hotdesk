@@ -14,6 +14,7 @@ Everything that reaches a VM is described by a few generic rules:
 | **File**     | Written into the VM at the start, copied from the host or generated |
 | **Cover**    | Shown in the VM instead of a file in a mounted folder               |
 | **Variable** | An environment variable, passed on or set                           |
+| **Cache**    | A folder that only VMs see and that survives them                   |
 
 Copied files and covers are independent of the original. Changes in the VM are lost, and the host's
 file is never modified. If the host replaces a covered file during a session, the VM may see the

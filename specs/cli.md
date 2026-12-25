@@ -35,6 +35,10 @@ configuration. Someone with one account may only have `claude`, while someone el
 Everything after `shell` goes to the shell unchanged, so `hotdesk shell -c 'make test'` runs a
 single command.
 
+`hotdesk cache` lists the projects that have caches and the space they take. `hotdesk cache delete` deletes those
+of the current project, or of the one in a given folder, which does not have to exist any more. Prepared dev
+shells are not included.
+
 Profiles and commands share one namespace. A profile cannot have the name of a command.
 
 ## Options

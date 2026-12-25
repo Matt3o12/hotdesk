@@ -33,10 +33,33 @@ engine, and `docker` commands simply work.
 - **A dev shell is the wrong place for it.** An engine needs a system service, user ID ranges
   and network rules, which a dev shell cannot set up. The dev shell can still bring client
   tools such as Compose.
-- Images and containers disappear with the VM unless they are put into a cache.
+- Images and containers disappear with the VM at first. A [cache](storage.md#simple-cache) of the project
+  cannot hold them, because it is limited to the home folder and the project. The extension could add one.
 
 Open: Docker or Podman. Projects expect Docker's commands and socket, which Podman can
 imitate. If the engine makes the image much larger, it can become a separate image.
+
+## Cargo
+
+An idea of how it could look, not a commitment. Until then, a project lists the
+[caches](configuration.md#caches) itself.
+
+```toml
+[cargo]
+enable = true
+
+# The defaults:
+cache-downloads = true
+cache-target = true
+target-dir = "target"   # for example "rust/target" if a repository contains more than Rust
+```
+
+- **One setting is enough for a usual project.** The section produces the same caches that a user could write.
+  Whoever knows the project's tools does not have to know their folders.
+- **Sections are named after the tool, not after what they do.** `[cargo]` can therefore also contain settings
+  that have nothing to do with caches, and `[caches]` stays free of tools.
+- Tools that need more than a path, such as Nix or a compiler cache, get a section in the same way. They can
+  start services or prepare the VM, and it looks no different to the user.
 
 ## Ideas
 
