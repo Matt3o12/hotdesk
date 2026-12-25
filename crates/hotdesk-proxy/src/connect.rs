@@ -30,7 +30,7 @@ pub fn connect(host: &str, port: u16) -> io::Result<TcpStream> {
     let addresses = (host, port)
         .to_socket_addrs()
         .map_err(|error| Error::new(ErrorKind::HostUnreachable, error))?;
-    let server = race(&alternate(addresses.collect()))?;
+    let server = race(&alternate(addresses.collect()), begin)?;
     server.set_nodelay(true)?;
     sockopt::set_socket_keepalive(&server, true)?;
     sockopt::set_tcp_keepidle(&server, KEEP_ALIVE)?;
@@ -57,7 +57,12 @@ fn alternate(addresses: Vec<SocketAddr>) -> Vec<SocketAddr> {
 
 /// Tries one address after the other without giving up on the earlier ones. The first connection
 /// wins, and the first error counts if there is none.
-fn race(addresses: &[SocketAddr]) -> io::Result<TcpStream> {
+///
+/// `begin` starts to connect and does not wait.
+fn race(
+    addresses: &[SocketAddr],
+    begin: impl Fn(&SocketAddr) -> io::Result<OwnedFd>,
+) -> io::Result<TcpStream> {
     let deadline = Instant::now() + TIMEOUT;
     let mut remaining = addresses.iter();
     let mut attempts: Vec<OwnedFd> = Vec::new();
@@ -134,7 +139,7 @@ fn wait(attempts: &[OwnedFd], until: Instant) -> io::Result<Option<usize>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::net::TcpListener;
+    use std::{io::Write, net::TcpListener, os::unix::net::UnixStream};
 
     fn addresses(list: &[&str]) -> Vec<SocketAddr> {
         list.iter().map(|text| text.parse().unwrap()).collect()
@@ -152,23 +157,39 @@ mod tests {
     fn an_address_that_does_not_work_is_skipped() {
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
         let good = server.local_addr().unwrap();
-        // One refuses, and one is reserved for documentation, so there is no answer or no way to it.
-        for bad in ["[::1]:1", "192.0.2.1:80"] {
-            let begin = Instant::now();
-            let connection = race(&[bad.parse().unwrap(), good]).unwrap();
-            assert_eq!(connection.peer_addr().unwrap(), good);
-            assert!(begin.elapsed() < Duration::from_secs(5));
-        }
+        let refused = "[::1]:1".parse().unwrap();
+        let connection = race(&[refused, good], begin).unwrap();
+        assert_eq!(connection.peer_addr().unwrap(), good);
+
+        // No real address is certain to stay silent, because some networks accept every connection. This stands in
+        // for one: like a connection without an answer, a full socket is never ready.
+        let (mut full, _other) = UnixStream::pair().unwrap();
+        full.set_nonblocking(true).unwrap();
+        while full.write(&[0; 1024]).is_ok() {}
+        let silent = "192.0.2.1:80".parse().unwrap();
+        let start = Instant::now();
+        let connection = race(&[silent, good], |address| {
+            if *address == silent {
+                Ok(full.try_clone()?.into())
+            } else {
+                begin(address)
+            }
+        })
+        .unwrap();
+        assert_eq!(connection.peer_addr().unwrap(), good);
+        let duration = start.elapsed();
+        assert!(duration >= HEAD_START, "{duration:?}");
+        assert!(duration < Duration::from_secs(5), "{duration:?}");
     }
 
     #[test]
     fn the_first_error_is_reported() {
         let refused = addresses(&["127.0.0.1:1", "127.0.0.1:1"]);
         assert_eq!(
-            race(&refused).unwrap_err().kind(),
+            race(&refused, begin).unwrap_err().kind(),
             ErrorKind::ConnectionRefused
         );
-        assert!(race(&[]).is_err());
+        assert!(race(&[], begin).is_err());
         // Cannot be a name
         assert!(connect("a\0b", 1).is_err());
     }
