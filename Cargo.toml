@@ -10,7 +10,10 @@ repository = "https://github.com/Matt3o12/hotdesk"
 publish = false
 
 [workspace.dependencies]
+anyhow = "1"
 clap = { version = "4.5", features = ["derive"] }
+
+hotdesk-vm.path = "crates/hotdesk-vm"
 
 # Warnings are enough here, because `nix flake check` turns them into errors.
 [workspace.lints.rust]
