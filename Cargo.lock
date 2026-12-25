@@ -165,6 +165,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "hotdesk-run"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "rustix",
+ "tempfile",
+]
+
+[[package]]
 name = "hotdesk-vfkit"
 version = "0.1.0"
 dependencies = [
