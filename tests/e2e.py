@@ -2973,6 +2973,268 @@ class DevShellCache(DevShellTest):
         self.assertEqual(len(self.kept()), 1)
 
 
+class ConfigurationTest(ProjectTest):
+    """A user with a global file at the usual place, and a project with a file next to it."""
+
+    def setUp(self):
+        super().setUp()
+        self.home = self.folder("home")
+        self.global_file = self.home / ".config/hotdesk/config.toml"
+        self.global_file.parent.mkdir(parents=True)
+        self.file = self.root / "hotdesk.toml"
+        self.file.write_text("")
+
+    def variables(self, **variables):
+        return environment(
+            HOME=self.home, HOTDESK_PROJECT_CONFIG=self.file, **variables
+        )
+
+
+class Configured(ConfigurationTest):
+    def test_a_session_gets_what_the_files_say(self):
+        main = self.repository()
+        tree = self.worktree(main, "tree")
+        for name in "writable", "read-only", "off":
+            (self.folder(name) / "file").write_text(f"{name}\n")
+        (self.home / "tool").write_text("setting of the tool\n")
+        (self.home / "tool").chmod(0o755)
+        (self.home / "token").write_text("two words 'and' quotes\n")
+        (self.home / ".config/git").mkdir()
+        (self.home / ".config/git/ignore").write_text("*.tmp\n")
+        # Relative paths start at the file. The names around it would need quoting.
+        self.global_file.write_text("""
+            memory = "3G"
+            cpus = 3
+            [mounts]
+            data = { path = "../../../read-only", read-only = true }
+            off = "../../../off"
+            [files]
+            tool = "~/tool"
+            other = { source = "~/tool", target = "/srv/folder/tool" }
+            off = { source = "~/tool", target = "~/off" }
+            [env]
+            FIXED = "global"
+            OFF = "off"
+            "KEPT_*" = { forward = true }
+        """)
+        self.file.write_text("""
+            memory = "1G"
+            [mounts]
+            notes = "writable"
+            off = false
+            [files]
+            off = false
+            [env]
+            FIXED = "project"
+            EDITOR = "nano"
+            OFF = false
+            KEPT_BUT_OFF = false
+            TOKEN = { file = "home/token" }
+            [git]
+            copy-ignore = false
+            other-worktrees = false
+        """)
+        script = """
+            until [ $(nproc) = 2 ]; do :; done
+            awk '/MemTotal/ { print ($2 < 1100000) }' /proc/meminfo
+            cat "$1/read-only/file" "$1/writable/file"
+            sudo mount -o remount,rw "$1/read-only" 2> /dev/null || true
+            if sudo touch "$1/read-only/new" 2> /dev/null; then echo written; fi
+            echo changed > "$1/writable/file"
+            ls "$1/off" 2> /dev/null || echo no folder
+            cat ~/tool /srv/folder/tool
+            stat -c "%U %a" ~/tool
+            ls ~/off 2> /dev/null || echo no file
+            for name in FIXED EDITOR TOKEN KEPT_ONE KEPT_BUT_OFF OFF NOT_NAMED; do
+                echo "$name=$(printenv $name || echo missing)"
+            done
+            git config core.excludesFile || echo no rules
+            ls -A "$1/tree"
+            git worktree prune
+            git worktree list | wc -l
+        """
+        output = self.script(
+            script,
+            self.root,
+            cwd=main,
+            env=self.variables(
+                HOTDESK_CPUS=2,
+                KEPT_ONE="from the host",
+                KEPT_BUT_OFF="secret",
+                NOT_NAMED="secret",
+                TOKEN="another one",
+            ),
+        )
+        self.assertEqual(
+            output.splitlines(),
+            [
+                "1",
+                "read-only",
+                "writable",
+                "no folder",
+                "setting of the tool",
+                "setting of the tool",
+                "agent 755",
+                "no file",
+                "FIXED=project",
+                "EDITOR=nano",
+                "TOKEN=two words 'and' quotes",
+                "KEPT_ONE=from the host",
+                "KEPT_BUT_OFF=missing",
+                "OFF=missing",
+                "NOT_NAMED=missing",
+                "no rules",
+                ".git",
+                "2",
+            ],
+        )
+        self.assertEqual((self.root / "writable/file").read_text(), "changed\n")
+        self.assertFalse((self.root / "read-only/new").exists())
+        self.assertEqual((tree / "file").read_text(), "first\n")
+
+
+class ConfigurationLimits(ConfigurationTest):
+    """Nothing here gets as far as starting a VM."""
+
+    @classmethod
+    def setUpClass(cls):
+        """Without a disk"""
+
+    def setUp(self):
+        super().setUp()
+        self.main = self.repository()
+
+    def refuse(self, message, *options, cwd=None, **variables):
+        env = self.variables(**variables)
+        self.assert_refused(message, *options, cwd=cwd or self.main, env=env)
+
+    def test_config_shows_sources_and_no_secrets(self):
+        self.global_file.write_text("""
+            memory = "3G"
+            [mounts]
+            notes = "~/notes"
+            [env]
+            STRANGE = "\\u001b[2J"
+            TOKEN = { file = "~/token" }
+            "KEPT_*" = { forward = true }
+        """)
+        self.file.write_text("cpus = 3\n[mounts]\nnotes = false\n")
+        (self.home / "token").write_text("sk-the-secret")
+        env = self.variables(HOTDESK_CPUS=2, KEPT_ONE="sk-the-secret")
+        # They are not needed for this.
+        env["HOTDESK_KERNEL"] = env["HOTDESK_IMAGE"] = "/missing"
+        result = run("--memory", "5G", "config", cwd=self.main, env=env)
+        self.assertEqual((result.returncode, result.stderr), (0, b""))
+        self.assertNotIn(b"sk-the-secret", result.stdout)
+        self.assertNotIn(b"\x1b", result.stdout)
+        lines = result.stdout.decode().splitlines()
+        for line in (
+            'memory = "5G"  # --memory',
+            "cpus = 2  # HOTDESK_CPUS",
+            f"notes = false  # {self.file}",
+            f'"KEPT_*" = {{ forward = true }}  # {self.global_file}',
+            "copy-ignore = true  # default",
+        ):
+            self.assertIn(line, lines)
+        (token,) = [line for line in lines if line.startswith("TOKEN = ")]
+        self.assertIn("home/token", token)
+
+    def test_mistakes_name_the_file_and_the_place(self):
+        for file in self.global_file, self.file:
+            for text, message in (
+                ("[env]\nA = 1", "line 2"),
+                ("[mount]", "unknown field `mount`"),
+                ('[env]\nPATH = "/bin"', "the session depends on it"),
+                ('[env]\nA = { file = "missing" }', "cannot set the variable 'A'"),
+                ('[files]\na = "missing"', "cannot copy the file 'a'"),
+                ('[mounts]\na = "missing"', "cannot use the mount 'a'"),
+                ('[mounts]\na = "~"', "whole home folder"),
+                ('dev-shell = "a b"', "dev-shell in"),
+            ):
+                with self.subTest(text, file=file.name):
+                    file.write_text(text)
+                    self.refuse(message)
+                    self.refuse(str(file))
+            file.write_text("")
+        self.refuse("HOTDESK_MEMORY is not usable", HOTDESK_MEMORY="4")
+        self.refuse("which does not exist", HOTDESK_CONFIG=self.root / "missing")
+
+    def test_a_vm_can_neither_change_nor_create_the_files(self):
+        folder = self.global_file.parent
+        self.file.write_text('[mounts]\nconfig = "home/.config"\n')
+        self.refuse("an agent could write one")
+        self.refuse("an agent could write one", cwd=folder)
+        self.global_file.write_text("")
+        self.refuse("an agent could change it")
+        self.refuse("an agent could change it", "--add-dir", str(folder))
+        self.file.write_text('[mounts]\nitself = "."\n')
+        self.refuse("whole home folder")
+
+    def test_an_agent_cannot_choose_a_file_of_the_host(self):
+        (self.home / "private").write_text("secret")
+        (self.main / "link").symlink_to(self.home / "private")
+        for text in (
+            '[files]\na = { source = "main/link", target = "~/a" }',
+            '[env]\nA = { file = "main/link" }',
+        ):
+            with self.subTest(text):
+                self.file.write_text(text)
+                self.refuse("which an agent can change")
+
+
+class ConfiguredDevShell(DevShellTest):
+    def test_the_preparation_gets_nothing(self):
+        look = "grep virtiofs /proc/mounts; ls /srv"
+        (self.project / "build.sh").write_text(
+            f"{self.BUILD}\n({look}) > $out/seen 2>&1 || true\n"
+        )
+        self.folder("notes")
+        (self.root / "token").write_text("secret")
+        config = self.root / "hotdesk.toml"
+        config.write_text("""
+            [mounts]
+            notes = "notes"
+            [files]
+            copy = { source = "token", target = "/srv/copy" }
+            [env]
+            TOKEN = { file = "token" }
+        """)
+        process = start(
+            *(
+                "shell",
+                "-ec",
+                f"""
+                    cat "$(dirname "$(type -P tool)")/../seen"
+                    echo ---
+                    {look}
+                    printenv TOKEN
+                """,
+            ),
+            cwd=self.project,
+            env=self.environment(HOTDESK_PROJECT_CONFIG=config),
+        )
+        # The names of the variables that ssh passes on, for each VM
+        passed_on = set()
+
+        def has_ended():
+            for line in processes():
+                if "SendEnv=LANG" in line:
+                    passed_on.add("SendEnv=TOKEN" in line)
+            return process.poll() is not None or passed_on == {False, True}
+
+        wait_until(has_ended, "no session")
+        stdout, stderr = process.communicate(timeout=TIMEOUT)
+        self.assertEqual(process.returncode, 0, stderr)
+        self.assertIn(self.PREPARING, stderr.decode())
+        self.assertIn(False, passed_on)
+        before, after = stdout.decode().split("---\n")
+        # Only the copy of the flake
+        self.assertEqual(before.count("virtiofs"), 1, before)
+        self.assertNotIn("copy", before)
+        self.assertGreater(after.count("virtiofs"), 1, after)
+        self.assertTrue(after.endswith("copy\nsecret\n"), after)
+
+
 class StartTime(DevShellTest):
     def test_start_time(self):
         self.measure(PROJECT, environment())

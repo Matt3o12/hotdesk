@@ -194,7 +194,8 @@ impl Configuration {
         if !has_global {
             folders.check_out_of_reach(global, state).with_context(|| {
                 format!(
-                    "there is no configuration in {} yet, and {GLOBAL} does not name another file",
+                    "there is no configuration in {} yet, but an agent could write one. Name another file with \
+                         {GLOBAL}, which can be empty",
                     global.display()
                 )
             })?;

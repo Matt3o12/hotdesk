@@ -115,7 +115,7 @@ fn refuse_links(path: &Path, links: Vec<PathBuf>, writable: &[&Path]) -> Result<
     if let Some(link) = links.into_iter().find(|link| is_writable(link)) {
         bail!(
             "{} leads through the link {}, which an agent can change, because the VM can write to \
-             that folder. Use the path of the real folder instead",
+             that folder. Use the real path instead",
             path.display(),
             link.display()
         );
