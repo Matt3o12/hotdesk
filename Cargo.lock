@@ -217,6 +217,15 @@ name = "hotdesk-notice"
 version = "0.1.0"
 
 [[package]]
+name = "hotdesk-proxy"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "rustix",
+ "tempfile",
+]
+
+[[package]]
 name = "hotdesk-repository"
 version = "0.1.0"
 dependencies = [
