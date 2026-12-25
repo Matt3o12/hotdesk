@@ -49,25 +49,54 @@ require = true  # default. With false, a session without KVM is possible
   in which version. It comes from the project's [dev shell](dev-shells.md), like all other tools.
 - **Only sessions have KVM.** The VM that prepares a dev shell does not.
 
-## Containers
+## Rosetta
 
-_Milestone "Containers"._ This is an extension too. With one setting, every VM of a project has a working container
-engine, and `docker` commands simply work.
+_Milestone "Rosetta"._ With this extension, a VM on a Mac also runs programs for Intel and AMD processors (`amd64`).
+`--rosetta` switches it on for one session.
 
-- **The engine is part of the image but switched off.** The setting switches it on when the
-  VM starts. This needs no second image and no installation, and Debian is no obstacle: the
-  image's packages and services are defined in Nix either way.
-- **It should start on first use**, so that it does not slow down the start.
-- **It runs with full rights inside the VM.** The VM is the boundary, so a rootless engine
-  would add restrictions and no protection.
+```toml
+[rosetta]
+enable = true   # default: false
+require = true  # default. With false, a session without Rosetta is possible
+```
+
+- **Such programs start like all others**, also in containers. Apple's Rosetta translates them.
+- **They bring their own libraries.** The system of the VM has none for this processor. Containers and programs from Nix
+  contain what they need, and a single downloaded program often does not.
+- **Only Macs with an Apple processor have it.** Rosetta has to be installed on the Mac. hotdesk does not install it, but
+  says how. If it is missing, or on another system, hotdesk refuses to start before it prepares anything. With
+  `require = false`, it warns and goes on without. A configuration can therefore be used on Macs and Linux computers.
+- **Only sessions have it.** The VM that prepares a dev shell does not.
+- Apple reduces what Rosetta can do in future versions of macOS. It is open for how long this works.
+
+Later: Nix in the VM could also build for this processor.
+
+## Docker
+
+_Milestone "Containers"._ With this extension, `docker` commands work in the VM, including Compose and Buildx.
+`--docker` switches it on for one session.
+
+```toml
+[docker]
+enable = true   # default: false
+```
+
+- **It is the real Docker, not a replacement.** Projects and their tools expect its commands and its socket, and others
+  only imitate them.
+- **It is a part of the image, but switched off.** Nothing has to be installed for a session. The image is
+  larger for everyone, but a session without Docker does not start slower.
+- **It starts on first use**, so that it does not slow down a start with it either.
+- **Every VM has a Docker of its own.** The agent cannot see or change containers of the host or of other VMs.
+- **The agent can use it without `sudo`.** It has full rights inside the VM. The VM is the boundary, so
+  limiting Docker would add restrictions and no protection.
+- **Containers use the network of the VM**, with the same limits, see [networking](networking.md).
 - **A dev shell is the wrong place for it.** An engine needs a system service, user ID ranges
-  and network rules, which a dev shell cannot set up. The dev shell can still bring client
-  tools such as Compose.
-- Images and containers disappear with the VM at first. A [cache](storage.md#simple-cache) of the project
-  cannot hold them, because it is limited to the home folder and the project. The extension could add one.
-
-Open: Docker or Podman. Projects expect Docker's commands and socket, which Podman can
-imitate. If the engine makes the image much larger, it can become a separate image.
+  and network rules, which a dev shell cannot set up.
+- **At first, everything disappears with the VM.** Later, downloaded images are kept between the sessions of a
+  project. Containers and volumes always start fresh.
+- **There is no login for private registries.** It will come from the host's side of the network, so that the VM never sees
+  it.
+- Programs for another processor need [Rosetta](#rosetta).
 
 ## Cargo
 

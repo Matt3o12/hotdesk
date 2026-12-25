@@ -11,6 +11,8 @@ BLOCK = re.compile(r"^```toml\n(.*?)^```$", re.MULTILINE | re.DOTALL)
 EXPECTED = {
     'key = ":worktree"': "unknown field `key`",
     "[cargo]": "unknown field `cargo`",
+    "[docker]": "unknown field `docker`",
+    "[rosetta]": "unknown field `rosetta`",
 }
 
 hotdesk, *names = sys.argv[1:]

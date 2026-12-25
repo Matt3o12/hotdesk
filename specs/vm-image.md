@@ -41,7 +41,7 @@ changed later.
   agent.
 - **What needs system services or special rights**, because a dev shell cannot provide it.
   It is switched off until the configuration asks for it. The first example is a
-  [container engine](extensions.md#containers), which comes with a later milestone.
+  [container engine](extensions.md#docker), which comes with a later milestone.
 
 Tools for a language or a project belong in the project's dev shell.
 

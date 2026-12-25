@@ -59,6 +59,7 @@ malicious agent:
 | 15  | **Containers**                | A container engine inside the VM                                                                                     | [extensions](extensions.md)                                                                                   |
 | 16  | **Images from the clipboard** | Pasting an image into Claude works, some time after the MVP                                                          | [agent-runtimes](agent-runtimes.md#later)                                                                     |
 | 17  | **Nix builds**                | What Nix builds in a session is kept for the next one                                                                | [storage](storage.md#nix-builds)                                                                              |
+| 18  | **Rosetta**                   | Programs for Intel and AMD processors run on a Mac                                                                   | [extensions](extensions.md#rosetta)                                                                           |
 
 **Milestones 1 to 5 are the MVP.** After them, hotdesk is useful for daily work in a real
 project. The steps before that prove one part each and may be of little use alone.
