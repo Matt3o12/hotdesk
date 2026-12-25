@@ -306,9 +306,12 @@ impl Vm<'_> {
         let input = self.run.path().join("setup");
         let log = self.run.path().join("setup.log");
         fs::write(&input, setup.input).context("cannot store files for the VM")?;
+        let opened = File::open(&input).context("cannot store files for the VM")?;
+        // It can contain secrets, which should not stay behind if hotdesk is killed.
+        fs::remove_file(&input).context("cannot store files for the VM")?;
         let mut client = Client(
             root.script(&setup.command)
-                .stdin(File::open(&input).context("cannot store files for the VM")?)
+                .stdin(opened)
                 .stdout(Stdio::null())
                 .stderr(File::create(&log).context("cannot store files for the VM")?)
                 .spawn()
