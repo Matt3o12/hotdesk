@@ -3590,6 +3590,8 @@ class DevShells(DevShellTest):
         wait_until(lambda: runs(cache), "no VM")
         result = run("list", env=env)
         self.assertEqual((result.returncode, result.stdout), (0, b""))
+        found = run("doctor", cwd=self.project, env=env).stdout.decode()
+        self.assertNotIn("sessions  ", found)
         self.assertEqual(process.stdout.readline(), b"ready\n")
         self.assertIn(b"project  ", run("list", env=env).stdout)
         process.communicate(b"\n", timeout=TIMEOUT)
@@ -5934,11 +5936,73 @@ class Sessions(ConfigurationTest):
         self.assertEqual(session.returncode, 0)
         killed.communicate(timeout=TIMEOUT)
 
+    def sessions_in_doctor(self):
+        """What doctor says about sessions."""
+        result = run("doctor", cwd=self.main, env=self.variables())
+        self.assertEqual((result.returncode, result.stderr), (0, b""))
+        lines = result.stdout.decode().splitlines()
+        found = [re.split("  +", line, maxsplit=2) for line in lines]
+        return [(line[0], line[2]) for line in found if line[1:2] == ["sessions"]]
+
+    def test_doctor_explains_what_is_left(self):
+        session, killed = self.begin(), self.begin()
+        self.assertEqual(self.sessions_in_doctor(), [])
+        killed.kill()
+        killed.wait()
+        who = f"the hotdesk of the session 'main-2' in {self.main} was killed"
+        files = [("info", f"{who} or has crashed, and left files behind")]
+        if IS_MAC:
+            vm = [("warning", f"{who} or has crashed, but its VM still runs")]
+            self.assert_starts(self.sessions_in_doctor(), vm)
+            (pid,) = [
+                line.split()[0]
+                for line in processes(self.cache)
+                if HYPERVISOR in line and "/runs/2/" in line
+            ]
+            os.kill(int(pid), signal.SIGKILL)
+        # On Linux, the VM ends by itself, but it can take a moment.
+        wait_until(
+            lambda: [kind for kind, _ in self.sessions_in_doctor()] == ["info"],
+            "no hint",
+        )
+        self.assert_starts(self.sessions_in_doctor(), files)
+        killed.communicate(timeout=TIMEOUT)
+
+        self.end(self.begin())
+        self.assertEqual(self.sessions_in_doctor(), [])
+        self.end(session)
+
+    def assert_starts(self, found, expected):
+        self.assertEqual(len(found), len(expected), found)
+        for (kind, text), (expected_kind, start) in zip(found, expected, strict=True):
+            self.assertEqual(kind, expected_kind)
+            self.assertTrue(text.startswith(start), text)
+
+    def test_a_vm_without_hotdesk_ends_with_the_next_start(self):
+        killed = self.begin()
+        killed.kill()
+        killed.wait()
+        self.end(self.begin())
+        self.assertEqual(self.sessions_in_doctor(), [])
+        self.assertEqual(processes(self.cache), [])
+        killed.communicate(timeout=TIMEOUT)
+
+    def test_doctor_shows_names_on_one_line(self):
+        folder = self.cache / "runs/1"
+        folder.mkdir(parents=True)
+        (folder / "lock").write_text("")
+        description = {"name": "a", "project": "/a\nok", "runs": "shell", "since": 1}
+        (folder / "session.json").write_text(json.dumps(description))
+        who = "the hotdesk of the session 'a' in /a\\nok was killed"
+        self.assert_starts(self.sessions_in_doctor(), [("info", who)])
+        shutil.rmtree(folder)
+
     def test_a_session_of_an_older_version(self):
         session = self.begin()
         (run_folder,) = runs(self.cache)
         (run_folder / "session.json").unlink()
         self.assert_no_session()
+        self.assert_starts(self.sessions_in_doctor(), [("info", "a session runs that")])
         self.end(session)
 
     def test_a_run_that_cannot_be_read(self):
@@ -5954,10 +6018,11 @@ class Sessions(ConfigurationTest):
         self.assertEqual(result.returncode, 0)
         self.assertEqual(result.stdout.decode().splitlines()[1].split()[0], "main")
         message = result.stderr.decode()
-        self.assertTrue(
-            message.startswith(f"hotdesk: cannot read {closed}: "), message
-        )
+        self.assertTrue(message.startswith(f"hotdesk: cannot read {closed}: "), message)
         self.assertEqual(message.count("\n"), 1)
+        self.assert_starts(
+            self.sessions_in_doctor(), [("warning", f"cannot read {closed}: ")]
+        )
         self.end(session)
 
     def test_the_list_does_not_wait(self):

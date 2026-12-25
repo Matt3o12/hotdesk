@@ -23,7 +23,8 @@ use hotdesk_folders::{Added, AddedError, Folders};
 use hotdesk_notice::printable;
 use hotdesk_projects::Groups;
 use hotdesk_rules::{Plan, Rule};
-use hotdesk_session::check_memory;
+use hotdesk_running::Session as Running;
+use hotdesk_session::{Oddity, check_memory, oddities};
 use hotdesk_variables::Wanted;
 use hotdesk_vm::{Backend, check_devices};
 
@@ -233,6 +234,7 @@ pub fn everything(cli: &Cli) -> Result<bool> {
     }
     if let Some(settings) = &settings {
         look_for_leftovers(settings, &mut report);
+        look_at_sessions(&settings.cache, &mut report);
     }
     report.finish()
 }
@@ -257,6 +259,46 @@ fn look_for_leftovers(settings: &Settings, report: &mut Report) {
             }
         );
         report.add(Status::Info, GROUPS, text);
+    }
+}
+
+/// Mentions what the list of the sessions does not show.
+fn look_at_sessions(cache: &Path, report: &mut Report) {
+    let name = |session: Option<Running>| match session {
+        // Line breaks would look like the text of doctor itself.
+        Some(Running { name, project, .. }) => {
+            printable(&format!("the session '{name}' in {project}"))
+        }
+        None => "a session".to_owned(),
+    };
+    for oddity in oddities(cache) {
+        let (status, text) = match oddity {
+            Oddity::OnlyVm(session) => (
+                Status::Warning,
+                format!(
+                    "the hotdesk of {} was killed or has crashed, but its VM still runs and uses memory. The next start \
+                     of any session ends it",
+                    name(session)
+                ),
+            ),
+            Oddity::OnlyFiles(session) => (
+                Status::Info,
+                format!(
+                    "the hotdesk of {} was killed or has crashed, and left files behind. The next start of any session \
+                     deletes them",
+                    name(session)
+                ),
+            ),
+            Oddity::Unknown => (
+                Status::Info,
+                "a session runs that 'hotdesk list' cannot show, probably of another version of hotdesk".to_owned(),
+            ),
+            Oddity::Unreadable(reason) => (
+                Status::Warning,
+                format!("{reason}. Sessions there are not shown, and nothing cleans up after them"),
+            ),
+        };
+        report.add(status, "sessions", text);
     }
 }
 

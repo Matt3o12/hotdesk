@@ -493,6 +493,7 @@ dependencies = [
  "libc",
  "rustix",
  "signal-hook",
+ "tempfile",
 ]
 
 [[package]]

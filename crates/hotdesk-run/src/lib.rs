@@ -149,10 +149,9 @@ impl VmProcess {
     pub fn kill(&self) -> Result<()> {
         let start = Instant::now();
         loop {
-            match self.0.try_lock() {
-                Ok(()) => return Ok(()),
-                Err(TryLockError::WouldBlock) => {}
-                Err(TryLockError::Error(error)) => return Err(error.into()),
+            // Somebody who only looks must not count as the owner, because the process ID could be another one's by now.
+            if !is_held(&self.0)? {
+                return Ok(());
             }
             // Empty for a moment after the process has started. The newline shows that the number is
             // complete.
@@ -190,6 +189,23 @@ impl Drop for Run {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    Alive,
+    /// hotdesk is gone, but its VM still runs.
+    OnlyVm,
+    /// Only files are left.
+    Dead,
+}
+
+/// A run, and what it says about itself, if it does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found {
+    pub folder: PathBuf,
+    pub state: State,
+    pub description: Option<Vec<u8>>,
+}
+
 /// What was found out about several runs. One that cannot be read does not hide the others.
 #[derive(Debug)]
 pub struct Seen<T> {
@@ -200,11 +216,19 @@ pub struct Seen<T> {
 
 /// What all runs say about themselves that are alive. Changes nothing, and nobody has to wait for it.
 pub fn descriptions(runs: &Path) -> Seen<Vec<u8>> {
-    let seen = look_at_all(runs, description);
+    let Seen { runs, errors } = find(runs);
+    let alive = runs.into_iter().filter(|run| run.state == State::Alive);
     Seen {
-        runs: seen.runs.into_iter().flatten().collect(),
-        errors: seen.errors,
+        runs: alive.filter_map(|run| run.description).collect(),
+        errors,
     }
+}
+
+/// All runs, also those that are dead. Changes nothing, and nobody has to wait for it.
+///
+/// While a run is created or deleted, this can be wrong about it. A moment later, it is right.
+pub fn find(runs: &Path) -> Seen<Found> {
+    look_at_all(runs, look_at)
 }
 
 /// Calls `look` for the folder of each run. A run for which it does not find something is just being created or deleted.
@@ -243,13 +267,25 @@ fn look_at_all<T>(runs: &Path, look: impl Fn(&Path) -> io::Result<T>) -> Seen<T>
     seen
 }
 
-/// Nothing if the run is dead.
-fn description(run: &Path) -> io::Result<Option<Vec<u8>>> {
-    // Another run can get the same folder in the meantime. In this order, the lock is still that of the first one, which
-    // is dead.
+/// Fails with "not found" if the run is just being created or deleted.
+fn look_at(run: &Path) -> io::Result<Found> {
+    // Another run can get the same folder in the meantime. In this order, the first lock is still that of the run before,
+    // which is dead, so nobody takes the description for one of a run that is alive. The rest can be from the new one.
     let lock = File::open(run.join(RUN_LOCK))?;
-    let description = fs::read(run.join(DESCRIPTION))?;
-    Ok(is_held(&lock)?.then_some(description))
+    let vm = if_exists(File::open(run.join(VM_LOCK)))?;
+    let description = if_exists(fs::read(run.join(DESCRIPTION)))?;
+    let state = if is_held(&lock)? {
+        State::Alive
+    } else if vm.is_some_and(|vm| is_held(&vm).unwrap_or(false)) {
+        State::OnlyVm
+    } else {
+        State::Dead
+    };
+    Ok(Found {
+        folder: run.to_owned(),
+        state,
+        description,
+    })
 }
 
 /// Whether the owner of this lock is alive.
@@ -272,16 +308,19 @@ fn if_exists<T>(result: io::Result<T>) -> io::Result<Option<T>> {
 /// Gives up waiting for others soon after `stopped` returns true.
 pub fn remove_dead(runs: &Path, stopped: &dyn Fn() -> bool) -> Result<()> {
     let _guard = lock_all(runs, stopped)?;
+    let mut result = Ok(());
     for entry in fs::read_dir(runs)? {
         let entry = entry?;
         if is_run(&entry.file_name()) && entry.file_type()?.is_dir() {
             let path = entry.path();
-            remove_if_dead(&path).with_context(|| {
+            let removed = remove_if_dead(&path).with_context(|| {
                 format!("cannot remove what is left of a run in {}", path.display())
-            })?;
+            });
+            // The others can still be removed.
+            result = result.and(removed);
         }
     }
-    Ok(())
+    result
 }
 
 /// While this lock is held, no run is created or removed by another process. That is why a
@@ -478,6 +517,11 @@ mod tests {
         let (path, vm) = kill_hotdesk(run);
         let mut vm = vm.unwrap();
         assert!(is_running(&mut vm));
+        let start = Instant::now();
+        // See remove_dead_run().
+        while find(runs.path()).runs[0].state != State::OnlyVm {
+            assert!(start.elapsed() < KILL_TIMEOUT, "still alive");
+        }
 
         remove_dead_run(runs.path(), &path);
         wait_for_end(&mut vm);
@@ -583,7 +627,20 @@ mod tests {
         while !descriptions(runs.path()).runs.is_empty() {
             assert!(start.elapsed() < KILL_TIMEOUT, "still alive");
         }
-        assert!(path.join(DESCRIPTION).exists());
+        let mut left = find(runs.path()).runs;
+        left.retain(|run| run.state == State::Dead);
+        let description = Some(vec![0]);
+        let state = State::Dead;
+        assert!(path.exists());
+        let folder = path;
+        assert_eq!(
+            left,
+            [Found {
+                folder,
+                state,
+                description
+            }]
+        );
     }
 
     #[test]
@@ -609,6 +666,13 @@ mod tests {
         assert!(!is_about("1"), "{errors:?}");
         assert!(is_about("4"), "{errors:?}");
         assert!(errors.len() <= 3, "{errors:?}");
+
+        // Something like this does not keep the rest from being removed, whatever comes first.
+        fs::create_dir(runs.path().join("0")).unwrap();
+        fs::create_dir(runs.path().join("9")).unwrap();
+        let _ = remove_dead(runs.path(), &never);
+        assert!(!runs.path().join("0").exists());
+        assert!(!runs.path().join("9").exists());
         fs::set_permissions(&folder, Permissions::from_mode(0o700)).unwrap();
     }
 
@@ -616,8 +680,11 @@ mod tests {
     fn a_dead_run_can_be_removed_while_somebody_reads() {
         let runs = tempfile::tempdir().unwrap();
         let (path, _) = kill_hotdesk(Run::create(runs.path(), &never, &count).unwrap());
-        let reader = File::open(path.join(RUN_LOCK)).unwrap();
-        reader.lock_shared().unwrap();
+        fs::write(path.join(VM_LOCK), "").unwrap();
+        let readers = [RUN_LOCK, VM_LOCK].map(|lock| File::open(path.join(lock)).unwrap());
+        for reader in &readers {
+            reader.lock_shared().unwrap();
+        }
         remove_dead_run(runs.path(), &path);
     }
 

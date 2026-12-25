@@ -13,6 +13,7 @@ use std::{
     os::fd::AsFd,
     path::{Path, PathBuf},
     process::Stdio,
+    thread::sleep,
     time::{Duration, Instant},
 };
 
@@ -20,7 +21,7 @@ use anyhow::{Context, Error, Result, anyhow, ensure};
 use hotdesk_disk::{Progress, Template};
 use hotdesk_notice::notice;
 use hotdesk_rules::{Access, Mount, Plan, USER};
-use hotdesk_run::{Run, descriptions, remove_dead};
+use hotdesk_run::{Run, State as RunState, descriptions, find, remove_dead};
 use hotdesk_running::{Newcomer, PREPARING, Session};
 use hotdesk_ssh::{Connection, Program};
 use hotdesk_terminal::Terminal;
@@ -283,6 +284,57 @@ pub fn running(cache: &Path) -> Running {
         sessions: hotdesk_running::sessions(&seen.runs),
         errors: seen.errors,
     }
+}
+
+/// What the user may not expect of a session. It is missing if nobody knows which one it is.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Oddity {
+    /// Its hotdesk is gone, but its VM still runs. The next start ends it.
+    OnlyVm(Option<Session>),
+    /// Its hotdesk is gone, and only files are left. The next start deletes them.
+    OnlyFiles(Option<Session>),
+    /// It runs, but [`running`] does not contain it.
+    Unknown,
+    /// A folder that may belong to a session cannot be read, for this reason.
+    Unreadable(String),
+}
+
+/// Creating or deleting a run takes less than this.
+const RUN_CHANGE: Duration = Duration::from_millis(200);
+
+/// Changes nothing, and no other hotdesk has to wait for it.
+pub fn oddities(cache: &Path) -> Vec<Oddity> {
+    lasting_oddities(cache, || sleep(RUN_CHANGE))
+}
+
+fn lasting_oddities(cache: &Path, wait: impl FnOnce()) -> Vec<Oddity> {
+    let mut found = look_for_oddities(cache);
+    if !found.is_empty() {
+        // Whatever is just being created or deleted looks odd for a moment.
+        wait();
+        let still = look_for_oddities(cache);
+        found.retain(|oddity| still.contains(oddity));
+    }
+    found.into_iter().map(|(_, oddity)| oddity).collect()
+}
+
+/// Each with the folder of its run, if that can be read
+fn look_for_oddities(cache: &Path) -> Vec<(Option<PathBuf>, Oddity)> {
+    let seen = find(&runs(cache));
+    let errors = seen.errors.into_iter();
+    let unreadable = errors.map(|error| (None, Oddity::Unreadable(format!("{error:#}"))));
+    let odd = seen.runs.into_iter().filter_map(|run| {
+        let description = run.description.as_deref();
+        let session = description.and_then(Session::read);
+        let oddity = match run.state {
+            RunState::OnlyVm => Oddity::OnlyVm(session),
+            RunState::Dead => Oddity::OnlyFiles(session),
+            RunState::Alive if session.is_some() || description == Some(PREPARING) => return None,
+            RunState::Alive => Oddity::Unknown,
+        };
+        Some((Some(run.folder), oddity))
+    });
+    odd.chain(unreadable).collect()
 }
 
 type Create<'a> = Box<dyn Fn(&Path) -> Result<()> + 'a>;
@@ -640,6 +692,7 @@ fn read_cmdline(image: &Path) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs::File;
 
     #[test]
     fn the_same_reason_is_only_given_once() {
@@ -661,5 +714,26 @@ mod tests {
             lost(&[("a", "full"), (":repo", "gone")], 2),
             [a, "the caches of this session with the key ':repo': gone"]
         );
+    }
+
+    #[test]
+    fn a_session_that_just_starts_is_not_odd() {
+        let cache = tempfile::tempdir().unwrap();
+        let folder = runs(cache.path()).join("1");
+        fs::create_dir_all(&folder).unwrap();
+        let lock = File::create(folder.join("lock")).unwrap();
+        lock.lock().unwrap();
+        assert_eq!(lasting_oddities(cache.path(), || {}), [Oddity::Unknown]);
+        let describe = || fs::write(folder.join("session.json"), PREPARING).unwrap();
+        assert_eq!(lasting_oddities(cache.path(), describe), []);
+
+        // The same for one that has just ended
+        drop(lock);
+        assert_eq!(
+            lasting_oddities(cache.path(), || {}),
+            [Oddity::OnlyFiles(None)]
+        );
+        let remove = || fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(lasting_oddities(cache.path(), remove), []);
     }
 }

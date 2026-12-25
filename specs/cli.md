@@ -101,6 +101,10 @@ with the first problem.
 - **It says if something can be cleaned up**, how much space that would free at most, and with which command: caches of
   projects and worktrees that no longer exist, and answers about such projects. Caches can share space with each other.
   This is only a hint, neither a problem nor a warning.
+- **It finds what is left of sessions that have crashed.** If only files are left, this is a hint. If a VM still runs without
+  its hotdesk, this is a warning, because it uses memory. The next start of any session removes both. It also mentions
+  sessions that run but do not appear in the [list](#running-sessions), such as those of an older hotdesk,
+  and what it cannot read.
 - **It changes nothing and asks nothing**, and shows no secrets.
 - **It looks at what makes a session useless although it starts:** too little disk space for hotdesk's own data, and a server
   for the agent's API that cannot be reached. These are warnings, because both can change at any time, for example on a
