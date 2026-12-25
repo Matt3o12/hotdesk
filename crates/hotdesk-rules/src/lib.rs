@@ -26,6 +26,7 @@ pub enum Rule {
     /// The VM sees this instead of a file in a mounted folder. The host's file stays as it is.
     Cover(File),
     Link(Link),
+    Cache(Cache),
     /// An environment variable. ssh passes it on, so it cannot be one that means something to ssh
     /// itself, such as `HOME`.
     Variable(String, OsString),
@@ -82,6 +83,17 @@ pub struct Link {
     pub destination: PathBuf,
 }
 
+/// A folder that only VMs see, and that later ones get again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cache {
+    /// Tells it apart from the other ones.
+    pub name: String,
+    /// Where it appears in the VM.
+    pub target: PathBuf,
+    /// The home folder or the project, whichever contains the target. No other mounted folder may do that.
+    pub within: PathBuf,
+}
+
 impl Mount {
     /// A folder that has the same path on both sides.
     pub fn same_path(folder: &Path, access: Access) -> Self {
@@ -120,6 +132,8 @@ pub struct Plan {
     pub covers: Vec<File>,
     /// None of them is inside a mounted folder or below another link.
     pub links: Vec<Link>,
+    /// None of them contains anything else in this plan, or another one.
+    pub caches: Vec<Cache>,
     pub variables: Vec<(String, OsString)>,
     /// Optional folders that the VM does not see, usually because there are too many.
     pub left_out: Vec<PathBuf>,
@@ -136,12 +150,14 @@ impl Plan {
         let mut files = Vec::new();
         let mut covers = Vec::new();
         let mut links = Vec::new();
+        let mut caches = Vec::new();
         for rule in rules {
             match rule {
                 Rule::Mount(mount) => mounts.push(mount),
                 Rule::File(file) => files.push(file),
                 Rule::Cover(file) => covers.push(file),
                 Rule::Link(link) => links.push(link),
+                Rule::Cache(cache) => caches.push(cache),
                 Rule::Variable(name, value) => {
                     plan.variables.retain(|(other, _)| *other != name);
                     plan.variables.push((name, value));
@@ -149,6 +165,8 @@ impl Plan {
             }
         }
 
+        // Also those that are not mounted on their own, because another one shows them.
+        let folders: Vec<_> = mounts.iter().map(|mount| mount.target.clone()).collect();
         plan.add_mounts(mounts, &mut files)?;
         // There can be thousands, so do not compare all with each other.
         let mut targets = HashSet::new();
@@ -176,7 +194,48 @@ impl Plan {
             plan.covers.push(file);
         }
         plan.add_links(links);
+        for cache in caches {
+            plan.add_cache(cache, &folders)?;
+        }
         Ok(plan)
+    }
+
+    /// Fails if the cache would hide something else, or change a folder of the host other than the project.
+    fn add_cache(&mut self, cache: Cache, folders: &[PathBuf]) -> Result<()> {
+        let Cache {
+            name,
+            target,
+            within,
+        } = &cache;
+        let place = target.display();
+        for other in &self.caches {
+            ensure!(
+                other.name != *name,
+                "there are two caches with the name '{name}'"
+            );
+            ensure!(
+                !overlap(&other.target, target),
+                "the caches '{}' and '{name}' cannot contain each other: {} and {place}",
+                other.name,
+                other.target.display()
+            );
+        }
+        let folder = folders.iter().find(|folder| {
+            folder.starts_with(target)
+                || (target.starts_with(folder) && !within.starts_with(folder))
+        });
+        let file = self.files.iter().chain(&self.covers).map(|f| &f.target);
+        let link = self.links.iter().map(|link| &link.path);
+        if let Some(other) =
+            folder.or_else(|| file.chain(link).find(|other| overlap(other, target)))
+        {
+            bail!(
+                "the cache '{name}' cannot be at {place}, because hotdesk needs {} for something else",
+                other.display()
+            );
+        }
+        self.caches.push(cache);
+        Ok(())
     }
 
     /// Links only help, so those that would be in the way are left out. Inside a mounted folder,
@@ -287,6 +346,11 @@ impl Plan {
             .filter(|mount| target.starts_with(&mount.target))
             .max_by_key(|mount| mount.target.components().count())
     }
+}
+
+/// Whether one of the two contains the other, or both are the same.
+fn overlap(a: &Path, b: &Path) -> bool {
+    a.starts_with(b) || b.starts_with(a)
 }
 
 #[cfg(test)]
@@ -471,5 +535,84 @@ mod tests {
         assert_eq!(plan.files.len(), 1);
         assert_eq!(plan.files[0].content, b"2");
         assert_eq!(plan.variables, [("A".to_owned(), "2".into())]);
+    }
+
+    fn cache(name: &str, target: &str) -> Rule {
+        let within = if target.starts_with(HOME) { HOME } else { "/p" };
+        Rule::Cache(Cache {
+            name: name.into(),
+            target: target.into(),
+            within: within.into(),
+        })
+    }
+
+    #[test]
+    fn caches_can_be_in_the_project_and_in_the_home_folder() {
+        for project in [
+            vec![writable("/p")],
+            // Shown by a larger folder, or inside one
+            vec![writable("/p"), writable("/")],
+            vec![writable("/p"), optional("/")],
+        ] {
+            let caches = [cache("a", "/home/agent/.a/b"), cache("b", "/p/rust/target")];
+            let plan = Plan::new([caches.to_vec(), project].concat()).unwrap();
+            assert_eq!(plan.caches.len(), 2);
+        }
+    }
+
+    #[test]
+    fn caches_hide_nothing() {
+        let state = || at("/state", "/home/agent/.state", Access::Writable);
+        let link = || {
+            Rule::Link(Link {
+                path: "/home/agent/link".into(),
+                destination: "/p".into(),
+            })
+        };
+        for target in [
+            // The same as a folder, around it and inside
+            "/home/agent/.state",
+            "/home/agent/.state/a",
+            "/p/tree",
+            "/p/tree/target",
+            "/p/trees",
+            "/p/trees/a/target",
+            // Files and links
+            "/home/agent/.config",
+            "/home/agent/.config/file",
+            "/home/agent/link/target",
+            "/p/settings",
+        ] {
+            let message = error(vec![
+                state(),
+                writable("/p"),
+                // Already visible, but still something of its own
+                optional("/p/tree"),
+                writable("/p/trees/a"),
+                file("/home/agent/.config/file", ""),
+                Rule::Cover(File::new("/p/settings/file", "")),
+                link(),
+                cache("a", target),
+            ]);
+            assert!(message.contains("the cache 'a' cannot be at"), "{message}");
+        }
+    }
+
+    #[test]
+    fn caches_do_not_contain_each_other() {
+        for (a, b) in [("/p/a", "/p/a/b"), ("/p/a/b", "/p/a"), ("/p/a", "/p/a")] {
+            let message = error(vec![writable("/p"), cache("a", a), cache("b", b)]);
+            assert!(message.contains("cannot contain each other"), "{message}");
+        }
+        let message = error(vec![writable("/p"), cache("a", "/p/a"), cache("a", "/p/b")]);
+        assert!(message.contains("two caches"), "{message}");
+        assert!(
+            Plan::new(vec![
+                writable("/p"),
+                cache("a", "/p/a"),
+                cache("b", "/p/ab")
+            ])
+            .is_ok()
+        );
     }
 }
