@@ -18,7 +18,8 @@ configuration. Someone with one account may only have `claude`, while someone el
   unchanged, so `hotdesk --memory 8G claude --resume` needs no separator.
 - **The project is the Git worktree** that contains the current folder, or the current
   folder outside of Git.
-- The exit status is the agent's.
+- The exit status is the agent's. If hotdesk itself fails, it says so and returns 1. If a signal
+  such as Ctrl-C during the start ends it, it cleans up first.
 - An unknown or disabled name is an error that lists the available profiles.
 
 ## Commands
@@ -30,6 +31,9 @@ configuration. Someone with one account may only have `claude`, while someone el
 | `list`    | List running VMs                                             | Port forwarding |
 | `forward` | Make a port of a running VM available on the host            | Port forwarding |
 | `cache`   | Show and delete caches                                       | Simple cache    |
+
+Everything after `shell` goes to the shell unchanged, so `hotdesk shell -c 'make test'` runs a
+single command.
 
 Profiles and commands share one namespace. A profile cannot have the name of a command.
 

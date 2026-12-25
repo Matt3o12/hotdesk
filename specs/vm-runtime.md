@@ -9,6 +9,8 @@
 - A new template never replaces one that a running VM uses.
 - The VM is deleted when the agent exits. Whatever a crash leaves behind is cleaned up
   by a later start.
+- A VM that crashes, restarts or can no longer be reached ends its session, because nothing in
+  it can be continued. The user sees what it reported.
 - Files that an agent writes go to disk, never to a RAM disk.
 
 ## Resources
@@ -35,7 +37,8 @@ _Milestone "Mounts"._ Before it, a VM sees nothing of the host.
 ## Terminal
 
 The session behaves like a local one: colours, resizing, Ctrl-C, clipboard and piped
-input work, and the exit status is passed on. The user can also open a plain shell in the
+input work, and the exit status is passed on. If input or output is not a terminal, the program
+in the VM does not get one either, so that data passes through unchanged. The user can also open a plain shell in the
 same environment instead of starting an agent.
 
 The agent has full administrator rights inside the VM.

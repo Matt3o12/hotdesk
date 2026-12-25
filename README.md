@@ -11,7 +11,8 @@ The agent sits down at a clean desk, works on your files, and leaves. The VM is
 deleted afterwards. Your project folder, the agent's own state and the caches
 stay.
 
-**Status:** early development. The command exists but cannot start a VM yet.
+**Status:** early development. `hotdesk claude` and `hotdesk shell` open in a new VM, but it does
+not see the project yet and has no network.
 
 ## Goals
 
@@ -63,6 +64,16 @@ The VM's kernel and image need an aarch64-linux builder:
 nix build .#packages.aarch64-linux.vm-kernel
 nix build .#packages.aarch64-linux.vm-image
 ```
+
+The package sets these variables unless they are set already. A command built with Cargo needs
+the first two, and finds the programs, including `hotdesk-connect`, through `PATH` if there is no `HOTDESK_TOOLS`.
+
+| Variable            | Meaning                                                            |
+| ------------------- | ------------------------------------------------------------------ |
+| `HOTDESK_KERNEL`    | The kernel's file                                                  |
+| `HOTDESK_IMAGE`     | Folder with the image                                              |
+| `HOTDESK_TOOLS`     | Folder with the programs that hotdesk runs on the host             |
+| `HOTDESK_CACHE_DIR` | Where hotdesk stores its data. `~/.cache/hotdesk` if it is not set |
 
 ## License
 

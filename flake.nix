@@ -8,8 +8,9 @@
     let
       inherit (nixpkgs) lib;
 
-      # Hosts that can run the command.
-      hosts = [ "aarch64-darwin" ];
+      # Hosts that can run the command, and the system of their VMs.
+      guests.aarch64-darwin = "aarch64-linux";
+      hosts = lib.attrNames guests;
       # Systems with checks and a development shell. This includes those of CI runners.
       systems = hosts ++ [
         "aarch64-linux"
@@ -33,15 +34,26 @@
           vm-image = pkgs.callPackage ./nix/vm-image { };
         };
 
+      # The command alone. It can be built and tested without the VM's kernel and image.
       hotdesk = pkgs: pkgs.callPackage ./nix/package.nix { };
       formatter = pkgs: pkgs.callPackage ./nix/formatter.nix { };
     in
     {
       packages =
-        forSystems hosts (pkgs: {
-          default = hotdesk pkgs;
-        })
-        // lib.genAttrs [ "aarch64-linux" ] vmPackages;
+        forSystems hosts (
+          pkgs:
+          let
+            inherit (pkgs.stdenv.hostPlatform) system;
+            inherit (self.packages.${guests.${system}}) vm-image vm-kernel;
+          in
+          {
+            default = pkgs.callPackage ./nix/with-vm.nix {
+              hotdesk = hotdesk pkgs;
+              inherit vm-image vm-kernel;
+            };
+          }
+        )
+        // lib.genAttrs (lib.attrValues guests) vmPackages;
 
       formatter = forSystems systems formatter;
 

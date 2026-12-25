@@ -10,7 +10,7 @@
 #
 #   - The line @@HOTDESK-READY on the console (hvc0) means that it can connect to the SSH
 #     server. The login itself waits until the basic system is up, usually a few
-#     milliseconds later.
+#     milliseconds later. If the line appears again, the VM was restarted.
 #   - vsock port 22 is an SSH server. The users root and agent need no password or key.
 #   - vsock port 1024 is a QEMU guest agent that can only set the clock. It starts after the
 #     marker, and earlier connections are closed.
@@ -55,7 +55,7 @@ let
     # Enlarging the image leaves inode tables to be cleared. Do not write gigabytes of zeros
     # to every copy for that.
     "rootflags=noinit_itable"
-    # Stop the VM instead of waiting for someone to look at a crash.
+    # Restart instead of waiting for someone to look at a crash. The host notices it.
     "panic=-1"
     "reboot=t"
     # Only errors.
