@@ -18,14 +18,14 @@ not depend on a particular agent. Claude Code is the first and the default.
 ## Claude Code
 
 - **The host's configuration folder** appears at Claude's usual place in the VM. The
-  environment decides which one it is, and later the profile. Paths of the host that lead into it
+  profile decides which one it is, or else the environment. Paths of the host that lead into it
   work too. It has to pass the same checks as other [mounted folders](vm-runtime.md#mounts), and
   must not be reached through a link that the VM could change. If it does not exist, starting Claude
   creates it, and a plain shell does not.
-- **Claude's own state next to the folder** is only copied, if the environment does not name a
+- **Claude's own state next to the folder** is only copied, if neither names a
   folder. What Claude changes there is lost. If there is a login, the copy says that Claude's first
   questions were answered. Otherwise every VM would ask for the login again.
-- **Whether to trust a project is only asked once.** If the environment names a folder, Claude itself
+- **Whether to trust a project is only asked once.** If one is named, Claude itself
   keeps the answer there. The folder is shared, so an agent can write answers for any project into it,
   and Claude on the host uses them too. Otherwise, hotdesk remembers for later VMs that the user has
   agreed, and for all worktrees of the repository. It does so when Claude ends. Answers in a plain
@@ -61,8 +61,8 @@ not depend on a particular agent. Claude Code is the first and the default.
 - **On Linux, the VM and the host share one login**, because Claude always keeps it in the configuration folder. An
   agent can read it, and also replace or delete it, so that Claude on the host uses another account or asks for the
   login again. Claude stores the logins of MCP servers in the same file, so an agent gets them too. If
-  `CLAUDE_CONFIG_DIR` names another folder when hotdesk starts, VMs have a login of their own there, and settings
-  and sessions of their own as well.
+  `CLAUDE_CONFIG_DIR` or the `state` of a [profile](configuration.md#profiles) names another folder, VMs have a login
+  of their own there, and settings and sessions of their own as well.
 - **Sessions can be resumed** from another VM or on the host, because project paths match.
 
 Several sessions at once share this folder. If file locks do not work between VMs, they

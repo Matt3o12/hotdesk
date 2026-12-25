@@ -66,7 +66,7 @@ plain system. `HOTDESK_DEV_SHELL` sets the same for all runs, and the option win
 ## Shells and profiles
 
 _Milestone "Profiles"._ `--profile NAME` opens the shell in the environment of a profile, with its login and
-variables. The same limits apply as for the agent. **Without it, a shell gets no login, no state and no variables of
+variables. With `config`, it shows the settings of the profile. Everything else refuses the option. The same limits apply as for the agent. **Without it, a shell gets no login, no state and no variables of
 any agent**, so nobody uses the wrong account by accident. The user can still log in by hand there. Before this
 milestone, every shell gets the environment of `claude`, including its login.
 
@@ -75,8 +75,3 @@ milestone, every shell gets the environment of `claude`, including its login.
 Completion for bash, fish and zsh covers commands, options, the profiles that are enabled,
 and running VMs where a command expects one. It is part of the package, and the Nix build
 installs it.
-
-## Before there are profiles
-
-`claude` is built in and always available. It arrives with the first VM, together with `shell`
-and the options for memory and CPUs. The option for more folders follows with the mounts.

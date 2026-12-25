@@ -1,15 +1,28 @@
 use std::{
+    borrow::Cow,
     ffi::{OsStr, OsString},
     num::NonZeroU32,
     os::unix::ffi::OsStrExt,
     path::PathBuf,
 };
 
-use anyhow::{Result, bail};
+use anyhow::{Result, ensure};
 use clap::Parser;
 use hotdesk_config::Memory;
 use hotdesk_dev_shell::Choice;
 use hotdesk_folders::Added;
+
+const SHELL: &str = "shell";
+
+/// All commands. A profile cannot have the same name.
+pub const COMMANDS: &[&str] = &[SHELL, "config", "cache"];
+/// They do not exist yet, but profiles should not be in their way later.
+const LATER: &[&str] = &["forward", "list", "projects"];
+
+/// Whether a profile could not be started, because the name means something else.
+pub fn is_command(name: &str) -> bool {
+    [COMMANDS, LATER].concat().contains(&name)
+}
 
 /// Start a coding agent in a disposable Linux VM
 #[derive(Debug, Parser)]
@@ -17,13 +30,17 @@ use hotdesk_folders::Added;
     version,
     arg_required_else_help = true,
     override_usage = "hotdesk [OPTIONS] PROFILE [AGENT ARGUMENTS...]\n       hotdesk [OPTIONS] COMMAND",
-    after_help = "Profiles:\n  claude  Claude Code\n\n\
+    after_help = "Profiles:\n  claude  Claude Code. The global file can change or disable it, and add others\n\n\
                   Commands:\n  shell   Open a shell instead of an agent. Its arguments go to Bash\n  \
                   config  Print the settings for a session here, and where each one comes from\n  \
                   cache   Show the caches of all projects, or delete those of one",
     disable_help_subcommand = true
 )]
 pub struct Cli {
+    /// Open the shell with the settings and the login of this profile. Also for 'config'
+    #[arg(long, value_name = "NAME")]
+    profile: Option<String>,
+
     /// Memory of the VM, for example 512M or 8G [default: 2G]
     #[arg(long, value_name = "SIZE")]
     pub memory: Option<Memory>,
@@ -75,10 +92,17 @@ pub enum CacheAction {
     },
 }
 
+/// Runs in a VM.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Program {
+    /// An agent, and not only a shell
+    pub is_agent: bool,
+    pub command: Vec<OsString>,
+}
+
 /// What to do.
 pub enum Task<'a> {
-    /// Run this command in a VM.
-    Run(Vec<OsString>),
+    Run(Program),
     /// Show the settings.
     Config,
     /// Look after the caches. Without an action, show them.
@@ -99,32 +123,57 @@ impl Cli {
         self.add_dir.iter().map(added).collect()
     }
 
-    /// Whether an agent runs in the VM, and not only a shell.
-    pub fn starts_agent(&self) -> bool {
-        matches!(&self.start, Start::Name(words) if words.first().is_some_and(|name| name != "shell"))
+    /// The profile whose settings count, and whether an agent was started by this name.
+    pub fn profile(&self) -> Option<(Cow<'_, str>, bool)> {
+        match (&self.profile, &self.start) {
+            (Some(name), _) => Some((name.into(), false)),
+            (None, Start::Name(words)) => match words.first() {
+                Some(name) if name == SHELL => None,
+                name => Some((
+                    name.map(|name| name.to_string_lossy()).unwrap_or_default(),
+                    true,
+                )),
+            },
+            (None, _) => None,
+        }
     }
 
     pub fn task(&self) -> Result<Task<'_>> {
         let words = match &self.start {
             Start::Config => return Ok(Task::Config),
-            Start::Cache { action } => return Ok(Task::Cache(action.as_ref())),
+            Start::Cache { action } => {
+                self.refuse_profile("cache")?;
+                return Ok(Task::Cache(action.as_ref()));
+            }
             Start::Name(words) => words,
         };
         let (name, arguments) = words
             .split_first()
             .unwrap_or((const { &OsString::new() }, &[]));
-        let program: &[&str] = match name.to_str() {
-            Some("claude") => &["claude"],
-            Some("shell") => &["bash", "--login"],
-            _ => bail!(
-                "there is no profile or command named '{}'. Available are: claude, shell, config, cache",
-                name.display()
-            ),
+        let is_agent = name != SHELL;
+        if is_agent {
+            self.refuse_profile(&name.to_string_lossy())?;
+        }
+        // All profiles start the same agent, because there is only one.
+        let program: &[&str] = if is_agent {
+            &["claude"]
+        } else {
+            &["bash", "--login"]
         };
         let program = program.iter().map(OsString::from);
-        Ok(Task::Run(
-            program.chain(arguments.iter().cloned()).collect(),
-        ))
+        Ok(Task::Run(Program {
+            is_agent,
+            command: program.chain(arguments.iter().cloned()).collect(),
+        }))
+    }
+
+    /// The user could believe that the profile has an effect.
+    fn refuse_profile(&self, name: &str) -> Result<()> {
+        ensure!(
+            self.profile.is_none(),
+            "--profile is only for 'shell' and 'config', not for '{name}'. 'hotdesk NAME' starts a profile"
+        );
+        Ok(())
     }
 }
 
@@ -156,9 +205,10 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(cli.memory.map(Memory::mib), Some(8192));
-        let Task::Run(command) = cli.task().unwrap() else {
+        let Task::Run(Program { is_agent, command }) = cli.task().unwrap() else {
             panic!("no program");
         };
+        assert!(is_agent);
         assert_eq!(command, ["claude", "--memory", "1G", "--", "--help", ""]);
     }
 
@@ -176,14 +226,12 @@ mod tests {
         assert_eq!(action(&["cache", "delete"]), delete(None));
         assert_eq!(action(&["cache", "delete", "/a b"]), delete(Some("/a b")));
         assert!(parse(&["cache", "remove"]).is_err());
-        assert!(!parse(&["cache"]).unwrap().starts_agent());
     }
 
     #[test]
     fn options_have_an_effect_on_the_settings() {
         let cli = parse(&["--memory", "8G", "config"]).unwrap();
         assert!(matches!(cli.task().unwrap(), Task::Config));
-        assert!(!cli.starts_agent());
         assert!(parse(&["config", "a"]).is_err());
     }
 
@@ -207,11 +255,33 @@ mod tests {
     }
 
     #[test]
-    fn unknown_names_are_errors() {
-        for name in ["claud", "help", ""] {
-            assert!(parse(&[name]).unwrap().task().is_err());
-        }
+    fn a_name_is_missing() {
         assert!(parse(&["--memory", "2G"]).is_err());
+    }
+
+    #[test]
+    fn a_profile_is_a_name_or_an_option() {
+        let profile = |args: &[&str]| {
+            let cli = parse(args).unwrap();
+            let profile = cli.profile();
+            profile.map(|(name, is_agent)| (name.into_owned(), is_agent))
+        };
+        assert_eq!(
+            profile(&["work", "--profile", "a"]),
+            Some(("work".into(), true))
+        );
+        assert_eq!(profile(&["shell", "--profile", "a"]), None);
+        assert_eq!(profile(&["config"]), None);
+        for command in ["shell", "config"] {
+            let args = ["--profile", "work", command];
+            assert_eq!(profile(&args), Some(("work".into(), false)));
+            assert!(parse(&args).unwrap().task().is_ok());
+        }
+        for command in ["cache", "claude", "work"] {
+            let cli = parse(&["--profile", "work", command]).unwrap();
+            let error = cli.task().err().unwrap().to_string();
+            assert!(error.contains(&format!("not for '{command}'")), "{error}");
+        }
     }
 
     #[test]

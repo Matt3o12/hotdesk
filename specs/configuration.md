@@ -61,13 +61,17 @@ Everything else is only available in the files. An empty variable counts as miss
 
 ## Profiles
 
-A profile names an agent and its settings, and is started by that name. Profiles usually
-live in the global file.
+A profile names an agent and its settings, and is started by that name. Profiles are only possible in the global
+file.
 
-- **A profile can inherit from another** and only state the differences.
 - **`claude` is built in.** It can be changed, or disabled and only used as a base.
-- A profile can set anything an agent needs, such as its state folder and environment
-  variables, and also general settings such as memory.
+- **All others inherit from another profile** and only state the differences. That is how they get their agent, so
+  a profile that inherits from nothing is an error.
+- **A profile can set everything that a file can**, such as variables and memory, and also the folder with the
+  agent's state. It wins over the rest of the global file, and the project file wins over it.
+- **Mistakes in a profile are errors for every session**, also for those that do not use it.
+- **Claude's variables from the host reach every profile**, see [agent-runtimes](agent-runtimes.md). Somebody who
+  sets an address or a token there for one account has to switch it off in the others.
 - **Secrets are not written into the file.** A profile can name a file that is read when the
   agent starts, or an environment variable to pass on.
 
@@ -87,6 +91,11 @@ enable = false
 [profiles.claude-private]
 inherits = "claude"
 state = "~/.local/state/claude/private"
+
+# Only needed if the host sets them, for example for work
+[profiles.claude-private.env]
+ANTHROPIC_BASE_URL = false
+ANTHROPIC_AUTH_TOKEN = false
 
 [profiles.claude-work]
 inherits = "claude"

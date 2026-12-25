@@ -1,15 +1,12 @@
-use std::{collections::BTreeMap, fs, num::NonZeroU32, path::Path};
+use std::{collections::BTreeMap, num::NonZeroU32, path::Path};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::Result;
 use serde::Deserialize;
 
 use crate::{Cache, File, Memory, Mount, Switch, Variable, host_path};
 
-/// More than anybody writes by hand.
-const MAX_SIZE: u64 = 1 << 20;
-
 /// What one source says. Everything is optional.
-#[derive(Debug, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Layer {
     pub memory: Option<Memory>,
@@ -23,37 +20,63 @@ pub struct Layer {
     pub kvm: Kvm,
 }
 
-#[derive(Debug, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Git {
     pub copy_ignore: Option<bool>,
     pub other_worktrees: Option<bool>,
 }
 
-#[derive(Debug, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Kvm {
     pub enable: Option<bool>,
     pub require: Option<bool>,
 }
 
-impl Layer {
-    /// Paths of the host become absolute.
-    pub fn read(path: &Path, home: &Path) -> Result<Self> {
-        let read = || {
-            let metadata = fs::metadata(path)?;
-            // Reading something else could take forever.
-            ensure!(metadata.is_file(), "this is not a file");
-            ensure!(metadata.len() <= MAX_SIZE, "the file is too large");
-            Self::parse(&fs::read_to_string(path)?)
-        };
-        let mut layer = read()
-            .with_context(|| format!("cannot use the configuration in {}", path.display()))?;
-        layer.resolve(path.parent().unwrap_or(path), home);
-        Ok(layer)
-    }
+/// A table of a file with all settings of a [`Layer`] and some more. Serde can combine two structs by itself, but
+/// then it does not say in which line a mistake is.
+macro_rules! table {
+    ($name:ident { $($field:ident: $type:ty,)* }) => {
+        #[derive(Default, serde::Deserialize)]
+        #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+        struct $name {
+            memory: Option<$crate::Memory>,
+            cpus: Option<std::num::NonZeroU32>,
+            dev_shell: Option<String>,
+            mounts: std::collections::BTreeMap<String, $crate::Switch<$crate::Mount>>,
+            files: std::collections::BTreeMap<String, $crate::Switch<$crate::File>>,
+            env: std::collections::BTreeMap<String, $crate::Switch<$crate::Variable>>,
+            caches: std::collections::BTreeMap<String, $crate::Switch<$crate::Cache>>,
+            git: $crate::layer::Git,
+            kvm: $crate::layer::Kvm,
+            $($field: $type,)*
+        }
 
-    fn resolve(&mut self, folder: &Path, home: &Path) {
+        impl $name {
+            /// Separates the settings from the rest. Paths of the host become absolute.
+            fn split(self, folder: &std::path::Path, home: &std::path::Path) -> ($crate::Layer, $($type,)*) {
+                let mut layer = $crate::Layer {
+                    memory: self.memory,
+                    cpus: self.cpus,
+                    dev_shell: self.dev_shell,
+                    mounts: self.mounts,
+                    files: self.files,
+                    env: self.env,
+                    caches: self.caches,
+                    git: self.git,
+                    kvm: self.kvm,
+                };
+                layer.resolve(folder, home);
+                (layer, $(self.$field,)*)
+            }
+        }
+    };
+}
+pub(crate) use table;
+
+impl Layer {
+    pub(crate) fn resolve(&mut self, folder: &Path, home: &Path) {
         for Mount { path, .. } in active(&mut self.mounts) {
             *path = host_path::resolve(path, folder, home);
         }
@@ -84,16 +107,9 @@ mod tests {
     use super::*;
     use crate::Kind;
 
-    fn read(content: &str) -> Result<Layer> {
-        let folder = tempfile::tempdir().unwrap();
-        let path = folder.path().join("hotdesk.toml");
-        fs::write(&path, content).unwrap();
-        Layer::read(&path, Path::new("/home/me"))
-    }
-
     #[test]
     fn caches_have_a_short_and_a_long_form() {
-        let layer = read(
+        let layer = Layer::parse(
             r#"
             [caches]
             downloads = "~/.cache/tool"
@@ -122,8 +138,8 @@ mod tests {
                 ("other", Some(("other", Kind::Copy))),
             ]
         );
-        assert_eq!(read("").unwrap(), Layer::default());
-        assert_eq!(read("[caches]").unwrap(), Layer::default());
+        assert_eq!(Layer::parse("").unwrap(), Layer::default());
+        assert_eq!(Layer::parse("[caches]").unwrap(), Layer::default());
     }
 
     #[test]
@@ -194,74 +210,5 @@ mod tests {
                 Switch(None),
             ]
         );
-    }
-
-    #[test]
-    fn mistakes_are_explained() {
-        for (content, message) in [
-            ("memori = \"4G\"", "unknown field `memori`"),
-            ("dev_shell = \"a\"", "unknown field `dev_shell`"),
-            ("memory = 4", "expected an amount in quotes"),
-            ("memory = \"4\"", "a number with M or G at the end"),
-            ("cpus = 0", "nonzero"),
-            ("cpus = -1", "nonzero"),
-            ("cpus = \"4\"", "invalid type"),
-            ("[caches.pool]\nbuild = \"target\"", "unknown field `build`"),
-            (
-                "[caches]\na = 1",
-                "expected a path, a table with a path, or false",
-            ),
-            ("[caches]\na = true", "only false is possible"),
-            ("[caches]\na = {}", "missing field `path`"),
-            (
-                "[caches]\na = { path = \"a\", type = \"pool\" }",
-                "unknown variant `pool`, expected `copy`",
-            ),
-            (
-                "[caches]\na = { path = \"a\", size = 1 }",
-                "unknown field `size`",
-            ),
-            ("[caches]\na = \"a\"\na = \"b\"", "duplicate key"),
-            ("caches = 1", "invalid type"),
-            ("[mounts]\na = \"\"", "the path is empty"),
-            ("[mounts]\na = \"~b\"", "only your own home folder"),
-            (
-                "[mounts]\na = { path = \"/a\", readonly = true }",
-                "unknown field `readonly`, expected `path` or `read-only`",
-            ),
-            (
-                "[files]\na = { target = \"~/.a\" }",
-                "missing field `source`",
-            ),
-            ("[env]\nA = 1", "expected a text in quotes"),
-            ("[env]\nA = true", "only false is possible"),
-            ("[env]\nA = \"\\u0000\"", "cannot contain a zero"),
-            ("[env]\nA = {}", "either 'file' or 'forward'"),
-            (
-                "[env]\nA = { file = \"/a\", forward = true }",
-                "either 'file' or 'forward'",
-            ),
-            ("[env]\nA = { forward = false }", "use false instead"),
-            ("[env]\nA = { value = \"a\" }", "unknown field `value`"),
-            ("[git]\nignore = true", "unknown field `ignore`"),
-            ("[git]\ncopy-ignore = 1", "expected a boolean"),
-            ("[kvm]\nhypervisor = \"a\"", "unknown field `hypervisor`"),
-            ("[kvm]\nenable = \"yes\"", "expected a boolean"),
-            ("[caches", "TOML parse error"),
-        ] {
-            let error = format!("{:#}", read(content).unwrap_err());
-            assert!(error.contains(message), "{content}: {error}");
-            assert!(error.contains("hotdesk.toml"), "{error}");
-            // Where it is
-            assert!(error.contains("line"), "{error}");
-        }
-    }
-
-    #[test]
-    fn only_files_are_read() {
-        let folder = tempfile::tempdir().unwrap();
-        assert!(Layer::read(folder.path(), folder.path()).is_err());
-        assert!(Layer::read(&folder.path().join("missing"), folder.path()).is_err());
-        assert!(read(&"#".repeat(2 << 20)).is_err());
     }
 }

@@ -2,10 +2,12 @@
 //!
 //! This only says what the user wants. Whether it is possible is decided by those who use it.
 
+mod document;
 mod entry;
 mod host_path;
 mod layer;
 mod memory;
+mod profile;
 mod show;
 
 use std::{
@@ -17,10 +19,12 @@ use std::{
 };
 
 pub use crate::{
+    document::Global,
     entry::{Cache, File, Kind, Mount, Switch, Variable},
     host_path::resolve,
     layer::Layer,
     memory::Memory,
+    profile::{Chosen, Profiles},
 };
 
 /// Where a setting comes from.
@@ -29,6 +33,11 @@ pub enum Source {
     /// hotdesk itself
     Default,
     File(PathBuf),
+    /// In the global file
+    Profile {
+        name: String,
+        file: PathBuf,
+    },
     Variable(&'static str),
     Option(&'static str),
 }
@@ -38,6 +47,9 @@ impl fmt::Display for Source {
         match self {
             Self::Default => formatter.write_str("default"),
             Self::File(path) => path.display().fmt(formatter),
+            Self::Profile { name, file } => {
+                write!(formatter, "{}, profile '{name}'", file.display())
+            }
             Self::Variable(name) | Self::Option(name) => formatter.write_str(name),
         }
     }

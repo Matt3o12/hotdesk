@@ -11,13 +11,13 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail};
-use hotdesk_config::{Config, Layer, Source, Switch, resolve};
+use hotdesk_config::{Chosen, Config, Global, Layer, Profiles, Source, Switch, resolve};
 use hotdesk_dev_shell::Choice;
 use hotdesk_folders::{Added, Folders, real};
 use hotdesk_notice::printable;
 
 use crate::{
-    cli::Cli,
+    cli::{COMMANDS, Cli, is_command},
     settings::{existing, path},
 };
 
@@ -37,6 +37,10 @@ pub struct Configuration {
     /// All folders besides the project: those from options, and the mounts of `config` that have not become
     /// one of them.
     pub added: Vec<Added>,
+    /// The name of the profile that counts
+    profile: Option<String>,
+    /// The folder with the agent's state, if the profile names one
+    pub state: Option<PathBuf>,
     files: Files,
 }
 
@@ -50,20 +54,7 @@ struct Files {
 
 impl Configuration {
     pub fn load(cli: &Cli, home: &Path) -> Result<Self> {
-        let files = Files::find(home)?;
-        let mut configuration = Self {
-            config: Config::default(),
-            dev_shell: Choice::default(),
-            added: cli.added(),
-            files,
-        };
-        // From general to specific
-        if configuration.files.has_global {
-            configuration.add_file(&configuration.files.global.clone(), home)?;
-        }
-        if let Some(project) = configuration.files.project.clone() {
-            configuration.add_file(&project, home)?;
-        }
+        let mut configuration = Self::from_files(cli, Files::find(home)?, home)?;
         let current = env::current_dir().context("cannot use the current folder")?;
         configuration.add_variables(cli, &|name| env::var_os(name), &current, home)?;
         configuration.add_options(cli, &current, home);
@@ -71,20 +62,77 @@ impl Configuration {
         Ok(configuration)
     }
 
-    fn add_file(&mut self, path: &Path, home: &Path) -> Result<()> {
-        let layer = Layer::read(path, home)?;
+    fn from_files(cli: &Cli, files: Files, home: &Path) -> Result<Self> {
+        let mut configuration = Self {
+            config: Config::default(),
+            dev_shell: Choice::default(),
+            added: cli.added(),
+            profile: None,
+            state: None,
+            files,
+        };
+        // From general to specific
+        let profiles = configuration.add_global(home)?;
+        if let Some((name, is_agent)) = cli.profile() {
+            let chosen = profiles.choose(&name).map_err(|error| {
+                if is_agent {
+                    anyhow!("{error}. Commands are: {}", COMMANDS.join(", "))
+                } else {
+                    error
+                }
+            })?;
+            configuration.add_profile(&name, chosen, home)?;
+        }
+        if let Some(project) = configuration.files.project.clone() {
+            let layer = Layer::read(&project, home)?;
+            configuration.add_layer(layer, &project, &Source::File(project.clone()), home)?;
+        }
+        Ok(configuration)
+    }
+
+    /// Adds what the global file says for all sessions.
+    fn add_global(&mut self, home: &Path) -> Result<Profiles> {
+        if !self.files.has_global {
+            return Ok(Profiles::default());
+        }
+        let path = self.files.global.clone();
+        let Global { layer, profiles } = Global::read(&path, home)?;
+        if let Some(name) = profiles.names().find(|name| is_command(name)) {
+            bail!(
+                "a profile in {} cannot be named '{name}', because that is a command",
+                path.display()
+            );
+        }
+        self.add_layer(layer, &path, &Source::File(path.clone()), home)?;
+        Ok(profiles)
+    }
+
+    fn add_profile(&mut self, name: &str, chosen: Chosen, home: &Path) -> Result<()> {
+        let Chosen { layers, state } = chosen;
+        let file = self.files.global.clone();
+        for (name, layer) in layers {
+            let source = Source::Profile {
+                name,
+                file: file.clone(),
+            };
+            self.add_layer(layer, &file, &source, home)?;
+        }
+        self.profile = Some(name.to_owned());
+        self.state = state;
+        Ok(())
+    }
+
+    /// Adds settings from this file.
+    fn add_layer(&mut self, layer: Layer, file: &Path, source: &Source, home: &Path) -> Result<()> {
         let choice = layer
             .dev_shell
             .as_deref()
             .map(Choice::from_str)
             .transpose()
-            .map_err(|error| anyhow!("dev-shell in {} is not usable: {error}", path.display()))?;
-        let folder = path.parent().unwrap_or(path);
-        self.add(
-            layer,
-            choice.map(|choice| starting_at(choice, folder, home)),
-            &Source::File(path.to_owned()),
-        );
+            .map_err(|error| anyhow!("dev-shell in {source} is not usable: {error}"))?;
+        let folder = file.parent().unwrap_or(file);
+        let choice = choice.map(|choice| starting_at(choice, folder, home));
+        self.add(layer, choice, source);
         Ok(())
     }
 
@@ -141,7 +189,7 @@ impl Configuration {
             .iter()
             .map(|option| (real(&option.path), option.read_only))
             .collect();
-        let global = Source::File(self.files.global.clone());
+        let project = self.files.project.clone().map(Source::File);
         for (name, setting) in &mut self.config.mounts.0 {
             let Switch(Some(mount)) = &mut setting.value else {
                 continue;
@@ -154,7 +202,7 @@ impl Configuration {
                 setting.source = Source::Option(ADD_DIR);
             } else {
                 let mut origin = format!("the mount '{name}' in {}", setting.source);
-                if setting.source == global {
+                if Some(&setting.source) != project.as_ref() {
                     // It may only be in the way of this project.
                     let _ = write!(
                         origin,
@@ -195,7 +243,17 @@ impl Configuration {
                 Some(file) => format!("# Project file: {}", file.display()),
                 None => format!("# Project file: none, {PROJECT} is not set"),
             },
+            match &self.profile {
+                Some(name) => format!("# Profile: {name}"),
+                None => "# Profile: none, as for 'hotdesk shell'. --profile chooses one".to_owned(),
+            },
         ];
+        if let Some(state) = &self.state {
+            lines.push(format!(
+                "# Folder with the agent's state: {}",
+                state.display()
+            ));
+        }
         // They have no name.
         for option in self.added.iter().filter(|added| added.origin.is_none()) {
             let access = if option.read_only {
@@ -299,20 +357,14 @@ mod tests {
         let file = folder.join("hotdesk.toml");
         fs::write(&file, content).unwrap();
         let cli = Cli::parse_from([&["hotdesk"], options, &["shell"]].concat());
-        let mut configuration = Configuration {
-            config: Config::default(),
-            dev_shell: Choice::default(),
-            added: cli.added(),
-            files: Files {
-                global: folder.join("missing"),
-                has_global: false,
-                project: Some(file.clone()),
-            },
+        let files = Files {
+            global: folder.join("missing"),
+            has_global: false,
+            project: Some(file),
         };
-        configuration
-            .add_file(&file, Path::new("/home/me"))
-            .unwrap();
-        configuration.add_options(&cli, folder, Path::new("/home/me"));
+        let home = Path::new("/home/me");
+        let mut configuration = Configuration::from_files(&cli, files, home).unwrap();
+        configuration.add_options(&cli, folder, home);
         configuration.add_mounts();
         configuration
     }
@@ -343,7 +395,7 @@ mod tests {
         let origin = |is_global| {
             let mut configuration = configuration(folder.path(), "[mounts]\na = \"/a\"", &[]);
             if is_global {
-                configuration.files.global = folder.path().join("hotdesk.toml");
+                configuration.files.project = None;
             }
             configuration.added.clear();
             configuration.add_mounts();
@@ -351,6 +403,69 @@ mod tests {
         };
         assert!(origin(true).contains("'a = false' in the project file"));
         assert!(!origin(false).contains("false"));
+    }
+
+    #[test]
+    fn a_profile_is_between_the_global_and_the_project_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let global = folder.path().join("global.toml");
+        let project = folder.path().join("project.toml");
+        fs::write(
+            &global,
+            "memory = \"3G\"\ncpus = 1\ndev-shell = \"a\"\n[env]\nA = \"global\"\nB = \"global\"\n\
+             [profiles.claude]\nenable = false\ncpus = 2\nmemory = \"4G\"\n\
+             [profiles.work]\ninherits = \"claude\"\nstate = \"work\"\nmemory = \"5G\"\ndev-shell = \"./b\"\n\
+             [profiles.work.env]\nA = \"work\"\nB = \"work\"\n\
+             [profiles.work.mounts]\nnotes = \"notes\"",
+        )
+        .unwrap();
+        fs::write(&project, "[env]\nB = \"project\"").unwrap();
+        let load = |args: &[&str]| {
+            let cli = Cli::parse_from([&["hotdesk"], args].concat());
+            let files = Files {
+                global: global.clone(),
+                has_global: true,
+                project: Some(project.clone()),
+            };
+            let mut configuration = Configuration::from_files(&cli, files, Path::new("/home/me"))?;
+            configuration.add_mounts();
+            Ok::<_, anyhow::Error>(configuration)
+        };
+        for args in [&["work"] as &[&str], &["--profile", "work", "shell"]] {
+            let configuration = load(args).unwrap();
+            assert_eq!(configuration.state, Some(folder.path().join("work")));
+            assert_eq!(
+                configuration.dev_shell.to_string(),
+                folder.path().join("b").display().to_string()
+            );
+            let origin = configuration.added[0].origin.clone().unwrap();
+            assert!(
+                origin.contains("profile 'work' ('notes = false'"),
+                "{origin}"
+            );
+            let shown = configuration.show();
+            let global = global.display();
+            for line in [
+                "# Profile: work".to_owned(),
+                format!("memory = \"5G\"  # {global}, profile 'work'"),
+                format!("cpus = 2  # {global}, profile 'claude'"),
+                format!("A = \"work\"  # {global}, profile 'work'"),
+                format!("B = \"project\"  # {}", project.display()),
+            ] {
+                assert!(shown.lines().any(|other| other == line), "{line}\n{shown}");
+            }
+        }
+        let plain = load(&["shell"]).unwrap();
+        assert_eq!((plain.config.cpus.value.get(), plain.state), (1, None));
+
+        let error = |args: &[&str]| load(args).err().unwrap().to_string();
+        assert_eq!(
+            error(&["claude"]),
+            "the profile 'claude' is disabled. Available are: work. Commands are: shell, config, cache"
+        );
+        assert!(error(&["--profile", "a", "shell"]).ends_with("Available are: work"));
+        fs::write(&global, "[profiles.list]\ninherits = \"claude\"").unwrap();
+        assert!(error(&["shell"]).contains("cannot be named 'list'"));
     }
 
     #[test]

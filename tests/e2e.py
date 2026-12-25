@@ -3350,6 +3350,65 @@ class ConfigurationLimits(ConfigurationTest):
         result = run(*options, "config", cwd=self.main, env=env)
         self.assertEqual((result.returncode, result.stderr), (0, b""))
 
+    def test_profiles_are_chosen_by_name(self):
+        self.global_file.write_text("""
+            memory = "3G"
+            [profiles.claude]
+            enable = false
+            memory = "4G"
+            [profiles.work]
+            inherits = "claude"
+            state = "~/work-state"
+            [profiles.work.env]
+            ANTHROPIC_AUTH_TOKEN = { file = "~/token" }
+        """)
+
+        def refuse(message, *arguments):
+            result = run(*arguments, cwd=self.main, env=self.variables())
+            self.assertEqual((result.returncode, result.stdout), (1, b""))
+            self.assertIn(message, result.stderr.decode())
+
+        def config(*options):
+            result = run(*options, "config", cwd=self.main, env=self.variables())
+            self.assertEqual((result.returncode, result.stderr), (0, b""))
+            return result.stdout.decode()
+
+        for name, message in (
+            ("claude", "the profile 'claude' is disabled"),
+            ("wrok", "there is no profile named 'wrok'"),
+        ):
+            message += ". Available are: work"
+            with self.subTest(name):
+                refuse(f"{message}. Commands are: shell, config, cache", name)
+                refuse(message, "--profile", name, "shell")
+                refuse(message, "--profile", name, "config")
+        refuse("'hotdesk NAME' starts a profile", "--profile", "work", "work")
+        refuse("not for 'cache'", "--profile", "work", "cache")
+        # It gets as far as the first thing that is missing.
+        refuse("cannot set the variable 'ANTHROPIC_AUTH_TOKEN'", "work")
+
+        self.assertIn('memory = "3G"', config())
+        shown = config("--profile", "work")
+        for line in (
+            "# Profile: work",
+            f"# Folder with the agent's state: {self.home}/work-state",
+            f"memory = \"4G\"  # {self.global_file}, profile 'claude'",
+        ):
+            self.assertIn(line, shown.splitlines())
+
+        for text, message in (
+            ('[profiles.a]\ninherits = "b"', "'b', which does not exist"),
+            ('[profiles.cache]\ninherits = "claude"', "because that is a command"),
+            ("[profiles.a.env]\nA = 1", "line 2"),
+        ):
+            with self.subTest(text):
+                self.global_file.write_text(text)
+                self.refuse(message)
+                self.refuse(str(self.global_file))
+        self.global_file.write_text("")
+        self.file.write_text("[profiles.claude]")
+        self.refuse("only possible in the global file")
+
     def test_an_agent_cannot_choose_a_file_of_the_host(self):
         (self.home / "private").write_text("secret")
         (self.main / "link").symlink_to(self.home / "private")

@@ -1,6 +1,12 @@
 //! Everything that a session gets from the host.
 
-use std::{env, ffi::OsString, fs, os::unix::ffi::OsStrExt, path::PathBuf};
+use std::{
+    env,
+    ffi::OsString,
+    fs,
+    os::unix::ffi::OsStrExt,
+    path::{Path, PathBuf},
+};
 
 use anyhow::{Context, Result};
 use hotdesk_config::Config;
@@ -132,13 +138,14 @@ pub struct ClaudeState {
     pub folder: PathBuf,
 }
 
-/// Creates the folder if it is missing and an agent needs it.
+/// `named` is the folder that the profile names. Creates the folder if it is missing and an agent needs it.
 pub fn claude_state(
     settings: &Settings,
     folders: &Folders,
+    named: Option<&Path>,
     starts_agent: bool,
 ) -> Result<ClaudeState> {
-    let state = hotdesk_claude::State::locate(&settings.home)?;
+    let state = hotdesk_claude::State::locate(&settings.home, named)?;
     hotdesk_folders::check_links(&state.folder, &folders.rules)
         .context("cannot use the folder with Claude's state")?;
     let folder = hotdesk_folders::check(&state.folder, &settings.home, &settings.own())

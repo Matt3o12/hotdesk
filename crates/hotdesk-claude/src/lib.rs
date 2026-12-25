@@ -89,9 +89,13 @@ pub struct State {
 }
 
 impl State {
-    /// Finds the folder like Claude Code does. It does not have to exist.
-    pub fn locate(home: &Path) -> Result<Self> {
-        let named = env::var_os(VARIABLE).filter(|value| !value.is_empty());
+    /// Finds the folder like Claude Code does, unless the user has named one for hotdesk. It does not have to
+    /// exist.
+    pub fn locate(home: &Path, named: Option<&Path>) -> Result<Self> {
+        let named = match named {
+            Some(folder) => Some(folder.into()),
+            None => env::var_os(VARIABLE).filter(|value| !value.is_empty()),
+        };
         Ok(Self {
             is_named: named.is_some(),
             folder: match named {

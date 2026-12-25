@@ -28,7 +28,7 @@ use hotdesk_vm::Backend;
 use signal_hook::low_level::emulate_default_handler;
 
 use crate::{
-    cli::{CacheAction, Cli, Task},
+    cli::{CacheAction, Cli, Program, Task},
     configuration::Configuration,
     dev_shell::{DevShell, Wish},
     inputs::{Inputs, claude_state},
@@ -53,7 +53,7 @@ fn main() -> ExitCode {
 
 fn start(cli: &Cli) -> Result<Outcome> {
     match cli.task()? {
-        Task::Run(command) => return run(cli, &command, &Settings::from_environment()?),
+        Task::Run(program) => return run(cli, &program, &Settings::from_environment()?),
         // This works everywhere, and without anything that a VM needs.
         Task::Config => {
             let configuration = Configuration::load(cli, &settings::home()?)?;
@@ -68,12 +68,18 @@ fn start(cli: &Cli) -> Result<Outcome> {
 }
 
 /// Runs a command in a VM.
-fn run(cli: &Cli, command: &[OsString], settings: &Settings) -> Result<Outcome> {
+fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
+    let Program { is_agent, command } = program;
     let configuration = Configuration::load(cli, &settings.home)?;
     let config = &configuration.config;
     let folders = folders(&configuration, settings)?;
     // A dev shell can take minutes. Find out before that whether the rest is possible.
-    let state = claude_state(settings, &folders, cli.starts_agent())?;
+    let state = claude_state(
+        settings,
+        &folders,
+        configuration.state.as_deref(),
+        *is_agent,
+    )?;
     configuration.check_out_of_reach(&folders, &state.folder)?;
     let Kvm {
         nested,
@@ -110,7 +116,7 @@ fn run(cli: &Cli, command: &[OsString], settings: &Settings) -> Result<Outcome> 
         };
         let (plan, question) = inputs.plan(&programs)?;
         // In a shell, nobody knows whether Claude has asked the user.
-        let question = question.filter(|_| cli.starts_agent());
+        let question = question.filter(|_| *is_agent);
         if !plan.left_out.is_empty() {
             notice(format!(
                 "{} other worktrees cannot be read in the VM, because there are too many",
@@ -121,10 +127,10 @@ fn run(cli: &Cli, command: &[OsString], settings: &Settings) -> Result<Outcome> 
         // The start does not wait for this.
         let cache = settings.cache.clone();
         let cleaning = thread::spawn(move || dev_shell::clean(&cache));
-        let command = if disk.is_some() && cli.starts_agent() {
-            hotdesk_dev_shell::inside(command.to_vec())
+        let command = if disk.is_some() && *is_agent {
+            hotdesk_dev_shell::inside(command.clone())
         } else {
-            command.to_vec()
+            command.clone()
         };
         let result = hotdesk_session::run(
             &Setup {

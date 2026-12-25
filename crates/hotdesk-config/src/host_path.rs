@@ -2,6 +2,28 @@
 
 use std::path::{Component, Path, PathBuf};
 
+use serde::Deserialize;
+
+/// A path in a file that is checked while the file is read.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
+pub struct HostPath(PathBuf);
+
+impl HostPath {
+    pub fn resolve(&self, folder: &Path, home: &Path) -> PathBuf {
+        resolve(&self.0, folder, home)
+    }
+}
+
+impl TryFrom<String> for HostPath {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Self, String> {
+        check(&text)?;
+        Ok(Self(text.into()))
+    }
+}
+
 /// Finds mistakes while it is still known where they are in the file.
 pub fn check(text: &str) -> Result<(), String> {
     if text.is_empty() {
