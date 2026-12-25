@@ -19,7 +19,7 @@ The user can name a shell of the project's flake, a folder with another flake, o
 without a dev shell, also if the project has one. A project without a flake starts as fast as before.
 
 A relative folder starts where the user is, also if it comes from a variable. A `.envrc` therefore needs
-an absolute path. The same rules as for other folders apply to it: a flake cannot be the home folder, or
+an absolute path. In a configuration file, it starts at that file. The same rules as for other folders apply to it: a flake cannot be the home folder, or
 be reached through a link that an agent can change.
 
 If the user has named a shell that does not exist, that is an error. The same holds for a flake that

@@ -1,4 +1,5 @@
 use std::{
+    fmt,
     path::{Path, PathBuf},
     str::FromStr,
 };
@@ -51,6 +52,44 @@ impl FromStr for Choice {
     }
 }
 
+impl Choice {
+    /// Makes a relative folder start here, and not where the user is.
+    #[must_use]
+    pub fn starting_at(self, start: &Path, home: &Path) -> Self {
+        match self {
+            Self::Named {
+                folder: Some(folder),
+                name,
+            } => Self::Named {
+                folder: Some(start.join(expand(&folder, home)).components().collect()),
+                name,
+            },
+            other => other,
+        }
+    }
+}
+
+/// In the form that the user can write, except for the project's shell, which has none.
+impl fmt::Display for Choice {
+    fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Self::Project => formatter.write_str("that of the project"),
+            Self::None => formatter.write_str("none"),
+            Self::Named { folder, name } => {
+                let folder = folder.as_deref().unwrap_or(Path::new("")).display();
+                let name = name.as_deref().unwrap_or_default();
+                let folder = folder.to_string();
+                // Otherwise, a part of the folder would be taken for a name, or a name for "none".
+                let has_mark = !folder.is_empty() && !name.is_empty()
+                    || folder.contains('#')
+                    || name == "none";
+                let mark = if has_mark { "#" } else { "" };
+                write!(formatter, "{folder}{mark}{name}")
+            }
+        }
+    }
+}
+
 /// The user's shell only does this for options, not for a variable in quotes.
 pub fn expand(folder: &Path, home: &Path) -> PathBuf {
     match folder.strip_prefix("~") {
@@ -79,6 +118,30 @@ mod tests {
         assert_eq!("~/a#b#ci".parse(), named(Some("~/a#b"), Some("ci")));
         for wrong in ["", "#", "a b", "github:a/b#c.d", "shells#ci", "a.b"] {
             assert!(wrong.parse::<Choice>().is_err(), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn a_choice_can_be_written_and_read_again() {
+        for text in [
+            "none", "ci", "#none", ".", "./ci", "~/a#b#ci", "/a#b#", "/a#b",
+        ] {
+            assert_eq!(text.parse::<Choice>().unwrap().to_string(), text);
+        }
+    }
+
+    #[test]
+    fn a_relative_folder_can_start_elsewhere() {
+        for (text, expected) in [
+            ("./a#ci", "/start/a#ci"),
+            ("~/a", "/home/a"),
+            ("/a", "/a"),
+            ("ci", "ci"),
+            ("none", "none"),
+        ] {
+            let choice = text.parse::<Choice>().unwrap();
+            let choice = choice.starting_at(Path::new("/start"), Path::new("/home"));
+            assert_eq!(choice.to_string(), expected);
         }
     }
 

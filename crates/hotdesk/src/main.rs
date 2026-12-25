@@ -1,5 +1,6 @@
 mod caches;
 mod cli;
+mod configuration;
 mod dev_shell;
 mod settings;
 mod trust;
@@ -10,6 +11,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use clap::Parser;
+use hotdesk_config::Config;
 use hotdesk_folders::{Folders, Request};
 use hotdesk_notice::notice;
 use hotdesk_rules::{Plan, Rule};
@@ -19,6 +21,7 @@ use signal_hook::low_level::emulate_default_handler;
 
 use crate::{
     cli::{CacheAction, Cli, Task},
+    configuration::Configuration,
     dev_shell::{DevShell, Wish},
     settings::Settings,
     trust::Trust,
@@ -59,26 +62,25 @@ fn start(cli: &Cli) -> Result<Outcome> {
 
 /// Runs a command in a VM.
 fn run(cli: &Cli, command: &[OsString], settings: &Settings) -> Result<Outcome> {
-    let choice = match &cli.dev_shell {
-        Some(choice) => choice.clone(),
-        None => settings::dev_shell()?,
-    };
+    let configuration = Configuration::load(cli, &settings.home)?;
+    let config = &configuration.config;
     let folders = folders(cli, settings)?;
+    // A dev shell can take minutes. Find out before that whether the rest is possible.
+    let state = claude_state(cli, settings, &folders)?;
+    configuration.check_out_of_reach(&folders, &state.folder)?;
     let git = hotdesk_git::rules(&settings.git, &folders.repositories)
         .context("cannot find out who you are for Git")?;
-    // A dev shell can take minutes. Find out before that.
-    let state = claude_state(cli, settings, &folders)?;
-    let caches = caches::rules(&folders, &state.folder, &git)?;
+    let caches = caches::rules(config, &folders, &git)?;
     let cache_disk = caches::Disk::new(settings, &folders);
 
     let signals = Signals::register()?;
     let backend = Vfkit::new(settings.vfkit.clone());
     let nothing = Plan::new(Vec::new())?;
-    let setup = setup(cli, settings, &folders, &backend, &nothing);
+    let setup = setup(config, settings, &folders, &backend, &nothing);
     let trust = Trust::new(settings, &folders);
     let remember = |answer: &[u8]| trust.remember(answer);
     let mut wish = Wish {
-        choice: &choice,
+        choice: &configuration.dev_shell,
         refresh: cli.refresh_dev_shell,
         project: &folders.project,
         check: &|folder| {
@@ -178,7 +180,7 @@ fn folders(cli: &Cli, settings: &Settings) -> Result<Folders> {
 
 /// What all VMs have in common.
 fn setup<'a>(
-    cli: &Cli,
+    config: &Config,
     settings: &Settings,
     folders: &Folders,
     backend: &'a Vfkit,
@@ -191,8 +193,8 @@ fn setup<'a>(
         kernel: settings.kernel.clone(),
         image: settings.image.clone(),
         prepared: None,
-        cpus: cli.cpus.unwrap_or_else(cli::default_cpus),
-        memory_mib: cli.memory.mib(),
+        cpus: config.cpus.value.get(),
+        memory_mib: config.memory.value.mib(),
         command: Vec::new(),
         current: folders.current.clone(),
         plan: nothing,

@@ -1,0 +1,91 @@
+//! What a named entry can be: a short form, a table, or `false`.
+
+use std::{fmt, marker::PhantomData};
+
+use serde::{
+    Deserialize, Deserializer,
+    de::{DeserializeOwned, Error, MapAccess, Visitor, value::MapAccessDeserializer},
+};
+
+/// Nothing if the user has switched it off.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Switch<T>(pub Option<T>);
+
+/// Something that the user can write in a short and in a long form.
+pub trait Entry: Sized {
+    const EXPECTED: &str;
+    type Table: DeserializeOwned;
+
+    /// Both fail with a message.
+    fn short(text: &str) -> Result<Self, String>;
+    fn long(table: Self::Table) -> Result<Self, String>;
+}
+
+impl<'de, T: Entry> Deserialize<'de> for Switch<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(EntryVisitor(PhantomData))
+    }
+}
+
+/// An untagged enum could do the same, but would not say what is wrong.
+struct EntryVisitor<T>(PhantomData<T>);
+
+impl<'de, T: Entry> Visitor<'de> for EntryVisitor<T> {
+    type Value = Switch<T>;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        write!(formatter, "{}, or false", T::EXPECTED)
+    }
+
+    fn visit_bool<E: Error>(self, value: bool) -> Result<Switch<T>, E> {
+        if value {
+            return Err(E::custom(
+                "only false is possible here, which switches the entry off",
+            ));
+        }
+        Ok(Switch(None))
+    }
+
+    fn visit_str<E: Error>(self, text: &str) -> Result<Switch<T>, E> {
+        T::short(text).map(Some).map(Switch).map_err(E::custom)
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Switch<T>, A::Error> {
+        let table = T::Table::deserialize(MapAccessDeserializer::new(map))?;
+        T::long(table).map(Some).map(Switch).map_err(Error::custom)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Cache {
+    /// A place in the VM, as the user has written it.
+    pub path: String,
+    #[serde(default, rename = "type")]
+    pub kind: Kind,
+}
+
+/// What happens to a cache when several sessions use it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Kind {
+    /// Each session has its own copy, and the last one is kept.
+    #[default]
+    Copy,
+}
+
+impl Entry for Cache {
+    const EXPECTED: &str = "a path, a table with a path";
+    type Table = Self;
+
+    fn short(text: &str) -> Result<Self, String> {
+        Ok(Self {
+            path: text.to_owned(),
+            kind: Kind::default(),
+        })
+    }
+
+    fn long(table: Self) -> Result<Self, String> {
+        Ok(table)
+    }
+}

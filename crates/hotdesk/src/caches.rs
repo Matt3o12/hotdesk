@@ -9,23 +9,16 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use hotdesk_cache::{Caches, Places, Saved, Ticket};
-use hotdesk_config::{Cache, Kind, Project};
+use hotdesk_config::{Cache, Config, Kind};
 use hotdesk_folders::Folders;
 use hotdesk_notice::{notice, printable};
 use hotdesk_repository::{Repository, project};
 use hotdesk_rules::{Plan, Rule};
 
-use crate::settings::{self, Settings};
+use crate::settings::Settings;
 
-/// The caches that the project's configuration lists. `state` is a folder that the VM can write to besides
-/// those of the project. `others` are rules that the caches have to fit to.
-pub fn rules(folders: &Folders, state: &Path, others: &[Rule]) -> Result<Vec<Rule>> {
-    let Some(file) = settings::project_config()? else {
-        return Ok(Vec::new());
-    };
-    folders
-        .check_out_of_reach(&file, state)
-        .with_context(|| format!("cannot use the configuration in {}", file.display()))?;
+/// The caches that the configuration lists. `others` are rules that they have to fit to.
+pub fn rules(config: &Config, folders: &Folders, others: &[Rule]) -> Result<Vec<Rule>> {
     let git_dirs: Vec<_> = folders
         .repositories
         .iter()
@@ -36,11 +29,12 @@ pub fn rules(folders: &Folders, state: &Path, others: &[Rule]) -> Result<Vec<Rul
         current: &folders.current,
         git_dirs: &git_dirs,
     };
-    let caches = Project::read(&file)?.caches;
-    let rules = caches
-        .iter()
-        .map(|(name, Cache { path, kind })| match kind {
-            Kind::Copy => hotdesk_cache::rule(name, path, &places),
+    let rules = config
+        .caches
+        .active()
+        .map(|(name, Cache { path, kind }, source)| match kind {
+            Kind::Copy => hotdesk_cache::rule(name, path, &places)
+                .with_context(|| format!("in the configuration in {source}")),
         })
         .collect::<Result<Vec<_>>>()?;
     // The session does this again with everything that it gets, but only after preparing a dev shell. Most

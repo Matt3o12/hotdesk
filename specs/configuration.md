@@ -17,7 +17,8 @@ Later sources win:
 
 ### Global file
 
-`~/.config/hotdesk/config.toml`, or the file named by `HOTDESK_CONFIG`.
+`~/.config/hotdesk/config.toml`, or the file named by `HOTDESK_CONFIG`. It does not have to exist, unless the
+variable names it. The file can be a link, for example into the Nix store.
 
 When hotdesk is installed and configured through Nix, the installed command sets
 `HOTDESK_CONFIG` to a file in the Nix store. The user can still override the variable.
@@ -31,11 +32,21 @@ variable is usually set by the project's `.envrc`:
 export HOTDESK_PROJECT_CONFIG=~/Development/my-project/hotdesk.toml
 ```
 
-**A file that the VM can write must not be used**, nor one in any worktree of the repository. Otherwise an agent could give the next
-VM access to more of the host. hotdesk refuses to start in that case. The file therefore
-lives outside the project, for example next to several worktrees or in the user's
-configuration folder. This is also the reason why hotdesk does not pick up a file from the
-project by itself.
+The file therefore lives outside the project, for example next to several worktrees or in the user's
+configuration folder. hotdesk does not pick up a file from the project by itself, because an agent can write
+to it.
+
+### Out of reach of every VM
+
+**hotdesk refuses to start if the VM could change one of the files**, or if it is in any worktree of the
+repository. Otherwise an agent could give the next VM access to more of the host.
+
+- **Everything that the VM can write to counts**: the project, added folders, mounts from the files themselves,
+  and the agent's state. A link on the way to a file counts as well.
+- **This also holds for a global file that does not exist**, because an agent could create it. Somebody who
+  works on `~/.config` itself has to name a file elsewhere with `HOTDESK_CONFIG`, which can be empty.
+
+### What may be in them
 
 Both files accept the same settings, except that profiles and project groups are only allowed in the global
 one. A cache in the global file applies to every project, but each project still has its own.
@@ -43,7 +54,7 @@ one. A cache in the global file applies to every project, but each project still
 ### Environment variables
 
 A few settings that often change for a single run have a variable: memory, CPUs, dev shell and image.
-Everything else is only available in the files.
+Everything else is only available in the files. An empty variable counts as missing.
 
 ## Profiles
 

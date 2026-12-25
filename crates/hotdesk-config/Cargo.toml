@@ -1,6 +1,6 @@
 [package]
 name = "hotdesk-config"
-description = "Reads hotdesk's configuration files"
+description = "hotdesk's settings, and the files that they come from"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

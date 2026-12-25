@@ -240,14 +240,15 @@ fn resolve(folders: &[Added], limits: &Limits, warnings: &mut Vec<String>) -> Re
 }
 
 impl Folders {
-    /// Fails if a VM could change this file, which decides what the next one gets. That includes the VMs of
-    /// other sessions in the same repository. `state` is another folder that the VM can write to.
+    /// Fails if a VM could change this file, which decides what the next one gets, or create it if it does not
+    /// exist. That includes the VMs of other sessions in the same repository. `state` is another folder that
+    /// the VM can write to.
     pub fn check_out_of_reach(&self, file: &Path, state: &Path) -> Result<()> {
         let mut folders = writable(&self.rules);
         folders.extend(self.related.iter().map(PathBuf::as_path));
         folders.push(state);
         check_links_in(file, &folders)?;
-        let real = fs::canonicalize(file)?;
+        let real = real(file);
         for folder in folders {
             ensure!(
                 !real.starts_with(folder),
@@ -713,6 +714,7 @@ mod tests {
         // The first one leads out of the project, and the second one into it.
         symlink("../own/file", host.path("tree/out")).unwrap();
         symlink("../tree/file", host.path("own/in")).unwrap();
+        symlink("../tree", host.path("own/into")).unwrap();
         let check = |current: &str, file: &str| {
             let added = [Added {
                 path: host.path("data"),
@@ -729,6 +731,7 @@ mod tests {
         };
         for current in ["main", "tree"] {
             check(current, "own/file").unwrap();
+            check(current, "own/missing").unwrap();
             for file in [
                 "main/file",
                 "main/.git/file",
@@ -737,7 +740,8 @@ mod tests {
                 "own/in",
                 "data/file",
                 "state/file",
-                "missing",
+                "main/missing/file",
+                "own/into/missing",
             ] {
                 assert!(check(current, file).is_err(), "{current}: {file}");
             }

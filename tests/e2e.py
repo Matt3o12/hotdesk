@@ -2487,7 +2487,7 @@ class CacheLimits(CacheTest):
     def test_errors_in_the_file(self):
         for text, message in (
             ("[caches", "TOML parse error"),
-            ('memory = "4G"', "unknown field `memory`"),
+            ('memori = "4G"', "unknown field `memori`"),
             ('[caches]\na = { path = "a", type = "pool" }', "unknown variant `pool`"),
             ('[caches]\na = { path = "a", size = 1 }', "unknown field `size`"),
             ("[caches]\na = { }", "missing field `path`"),

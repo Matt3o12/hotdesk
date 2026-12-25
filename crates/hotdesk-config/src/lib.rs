@@ -1,163 +1,206 @@
-//! Reads the configuration of a project.
+//! hotdesk's settings: what the user has written into files, and which of several sources wins.
 //!
-//! This only says what the user has written. Whether it is possible is decided by those who use it.
+//! This only says what the user wants. Whether it is possible is decided by those who use it.
 
-use std::{collections::BTreeMap, fmt, fs, path::Path};
+mod entry;
+mod layer;
+mod memory;
 
-use anyhow::{Context, Result, ensure};
-use serde::{
-    Deserialize, Deserializer,
-    de::{MapAccess, Visitor, value::MapAccessDeserializer},
+use std::{
+    collections::BTreeMap,
+    fmt,
+    num::{NonZero, NonZeroU32},
+    path::PathBuf,
+    thread::available_parallelism,
 };
 
-/// More than anybody writes by hand.
-const MAX_SIZE: u64 = 1 << 20;
+pub use crate::{
+    entry::{Cache, Kind, Switch},
+    layer::Layer,
+    memory::Memory,
+};
 
-/// The file for one project.
-#[derive(Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Project {
-    /// By name
-    #[serde(default)]
-    pub caches: BTreeMap<String, Cache>,
+/// Where a setting comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Source {
+    /// hotdesk itself
+    Default,
+    File(PathBuf),
+    Variable(&'static str),
+    Option(&'static str),
+}
+
+impl fmt::Display for Source {
+    fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Self::Default => formatter.write_str("default"),
+            Self::File(path) => path.display().fmt(formatter),
+            Self::Variable(name) | Self::Option(name) => formatter.write_str(name),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Cache {
-    /// A place in the VM, as the user has written it.
-    pub path: String,
-    pub kind: Kind,
+pub struct Setting<T> {
+    pub value: T,
+    pub source: Source,
 }
 
-/// What happens to a cache when several sessions use it.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Kind {
-    /// Each session has its own copy, and the last one is kept.
-    #[default]
-    Copy,
-}
+impl<T> Setting<T> {
+    fn default(value: T) -> Self {
+        Self {
+            value,
+            source: Source::Default,
+        }
+    }
 
-impl Project {
-    pub fn read(path: &Path) -> Result<Self> {
-        let read = || {
-            let metadata = fs::metadata(path)?;
-            // Reading something else could take forever.
-            ensure!(metadata.is_file(), "this is not a file");
-            ensure!(metadata.len() <= MAX_SIZE, "the file is too large");
-            Ok(toml::from_str(&fs::read_to_string(path)?)?)
-        };
-        read().with_context(|| format!("cannot use the configuration in {}", path.display()))
+    fn replace(&mut self, value: Option<T>, source: &Source) {
+        if let Some(value) = value {
+            *self = Self {
+                value,
+                source: source.clone(),
+            };
+        }
     }
 }
 
-impl<'de> Deserialize<'de> for Cache {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer.deserialize_any(CacheVisitor)
+/// Things with a name. Those that are switched off are still listed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entries<T>(pub BTreeMap<String, Setting<Switch<T>>>);
+
+impl<T> Default for Entries<T> {
+    fn default() -> Self {
+        Self(BTreeMap::new())
     }
 }
 
-/// Accepts a path alone or a table. An untagged enum could do the same, but would not say what is wrong.
-struct CacheVisitor;
-
-impl<'de> Visitor<'de> for CacheVisitor {
-    type Value = Cache;
-
-    fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-        formatter.write_str("a path or a table with a path")
-    }
-
-    fn visit_str<E>(self, path: &str) -> Result<Cache, E> {
-        Ok(Cache {
-            path: path.to_owned(),
-            kind: Kind::default(),
+impl<T> Entries<T> {
+    /// Those that are not switched off.
+    pub fn active(&self) -> impl Iterator<Item = (&str, &T, &Source)> {
+        self.0.iter().filter_map(|(name, setting)| {
+            let value = setting.value.0.as_ref()?;
+            Some((name.as_str(), value, &setting.source))
         })
     }
 
-    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Cache, A::Error> {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Table {
-            path: String,
-            #[serde(default, rename = "type")]
-            kind: Kind,
-        }
-        let Table { path, kind } = Table::deserialize(MapAccessDeserializer::new(map))?;
-        Ok(Cache { path, kind })
+    /// Entries with the same name are replaced as a whole.
+    fn replace(&mut self, entries: BTreeMap<String, Switch<T>>, source: &Source) {
+        self.0.extend(entries.into_iter().map(|(name, value)| {
+            let source = source.clone();
+            (name, Setting { value, source })
+        }));
     }
+}
+
+/// The settings that count, each with its source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Config {
+    pub memory: Setting<Memory>,
+    pub cpus: Setting<NonZeroU32>,
+    /// As the user has written it. Otherwise that of the project.
+    pub dev_shell: Setting<Option<String>>,
+    pub caches: Entries<Cache>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            memory: Setting::default(Memory::DEFAULT),
+            cpus: Setting::default(default_cpus()),
+            dev_shell: Setting::default(None),
+            caches: Entries::default(),
+        }
+    }
+}
+
+impl Config {
+    /// Adds settings that win over all earlier ones.
+    pub fn apply(&mut self, layer: Layer, source: &Source) {
+        let Layer {
+            memory,
+            cpus,
+            dev_shell,
+            caches,
+        } = layer;
+        self.memory.replace(memory, source);
+        self.cpus.replace(cpus, source);
+        self.dev_shell.replace(dev_shell.map(Some), source);
+        self.caches.replace(caches, source);
+    }
+}
+
+/// Small, like the memory. Several VMs can use the same CPUs of the host.
+fn default_cpus() -> NonZeroU32 {
+    const MAX: NonZeroU32 = NonZeroU32::new(4).unwrap();
+    let available = available_parallelism().map_or(1, NonZero::get);
+    u32::try_from(available)
+        .ok()
+        .and_then(NonZeroU32::new)
+        .map_or(MAX, |available| available.min(MAX))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn read(content: &str) -> Result<Project> {
-        let folder = tempfile::tempdir().unwrap();
-        let path = folder.path().join("hotdesk.toml");
-        fs::write(&path, content).unwrap();
-        Project::read(&path)
+    fn layer(content: &str) -> Layer {
+        Layer::parse(content).unwrap()
     }
 
     #[test]
-    fn caches_have_a_short_and_a_long_form() {
-        let project = read(
-            r#"
-            [caches]
-            downloads = "~/.cache/tool"
-            build = { path = "target", type = "copy" }
-            other = { path = "other" }
-            "#,
-        )
-        .unwrap();
-        let caches: Vec<_> = project
+    fn defaults() {
+        let config = Config::default();
+        assert_eq!(config.memory.value.mib(), 2048);
+        assert!((1..=4).contains(&config.cpus.value.get()));
+        assert_eq!(config.dev_shell.value, None);
+    }
+
+    #[test]
+    fn later_sources_win() {
+        let global = Source::File("/global".into());
+        let project = Source::File("/project".into());
+        let mut config = Config::default();
+        config.apply(layer("memory = \"4G\"\ncpus = 3"), &global);
+        config.apply(layer("memory = \"8G\"\ndev-shell = \"ci\""), &project);
+        config.apply(layer("cpus = 2"), &Source::Variable("CPUS"));
+        assert_eq!(
+            (config.memory.value.mib(), &config.memory.source),
+            (8192, &project)
+        );
+        assert_eq!(config.cpus.value.get(), 2);
+        assert_eq!(config.cpus.source.to_string(), "CPUS");
+        assert_eq!(config.dev_shell.value.as_deref(), Some("ci"));
+    }
+
+    #[test]
+    fn entries_are_added_replaced_as_a_whole_and_switched_off() {
+        let global = Source::File("/global".into());
+        let project = Source::File("/project".into());
+        let mut config = Config::default();
+        config.apply(
+            layer("[caches]\na = \"a\"\nb = { path = \"b\", type = \"copy\" }\nc = \"c\""),
+            &global,
+        );
+        config.apply(
+            layer("[caches]\nb = \"other\"\nc = false\nd = \"d\""),
+            &project,
+        );
+        let active: Vec<_> = config
             .caches
-            .iter()
-            .map(|(name, cache)| (name.as_str(), cache.path.as_str(), cache.kind))
+            .active()
+            .map(|(name, cache, source)| (name, cache.path.as_str(), source))
             .collect();
         assert_eq!(
-            caches,
+            active,
             [
-                ("build", "target", Kind::Copy),
-                ("downloads", "~/.cache/tool", Kind::Copy),
-                ("other", "other", Kind::Copy),
+                ("a", "a", &global),
+                ("b", "other", &project),
+                ("d", "d", &project)
             ]
         );
-        assert_eq!(read("").unwrap(), Project::default());
-        assert_eq!(read("[caches]").unwrap(), Project::default());
-    }
-
-    #[test]
-    fn mistakes_are_explained() {
-        for (content, message) in [
-            ("memory = \"4G\"", "unknown field `memory`"),
-            ("[caches.pool]\nbuild = \"target\"", "unknown field `build`"),
-            ("[caches]\na = 1", "expected a path or a table with a path"),
-            ("[caches]\na = {}", "missing field `path`"),
-            (
-                "[caches]\na = { path = \"a\", type = \"pool\" }",
-                "unknown variant `pool`, expected `copy`",
-            ),
-            (
-                "[caches]\na = { path = \"a\", size = 1 }",
-                "unknown field `size`",
-            ),
-            ("[caches]\na = \"a\"\na = \"b\"", "duplicate key"),
-            ("caches = 1", "invalid type"),
-            ("[caches", "TOML parse error"),
-        ] {
-            let error = format!("{:#}", read(content).unwrap_err());
-            assert!(error.contains(message), "{content}: {error}");
-            assert!(error.contains("hotdesk.toml"), "{error}");
-            // Where it is
-            assert!(error.contains("line"), "{error}");
-        }
-    }
-
-    #[test]
-    fn only_files_are_read() {
-        let folder = tempfile::tempdir().unwrap();
-        assert!(Project::read(folder.path()).is_err());
-        assert!(Project::read(&folder.path().join("missing")).is_err());
-        assert!(read(&"#".repeat(2 << 20)).is_err());
+        assert_eq!(config.caches.0["c"].source, project);
+        // A more specific file can also switch something on again.
+        config.apply(layer("[caches]\nc = \"c\""), &Source::File("/third".into()));
+        assert_eq!(config.caches.active().count(), 4);
     }
 }

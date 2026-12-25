@@ -70,15 +70,16 @@ nix build .#packages.aarch64-linux.vm-image
 The package sets the first three of these variables unless they are set already. A command built with Cargo needs
 the first two, and finds the programs, including `hotdesk-connect`, through `PATH` if there is no `HOTDESK_TOOLS`.
 
-| Variable                 | Meaning                                                                                 |
-| ------------------------ | --------------------------------------------------------------------------------------- |
-| `HOTDESK_KERNEL`         | The kernel's file                                                                       |
-| `HOTDESK_IMAGE`          | Folder with the image                                                                   |
-| `HOTDESK_TOOLS`          | Folder with the programs that hotdesk runs on the host                                  |
-| `HOTDESK_DEV_SHELL`      | Same values as for the option `--dev-shell`, which wins                                 |
-| `HOTDESK_CACHE_DIR`      | Where hotdesk stores its data. `~/.cache/hotdesk` if it is not set                      |
-| `HOTDESK_STATE_DIR`      | Where hotdesk remembers your answers. `~/.local/state/hotdesk` if it is not set         |
-| `HOTDESK_PROJECT_CONFIG` | The [project file](specs/configuration.md#project-file). It can only list caches so far |
+| Variable                                              | Meaning                                                                                                 |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `HOTDESK_KERNEL`                                      | The kernel's file                                                                                       |
+| `HOTDESK_IMAGE`                                       | Folder with the image                                                                                   |
+| `HOTDESK_TOOLS`                                       | Folder with the programs that hotdesk runs on the host                                                  |
+| `HOTDESK_MEMORY`, `HOTDESK_CPUS`, `HOTDESK_DEV_SHELL` | Same values as for the options, which win                                                               |
+| `HOTDESK_CONFIG`                                      | The [global file](specs/configuration.md#global-file). `~/.config/hotdesk/config.toml` if it is not set |
+| `HOTDESK_CACHE_DIR`                                   | Where hotdesk stores its data. `~/.cache/hotdesk` if it is not set                                      |
+| `HOTDESK_STATE_DIR`                                   | Where hotdesk remembers your answers. `~/.local/state/hotdesk` if it is not set                         |
+| `HOTDESK_PROJECT_CONFIG`                              | The [project file](specs/configuration.md#project-file)                                                 |
 
 ## License
 

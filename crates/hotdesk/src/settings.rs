@@ -3,8 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, Result, anyhow, bail, ensure};
-use hotdesk_dev_shell::Choice;
+use anyhow::{Context, Result, ensure};
 use hotdesk_repository::Git;
 use hotdesk_session::Tools;
 
@@ -59,27 +58,8 @@ impl Settings {
     }
 }
 
-/// The dev shell from the environment. An empty variable counts as missing, like for paths.
-pub fn dev_shell() -> Result<Choice> {
-    match env::var("HOTDESK_DEV_SHELL") {
-        Ok(text) if !text.is_empty() => text
-            .parse()
-            .map_err(|error| anyhow!("HOTDESK_DEV_SHELL is not usable: {error}")),
-        Err(env::VarError::NotUnicode(_)) => bail!("HOTDESK_DEV_SHELL is not usable"),
-        _ => Ok(Choice::Project),
-    }
-}
-
-/// The configuration of the project. There is none without the variable, but a wrong one is an error.
-pub fn project_config() -> Result<Option<PathBuf>> {
-    let variable = "HOTDESK_PROJECT_CONFIG";
-    path(variable)?
-        .map(|path| existing(variable, path))
-        .transpose()
-}
-
 /// An absolute path from a variable. An empty one counts as missing.
-fn path(variable: &str) -> Result<Option<PathBuf>> {
+pub fn path(variable: &str) -> Result<Option<PathBuf>> {
     match env::var_os(variable).filter(|value| !value.is_empty()) {
         Some(value) => std::path::absolute(value)
             .map(Some)
@@ -97,7 +77,8 @@ fn required(variable: &str) -> Result<PathBuf> {
     existing(variable, path)
 }
 
-fn existing(variable: &str, path: PathBuf) -> Result<PathBuf> {
+/// A path that a variable has named must not be missing.
+pub fn existing(variable: &str, path: PathBuf) -> Result<PathBuf> {
     ensure!(
         path.exists(),
         "{variable} refers to {}, which does not exist",
