@@ -51,6 +51,8 @@ pub struct Changes {
     pub has_sandbox: bool,
     /// Variables that turn on a cloud provider.
     pub cloud: Vec<String>,
+    /// Variables with an API that only the host can reach.
+    pub local_api: Vec<String>,
 }
 
 /// Returns nothing if these are no settings. Claude Code tells the user about that.
@@ -84,6 +86,9 @@ pub fn adjust(content: &[u8], host: &Host, copies: &mut Copies) -> Option<(Value
             let value = value.as_str().unwrap_or_default();
             if variables::is_cloud(name, OsStr::new(value)) {
                 changes.cloud.push(name.clone());
+            }
+            if variables::is_local_api(name, value) {
+                changes.local_api.push(name.clone());
             }
             let fits = variables::fits_settings(name, value);
             if !fits {

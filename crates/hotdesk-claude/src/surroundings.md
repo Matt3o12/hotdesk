@@ -14,7 +14,14 @@ is deleted when the session ends.
 - The mount table (`/proc/mounts`, type `virtiofs`) shows these folders. Those with `ro` cannot be
   changed, not even by root. Other Git worktrees of the project are among them.
 - You are the user `agent` and can use `sudo` without a password. Changing the system is fine.
-- There is no network. Nothing can be downloaded or installed from the internet.
+- The network works for TCP, and nothing is filtered. UDP and `ping` do not work. The connections are
+  made on the user's computer, so its local network and VPN can be reached too.
+- Every name seems to have an address, because it is only looked up when a program connects to it. A
+  connection that closes at once can mean that the host does not exist or refuses it. `curl -v
+https://HOST:PORT` shows the reason in the answer of the proxy, whatever the port is for.
+- `localhost` is this VM, not the user's computer. The user's browser cannot open a server that you
+  start here.
+- `sudo apt update` and then `sudo apt install` add Debian packages until the VM is deleted.
 - There are no credentials for pushing to a remote repository. Commit, and leave pushing to the user.
 - The user's computer may run another system, and it sees files that you build in the project. Programs
   that were built there may not run here, and the reverse.

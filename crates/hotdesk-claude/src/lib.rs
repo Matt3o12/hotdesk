@@ -27,13 +27,18 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use hotdesk_rules::{Access, File, HOME, Link, Mount, Rule};
 use rustix::fs::OFlags;
-use serde_json::json;
+use serde_json::{Value, json};
 
 pub use crate::command::Programs;
 use crate::store::Copies;
 
 const VARIABLE: &str = "CLAUDE_CONFIG_DIR";
 const SETTINGS: &str = "settings.json";
+
+/// A login that Claude has stored in the state, as it does in a VM.
+const CREDENTIALS: &str = ".credentials.json";
+/// A login in the environment.
+const TOKEN: &str = "CLAUDE_CODE_OAUTH_TOKEN";
 
 /// Has priority over everything that the user, the project or an argument says. Only settings from
 /// the servers of an organization come before it.
@@ -138,10 +143,12 @@ pub fn rules(
             ));
         } else if variables::is_cloud(&name, value) {
             section.warn_about_cloud(&name);
+        } else if variables::is_local_api(&name, &value.to_string_lossy()) {
+            section.warn_about_local_api(&name);
         }
     }
     section.rules.extend(
-        variables::forwarded(environment.into_iter())
+        variables::forwarded(environment.iter().cloned())
             .map(|(name, value)| Rule::Variable(name, value)),
     );
     if has_organization(Path::new("/Library"), host.home) {
@@ -163,6 +170,13 @@ pub fn rules(
                 ));
                 EMPTY.to_owned()
             }
+        };
+        let has_login = host.state.join(CREDENTIALS).exists()
+            || environment.iter().any(|(name, _)| name == TOKEN);
+        let content = if has_login {
+            without_first_questions(content)
+        } else {
+            content
         };
         let target = Path::new(HOME).join(".claude.json");
         section.rules.push(Rule::File(File::new(target, content)));
@@ -207,6 +221,20 @@ pub fn rules(
     section.warn_about_links(&broken);
     section.rules.extend(copies.into_files().map(Rule::File));
     Ok(section)
+}
+
+/// Claude asks its first questions, which include the login, until its own state says that they were
+/// answered. What a VM writes there is lost, but the login stays. So without this, somebody who only
+/// uses Claude in VMs would have to log in again each time.
+fn without_first_questions(content: Vec<u8>) -> Vec<u8> {
+    match serde_json::from_slice(&content) {
+        Ok(Value::Object(mut state)) => {
+            state.insert("hasCompletedOnboarding".to_owned(), true.into());
+            Value::from(state).to_string().into()
+        }
+        // Claude deals with it.
+        _ => content,
+    }
 }
 
 fn has_organization(library: &Path, home: &Path) -> bool {
@@ -291,6 +319,9 @@ impl Section {
         for name in &changes.cloud {
             self.warn_about_cloud(name);
         }
+        for name in &changes.local_api {
+            self.warn_about_local_api(name);
+        }
         if !changes.left_out.is_empty() {
             self.warnings.push(format!(
                 "some of your settings for Claude do not work in the VM and are left out: {}",
@@ -323,7 +354,18 @@ impl Section {
             "{name} is set, but the credentials of cloud providers are not passed on. Claude may not \
              be able to log in"
         );
-        // It can be in the environment and in the settings.
+        self.warn_once(warning);
+    }
+
+    fn warn_about_local_api(&mut self, name: &str) {
+        self.warn_once(format!(
+            "{name} names this computer itself, but in the VM it means the VM. Claude can only reach a \
+             server on this computer through another address of it"
+        ));
+    }
+
+    /// The same can be in the environment and in the settings.
+    fn warn_once(&mut self, warning: String) {
         if !self.warnings.contains(&warning) {
             self.warnings.push(warning);
         }
@@ -609,5 +651,39 @@ mod tests {
         assert!(create(&state).unwrap());
         assert!(!create(&state).unwrap());
         assert!(fixture.section(false).mount().is_some());
+    }
+
+    #[test]
+    fn who_has_a_login_is_not_asked_for_it_again() {
+        let fixture = Fixture::new();
+        let state = |fixture: &Fixture, environment| {
+            let section = fixture.section_with(false, environment);
+            let content = section.content(Path::new("/home/agent/.claude.json"));
+            String::from_utf8(content.unwrap().to_vec()).unwrap()
+        };
+        assert_eq!(state(&fixture, &[]), "{}");
+        let answered = r#"{"hasCompletedOnboarding":true}"#;
+        assert_eq!(state(&fixture, &[(TOKEN, "x")]), answered);
+
+        fixture.write(".claude/.credentials.json", "{}");
+        assert_eq!(state(&fixture, &[]), answered);
+        fixture.write(".claude.json", r#"{"theme":"light"}"#);
+        let both = r#"{"hasCompletedOnboarding":true,"theme":"light"}"#;
+        assert_eq!(state(&fixture, &[]), both);
+        fixture.write(".claude.json", "no JSON");
+        assert_eq!(state(&fixture, &[]), "no JSON");
+    }
+
+    #[test]
+    fn an_api_on_the_host_itself_is_mentioned_once() {
+        let fixture = Fixture::new();
+        let url = "http://localhost:4000";
+        let settings = json!({ "env": { "ANTHROPIC_BASE_URL": url } });
+        fixture.write(".claude/settings.json", &settings.to_string());
+        let section = fixture.section_with(false, &[("ANTHROPIC_BASE_URL", url)]);
+        let [warning] = section.warnings.as_slice() else {
+            panic!("{:?}", section.warnings);
+        };
+        assert!(warning.starts_with("ANTHROPIC_BASE_URL names this computer"));
     }
 }

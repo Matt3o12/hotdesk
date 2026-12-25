@@ -2,6 +2,7 @@
 
 use std::{
     ffi::{OsStr, OsString},
+    net::IpAddr,
     os::unix::ffi::OsStrExt,
 };
 
@@ -68,6 +69,12 @@ const SYSTEM: &[&str] = &[
     "TMPDIR",
 ];
 
+/// Without them, programs in the VM find the proxy that is their network. Upper and lower case count.
+const PROXIES: &[&str] = &["ALL_PROXY", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"];
+
+/// Where Claude's API is, if not at the usual place.
+const BASE_URLS: &[&str] = &["ANTHROPIC_BASE_URL"];
+
 /// A program of the host that every command would start with.
 pub const SHELL_PREFIX: &str = "CLAUDE_CODE_SHELL_PREFIX";
 
@@ -87,6 +94,27 @@ pub fn is_cloud(name: &str, value: &OsStr) -> bool {
         && !["", "0", "false", "no", "off"]
             .iter()
             .any(|off| value == *off)
+}
+
+/// Whether Claude would look for its API in the VM, although it is on the host.
+pub fn is_local_api(name: &str, value: &str) -> bool {
+    BASE_URLS.contains(&name) && is_local(value)
+}
+
+/// Whether a URL leads to the computer itself.
+fn is_local(url: &str) -> bool {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let address = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let address = address.rsplit('@').next().unwrap_or_default();
+    let host = match address.strip_prefix('[') {
+        Some(host) => host.split(']').next(),
+        None => address.split(':').next(),
+    };
+    let host = host.unwrap_or_default().to_ascii_lowercase();
+    match host.parse::<IpAddr>() {
+        Ok(address) => address.is_loopback() || address.is_unspecified(),
+        Err(_) => host == "localhost" || host.ends_with(".localhost"),
+    }
 }
 
 /// Those that make sense in the VM.
@@ -121,6 +149,7 @@ fn fits(name: &str, value: &OsStr) -> bool {
 /// chosen each of them for Claude, so only those go that would break something.
 pub fn fits_settings(name: &str, value: &str) -> bool {
     !SYSTEM.contains(&name)
+        && !PROXIES.iter().any(|proxy| name.eq_ignore_ascii_case(proxy))
         && (!PREFIXES.iter().any(|prefix| name.starts_with(prefix))
             || fits(name, OsStr::new(value)))
 }
@@ -176,10 +205,37 @@ mod tests {
     }
 
     #[test]
+    fn an_api_on_the_host_itself_is_noticed() {
+        let is_local = |url| is_local_api("ANTHROPIC_BASE_URL", url);
+        for url in [
+            "http://localhost:4000",
+            "http://user:pass@LOCALHOST/v1",
+            "https://127.0.0.2",
+            "http://[::1]:4000/",
+            "http://0.0.0.0:1",
+            "http://api.localhost",
+        ] {
+            assert!(is_local(url), "{url}");
+        }
+        for url in [
+            "https://example.com/localhost",
+            "http://localhost.example.com",
+            "http://10.0.0.1:80",
+            "http://[fd00::1]",
+            "",
+        ] {
+            assert!(!is_local(url), "{url}");
+        }
+        assert!(!is_local_api("ANTHROPIC_MODEL", "localhost"));
+    }
+
+    #[test]
     fn settings_keep_what_does_not_break_anything() {
         assert!(fits_settings("NODE_EXTRA_CA_CERTS", "/a/b"));
         assert!(fits_settings("ANTHROPIC_MODEL", "x"));
         assert!(!fits_settings("PATH", "/a/b"));
+        assert!(!fits_settings("HTTPS_PROXY", "http://proxy:3128"));
+        assert!(!fits_settings("no_proxy", "*"));
         assert!(!fits_settings("CLAUDE_CODE_SHELL", "/opt/bin/zsh"));
     }
 }

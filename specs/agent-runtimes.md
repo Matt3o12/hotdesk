@@ -23,7 +23,9 @@ not depend on a particular agent. Claude Code is the first and the default.
   must not be reached through a link that the VM could change. If it does not exist, starting Claude
   creates it, and a plain shell does not.
 - **Claude's own state next to the folder** is only copied, if the environment does not name a
-  folder. What Claude changes there is lost.
+  folder. What Claude changes there is lost. If there is a login, the copy says that Claude's first
+  questions were answered. Otherwise every VM would ask for the login again. Whether to trust a new
+  project is asked again in each VM, until it was answered on the host.
 - **The user's settings apply in the VM too**, because most of them describe how Claude
   should behave. hotdesk only changes what does not fit: Claude's own command sandbox is off,
   since the VM replaces it, and commands that only exist on the host are left out. Rules for files in
@@ -44,7 +46,7 @@ not depend on a particular agent. Claude Code is the first and the default.
   on either, and hotdesk says so if Claude is set up to use one.
 - **Logging in:** logins stored in the configuration folder and tokens in the environment
   work directly. A login stored in the macOS Keychain is not visible in the VM, so the
-  user logs in there once.
+  user logs in there once. This login is stored in the configuration folder.
 - **Sessions can be resumed** from another VM or on the host, because project paths match.
 
 Several sessions at once share this folder. If file locks do not work between VMs, they
