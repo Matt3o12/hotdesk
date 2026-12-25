@@ -122,6 +122,13 @@ for generator in usr/lib/systemd/system-generators/*; do
   ln -s /dev/null "etc/systemd/system-generators/${generator##*/}"
 done
 
+### Docker
+
+# Debian would start it with the system. The extension [docker] starts the socket instead.
+rm "$units"/{multi-user.target.wants/{docker,containerd}.service,sockets.target.wants/docker.socket}
+# Only for people who use containerd by themselves, and 33 MB.
+rm usr/bin/{ctr,containerd-shim,containerd-shim-runc-v1}
+
 ### Leftovers of the installation
 
 rm -f etc/ssh/ssh_host_* var/lib/dbus/machine-id

@@ -17,6 +17,8 @@
 #     SOCKS5. Programs have a network once the file /run/hotdesk/network exists.
 #   - vsock port 1024 is a QEMU guest agent that can only set the clock. It starts after the
 #     marker, and earlier connections are closed.
+#   - Docker does not run. Starting docker.socket is enough: the first program that connects to it starts the
+#     rest. The user agent may use it. All data is in /var/lib/docker.
 {
   lib,
   buildEnv,

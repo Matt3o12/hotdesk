@@ -105,6 +105,12 @@ let
     "xz-utils"
     "zip"
     "zstd"
+
+    # Switched off until the extension [docker] asks for it, see build.sh.
+    "docker.io"
+    "docker-cli"
+    "docker-buildx"
+    "docker-compose"
   ];
 
   packageList = vmTools.debClosureGenerator {

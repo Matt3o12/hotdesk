@@ -40,8 +40,8 @@ changed later.
 - **What every session needs:** a tuned system, basic command-line tools, Git, Nix and the
   agent.
 - **What needs system services or special rights**, because a dev shell cannot provide it.
-  It is switched off until the configuration asks for it. The first example is a
-  [container engine](extensions.md#docker), which comes with a later milestone.
+  It is switched off until the configuration asks for it. The first example is
+  [Docker](extensions.md#docker).
 
 Tools for a language or a project belong in the project's dev shell.
 

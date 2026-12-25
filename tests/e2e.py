@@ -780,7 +780,7 @@ class Network(Test):
     LOOKUP = r"""
         lookup() {
             perl -MIO::Socket::INET -e '
-                my $s = IO::Socket::INET->new(Proto => "udp", PeerAddr => "172.19.0.2:53") or die;
+                my $s = IO::Socket::INET->new(Proto => "udp", PeerAddr => "198.51.100.2:53") or die;
                 my $name = join "", map { pack "C/a*", $_ } split /\./, $ARGV[0];
                 print $s pack("n6", 1, 256, 1, 0, 0, 0) . "$name\0" . pack("n2", 1, 1);
                 alarm 10;
@@ -987,7 +987,7 @@ class Network(Test):
         output = self.script(
             """
             # Servers in the VM, without those for the tunnel itself
-            ss -Hltn | awk '$4 !~ /^(172\\.19\\.0\\.1|\\[fdfe:)/ { print $4 }'
+            ss -Hltn | awk '$4 !~ /^(198\\.51\\.100\\.1|\\[fdfe:)/ { print $4 }'
             sudo sh -c '
                 for port in $(seq 1 1200) 2375 3000 5000 5432 8000 8080 9000; do
                     ! socat -T 1 -u /dev/null "VSOCK-CONNECT:2:$port" 2> /dev/null || echo "$port"

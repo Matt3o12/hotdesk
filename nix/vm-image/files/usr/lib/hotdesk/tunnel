@@ -6,10 +6,16 @@
 # worker is late, as it often is during the start, sing-box waits a second before it tries again.
 # The interface therefore gets the IPv6 address here, without the check. sing-box uses an interface
 # and an address that exist. Both have to match /etc/hotdesk/tunnel.json.
+#
+# The IPv4 address is one that is only meant for examples, so no network of the user or of Docker has it.
 set -eu
 # Left over if sing-box stopped and is started again. Its routes go with it.
 ip link delete tun0 2> /dev/null || true
 ip tuntap add dev tun0 mode tun
 ip address add fdfe:dcba:9876::1/126 dev tun0 nodad
+# sing-box sends everything for port 53 into the tunnel, also if it is for a container in here. Networks that
+# the VM has itself come first with this rule. The default route is not a part of it, so nothing else gets
+# around the tunnel. If this is not the first start, the rule exists.
+ip rule add pref 8999 lookup main suppress_prefixlength 0 2> /dev/null || true
 # Its messages can end up in one of hotdesk's, where the codes for colours would only be in the way.
 exec /usr/local/bin/sing-box run --disable-color --config /etc/hotdesk/tunnel.json --directory /run

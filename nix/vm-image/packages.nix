@@ -1,5 +1,5 @@
 # This is a generated file.  Do not modify!
-# Following are the Debian packages constituting the closure of: base-files base-passwd bash bsdutils coreutils dash debconf debianutils diffutils dpkg findutils grep gzip hostname init-system-helpers libc-bin login mount ncurses-base ncurses-bin perl-base sed sysvinit-utils tar util-linux apt ca-certificates dbus fakeroot iproute2 kmod openssh-server procps qemu-guest-agent socat sudo systemd systemd-sysv tzdata udev util-linux-extra bash-completion bzip2 curl file git jq less ncurses-term patch ripgrep unzip vim-tiny xz-utils zip zstd
+# Following are the Debian packages constituting the closure of: base-files base-passwd bash bsdutils coreutils dash debconf debianutils diffutils dpkg findutils grep gzip hostname init-system-helpers libc-bin login mount ncurses-base ncurses-bin perl-base sed sysvinit-utils tar util-linux apt ca-certificates dbus fakeroot iproute2 kmod openssh-server procps qemu-guest-agent socat sudo systemd systemd-sysv tzdata udev util-linux-extra bash-completion bzip2 curl file git jq less ncurses-term patch ripgrep unzip vim-tiny xz-utils zip zstd docker.io docker-cli docker-buildx docker-compose
 
 { fetchurl }:
 
@@ -1644,6 +1644,133 @@
     (fetchurl {
       url = "https://snapshot.debian.org/archive/debian-security/20261225T143819Z/pool/updates/main/libz/libzstd/zstd_1.5.7+dfsg-1+deb13u1_arm64.deb";
       sha256 = "55a12a9a05d48130b1c2ddb86c0ce76d1aa5df25a2424c3a2f7280762b7e56e9";
+    })
+
+  ]
+
+  [
+
+    (fetchurl {
+      url = "https://snapshot.debian.org/archive/debian-security/20261225T143819Z/pool/updates/main/r/runc/runc_1.1.15+ds1-2+deb13u1_arm64.deb";
+      sha256 = "d4e0210256e727b69ac4098fcb6ff8cf693402f925cbd320dc80117545c3ca49";
+    })
+
+  ]
+
+  [
+
+    (fetchurl {
+      url = "https://snapshot.debian.org/archive/debian-security/20261225T143819Z/pool/updates/main/c/containerd/containerd_1.7.24~ds1-6+deb13u2_arm64.deb";
+      sha256 = "91a4236e539e0c3ccfc595d808468afdbd8a5ccffafd79684e857f13a14a400d";
+      name = "containerd_1.7.24ds1-6+deb13u2_arm64.deb";
+    })
+
+  ]
+
+  [
+
+    (fetchurl {
+      url = "https://snapshot.debian.org/archive/debian/20261225T143819Z/pool/main/i/iptables/libip4tc2_1.8.11-2_arm64.deb";
+      sha256 = "e2d86b0b1b5d06b529cf60f3876970b02c1ae1147555bfcf1c5b17bfdae992ca";
+    })
+
+  ]
+
+  [
+
+    (fetchurl {
+      url = "https://snapshot.debian.org/archive/debian/20261225T143819Z/pool/main/i/iptables/libip6tc2_1.8.11-2_arm64.deb";
+      sha256 = "3ab7581ae06d0b7109ec60907a063ef167446e492f30918dcb20faed810d172d";
+    })
+
+  ]
+
+  [
+
+    (fetchurl {
+      url = "https://snapshot.debian.org/archive/debian/20261225T143819Z/pool/main/n/netbase/netbase_6.5_all.deb";
+      sha256 = "76bafa92947ebd37b0a6f9ec6570412041f56edebc1c66d323731216d318471e";
+    })
+
+  ]
+
+  [
+
+    (fetchurl {
+      url = "https://snapshot.debian.org/archive/debian/20261225T143819Z/pool/main/libn/libnfnetlink/libnfnetlink0_1.0.2-3_arm64.deb";
+      sha256 = "327e3137c7a454a1fcd0eb1369745a94c3170dc075ff9d0d438d9470526ee298";
+    })
+
+  ]
+
+  [
+
+    (fetchurl {
+      url = "https://snapshot.debian.org/archive/debian/20261225T143819Z/pool/main/libn/libnetfilter-conntrack/libnetfilter-conntrack3_1.1.0-1_arm64.deb";
+      sha256 = "25593af074c89564f903aa34acb7828a47171e232dfb4ea3457f5319c98d0a4c";
+    })
+
+  ]
+
+  [
+
+    (fetchurl {
+      url = "https://snapshot.debian.org/archive/debian/20261225T143819Z/pool/main/libn/libnftnl/libnftnl11_1.2.9-1_arm64.deb";
+      sha256 = "070278465783af9f3c38a9465d3dec8ad51468a87b8c3a52f6451d4e95e08875";
+    })
+
+  ]
+
+  [
+
+    (fetchurl {
+      url = "https://snapshot.debian.org/archive/debian/20261225T143819Z/pool/main/i/iptables/iptables_1.8.11-2_arm64.deb";
+      sha256 = "441a3c4b202f83cb1c2609c9eff768229ce991c2f49bea37416168028bc23e95";
+    })
+
+  ]
+
+  [
+
+    (fetchurl {
+      url = "https://snapshot.debian.org/archive/debian/20261225T143819Z/pool/main/t/tini/tini_0.19.0-3+b8_arm64.deb";
+      sha256 = "442405a197deb2471fc881ef3ee66c399dab2a766280e9b935197f1d18d8d6e8";
+    })
+
+  ]
+
+  [
+
+    (fetchurl {
+      url = "https://snapshot.debian.org/archive/debian/20261225T143819Z/pool/main/d/docker.io/docker.io_26.1.5+dfsg1-9+deb13u1+b1_arm64.deb";
+      sha256 = "09e682d520363b0478356d5befdb36d0833ec1f07fc335401b7d0d4ac81db8fe";
+    })
+
+  ]
+
+  [
+
+    (fetchurl {
+      url = "https://snapshot.debian.org/archive/debian/20261225T143819Z/pool/main/d/docker.io/docker-cli_26.1.5+dfsg1-9+deb13u1+b1_arm64.deb";
+      sha256 = "85b59a59e76bd1dfcd21d5f811a532823f649b6665c8e698d91de270d1f58377";
+    })
+
+  ]
+
+  [
+
+    (fetchurl {
+      url = "https://snapshot.debian.org/archive/debian/20261225T143819Z/pool/main/d/docker-buildx/docker-buildx_0.13.1+ds1-3_arm64.deb";
+      sha256 = "6cf361ab892b55753b728adcbd1a99f0616711df853dba64a5297a4a676d96b0";
+    })
+
+  ]
+
+  [
+
+    (fetchurl {
+      url = "https://snapshot.debian.org/archive/debian/20261225T143819Z/pool/main/d/docker-compose/docker-compose_2.26.1-4_arm64.deb";
+      sha256 = "bbafaa666f3e7fa00ad36f2a8bab889f1c791ca8743d674e7267a3d07203869c";
     })
 
   ]

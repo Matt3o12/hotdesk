@@ -29,7 +29,7 @@
       "type": "tun",
       "tag": "tunnel",
       "interface_name": "tun0",
-      "address": ["172.19.0.1/30", "fdfe:dcba:9876::1/126"],
+      "address": ["198.51.100.1/30", "fdfe:dcba:9876::1/126"],
       "mtu": 65535,
       "auto_route": true,
       "stack": "system"
