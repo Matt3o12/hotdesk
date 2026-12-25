@@ -157,6 +157,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "hotdesk-connect"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "rustix",
+]
+
+[[package]]
 name = "hotdesk-disk"
 version = "0.1.0"
 dependencies = [
@@ -171,6 +179,13 @@ dependencies = [
  "anyhow",
  "rustix",
  "tempfile",
+]
+
+[[package]]
+name = "hotdesk-ssh"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
 ]
 
 [[package]]

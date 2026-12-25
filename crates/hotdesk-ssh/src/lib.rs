@@ -1,0 +1,264 @@
+//! Builds the ssh command that runs a program in the VM.
+//!
+//! The connection goes through a Unix socket that only the user can open, so there is no key
+//! and nothing to verify. Nothing of the user's own SSH setup is read, used or changed.
+
+use std::{
+    ffi::{OsStr, OsString},
+    os::unix::ffi::{OsStrExt, OsStringExt},
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+use anyhow::{Result, ensure};
+
+/// Linux does not start a program with a longer argument. ssh passes on the whole command as
+/// one.
+const MAX_SCRIPT: usize = (128 << 10) - 1;
+
+/// Exists in the VM if the program has ended with 255 by itself.
+const ENDED: &str = "/tmp/.hotdesk-exit-255";
+
+/// How to reach the VM.
+#[derive(Debug, Clone)]
+pub struct Connection {
+    pub ssh: PathBuf,
+    /// The helper `hotdesk-connect`.
+    pub connect: PathBuf,
+    pub socket: PathBuf,
+    pub user: String,
+}
+
+/// What to run in the VM.
+#[derive(Debug, Clone, Default)]
+pub struct Program {
+    pub command: Vec<OsString>,
+    /// Set in the VM. The values do not show up in the list of processes. ssh itself sees them
+    /// too, so this is not the place for variables that mean something to it, such as `HOME`.
+    pub environment: Vec<(String, OsString)>,
+    /// Whether the program gets a terminal, or plain pipes that keep its output unchanged.
+    pub terminal: bool,
+}
+
+impl Connection {
+    /// The exit status of the command is that of the program. ssh uses 255 for its own errors,
+    /// so this one can mean two things. [`Connection::check_ended`] tells them apart.
+    ///
+    /// The file `connected` is created once the login has succeeded.
+    pub fn command(&self, program: &Program, connected: &Path) -> Result<Command> {
+        let script = remote_script(&program.command);
+        ensure!(
+            script.len() <= MAX_SCRIPT,
+            "the arguments are too long: {} bytes, and {MAX_SCRIPT} are possible",
+            script.len()
+        );
+
+        let mut command = self.ssh();
+        command
+            .args(["-o", "PermitLocalCommand=yes"])
+            .arg("-o")
+            .arg(join([
+                "LocalCommand=: > ".as_ref(),
+                &literal(connected.as_os_str()),
+            ]))
+            .arg(if program.terminal { "-tt" } else { "-T" });
+        for (name, value) in &program.environment {
+            command
+                .env(name, value)
+                .args(["-o", &format!("SendEnv={name}")]);
+        }
+        command.arg(self.destination()).arg("--").arg(script);
+        Ok(command)
+    }
+
+    /// After a status of 255: this command succeeds if it came from the program. Otherwise the
+    /// connection was lost, and the program may still run.
+    pub fn check_ended(&self) -> Command {
+        let mut command = self.ssh();
+        command
+            .arg("-T")
+            .arg(self.destination())
+            .args(["--", "test", "-e", ENDED]);
+        command
+    }
+
+    fn destination(&self) -> String {
+        format!("{}@vm", self.user)
+    }
+
+    /// What all connections have in common.
+    fn ssh(&self) -> Command {
+        let mut command = Command::new(&self.ssh);
+        command
+            // No configuration, neither the user's nor the system's.
+            .args(["-F", "none"])
+            .args(["-o", "BatchMode=yes"])
+            .args(["-o", "IdentityAgent=none"])
+            .args(["-o", "IdentityFile=none"])
+            .args(["-o", "PreferredAuthentications=none"])
+            .args(["-o", "StrictHostKeyChecking=no"])
+            .args(["-o", "UserKnownHostsFile=/dev/null"])
+            .args(["-o", "GlobalKnownHostsFile=/dev/null"])
+            .args(["-o", "LogLevel=ERROR"])
+            // Otherwise "~." at the start of a line would end the session.
+            .args(["-o", "EscapeChar=none"])
+            .args(["-o", "ProxyUseFdpass=yes"])
+            .arg("-o")
+            .arg(join([
+                "ProxyCommand=".as_ref(),
+                &literal(self.connect.as_os_str()),
+                " ".as_ref(),
+                &literal(self.socket.as_os_str()),
+            ]))
+            // ssh runs commands on the host with this shell. The user's could be slow to start
+            // or have another syntax.
+            .env("SHELL", "/bin/sh")
+            .env_remove("SSH_AUTH_SOCK");
+        command
+    }
+}
+
+/// ssh passes on a single string, which a shell in the VM interprets.
+///
+/// That shell stays until the program has ended. If a signal ended it, ssh would only say that
+/// something went wrong, while the shell turns it into the usual status of 128 plus the signal.
+/// For this, it must survive Ctrl-C itself.
+fn remote_script(command: &[OsString]) -> OsString {
+    let mut script = OsString::from("trap : INT QUIT;");
+    for argument in command {
+        script.push(" ");
+        script.push(quote(argument));
+    }
+    script.push("; status=$?; [ $status != 255 ] || : > ");
+    script.push(ENDED);
+    script.push("; exit $status");
+    script
+}
+
+/// Quotes a string so that a POSIX shell reads it as a single, unchanged word.
+fn quote(text: &OsStr) -> OsString {
+    replace(text, b'\'', b"'\\''", "'")
+}
+
+/// Quotes a string for a shell command in one of ssh's options, where `%` is special.
+fn literal(text: &OsStr) -> OsString {
+    replace(&quote(text), b'%', b"%%", "")
+}
+
+fn replace(text: &OsStr, from: u8, to: &[u8], around: &str) -> OsString {
+    let mut result = around.as_bytes().to_vec();
+    for byte in text.as_bytes() {
+        if *byte == from {
+            result.extend(to);
+        } else {
+            result.push(*byte);
+        }
+    }
+    result.extend(around.as_bytes());
+    OsString::from_vec(result)
+}
+
+fn join<const N: usize>(parts: [&OsStr; N]) -> OsString {
+    parts.into_iter().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arguments_survive_the_shell() {
+        let arguments: Vec<OsString> = [
+            "",
+            " a  b ",
+            "it's",
+            "\"$HOME\" `id` $(id)",
+            "two\nlines",
+            "*",
+            "~",
+            "\\",
+            "ä",
+            "-n",
+            "100%",
+            "!!",
+            "a;b&c|d",
+        ]
+        .map(OsString::from)
+        .into_iter()
+        .chain([OsString::from_vec(vec![0xff, b' ', 0xfe])])
+        .collect();
+
+        let mut command = vec!["printf".into(), "%s\\0".into()];
+        command.extend(arguments.iter().cloned());
+        let output = Command::new("sh")
+            .arg("-c")
+            .arg(remote_script(&command))
+            .output()
+            .unwrap();
+        let expected: Vec<u8> = arguments
+            .iter()
+            .flat_map(|argument| argument.as_bytes().iter().copied().chain([0]))
+            .collect();
+        assert_eq!(output.stdout, expected);
+    }
+
+    #[test]
+    fn exit_status_survives_the_shell() {
+        let status = |script: &str| {
+            let command = ["sh", "-c", script].map(OsString::from);
+            Command::new("sh")
+                .arg("-c")
+                .arg(remote_script(&command))
+                .stderr(std::process::Stdio::null())
+                .status()
+                .unwrap()
+                .code()
+        };
+        assert_eq!(status("exit 0"), Some(0));
+        assert_eq!(status("exit 42"), Some(42));
+        assert_eq!(status("kill -KILL $$"), Some(137));
+        assert_eq!(status("kill -INT $$"), Some(130));
+    }
+
+    #[test]
+    fn values_are_not_part_of_the_arguments() {
+        let connection = Connection {
+            ssh: "ssh".into(),
+            connect: "connect".into(),
+            socket: "/50% off/it's.sock".into(),
+            user: "agent".into(),
+        };
+        let program = Program {
+            command: vec!["true".into()],
+            environment: vec![("TOKEN".into(), "secret".into())],
+            terminal: false,
+        };
+        let command = connection
+            .command(&program, Path::new("/connected"))
+            .unwrap();
+        let arguments: Vec<_> = command.get_args().filter_map(OsStr::to_str).collect();
+        assert!(arguments.contains(&"SendEnv=TOKEN"));
+        assert!(!arguments.iter().any(|a| a.contains("secret")));
+        assert!(arguments.contains(&"ProxyCommand='connect' '/50%% off/it'\\''s.sock'"));
+    }
+
+    #[test]
+    fn too_long_arguments_are_refused() {
+        let connection = Connection {
+            ssh: "ssh".into(),
+            connect: "connect".into(),
+            socket: "/ssh.sock".into(),
+            user: "agent".into(),
+        };
+        let result = |length| {
+            let program = Program {
+                command: vec!["echo".into(), "a".repeat(length).into()],
+                ..Program::default()
+            };
+            connection.command(&program, Path::new("/connected"))
+        };
+        assert!(result(120 << 10).is_ok());
+        let error = result(128 << 10).unwrap_err().to_string();
+        assert!(error.contains("too long"), "{error}");
+    }
+}

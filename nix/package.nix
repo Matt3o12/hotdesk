@@ -21,8 +21,11 @@ rustPlatform.buildRustPackage {
 
   cargoLock.lockFile = ../Cargo.lock;
 
-  # The command is built alone, but the tests of all crates run.
-  cargoBuildFlags = [ "--package=hotdesk" ];
+  # Only the programs are built, but the tests of all crates run.
+  cargoBuildFlags = [
+    "--package=hotdesk"
+    "--package=hotdesk-connect"
+  ];
   cargoTestFlags = [ "--workspace" ];
 
   meta = {
