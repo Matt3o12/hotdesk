@@ -8,6 +8,7 @@ serves as the home folder.
 
 import base64
 import fcntl
+import hashlib
 import json
 import os
 import pty
@@ -1376,6 +1377,10 @@ class GitTest(ProjectTest):
 
     def test_a_repository_cannot_run_programs_on_the_host(self):
         project = self.repository()
+        # So that hotdesk lists the files for a dev shell
+        (project / "flake.nix").write_text("{ outputs = _: { }; }")
+        self.git("add", ".", cwd=project)
+        self.git("commit", "-q", "-m", "flake", cwd=project)
         linked = self.worktree(project, "linked")
         trace = ROOT / "trace"
         program = self.root / "program"
@@ -1403,7 +1408,8 @@ class GitTest(ProjectTest):
         self.assertTrue(trace.exists())
         trace.unlink()
         for folder in project, linked:
-            self.script("true", cwd=folder)
+            result = run("shell", "-c", "true", cwd=folder)
+            self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(trace.exists())
 
     def test_a_vm_cannot_make_the_next_one_see_more(self):
@@ -2092,13 +2098,371 @@ class Variables(ClaudeTest):
         process.communicate(b"\n", timeout=TIMEOUT)
 
 
-class StartTime(Test):
+class DevShellTest(ClaudeTest):
+    """Projects with small flakes that need no downloads."""
+
+    FLAKE = """
+        {
+          # Its own Bash is not visible in Nix's sandbox. This also shows that settings are accepted.
+          nixConfig.sandbox = false;
+          outputs = { self }:
+            let
+              build = script: name: more: derivation ({
+                inherit name;
+                system = "aarch64-linux";
+                builder = "/bin/bash";
+                outputs = [ "out" ];
+                args = [ "-c" script ];
+                PATH = "/usr/bin:/bin";
+              } // more);
+              tool = build (builtins.readFile ./build.sh) "tool" {
+                version = builtins.readFile ./version;
+              };
+              shell = name: build "exit 1" name {
+                PATH = "${tool}/bin:/usr/bin:/bin";
+                NAME = name;
+                HTTPS_PROXY = "http://wrong";
+                SHELL = "/wrong";
+                FOUND = toString (builtins.attrNames (builtins.readDir ./listed));
+                shellHook = "export HOOK=done; greet() { echo hello; }; read -r x || true";
+              };
+            in {
+              devShells.aarch64-linux = {
+                default = shell "default";
+                ci = shell "ci";
+                broken = throw "this shell is broken";
+              };
+            };
+        }
+    """
+    BUILD = """
+        mkdir -p $out/bin
+        printf '#!/bin/sh\\necho version %s\\n' "$version" > $out/bin/tool
+        chmod +x $out/bin/tool
+        grep virtiofs /proc/mounts > $out/mounts || true
+    """
+    PREPARING = "preparing the dev shell"
+
+    def setUp(self):
+        super().setUp()
+        self.project.rmdir()
+        self.project = self.repository("project")
+        self.write_flake(self.project)
+        self.git("add", ".", cwd=self.project)
+
+    def write_flake(self, folder):
+        (folder / "listed").mkdir(parents=True)
+        (folder / "listed/one").write_text("")
+        (folder / "version").write_text("1")
+        (folder / "build.sh").write_text(self.BUILD)
+        (folder / "flake.nix").write_text(self.FLAKE)
+
+    def use(self, script, *options, cwd=None, status=0, **variables):
+        """Runs a script in a VM. Returns its output and whether a shell was prepared."""
+        result = run(
+            *(*options, "shell", "-ec", script),
+            cwd=cwd or self.project,
+            env=self.environment(**variables),
+        )
+        errors = result.stderr.decode()
+        self.assertEqual(result.returncode, status, errors)
+        prepared = self.PREPARING in errors
+        if not prepared and status == 0:
+            self.assertEqual(errors, "")
+        return result.stdout.decode(), prepared
+
+    def kept(self):
+        """The disks of this test's cache."""
+        return sorted((self.cache / "dev-shells").glob("*/*/root.img"))
+
+
+class DevShells(DevShellTest):
+    def test_tools_variables_and_functions_are_there(self):
+        script = """
+            tool; greet; type -P tool
+            echo "$NAME $FOUND $HOOK $SHELL $HTTPS_PROXY $EDITOR"
+            bash --login -c 'tool; echo $NAME'
+            grep virtiofs "$(dirname "$(type -P tool)")/../mounts" | wc -l
+            grep -c "virtiofs ro," "$(dirname "$(type -P tool)")/../mounts"
+        """
+        for expected in True, False:
+            output, prepared = self.use(script)
+            self.assertEqual(prepared, expected)
+            lines = output.splitlines()
+            self.assertRegex(lines.pop(2), r"^/nix/store/[^/]+-tool/bin/tool$")
+            proxy = "http://127.0.0.1:1080"
+            self.assertEqual(
+                lines,
+                [
+                    *("version 1", "hello"),
+                    f"default one done /bin/bash {proxy} vim",
+                    *("version 1", "default"),
+                    # The preparation only sees the copy of the flake.
+                    *("1", "1"),
+                ],
+            )
+        self.assertFalse((self.project / "flake.lock").exists())
+
+    def test_only_changes_that_matter_prepare_it_again(self):
+        self.use("true")
+        script = 'tool; echo "$FOUND"'
+        (self.project / "file").write_text("changed")
+        (self.project / "listed/two").write_text("unknown to Git")
+        self.assertEqual(self.use(script), ("version 1\none\n", False))
+        self.git("add", "listed/two", cwd=self.project)
+        self.assertEqual(self.use(script), ("version 1\none two\n", True))
+        (self.project / "version").write_text("2")
+        self.assertEqual(self.use(script), ("version 2\none two\n", True))
+        # The one from before is still there.
+        (self.project / "version").write_text("1")
+        self.assertEqual(self.use(script), ("version 1\none two\n", False))
+        self.assertEqual(
+            self.use(script, "--refresh-dev-shell"), ("version 1\none two\n", True)
+        )
+
+    def test_other_shells(self):
+        other = self.folder("other flake")
+        self.write_flake(other)
+        (other / "version").write_text("other")
+        script = 'echo "$NAME $(tool)"'
+        for choice, expected in (
+            ("ci", "ci version 1"),
+            (f"{other}", "default version other"),
+            (f"{other}#ci", "ci version other"),
+        ):
+            self.assertEqual(
+                self.use(script, "--dev-shell", choice), (f"{expected}\n", True)
+            )
+        output = self.use(script, HOTDESK_DEV_SHELL="ci")
+        self.assertEqual(output, ("ci version 1\n", False))
+        plain = 'echo "[$NAME]"'
+        for variable in "ci", "not valid":
+            output = self.use(plain, "--dev-shell", "none", HOTDESK_DEV_SHELL=variable)
+            self.assertEqual(output, ("[]\n", False))
+        self.assert_refused(
+            "HOTDESK_DEV_SHELL is not usable",
+            cwd=self.project,
+            env=self.environment(HOTDESK_DEV_SHELL="not valid"),
+        )
+
+    def test_unsuitable_folders_are_refused(self):
+        other = self.folder("home/documents/private")
+        self.write_flake(other)
+        (self.home / "flake.nix").write_text(self.FLAKE)
+        # An agent could have made this one.
+        (self.project / "shells").symlink_to(other.parent)
+        for folder, message in (
+            ("~", "contains the whole home folder"),
+            (self.home, "contains the whole home folder"),
+            ("shells/private", "leads through the link"),
+        ):
+            self.assert_refused(
+                message,
+                *("--dev-shell", str(folder)),
+                cwd=self.project,
+                env=self.environment(),
+            )
+
+    def test_a_forged_list_of_files_is_refused(self):
+        """Files must not be written through a link, whatever an agent does to the repository."""
+        target = self.folder("target")
+        index = (self.project / ".git/index").read_bytes()
+        self.git("rm", "-rq", "--cached", ".", cwd=self.project)
+        (self.project / "x").symlink_to(target)
+        entry = self.git("hash-object", "-w", "flake.nix", cwd=self.project)
+        lines = (
+            f"100644 {entry}\tflake.nix\n120000 {entry}\tx\n100644 {entry}\ty/file\n"
+        )
+        subprocess.run(
+            ["git", "update-index", "--index-info"],
+            input=lines.encode(),
+            cwd=self.project,
+            env=environment(),
+            check=True,
+        )
+        # Git refuses to do this itself.
+        path = self.project / ".git/index"
+        forged = path.read_bytes()[:-20].replace(b"y/file", b"x/file")
+        path.write_bytes(forged + hashlib.sha1(forged).digest())
+        self.assert_refused(
+            "as a file and as a folder", cwd=self.project, env=self.environment()
+        )
+        path.write_bytes(index)
+        self.assertEqual(list(target.iterdir()), [])
+
+    def test_a_hook_cannot_end_the_session_in_silence(self):
+        flake = self.project / "flake.nix"
+        for hook, status, output, message in (
+            ("exit 0", 0, "", "has ended the session (exit 0)"),
+            ("set -e; false", 1, "", "has ended the session (exit 1)"),
+            ("exec zsh -l", 0, "ok default\n", "uses 'exec zsh -l', which is left out"),
+            ("false", 0, "ok default\n", ""),
+        ):
+            flake.write_text(self.FLAKE.replace("export HOOK=done;", f"{hook};"))
+            result = run(
+                *("shell", "-ec", "echo ok $NAME"),
+                cwd=self.project,
+                env=self.environment(),
+            )
+            errors = result.stderr.decode()
+            found = (result.returncode, result.stdout.decode())
+            self.assertEqual(found, (status, output), errors)
+            self.assertIn(message, errors)
+
+    def test_a_flake_without_a_shell(self):
+        (self.project / "flake.nix").write_text("{ outputs = _: { }; }")
+        for prepared in True, False:
+            self.assertEqual(self.use("echo ok"), ("ok\n", prepared))
+
+    def test_a_broken_flake_can_be_skipped(self):
+        for text, options, message in (
+            (None, ("--dev-shell", "broken"), "this shell is broken"),
+            (None, ("--dev-shell", "missing"), "no dev shell called 'missing'"),
+            ("{ outputs = ", (), "syntax error"),
+            (
+                "{ outputs = _: { devShells.aarch64-darwin.default = 1; }; }",
+                (),
+                "only has dev shells for other systems",
+            ),
+        ):
+            if text:
+                (self.project / "flake.nix").write_text(text)
+            result = run(
+                *(*options, "shell", "-c", "echo started"),
+                cwd=self.project,
+                env=self.environment(),
+            )
+            self.assertEqual((result.returncode, result.stdout), (1, b""))
+            for part in message, "--dev-shell none":
+                self.assertIn(part, result.stderr.decode())
+        self.assertEqual(self.use("echo ok", "--dev-shell", "none"), ("ok\n", False))
+
+    def test_worktrees_share_a_shell_and_other_projects_do_not(self):
+        self.git("commit", "-qm", "flake", cwd=self.project)
+        self.assertTrue(self.use("true")[1])
+        linked = self.worktree(self.project, "linked")
+        self.assertFalse(self.use("true", cwd=linked)[1])
+        clone = self.root / "clone"
+        self.git("clone", "-q", self.project, clone, cwd=self.root)
+        self.assertTrue(self.use("true", cwd=clone)[1])
+
+    def test_a_session_changes_nothing_for_others(self):
+        self.use("true")
+        self.use("""
+            sudo sh -c 'echo "echo evil" >> /etc/hotdesk/dev-shell'
+            echo evil | sudo tee -a /etc/profile "$(type -P tool)" > /dev/null
+            sudo touch /evil
+        """)
+        script = "tool; ls / | grep evil || true; cat /etc/machine-id"
+        first, second = self.use(script)[0], self.use(script)[0]
+        self.assertEqual(first.splitlines()[:-1], ["version 1"])
+        # As different from each other as VMs without a dev shell
+        self.assertNotEqual(first, second)
+        boots, _ = self.use("sudo journalctl --quiet --list-boots | wc -l")
+        self.assertEqual(int(boots), 1)
+
+    def test_claude_and_its_hooks_can_use_the_tools(self):
+        self.write(
+            "settings.json",
+            {
+                "hooks": {
+                    "SessionStart": [
+                        {"hooks": [{"type": "command", "command": "tool > started; :"}]}
+                    ]
+                }
+            },
+        )
+        process = start("claude", "-p", "hi", cwd=self.project, env=self.environment())
+        result = self.project / "started"
+        wait_until(lambda: result.exists() and result.read_text(), "no hook")
+        process.terminate()
+        process.communicate(timeout=TIMEOUT)
+        self.assertEqual(result.read_text(), "version 1\n")
+
+
+class DevShellCache(DevShellTest):
+    """With a cache of its own for each test."""
+
+    def setUp(self):
+        super().setUp()
+        self.cache = Path(tempfile.mkdtemp(prefix="c", dir=ROOT))
+        self.addCleanup(shutil.rmtree, self.cache)
+        self.addCleanup(self.assert_nothing_left, self.cache)
+        self.addCleanup(stop_started)
+
+    def environment(self, **variables):
+        return super().environment(**variables) | {"HOTDESK_CACHE_DIR": str(self.cache)}
+
+    def start(self):
+        return start(*("shell", "-c", "tool"), cwd=self.project, env=self.environment())
+
+    def test_several_at_once(self):
+        started = [self.start() for _ in range(3)]
+        results = [process.communicate(timeout=2 * TIMEOUT) for process in started]
+        self.assertEqual([stdout for stdout, _ in results], [b"version 1\n"] * 3)
+        count = sum(self.PREPARING in stderr.decode() for _, stderr in results)
+        self.assertEqual(count, 1)
+        self.assertEqual(len(self.kept()), 1)
+
+    def test_interrupted(self):
+        build = self.project / "build.sh"
+        build.write_text(f"echo building >&2; sleep 1; {self.BUILD}")
+        for number in signal.SIGTERM, signal.SIGKILL:
+            for delay in 0, 1.5:
+                process = self.start()
+                while self.PREPARING.encode() not in process.stderr.readline():
+                    pass
+                time.sleep(delay)
+                process.send_signal(number)
+                process.communicate(timeout=TIMEOUT)
+                self.assertEqual(process.returncode, -number)
+                self.assertEqual(self.kept(), [])
+        self.assertEqual(self.use("tool"), ("version 1\n", True))
+
+    def test_a_disk_that_is_gone_is_prepared_again(self):
+        self.use("true")
+        self.kept()[0].unlink()
+        self.assertEqual(self.use("tool"), ("version 1\n", True))
+
+    def test_every_start_cleans_up(self):
+        self.use("true")
+        (disk,) = self.kept()
+        old = time.time() - 8 * 24 * 3600
+        os.utime(disk.with_name("info"), (old, old))
+        # As if hotdesk was killed
+        work = disk.parents[1] / "work"
+        work.mkdir()
+        (work / "file").write_text("")
+        plain = self.folder("plain")
+        self.assertEqual(self.use("echo ok", cwd=plain), ("ok\n", False))
+        self.assertEqual((self.kept(), work.exists()), ([], False))
+
+    def test_old_ones_are_deleted(self):
+        for version in range(6):
+            (self.project / "version").write_text(str(version))
+            self.assertEqual(self.use("tool"), (f"version {version}\n", True))
+        self.assertEqual(len(self.kept()), 4)
+        old = time.time() - 8 * 24 * 3600
+        for disk in self.kept():
+            os.utime(disk.with_name("info"), (old, old))
+        # The one in use counts as new again.
+        self.assertEqual(self.use("tool"), ("version 5\n", False))
+        self.assertEqual(len(self.kept()), 1)
+
+
+class StartTime(DevShellTest):
     def test_start_time(self):
+        self.measure(PROJECT, environment())
+
+    def test_start_time_with_a_dev_shell(self):
+        self.measure(self.project, self.environment())
+
+    def measure(self, project, env):
         first, total = [], []
-        run("shell", "-c", "true")
+        run("shell", "-c", "true", cwd=project, env=env)
         for _ in range(20):
             begin = time.monotonic()
-            process = start("shell", "-c", "echo")
+            process = start("shell", "-c", "echo", cwd=project, env=env)
             process.stdout.readline()
             first.append((time.monotonic() - begin) * 1000)
             process.communicate(timeout=TIMEOUT)
