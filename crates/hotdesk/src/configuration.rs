@@ -356,6 +356,9 @@ impl Configuration {
         let mut layer = Layer::default();
         layer.kvm.enable = cli.kvm.then_some(true);
         self.add(layer, None, &Source::Option("--kvm"));
+        let mut layer = Layer::default();
+        layer.rosetta.enable = cli.rosetta.then_some(true);
+        self.add(layer, None, &Source::Option("--rosetta"));
     }
 
     /// An option for the same folder wins, and then decides about the access.
@@ -908,6 +911,23 @@ mod tests {
         let content = "[kvm]\nenable = false\nrequire = false";
         assert_eq!(kvm(content, &["--kvm"]), (true, option(), false));
         assert!(kvm("[kvm]\nenable = true", &[]).0);
+
+        let rosetta = |content: &str, options: &[&str]| {
+            let config = configuration(folder.path(), content, options).config;
+            assert!(!config.kvm.enable.value);
+            let source = config.rosetta.enable.source.to_string();
+            (
+                config.rosetta.enable.value,
+                source,
+                config.rosetta.require.value,
+            )
+        };
+        let content = "[rosetta]\nenable = false\nrequire = false";
+        assert_eq!(rosetta("", &[]), (false, "default".to_owned(), true));
+        assert_eq!(
+            rosetta(content, &["--rosetta"]),
+            (true, "--rosetta".to_owned(), false)
+        );
     }
 
     #[test]

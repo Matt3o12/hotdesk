@@ -69,6 +69,10 @@ pub struct Cli {
     #[arg(long)]
     pub kvm: bool,
 
+    /// Run programs for Intel and AMD processors on a Mac, like 'enable = true' in the section [rosetta]
+    #[arg(long)]
+    pub rosetta: bool,
+
     // Everything from the first word on is kept as it is, including options and "--".
     #[command(subcommand)]
     start: Start,
@@ -354,6 +358,7 @@ mod tests {
         assert!(!parse(&["claude"]).unwrap().kvm);
         for start in ["claude", "work", "shell", "config"] {
             assert!(parse(&["--kvm", start]).unwrap().kvm);
+            assert!(parse(&["--rosetta", start]).unwrap().rosetta);
         }
         // This one is for the agent.
         assert!(!parse(&["claude", "--kvm"]).unwrap().kvm);

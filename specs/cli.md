@@ -72,7 +72,7 @@ with the first problem.
   make the command fail.
 - **A profile that is not allowed in the current folder is no problem**, because the user wants it that way. Neither is
   a setting of that profile that only conflicts with this folder. The same goes for a computer without
-  [KVM in the VM](extensions.md#kvm), unless the configuration requires it.
+  [KVM in the VM](extensions.md#kvm) or [Rosetta](extensions.md#rosetta), unless the configuration requires it.
 - **It says if something can be cleaned up**, how much space that would free, and with which command: caches of projects and
   worktrees that no longer exist, and answers about such projects. This is only a hint, neither a problem nor a warning.
 - **It changes nothing and asks nothing**, and shows no secrets.
@@ -106,7 +106,8 @@ contains a slash or is `.`, `..` or `~`, so `./tools` is a folder and `tools` a 
 plain system. `HOTDESK_DEV_SHELL` sets the same for all runs, and the option wins.
 `--refresh-dev-shell` prepares the shell again.
 
-`--kvm` lets programs in the VM run VMs of their own, for this session only. Every
+`--kvm` lets programs in the VM run VMs of their own, and `--rosetta` lets a VM on a Mac run programs for Intel and AMD
+processors, both for this session only. Every
 [extension](extensions.md#what-one-may-do) has such an option with its name.
 
 ## Shells and profiles

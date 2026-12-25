@@ -194,11 +194,14 @@ other-worktrees = true  # the default
 
 [kvm]
 enable = true
+
+[rosetta]
+enable = true
 ```
 
 Mounts, files, variables and caches are the generic rules. Sections such as `[git]` produce them for
-a certain tool, see [host-configuration](host-configuration.md). `[kvm]` is an
-[extension](extensions.md#kvm).
+a certain tool, see [host-configuration](host-configuration.md). `[kvm]` and `[rosetta]` are
+[extensions](extensions.md).
 
 - **Everything in a list has a name.** A more specific file can therefore replace or switch off a single entry,
   and messages can say which one they mean.

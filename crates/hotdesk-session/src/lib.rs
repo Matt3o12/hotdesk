@@ -63,6 +63,8 @@ pub struct Setup<'a> {
     pub memory_mib: u64,
     /// Whether the VM can run VMs of its own.
     pub nested: bool,
+    /// How the VM recognises the platform's translator for programs of `x86_64`, if it gets that.
+    pub translator: Option<&'static str>,
     /// What to run in the VM.
     pub command: Vec<OsString>,
     /// Where to run it, a path in the VM.
@@ -305,6 +307,7 @@ impl Prestart {
             shares: shares(setup.plan),
             clock_port: Some(CLOCK_PORT),
             nested: setup.nested,
+            translator: setup.translator,
         };
         let connection = Connection {
             ssh: setup.tools.ssh.clone(),

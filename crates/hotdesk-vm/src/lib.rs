@@ -24,6 +24,9 @@ pub struct Machine {
     pub clock_port: Option<u32>,
     /// The VM can run VMs of its own. Only if [`Backend::check_nesting`] succeeds.
     pub nested: bool,
+    /// The tag of one more share, with the platform's translator for programs of `x86_64`. Only if
+    /// [`Backend::check_translator`] succeeds.
+    pub translator: Option<&'static str>,
 }
 
 /// Fails if the host has less than a VM should get. `host` is what messages call it. Its memory is not compared if
@@ -137,6 +140,9 @@ pub trait Backend {
 
     /// Fails with the reason if VMs of this platform cannot run VMs of their own. This is quick, but not free.
     fn check_nesting(&self) -> anyhow::Result<()>;
+
+    /// Fails with the reason if the platform has no translator that VMs can use. This is quick, but not free.
+    fn check_translator(&self) -> anyhow::Result<()>;
 
     /// What the host has to send first on each connection to this port of the VM. One line comes back, and only
     /// then the connection belongs to the server in the VM.

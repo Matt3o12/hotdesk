@@ -99,6 +99,7 @@ def main():
             ("hotdesk projects set c", "client"),
             ("hotdesk --mem", "--memory"),
             ("hotdesk --kv", "--kvm"),
+            ("hotdesk --ro", "--rosetta"),
             ("hotdesk do", "doctor"),
             ("hotdesk doctor --c", "--config"),
         ):

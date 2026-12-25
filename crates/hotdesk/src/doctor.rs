@@ -170,17 +170,30 @@ pub fn everything(cli: &Cli) -> Result<bool> {
     let settings = Settings::from_environment()
         .inspect_err(|error| report.problem("installation", error))
         .ok();
-    let nesting = settings
+    let abilities = settings
         .as_ref()
         .and_then(|settings| check_computer(&settings.backend, &mut report));
     let configurations = configurations(cli, &home, &mut report);
 
-    if let Some(Err(reason)) = &nesting
-        && !configurations
-            .iter()
-            .any(|(configuration, _)| configuration.config.kvm.enable.value)
-    {
-        report.add(Status::Info, KVM, reason);
+    if let Some(Abilities { kvm, rosetta }) = &abilities {
+        let is_wanted = |enable: fn(&Config) -> bool| {
+            let mut all = configurations.iter();
+            all.any(|(configuration, _)| enable(&configuration.config))
+        };
+        for (topic, ability, is_wanted) in [
+            (KVM, kvm, is_wanted(|config| config.kvm.enable.value)),
+            (
+                ROSETTA,
+                rosetta,
+                is_wanted(|config| config.rosetta.enable.value),
+            ),
+        ] {
+            if let Err(reason) = ability
+                && !is_wanted
+            {
+                report.add(Status::Info, topic, reason);
+            }
+        }
     }
     match &settings {
         Some(settings) if !configurations.is_empty() => {
@@ -198,9 +211,9 @@ pub fn everything(cli: &Cli) -> Result<bool> {
                     configuration: &configuration,
                     settings,
                     has_project: place.is_ok(),
-                    is_blocked: is_blocked || nesting.is_none(),
+                    is_blocked: is_blocked || abilities.is_none(),
                 }
-                .check(nesting.as_ref(), &mut report);
+                .check(abilities.as_ref(), &mut report);
             }
         }
         _ => report.add(
@@ -213,22 +226,32 @@ pub fn everything(cli: &Cli) -> Result<bool> {
 }
 
 const KVM: &str = "KVM in the VM";
+const ROSETTA: &str = "Rosetta";
 
-/// Returns why VMs cannot run others, or nothing if this cannot be found out.
-fn check_computer(backend: &impl Backend, report: &mut Report) -> Option<Result<(), String>> {
+/// What extensions need from this computer, or why it does not have it
+struct Abilities {
+    kvm: Result<(), String>,
+    rosetta: Result<(), String>,
+}
+
+/// Returns nothing if this computer cannot run VMs at all.
+fn check_computer(backend: &impl Backend, report: &mut Report) -> Option<Abilities> {
     if let Err(error) = backend.check() {
         report.problem("hypervisor", &error);
         return None;
     }
     let works = format!("{} works", backend::NAME);
     report.add(Status::Ok, "hypervisor", works);
-    let nesting = backend
-        .check_nesting()
-        .map_err(|error| format!("{error:#}"));
-    if nesting.is_ok() {
-        report.add(Status::Ok, KVM, "supported by this computer");
-    }
-    Some(nesting)
+    let mut check = |topic, result: Result<()>| {
+        if result.is_ok() {
+            report.add(Status::Ok, topic, "supported by this computer");
+        }
+        result.map_err(|error| format!("{error:#}"))
+    };
+    Some(Abilities {
+        kvm: check(KVM, backend.check_nesting()),
+        rosetta: check(ROSETTA, backend.check_translator()),
+    })
 }
 
 /// The settings for a shell without a profile, and for all profiles that can be started. Nothing if a file has a
@@ -279,7 +302,7 @@ struct Session<'a> {
 
 impl Session<'_> {
     /// In the order of a start.
-    fn check(&self, nesting: Option<&Result<(), String>>, report: &mut Report) {
+    fn check(&self, abilities: Option<&Abilities>, report: &mut Report) {
         let Self {
             configuration,
             settings,
@@ -291,11 +314,17 @@ impl Session<'_> {
         let profile = configuration.profile.as_ref();
         let topic = profile.map_or_else(|| "shell".to_owned(), |name| format!("profile {name}"));
 
-        if let Some(nesting) = nesting {
-            let check = || nesting.clone().map_err(|reason| anyhow!(reason));
+        if let Some(Abilities { kvm, rosetta }) = abilities {
+            let check = || kvm.clone().map_err(|reason| anyhow!(reason));
             match hotdesk_kvm::kvm(config.kvm.enable.value, config.kvm.require.value, check) {
                 Ok(kvm) => report.warnings(KVM, kvm.warning),
                 Err(error) => report.problem(KVM, &error),
+            }
+            let settings = &config.rosetta;
+            let check = || rosetta.clone().map_err(|reason| anyhow!(reason));
+            match hotdesk_rosetta::rosetta(settings.enable.value, settings.require.value, check) {
+                Ok(rosetta) => report.warnings(ROSETTA, rosetta.warning),
+                Err(error) => report.problem(ROSETTA, &error),
             }
         }
         let memory = config.memory.value.mib();

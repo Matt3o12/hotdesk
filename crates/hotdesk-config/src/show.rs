@@ -26,6 +26,7 @@ impl Config {
             caches,
             git,
             kvm,
+            rosetta,
         } = self;
         line("memory", &quote(&memory.value.to_string()), &memory.source);
         line("cpus", &cpus.value.to_string(), &cpus.source);
@@ -62,6 +63,10 @@ impl Config {
                 ],
             ),
             ("kvm", [("enable", &kvm.enable), ("require", &kvm.require)]),
+            (
+                "rosetta",
+                [("enable", &rosetta.enable), ("require", &rosetta.require)],
+            ),
         ] {
             let _ = writeln!(text, "\n[{section}]");
             for (name, setting) in settings {
@@ -179,6 +184,10 @@ other-worktrees = true  # default
 
 [kvm]
 enable = true  # /x.toml
+require = true  # default
+
+[rosetta]
+enable = false  # default
 require = true  # default
 "#
         );

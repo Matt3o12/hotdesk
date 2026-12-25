@@ -28,6 +28,9 @@ https://HOST:PORT` shows the reason in the answer of the proxy, whatever the por
 - Without `/dev/kvm`, there is no KVM for VMs in here. If the user's computer supports it, they can turn
   it on for one session with `hotdesk --kvm` before the name of the profile, or for all with `enable = true`
   in the section `[kvm]` of hotdesk's configuration.
+- Without `/run/rosetta`, programs for `x86_64` (`amd64`) end with "Exec format error". On a Mac, the user can turn
+  them on in the same way, with `hotdesk --rosetta` or the section `[rosetta]`. They need libraries for `x86_64`, which
+  this system does not have. Containers and packages from Nix contain them.
 - There are no credentials for pushing to a remote repository. Commit, and leave pushing to the user.
 - The user's computer may run another system, and it sees files that you build in the project. Programs
   that were built there may not run here, and the reverse.

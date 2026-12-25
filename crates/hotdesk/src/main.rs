@@ -5,6 +5,7 @@ mod completion;
 mod configuration;
 mod dev_shell;
 mod doctor;
+mod extensions;
 mod files;
 mod inputs;
 mod projects;
@@ -25,17 +26,16 @@ use anyhow::{Context, Result};
 use clap::Parser;
 use hotdesk_config::Config;
 use hotdesk_folders::{Added, Folders, Request};
-use hotdesk_kvm::Kvm;
 use hotdesk_notice::notice;
 use hotdesk_rules::Plan;
 use hotdesk_session::{DiskGone, Outcome, Question, Setup, Signals};
-use hotdesk_vm::Backend;
 use signal_hook::low_level::emulate_default_handler;
 
 use crate::{
     cli::{CacheAction, Cli, Program, Task},
     configuration::Configuration,
     dev_shell::{DevShell, Wish},
+    extensions::{Extensions, extensions},
     inputs::{Inputs, Planned, claude_state, git},
     settings::Settings,
 };
@@ -119,16 +119,11 @@ fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
     if let Some(state) = state {
         state.create()?;
     }
-    let Kvm {
+    let Extensions {
         nested,
+        translator,
         rules: extensions,
-        warning,
-    } = hotdesk_kvm::kvm(config.kvm.enable.value, config.kvm.require.value, || {
-        settings.backend.check_nesting()
-    })?;
-    if let Some(warning) = warning {
-        notice(warning);
-    }
+    } = extensions(config, &settings.backend)?;
     let git = git(config, settings, &folders)?;
     let inputs = Inputs::new(config, settings, &folders, state, git, extensions)?;
     let cache_disk = caches::Disk::new(settings, &folders);
@@ -170,6 +165,7 @@ fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
             &Setup {
                 prepared: disk,
                 nested,
+                translator,
                 command,
                 plan: &plan,
                 question: question.as_deref().map(|script| Question {
@@ -245,8 +241,9 @@ fn setup<'a>(
         prepared: None,
         cpus: config.cpus.value.get(),
         memory_mib: config.memory.value.mib(),
-        // Only the session needs it.
+        // Only the session needs these.
         nested: false,
+        translator: None,
         command: Vec::new(),
         current: folders.current.clone(),
         plan: nothing,

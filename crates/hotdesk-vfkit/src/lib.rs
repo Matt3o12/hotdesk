@@ -23,6 +23,13 @@ const MAX_SHARES: usize = 20;
 /// No value that vfkit knows. It repeats it in its message.
 const WRONG_OPTION: &str = "nesting-works";
 
+/// No folder that exists. vfkit repeats it in its message.
+const MISSING_FOLDER: &str = "/hotdesk/rosetta-works";
+
+/// Older ones have a Rosetta that ends every program with "unhandled auxillary vector type 29" if the kernel is
+/// Linux 6.13 or newer.
+const OLDEST_MACOS_FOR_ROSETTA: u32 = 26;
+
 #[derive(Debug)]
 pub struct Vfkit {
     program: PathBuf,
@@ -88,6 +95,12 @@ impl Backend for Vfkit {
                 share.tag
             ));
         }
+        if let Some(tag) = machine.translator {
+            // Without "install", vfkit never installs it.
+            command
+                .arg("--device")
+                .arg(format!("rosetta,mountTag={tag}"));
+        }
         if machine.nested {
             command.arg("--nested");
         }
@@ -140,6 +153,62 @@ impl Backend for Vfkit {
         );
         bail!("vfkit cannot tell whether this Mac runs VMs inside of a VM: {reason}")
     }
+
+    /// Only vfkit can ask Apple's framework. It looks at one device after the other, and the second one is wrong here,
+    /// so there is never a VM.
+    fn check_translator(&self) -> Result<()> {
+        check_macos(macos_version())?;
+        let output = Command::new(&self.program)
+            .args(["--log-level", "error"])
+            // A Linux kernel would have to be a real one.
+            .args(["--bootloader", "efi,variable-store=/dev/null"])
+            .args(["--device", "rosetta,mountTag=rosetta"])
+            .arg("--device")
+            .arg(format!(
+                "virtio-fs,sharedDir={MISSING_FOLDER},mountTag=missing"
+            ))
+            .stdin(Stdio::null())
+            .output()
+            .with_context(|| format!("cannot run {}", self.program.display()))?;
+        let errors = String::from_utf8_lossy(&output.stderr);
+        // The rest is its usage text.
+        let reason = errors.lines().next().unwrap_or("no reason given");
+        if reason.contains(MISSING_FOLDER) {
+            return Ok(());
+        }
+        ensure!(
+            !reason.contains("rosetta is not installed"),
+            "Rosetta is not installed on this Mac. To install it, run 'softwareupdate --install-rosetta'"
+        );
+        ensure!(
+            !reason.contains("rosetta is not supported"),
+            "this Mac has no Rosetta for Linux"
+        );
+        bail!("vfkit cannot tell whether this Mac has Rosetta: {reason}")
+    }
+}
+
+/// Fails if the Rosetta of this macOS does not work with the kernel of the VMs. vfkit has the last word if the version
+/// is not known.
+fn check_macos(version: Option<u32>) -> Result<()> {
+    if let Some(version) = version {
+        ensure!(
+            version >= OLDEST_MACOS_FOR_ROSETTA,
+            "Rosetta only works in these VMs with macOS {OLDEST_MACOS_FOR_ROSETTA} or newer, and this Mac has \
+             macOS {version}"
+        );
+    }
+    Ok(())
+}
+
+/// Only the first number. Nothing if it cannot be found out.
+fn macos_version() -> Option<u32> {
+    let output = Command::new("/usr/bin/sw_vers")
+        .arg("-productVersion")
+        .output()
+        .ok()?;
+    let version = String::from_utf8(output.stdout).ok()?;
+    version.split('.').next()?.trim().parse().ok()
 }
 
 /// Nothing if it cannot be found out. vfkit has the last word then.
@@ -229,7 +298,17 @@ mod tests {
             shares: Vec::new(),
             clock_port: Some(1024),
             nested: false,
+            translator: None,
         }
+    }
+
+    /// Stands in for vfkit, and always fails with this message.
+    fn failing(folder: &Path, message: &str) -> Vfkit {
+        let program = folder.join("vfkit");
+        let script = format!("#!/bin/sh\necho '{message}' >&2\necho Usage: >&2\nexit 1\n");
+        fs::write(&program, script).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        Vfkit::new(program)
     }
 
     fn arguments(machine: &Machine) -> Result<Vec<String>> {
@@ -271,11 +350,7 @@ mod tests {
 
         let check = |message: &str| {
             let folder = tempfile::tempdir().unwrap();
-            let program = folder.path().join("vfkit");
-            let script = format!("#!/bin/sh\necho '{message}' >&2\necho Usage: >&2\nexit 1\n");
-            fs::write(&program, script).unwrap();
-            fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
-            Vfkit::new(program).check_nesting()
+            failing(folder.path(), message).check_nesting()
         };
         assert!(check("Error: unknown option for timesync parameter: nesting-works").is_ok());
         for (message, reason) in [
@@ -284,6 +359,46 @@ mod tests {
                 "an M3 chip",
             ),
             ("Error: unknown flag: --nested", "unknown flag"),
+        ] {
+            let error = check(message).unwrap_err().to_string();
+            assert!(
+                error.contains(reason) && !error.contains("Usage"),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_old_macos_has_no_translator_that_works() {
+        let error = check_macos(Some(15)).unwrap_err().to_string();
+        assert!(error.contains("macOS 26 or newer"), "{error}");
+        assert!(error.ends_with("this Mac has macOS 15"), "{error}");
+        assert!(check_macos(Some(26)).is_ok());
+        assert!(check_macos(None).is_ok());
+    }
+
+    #[test]
+    fn finds_out_whether_there_is_a_translator() {
+        let translating = Machine {
+            translator: Some("tag"),
+            ..machine()
+        };
+        let device = "rosetta,mountTag=tag".to_owned();
+        assert!(arguments(&translating).unwrap().contains(&device));
+
+        if check_macos(macos_version()).is_err() {
+            return;
+        }
+        let check = |message: &str| {
+            let folder = tempfile::tempdir().unwrap();
+            failing(folder.path(), message).check_translator()
+        };
+        let works = format!("Error: stat {MISSING_FOLDER}: no such file or directory");
+        assert!(check(&works).is_ok());
+        for (message, reason) in [
+            ("Error: rosetta is not installed", "softwareupdate"),
+            ("Error: rosetta is not supported", "no Rosetta for Linux"),
+            ("Error: something else", "something else"),
         ] {
             let error = check(message).unwrap_err().to_string();
             assert!(

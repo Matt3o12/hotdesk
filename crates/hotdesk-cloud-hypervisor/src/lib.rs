@@ -102,6 +102,9 @@ impl Backend for CloudHypervisor {
         check_kvm(Path::new(KVM))?;
         confine::check()?;
         self.check_resources(machine.cpus, machine.memory_mib)?;
+        if machine.translator.is_some() {
+            self.check_translator()?;
+        }
         self.describe(machine)
     }
 
@@ -141,6 +144,10 @@ impl Backend for CloudHypervisor {
             .output()
             .with_context(|| format!("cannot run {}", self.program.display()))?;
         explain_nesting(&String::from_utf8_lossy(&output.stderr))
+    }
+
+    fn check_translator(&self) -> Result<()> {
+        bail!("only Macs with an Apple processor have Rosetta, and this is another system")
     }
 
     fn greeting(&self, port: u32) -> Option<String> {
@@ -266,6 +273,7 @@ mod tests {
             shares: Vec::new(),
             clock_port: Some(1024),
             nested: false,
+            translator: None,
         }
     }
 

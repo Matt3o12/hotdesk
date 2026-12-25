@@ -60,11 +60,14 @@ enable = true   # default: false
 require = true  # default. With false, a session without Rosetta is possible
 ```
 
-- **Such programs start like all others**, also in containers. Apple's Rosetta translates them.
+- **Such programs start like all others**, also in containers. Apple's Rosetta translates them. Some do not work: programs
+  for 32 bits, debuggers that look into a translated program, and everything in a root folder without `/proc`.
+- **It is off by default.** Without it, a VM is the same as before.
 - **They bring their own libraries.** The system of the VM has none for this processor. Containers and programs from Nix
   contain what they need, and a single downloaded program often does not.
-- **Only Macs with an Apple processor have it.** Rosetta has to be installed on the Mac. hotdesk does not install it, but
-  says how. If it is missing, or on another system, hotdesk refuses to start before it prepares anything. With
+- **Only Macs with an Apple processor have it**, and they need macOS 26 or newer. Older versions of Rosetta do not work with
+  the kernel of the VM. Since macOS 27, it is a part of the system. Before that, it has to be installed. hotdesk does not
+  install it, but says how. If it is missing, or on another system, hotdesk refuses to start before it prepares anything. With
   `require = false`, it warns and goes on without. A configuration can therefore be used on Macs and Linux computers.
 - **Only sessions have it.** The VM that prepares a dev shell does not.
 - Apple reduces what Rosetta can do in future versions of macOS. It is open for how long this works.

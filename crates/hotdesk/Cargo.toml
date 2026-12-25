@@ -23,6 +23,7 @@ hotdesk-notice.workspace = true
 hotdesk-prepared.workspace = true
 hotdesk-projects.workspace = true
 hotdesk-repository.workspace = true
+hotdesk-rosetta.workspace = true
 hotdesk-rules.workspace = true
 hotdesk-session.workspace = true
 hotdesk-ssh.workspace = true

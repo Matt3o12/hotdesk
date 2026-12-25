@@ -123,6 +123,7 @@ pub struct Config {
     pub caches: Entries<Cache>,
     pub git: Git,
     pub kvm: Kvm,
+    pub rosetta: Rosetta,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -136,6 +137,14 @@ pub struct Git {
 /// Whether programs in the VM can run VMs of their own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Kvm {
+    pub enable: Setting<bool>,
+    /// Whether it is an error if this is not possible.
+    pub require: Setting<bool>,
+}
+
+/// Whether programs for `x86_64` run in the VM.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rosetta {
     pub enable: Setting<bool>,
     /// Whether it is an error if this is not possible.
     pub require: Setting<bool>,
@@ -159,6 +168,10 @@ impl Default for Config {
                 enable: Setting::default(false),
                 require: Setting::default(true),
             },
+            rosetta: Rosetta {
+                enable: Setting::default(false),
+                require: Setting::default(true),
+            },
         }
     }
 }
@@ -176,6 +189,7 @@ impl Config {
             caches,
             git,
             kvm,
+            rosetta,
         } = layer;
         self.memory.replace(memory, source);
         self.cpus.replace(cpus, source);
@@ -190,6 +204,8 @@ impl Config {
             .replace(git.other_worktrees, source);
         self.kvm.enable.replace(kvm.enable, source);
         self.kvm.require.replace(kvm.require, source);
+        self.rosetta.enable.replace(rosetta.enable, source);
+        self.rosetta.require.replace(rosetta.require, source);
     }
 }
 
@@ -247,6 +263,12 @@ mod tests {
         config.apply(layer("[kvm]\nenable = true"), &global);
         config.apply(layer("[kvm]\nrequire = false"), &project);
         let Kvm { enable, require } = &config.kvm;
+        assert_eq!((enable.value, &enable.source), (true, &global));
+        assert_eq!((require.value, &require.source), (false, &project));
+
+        config.apply(layer("[rosetta]\nenable = true"), &global);
+        config.apply(layer("[rosetta]\nrequire = false"), &project);
+        let Rosetta { enable, require } = &config.rosetta;
         assert_eq!((enable.value, &enable.source), (true, &global));
         assert_eq!((require.value, &require.source), (false, &project));
     }

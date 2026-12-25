@@ -18,6 +18,7 @@ pub struct Layer {
     pub caches: BTreeMap<String, Switch<Cache>>,
     pub git: Git,
     pub kvm: Kvm,
+    pub rosetta: Rosetta,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -30,6 +31,13 @@ pub struct Git {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Kvm {
+    pub enable: Option<bool>,
+    pub require: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Rosetta {
     pub enable: Option<bool>,
     pub require: Option<bool>,
 }
@@ -50,6 +58,7 @@ macro_rules! table {
             caches: std::collections::BTreeMap<String, $crate::Switch<$crate::Cache>>,
             git: $crate::layer::Git,
             kvm: $crate::layer::Kvm,
+            rosetta: $crate::layer::Rosetta,
             $($field: $type,)*
         }
 
@@ -66,6 +75,7 @@ macro_rules! table {
                     caches: self.caches,
                     git: self.git,
                     kvm: self.kvm,
+                    rosetta: self.rosetta,
                 };
                 layer.resolve(folder, home);
                 (layer, $(self.$field,)*)

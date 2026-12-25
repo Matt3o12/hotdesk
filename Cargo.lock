@@ -261,6 +261,7 @@ dependencies = [
  "hotdesk-prepared",
  "hotdesk-projects",
  "hotdesk-repository",
+ "hotdesk-rosetta",
  "hotdesk-rules",
  "hotdesk-session",
  "hotdesk-ssh",
@@ -426,6 +427,14 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "tempfile",
+]
+
+[[package]]
+name = "hotdesk-rosetta"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "hotdesk-rules",
 ]
 
 [[package]]

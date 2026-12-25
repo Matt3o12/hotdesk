@@ -280,6 +280,7 @@ mod tests {
             prepared: Some("/disk".into()),
             cpus: 1,
             nested: false,
+            translator: None,
             memory_mib: 1,
             command: vec!["claude".into()],
             current: "/project".into(),
