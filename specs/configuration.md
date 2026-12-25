@@ -116,22 +116,23 @@ allowed-in = ["work"]
 ask-in = ["personal"]
 ```
 
-- **A group lists folders.** A project belongs to the group of the innermost folder that contains it. All
-  worktrees of a repository are one project.
-- **`allowed-in`** names the groups in which the profile starts, and **`ask-in`** those in which the user has to
-  confirm it each time. In all others it is refused. A profile with neither is not limited.
-- **For a project without a group, hotdesk asks once** which one it belongs to, and remembers the answer. It only
-  asks if the profile is limited. Without a terminal, it refuses to start.
-- **An answer can be corrected.** If a profile is refused because of an answer, hotdesk offers to choose again. If
-  it is refused because of the configuration, the message says so, and only the configuration can change it.
+- **A group lists folders.** What is in them belongs to the group, and the innermost folder wins. This is final:
+  only the configuration can change it. All worktrees of a repository are one project.
+- **`allowed-in`** names the groups in which the profile starts. In those of **`ask-in`**, hotdesk asks each time
+  whether to start it anyway, and Enter means no. In all others it is refused. A profile with neither is not
+  limited.
+- **For a project that is in none of these folders, hotdesk asks once** which group it belongs to, and remembers
+  the answer. Then the same rules apply. It only asks if the profile is limited, but there are no exceptions, for
+  example for temporary folders. Without a terminal, it refuses to start.
+- **An answer can only be changed with a command**, see [cli](cli.md#commands). After a refusal, hotdesk does not
+  offer to choose again. It names the reason, and for an answer also the command.
 - **Added folders count as well**, whether they come from an option or a file. Otherwise a private account could
-  see the files of work through them. hotdesk asks about those without a group in the same way, and each has to be
-  allowed.
+  see the files of work through them. hotdesk asks about those without a group in the same way, and refuses to
+  start if the profile is not allowed in one of them. It never asks whether to start anyway.
 - **A shell with a profile is limited in the same way**, because the user can start the agent in it. A shell
   without one contains no account, see [cli](cli.md#shells-and-profiles).
 - **All of this is optional.** Without groups in the configuration, hotdesk asks nothing and remembers nothing, and
   every profile starts everywhere.
-- `hotdesk projects` shows and changes the answers, see [cli](cli.md#commands).
 
 This protects against mistakes of the user. It is not a protection against somebody who changes the
 configuration.

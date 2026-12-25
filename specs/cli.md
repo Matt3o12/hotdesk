@@ -40,10 +40,13 @@ single command.
 of the current project, or of the one in a given folder, which does not have to exist any more. Prepared dev
 shells are not included.
 
-`hotdesk projects` lists the projects whose [group](configuration.md#project-groups) hotdesk has remembered, and the
-folders that the configuration assigns. `hotdesk projects set GROUP` and `hotdesk projects forget` change the
-answer for the current project, or for the one in a given folder. What the configuration assigns can only be
-changed there.
+`hotdesk projects` lists folders with their [group](configuration.md#project-groups) and where it comes from: the
+configuration, or an answer of the user.
+
+- `hotdesk projects set GROUP` and `hotdesk projects forget` change the answer for the current project, or for the
+  one in a given folder. For a folder that the configuration assigns, they are an error.
+- `hotdesk projects cleanup` removes the answers for folders that no longer exist. It needs either `--dry`, which only
+  shows them, or `--force`.
 
 Profiles and commands share one namespace. A profile cannot have the name of a command.
 
