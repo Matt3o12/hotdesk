@@ -18,10 +18,11 @@
 
 let
   date = "20261006T082722Z";
-  archive = "https://snapshot.debian.org/archive/debian/${date}";
+  archive = "https://snapshot.debian.org/archive";
+  main = "${archive}/debian/${date}";
 
   index = fetchurl {
-    url = "${archive}/dists/trixie/main/binary-arm64/Packages.xz";
+    url = "${main}/dists/trixie/main/binary-arm64/Packages.xz";
     hash = "sha256-vhazey90DwZuqT011W8E+U1jaT5aPrQhsFK/hvrnW80=";
   };
 
@@ -93,7 +94,7 @@ let
   packageList = vmTools.debClosureGenerator {
     name = "debian-packages";
     packagesLists = [ index ];
-    urlPrefix = archive;
+    urlPrefix = main;
     packages = names;
   };
 
@@ -114,7 +115,7 @@ runCommand "debian.tar"
     ];
     # In the order in which they have to be installed.
     debs = map toString packages;
-    passthru = { inherit packageList; };
+    passthru = { inherit archive date packageList; };
   }
   ''
     bash ${./install-debian.sh}

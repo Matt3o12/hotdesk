@@ -1,0 +1,15 @@
+#!/bin/sh
+# Runs the tunnel to the proxy on the host.
+#
+# sing-box listens on the addresses of the interface right after it added them. Linux allows that
+# for a new IPv6 address only after a check for duplicates, which it leaves to a worker. If the
+# worker is late, as it often is during the start, sing-box waits a second before it tries again.
+# The interface therefore gets the IPv6 address here, without the check. sing-box uses an interface
+# and an address that exist. Both have to match /etc/hotdesk/tunnel.json.
+set -eu
+# Left over if sing-box stopped and is started again. Its routes go with it.
+ip link delete tun0 2> /dev/null || true
+ip tuntap add dev tun0 mode tun
+ip address add fdfe:dcba:9876::1/126 dev tun0 nodad
+# Its messages can end up in one of hotdesk's, where the codes for colours would only be in the way.
+exec /usr/local/bin/sing-box run --disable-color --config /etc/hotdesk/tunnel.json --directory /run

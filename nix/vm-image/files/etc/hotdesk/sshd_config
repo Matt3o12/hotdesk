@@ -11,6 +11,10 @@ HostKey /run/hotdesk/ssh_host_ed25519_key
 
 # The host decides about the environment of a session.
 AcceptEnv *
+# For programs that can use a proxy. They learn why a connection fails, which the tunnel cannot tell
+# them. There is none for HTTP without encryption or for all protocols: the proxy does not support the
+# first, and some programs fail if they only see the second.
+SetEnv HTTPS_PROXY=http://127.0.0.1:1080 https_proxy=http://127.0.0.1:1080 NO_PROXY=localhost,.localhost,127.0.0.1,::1,hotdesk no_proxy=localhost,.localhost,127.0.0.1,::1,hotdesk
 PrintLastLog no
 PrintMotd no
 Subsystem sftp /usr/lib/openssh/sftp-server

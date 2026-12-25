@@ -1,0 +1,16 @@
+# A network device for programs that do not use the proxy by themselves. The configuration does this:
+#
+#   - Every name gets an invented IPv4 address. When a program connects to it, the proxy on the host
+#     receives the name and looks it up there. Other questions to a DNS server get an empty answer.
+#   - "localhost" is the VM, and names below it do not exist. The host would take them for itself.
+#   - Everything except TCP is refused at once.
+[Unit]
+Description=Tunnel to the proxy on the host
+DefaultDependencies=no
+After=hotdesk-proxy.socket
+
+[Service]
+ExecStart=/usr/lib/hotdesk/tunnel
+ExecStartPost=/usr/lib/hotdesk/tunnel-ready
+Restart=always
+RestartSec=50ms

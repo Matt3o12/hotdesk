@@ -1,0 +1,48 @@
+{
+  "log": { "level": "error" },
+  "dns": {
+    "servers": [
+      { "type": "hosts", "tag": "unused" },
+      { "type": "fakeip", "tag": "names", "inet4_range": "198.18.0.0/15" }
+    ],
+    "rules": [
+      {
+        "domain": ["localhost"],
+        "query_type": ["A"],
+        "action": "predefined",
+        "answer": ["localhost. IN A 127.0.0.1"]
+      },
+      {
+        "domain": ["localhost"],
+        "query_type": ["AAAA"],
+        "action": "predefined",
+        "answer": ["localhost. IN AAAA ::1"]
+      },
+      { "domain_suffix": [".localhost"], "action": "predefined", "rcode": "NXDOMAIN" },
+      { "query_type": ["A"], "action": "route", "server": "names" },
+      { "action": "predefined", "rcode": "NOERROR" }
+    ],
+    "final": "unused"
+  },
+  "inbounds": [
+    {
+      "type": "tun",
+      "tag": "tunnel",
+      "interface_name": "tun0",
+      "address": ["172.19.0.1/30", "fdfe:dcba:9876::1/126"],
+      "mtu": 65535,
+      "auto_route": true,
+      "stack": "system"
+    }
+  ],
+  "outbounds": [
+    { "type": "socks", "tag": "host", "server": "127.0.0.1", "server_port": 1080 }
+  ],
+  "route": {
+    "rules": [
+      { "port": 53, "action": "hijack-dns" },
+      { "network": "udp", "action": "reject" }
+    ],
+    "final": "host"
+  }
+}

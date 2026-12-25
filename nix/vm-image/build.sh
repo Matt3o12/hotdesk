@@ -47,6 +47,28 @@ for package in $terminfo; do
   cp -rL --no-preserve=mode,ownership "$package/share/terminfo/." etc/terminfo/
 done
 
+### Package sources
+
+# The archive of the same day as the packages in the image, so that others fit. Some of its lists
+# are meant to be replaced within days, and apt would refuse the old ones. Everything is still
+# signed.
+rm -f etc/apt/sources.list
+cat > etc/apt/sources.list.d/debian.sources << EOF
+Types: deb
+URIs: $archive/debian/$date
+Suites: trixie trixie-updates
+Components: main
+Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
+Check-Valid-Until: no
+
+Types: deb
+URIs: $archive/debian-security/$date
+Suites: trixie-security
+Components: main
+Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
+Check-Valid-Until: no
+EOF
+
 ### Programs from Nix
 
 # The daemon's socket needs its folder to exist.
@@ -76,6 +98,8 @@ ln -s "$tools"/lib/systemd/system/nix-daemon.{service,socket} "$units/"
 
 enable sysinit.target hotdesk-ready.service
 enable sysinit.target hotdesk-ssh.socket
+enable sysinit.target hotdesk-proxy.socket
+enable sysinit.target hotdesk-tunnel.service
 enable multi-user.target hotdesk-settle.service
 enable multi-user.target hotdesk-time.service
 enable sockets.target nix-daemon.socket
@@ -99,7 +123,7 @@ done
 
 ### Leftovers of the installation
 
-rm -f etc/ssh/ssh_host_* etc/resolv.conf var/lib/dbus/machine-id
+rm -f etc/ssh/ssh_host_* var/lib/dbus/machine-id
 rm -rf var/cache/apt/* var/cache/ldconfig/* var/lib/apt/lists/* var/log/*.log var/log/apt/*
 # An empty file means that every VM gets an ID of its own.
 : > etc/machine-id

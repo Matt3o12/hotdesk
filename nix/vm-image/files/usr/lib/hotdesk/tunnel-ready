@@ -1,0 +1,13 @@
+#!/bin/sh
+# Waits until the tunnel accepts connections, and tells the host. Before that, programs would find
+# neither a name nor a way to it.
+set -eu
+
+until ip route get 198.18.0.1 > /dev/null 2>&1; do
+  # Without the service, there is nothing to wait for.
+  kill -0 "$MAINPID"
+  sleep 0.005
+done
+
+mkdir -p /run/hotdesk
+: > /run/hotdesk/network

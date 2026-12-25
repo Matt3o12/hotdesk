@@ -21,6 +21,10 @@ changed later.
 - **Nix builds the image** as a normal package, on Linux, without needing a VM.
 - **All Debian packages are pinned** to a dated archive. Updating them is a deliberate
   change.
+- **apt in the VM uses the same archive**, so further packages fit those of the image. The archive with
+  Debian's security updates is a part of it, from the same day. The packages in the image itself are
+  those of the last stable release and do not have these updates yet. apt checks all signatures, but
+  accepts that the lists are old.
 - **The kernel, Nix and the agent come from Nix**, not from Debian.
 - **hotdesk has no binary cache of its own.** Macs cannot build the image themselves, so they
   need either a Linux builder or a cache. A flake that uses hotdesk can build the image in
@@ -46,7 +50,8 @@ The image holds no credentials and nothing specific to a user.
 ## Connection to the host
 
 - **The host logs in over a direct channel to the VM**, not over a network. Nothing else can
-  open it, so there is no password and no key to manage.
+  open it, so there is no password and no key to manage. Nothing else in the VM can be reached from
+  outside.
 - **The agent works as a normal user** who may become administrator at any time. It is the
   same user for everyone: the owner of a shared folder's files is always whoever looks at
   them in the VM, so the user does not have to match the one on the host.

@@ -1,0 +1,13 @@
+[Unit]
+Description=Pass on connections to the proxy on the host, over vsock
+DefaultDependencies=no
+
+[Service]
+# One process for each connection. The host accepts 1000 at once. If one side has finished sending, the
+# other one learns of it and can go on. By default, it would only have half a second. The host ends
+# such a connection when it has been silent for too long, so the time here only has to be longer.
+ExecStart=/usr/bin/socat -d0 -b 65536 -t 3600 ACCEPT-FD:3,fork,max-children=900,shut-down VSOCK-CONNECT:2:1080,shut-down
+Restart=on-failure
+RestartSec=50ms
+OOMPolicy=continue
+TasksMax=infinity
