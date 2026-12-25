@@ -56,6 +56,7 @@ nix develop      # Rust toolchain, formatters and VM tools
 nix fmt          # format all files
 nix flake check  # formatting, lints, unit tests and the specs
 nix run . -- --help
+nix run .#e2e    # end-to-end tests, which start real VMs on this Mac
 ```
 
 The VM's kernel and image need an aarch64-linux builder:

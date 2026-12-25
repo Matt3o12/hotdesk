@@ -51,6 +51,10 @@
               hotdesk = hotdesk pkgs;
               inherit vm-image vm-kernel;
             };
+            e2e = pkgs.callPackage ./nix/e2e.nix {
+              hotdesk = self.packages.${system}.default;
+              inherit vm-image;
+            };
           }
         )
         // lib.genAttrs (lib.attrValues guests) vmPackages;

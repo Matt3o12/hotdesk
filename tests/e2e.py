@@ -1,0 +1,594 @@
+"""End-to-end tests: run the real command, which starts real VMs.
+
+Start them with `nix run .#e2e`. Arguments go to unittest, for example `-k signal`. HOTDESK is
+the command to test. All files go to a temporary folder, which also serves as the home folder.
+"""
+
+import base64
+import fcntl
+import os
+import pty
+import select
+import shutil
+import signal
+import socket
+import statistics
+import struct
+import subprocess
+import sys
+import tempfile
+import termios
+import time
+import unittest
+from pathlib import Path
+
+import pyte
+
+HOTDESK = os.environ["HOTDESK"]
+# Generous, because the host may be busy. Nothing waits this long if all is well.
+TIMEOUT = 40
+
+ROOT = Path(tempfile.mkdtemp(prefix="hotdesk-")).resolve()
+HOME = ROOT / "home"
+# Most tests share it, so that the disk is only prepared once.
+CACHE = ROOT / "cache"
+
+
+# Stands in for the user's SSH agent. The tests check that nobody connects to it.
+AGENT = socket.socket(socket.AF_UNIX)
+
+
+def environment(cache=CACHE, **variables):
+    kept = {k: v for k, v in os.environ.items() if not k.startswith("HOTDESK")}
+    return kept | {
+        "HOME": str(HOME),
+        "HOTDESK_CACHE_DIR": str(cache),
+        "TERM": "xterm-256color",
+        "COLORTERM": "truecolor",
+        "SSH_AUTH_SOCK": str(ROOT / "agent"),
+        **{name: str(value) for name, value in variables.items()},
+    }
+
+
+def run(*arguments, stdin=b"", env=None):
+    """Runs hotdesk without a terminal."""
+    return subprocess.run(
+        [HOTDESK, *arguments],
+        check=False,
+        input=stdin,
+        capture_output=True,
+        timeout=TIMEOUT,
+        env=env or environment(),
+    )
+
+
+def start(*arguments, cache=CACHE, **options):
+    """Starts hotdesk without a terminal and returns immediately."""
+    return subprocess.Popen(
+        [HOTDESK, *arguments],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=environment(cache),
+        **options,
+    )
+
+
+def processes(cache=CACHE):
+    """All processes that belong to VMs of this cache. Their arguments contain its path."""
+    lines = subprocess.check_output(["/bin/ps", "-axww", "-o", "pid=,command="])
+    return [
+        line
+        for line in lines.decode(errors="replace").splitlines()
+        if f"{cache}/" in line
+    ]
+
+
+def runs(cache=CACHE):
+    folder = cache / "runs"
+    return [p for p in folder.iterdir() if p.is_dir()] if folder.exists() else []
+
+
+def wait_until(condition, message):
+    end = time.monotonic() + TIMEOUT
+    while not condition():
+        if time.monotonic() > end:
+            raise AssertionError(f"timeout: {message}")
+        time.sleep(0.01)
+
+
+class Screen(pyte.Screen):
+    """pyte does not know some sequences for colours and keyboards."""
+
+    def select_graphic_rendition(self, *attributes, private=False):
+        if not private:
+            super().select_graphic_rendition(*attributes)
+
+
+class Terminal:
+    """Runs hotdesk like a shell in a terminal window does."""
+
+    # Survives the signals of the terminal, and tells how hotdesk left everything.
+    SHELL = """
+        trap : INT QUIT
+        settings() { stty -a | sed 1d; }
+        before=$(settings)
+        "$@"
+        status=$?
+        [ "$(settings)" = "$before" ] && result=same || result=changed
+        echo "[exit $status, settings $result]"
+    """
+
+    def __init__(self, *arguments, rows=24, columns=80, cache=CACHE):
+        self.raw = b""
+        self.screen = Screen(columns, rows)
+        self.stream = pyte.ByteStream(self.screen)
+        self.pid, self.fd = pty.fork()
+        if self.pid == 0:
+            try:
+                fcntl.ioctl(
+                    0, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0)
+                )
+                command = ["/bin/sh", "-c", self.SHELL, "sh", HOTDESK, *arguments]
+                os.execve("/bin/sh", command, environment(cache))
+            finally:
+                os._exit(127)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()
+        os.waitpid(self.pid, 0)
+
+    def close(self):
+        """Closes the window."""
+        if self.fd is not None:
+            os.close(self.fd)
+            self.fd = None
+
+    def resize(self, rows, columns):
+        self.screen.resize(rows, columns)
+        fcntl.ioctl(
+            self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0)
+        )
+
+    def send(self, text):
+        os.write(self.fd, text.encode())
+
+    def text(self):
+        return "\n".join(line.rstrip() for line in self.screen.display)
+
+    def wait_for(self, condition, message):
+        end = time.monotonic() + TIMEOUT
+        while not condition():
+            if not select.select([self.fd], [], [], max(0, end - time.monotonic()))[0]:
+                raise AssertionError(
+                    f"timeout: {message}. The screen shows:\n{self.text()}"
+                )
+            try:
+                data = os.read(self.fd, 65536)
+            except OSError:
+                data = b""
+            if not data:
+                raise AssertionError(
+                    f"ended: {message}. The screen shows:\n{self.text()}"
+                )
+            self.raw += data
+            self.stream.feed(data)
+
+    def expect(self, text):
+        """Waits until the screen shows this text."""
+        self.wait_for(lambda: text in self.text(), f"no {text!r}")
+
+    def expect_end(self, status):
+        self.expect(f"[exit {status}, settings same]")
+
+    def hotdesk_pid(self):
+        """The process ID of hotdesk itself, the only child of the shell."""
+        found = subprocess.check_output(["/usr/bin/pgrep", "-P", str(self.pid)])
+        (pid,) = found.split()
+        return int(pid)
+
+
+class Test(unittest.TestCase):
+    def assert_nothing_left(self, cache=CACHE):
+        self.assertEqual(runs(cache), [])
+        self.assertEqual(processes(cache), [])
+
+    def setUp(self):
+        # Runs last, after everything that a test has started was ended.
+        self.addCleanup(self.assert_nothing_left)
+
+
+class Pipes(Test):
+    def test_exit_status(self):
+        self.assertEqual(run("shell", "-c", "exit 0").returncode, 0)
+        self.assertEqual(run("shell", "-c", "exit 42").returncode, 42)
+        self.assertEqual(run("shell", "-c", "kill -TERM $$").returncode, 128 + 15)
+        # ssh uses this one for its own errors.
+        result = run("shell", "-c", "exit 255")
+        self.assertEqual((result.returncode, result.stderr), (255, b""))
+
+    def test_arguments_arrive_unchanged(self):
+        arguments = [
+            "",
+            " a  b ",
+            "it's",
+            '"$HOME" `id`',
+            "two\nlines",
+            "*",
+            "~",
+            "\\",
+            "ä",
+            "--",
+        ]
+        result = run("shell", "-c", 'printf "%s\\0" "$@"', "sh", *arguments)
+        self.assertEqual(result.stdout.decode().split("\0")[:-1], arguments)
+
+    def test_input_and_output_are_unchanged(self):
+        # More than fits into any buffer, and in both directions at once.
+        data = os.urandom(50_000_000)
+        result = run("shell", "-c", "tty >&2; cat", stdin=data)
+        self.assertTrue(result.stdout == data)
+        self.assertEqual(result.stderr, b"not a tty\n")
+
+    def test_shell_reads_commands_from_a_pipe(self):
+        result = run("shell", stdin=b"echo hi; exit 3")
+        self.assertEqual((result.stdout, result.returncode), (b"hi\n", 3))
+
+    def test_options(self):
+        script = "nproc; awk '/MemTotal/ { print $2 }' /proc/meminfo"
+        for options, cpus, memory in (
+            (["--cpus", "2", "--memory", "1G"], 2, 1024),
+            ([], 4, 2048),
+        ):
+            result = run(
+                *options,
+                "shell",
+                "-c",
+                f"until [ $(nproc) = {cpus} ]; do :; done; {script}",
+            )
+            found = [int(line) for line in result.stdout.split()]
+            self.assertEqual(found[0], cpus)
+            self.assertAlmostEqual(found[1] / 1024, memory, delta=memory * 0.1)
+
+    def test_the_agent_can_become_root_and_write_to_the_disk(self):
+        script = "sudo id -u; df --output=size -BG / | tail -1; dd if=/dev/zero of=big bs=1M count=500"
+        result = run("shell", "-c", script)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.split(), [b"0", b"64G"])
+
+    def test_the_vm_is_new_each_time(self):
+        run("shell", "-c", "touch ~/trace; sudo touch /etc/trace; sync")
+        self.assertEqual(run("shell", "-c", "ls ~ /etc | grep trace").stdout, b"")
+
+
+class InTerminal(Test):
+    def shell(self, **options):
+        terminal = self.enterContext(Terminal("shell", **options))
+        terminal.expect("agent@hotdesk")
+        return terminal
+
+    def test_size_and_colours(self):
+        terminal = self.shell(rows=30, columns=100)
+        terminal.send("stty size; tput colors; echo $COLORTERM $TERM\r")
+        terminal.expect("30 100\n256\ntruecolor xterm-256color")
+        terminal.resize(40, 120)
+        terminal.send("clear; stty size\r")
+        terminal.expect("40 120")
+        terminal.send("printf '\\033[38;2;1;2;3mcolour\\033[0m\\n'\r")
+        terminal.wait_for(
+            lambda: b"\x1b[38;2;1;2;3mcolour" in terminal.raw, "no colour"
+        )
+        terminal.send("exit 7\r")
+        terminal.expect_end(7)
+
+    def test_ctrl_c_only_reaches_the_program(self):
+        terminal = self.shell()
+        terminal.send("echo started; sleep 100\r")
+        terminal.expect("\nstarted")
+        terminal.send("\x03")
+        terminal.send("echo status $?\r")
+        terminal.expect("status 130")
+        # ssh would end the session here.
+        terminal.send("\r~.\r")
+        terminal.send("echo still here | tr a-z A-Z\r")
+        terminal.expect("STILL HERE")
+        terminal.send("\x04")
+        terminal.wait_for(lambda: "settings same]" in terminal.text(), "no end")
+
+    def test_ctrl_c_ends_a_single_command(self):
+        with Terminal("shell", "-c", "echo started; sleep 100") as terminal:
+            terminal.expect("started")
+            terminal.send("\x03")
+            terminal.expect_end(130)
+
+    def test_vim(self):
+        terminal = self.shell()
+        terminal.send("vim file\r")
+        terminal.expect('"file" [New]')
+        self.assertIn(b"\x1b[?1049h", terminal.raw)
+        terminal.send("ihello from vim\x1b")
+        terminal.expect("hello from vim")
+        terminal.resize(35, 90)
+        # vim marks each line after the end of the file.
+        terminal.wait_for(lambda: terminal.text().count("\n~") == 33, "not resized")
+        terminal.send(":wq\r")
+        terminal.wait_for(lambda: b"\x1b[?1049l" in terminal.raw, "vim does not end")
+        terminal.send("clear; wc file; exit\r")
+        terminal.expect("1  3 15 file")
+        terminal.expect_end(0)
+
+    def test_clipboard(self):
+        copy = f"\x1b]52;c;{base64.b64encode(b'copied').decode()}\x07"
+        with Terminal("shell", "-c", f"printf '%s' '{copy}'") as terminal:
+            terminal.expect_end(0)
+            self.assertIn(copy.encode(), terminal.raw)
+
+    def test_a_killed_session_leaves_a_usable_terminal(self):
+        with Terminal("shell", "-c", "vim file") as terminal:
+            terminal.expect('"file" [New]')
+            os.kill(terminal.hotdesk_pid(), signal.SIGTERM)
+            terminal.expect_end(128 + signal.SIGTERM)
+            for on, off in (
+                (b"\x1b[?1049h", b"\x1b[?1049l"),
+                (b"\x1b[?25l", b"\x1b[?25h"),
+            ):
+                self.assertGreater(terminal.raw.rfind(off), terminal.raw.rfind(on))
+
+    def test_claude_shows_its_screen(self):
+        # Without a network, it ends after that.
+        with Terminal("claude", rows=40, columns=120) as terminal:
+            terminal.expect("Welcome to Claude Code")
+            terminal.expect("Unable to connect")
+            terminal.expect_end(1)
+
+
+class Ending(Test):
+    def test_signals_at_any_time(self):
+        signals = [signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT]
+        # Until long after a program runs
+        for step in range(24):
+            number = signals[step % len(signals)]
+            delay = step * 0.025
+            with self.subTest(signal=number.name, delay=f"{delay:.3f}"):
+                process = start("shell", "-c", "sleep 100")
+                time.sleep(delay)
+                process.send_signal(number)
+                process.communicate(timeout=TIMEOUT)
+                self.assertEqual(process.returncode, -number)
+                self.assert_nothing_left()
+
+    def test_ctrl_c_during_the_start(self):
+        for delay in 0.05, 0.15, 0.25:
+            with (
+                self.subTest(delay=delay),
+                Terminal("shell", "-c", "sleep 100") as terminal,
+            ):
+                time.sleep(delay)
+                terminal.send("\x03")
+                terminal.expect_end(130)
+
+    def test_ctrl_c_with_a_pipe(self):
+        # Everything in the terminal gets this signal, not only hotdesk.
+        process = start("shell", "-c", "echo started; sleep 100", process_group=0)
+        self.assertEqual(process.stdout.readline(), b"started\n")
+        os.killpg(process.pid, signal.SIGINT)
+        process.communicate(timeout=TIMEOUT)
+        self.assertEqual(process.returncode, -signal.SIGINT)
+
+    def test_closed_window(self):
+        with Terminal("shell") as terminal:
+            terminal.expect("agent@hotdesk")
+            terminal.close()
+            wait_until(lambda: not runs() and not processes(), "something is left")
+
+    def test_killed_hotdesk_is_cleaned_up_by_the_next(self):
+        live = start("shell")
+        self.addCleanup(live.communicate)
+        live.stdin.write(b"echo ready\n")
+        live.stdin.flush()
+        self.assertEqual(live.stdout.readline(), b"ready\n")
+        killed = start("shell", "-c", "echo started; sleep 100")
+        self.assertEqual(killed.stdout.readline(), b"started\n")
+        killed.kill()
+        killed.wait()
+        self.assertEqual(len(runs()), 2)
+
+        self.assertEqual(run("shell", "-c", "true").returncode, 0)
+        self.assertEqual(len(runs()), 1)
+        vms = [line for line in processes() if "vfkit" in line]
+        self.assertEqual(len(vms), 1)
+        killed.communicate(timeout=TIMEOUT)
+
+        live.stdin.write(b"echo alive\n")
+        live.stdin.flush()
+        self.assertEqual(live.stdout.readline(), b"alive\n")
+        live.stdin.write(b"exit\n")
+        live.stdin.close()
+        self.assertEqual(live.wait(timeout=TIMEOUT), 0)
+
+    def test_reused_process_id(self):
+        # This process has the ID that a VM had whose hotdesk was killed.
+        unrelated = subprocess.Popen(["/bin/sleep", "100"])
+        self.addCleanup(unrelated.wait)
+        self.addCleanup(unrelated.kill)
+        dead = CACHE / "runs" / "1"
+        dead.mkdir(parents=True)
+        (dead / "lock").touch()
+        (dead / "vm").write_text(f"{unrelated.pid}\n")
+        self.assertEqual(run("shell", "-c", "true").returncode, 0)
+        self.assertIsNone(unrelated.poll())
+
+    def test_stopped_vm(self):
+        for command, message in (
+            ("sudo poweroff -f", b"the VM has stopped"),
+            ("sudo reboot -f", b"the VM was restarted"),
+            # These end the connection first. The reason may only be known later.
+            ("sudo reboot", b"hotdesk: the "),
+            ("sudo pkill sshd", b"hotdesk: the connection to the VM was lost"),
+        ):
+            with self.subTest(command):
+                result = run("shell", "-c", f"{command}; sleep 100")
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(message, result.stderr)
+
+    def test_vm_that_does_not_start(self):
+        # As with a broken image. Its own kernel command line is needed to find the disk.
+        original = Path(os.environ["HOTDESK_E2E_IMAGE"])
+        image = ROOT / "broken-image"
+        image.mkdir()
+        (image / "root.img").symlink_to(original / "root.img")
+        cmdline = (original / "cmdline").read_text()
+        (image / "cmdline").write_text(
+            cmdline.replace("root=/dev/vda", "root=/dev/vdz")
+        )
+        result = run("shell", env=environment(HOTDESK_IMAGE=image))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(b"the VM has crashed", result.stderr)
+        self.assertIn(b"Unable to mount root fs", result.stderr)
+
+    def test_impossible_requests(self):
+        for arguments, message in (
+            (["--memory", "1M", "shell"], b"needs at least"),
+            (["--memory", "9000G", "shell"], b"9216000 MB of memory is not possible"),
+            (["--cpus", "500", "shell"], b"500 CPUs is not possible"),
+            (["shell", "-c", "true", "a" * 200_000], b"arguments are too long"),
+        ):
+            with self.subTest(message):
+                result = run(*arguments)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(message, result.stderr)
+                self.assertEqual(result.stderr.count(b"\n"), 1)
+
+    def test_ignored_signals_stay_ignored(self):
+        # As with nohup
+        script = 'trap "" HUP; exec "$0" "$@"'
+        process = subprocess.Popen(
+            [
+                "/bin/sh",
+                "-c",
+                script,
+                HOTDESK,
+                "shell",
+                "-c",
+                "echo started; read; exit 4",
+            ],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            env=environment(),
+        )
+        self.assertEqual(process.stdout.readline(), b"started\n")
+        process.send_signal(signal.SIGHUP)
+        time.sleep(0.2)
+        process.communicate(b"\n", timeout=TIMEOUT)
+        self.assertEqual(process.returncode, 4)
+
+    def test_waiting_for_another_hotdesk_can_be_interrupted(self):
+        folder = CACHE / "runs"
+        folder.mkdir(parents=True, exist_ok=True)
+        with open(folder / "lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            process = start("shell")
+            time.sleep(0.3)
+            self.assertIsNone(process.poll())
+            process.send_signal(signal.SIGINT)
+            process.communicate(timeout=5)
+        self.assertEqual(process.returncode, -signal.SIGINT)
+
+    def test_unusable_folder_for_sockets(self):
+        cache = ROOT / ("long" * 20)
+        result = run("shell", env=environment(cache))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(b"too long for a socket", result.stderr)
+        self.assert_nothing_left(cache)
+
+
+class FirstStart(Test):
+    def setUp(self):
+        self.cache = Path(tempfile.mkdtemp(prefix="c", dir=ROOT))
+        self.addCleanup(shutil.rmtree, self.cache)
+        self.addCleanup(self.assert_nothing_left, self.cache)
+
+    def templates(self):
+        return sorted(p.suffix for p in (self.cache / "templates").iterdir())
+
+    def test_several_at_once(self):
+        started = [start("shell", "-c", "echo ok", cache=self.cache) for _ in range(4)]
+        results = [process.communicate(timeout=TIMEOUT) for process in started]
+        self.assertEqual([stdout for stdout, _ in results], [b"ok\n"] * 4)
+        self.assertEqual(sum(b"preparing" in stderr for _, stderr in results), 1)
+        self.assertEqual(self.templates(), ["", ".img"])
+
+    def test_interrupted(self):
+        for number in signal.SIGTERM, signal.SIGKILL:
+            process = start("shell", "-c", "true", cache=self.cache)
+            process.stderr.readline()
+            time.sleep(0.05)
+            process.send_signal(number)
+            process.communicate(timeout=TIMEOUT)
+            self.assertEqual(process.returncode, -number)
+        self.assertNotIn(".img", self.templates())
+        self.assertEqual(
+            run("shell", "-c", "true", env=environment(self.cache)).returncode, 0
+        )
+        self.assertEqual(self.templates(), ["", ".img"])
+
+
+class Isolation(Test):
+    def test_nothing_is_written_to_the_home_folder(self):
+        # Only covers programs that find it through HOME. ssh asks the system instead, so this
+        # does not show that it leaves the real ~/.ssh alone.
+        run("shell", "-c", "true")
+        self.assertEqual(list(HOME.iterdir()), [])
+
+    def test_the_ssh_agent_is_not_used(self):
+        # The VM accepts the login without a key, so ssh has no reason to ask for one. This
+        # notices if the agent is passed on to the VM.
+        run("shell", "-c", "timeout 5 ssh-add -l")
+        # A connection would wait here, even after its other end was closed.
+        with self.assertRaises(BlockingIOError):
+            AGENT.accept()
+
+    def test_nothing_of_the_host_is_visible(self):
+        environment_in_vm = run("shell", "-c", "env").stdout.decode()
+        self.assertNotIn(str(ROOT), environment_in_vm)
+        self.assertNotIn("SSH_AUTH_SOCK", environment_in_vm)
+        # Only the loopback device, so no way to a network
+        self.assertEqual(run("shell", "-c", "ls /sys/class/net").stdout, b"lo\n")
+
+
+class StartTime(Test):
+    def test_start_time(self):
+        first, total = [], []
+        run("shell", "-c", "true")
+        for _ in range(20):
+            begin = time.monotonic()
+            process = start("shell", "-c", "echo")
+            process.stdout.readline()
+            first.append((time.monotonic() - begin) * 1000)
+            process.communicate(timeout=TIMEOUT)
+            total.append((time.monotonic() - begin) * 1000)
+        for name, times in (
+            ("until a command runs", first),
+            ("until hotdesk has ended", total),
+        ):
+            print(
+                f"\n  {name}: median {statistics.median(times):.0f} ms,"
+                f" {min(times):.0f} to {max(times):.0f} ms",
+                end="",
+                file=sys.stderr,
+            )
+        print(file=sys.stderr)
+
+
+if __name__ == "__main__":
+    HOME.mkdir()
+    AGENT.bind(str(ROOT / "agent"))
+    AGENT.listen()
+    AGENT.setblocking(False)
+    try:
+        unittest.main(verbosity=2)
+    finally:
+        shutil.rmtree(ROOT)

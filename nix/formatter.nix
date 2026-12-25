@@ -2,6 +2,7 @@
   treefmt,
   nixfmt,
   prettier,
+  ruff,
   rustfmt,
   taplo,
 }:
@@ -10,6 +11,7 @@ treefmt.withConfig {
   runtimeInputs = [
     nixfmt
     prettier
+    ruff
     rustfmt
     taplo
   ];
@@ -30,6 +32,14 @@ treefmt.withConfig {
           "2024"
         ];
         includes = [ "*.rs" ];
+      };
+      python = {
+        command = "ruff";
+        options = [
+          "format"
+          "--no-cache"
+        ];
+        includes = [ "*.py" ];
       };
       toml = {
         command = "taplo";

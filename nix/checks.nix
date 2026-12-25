@@ -38,6 +38,10 @@ in
     shellcheck --shell=bash nix/vm-image/*.sh nix/vm-image/files/usr/lib/hotdesk/*
   '';
 
+  python = check "python" [ pkgs.ruff ] ''
+    ruff check --no-cache nix tests
+  '';
+
   # lychee does not start without certificates, even though it stays offline.
   links = check "links" [ pkgs.lychee ] ''
     export SSL_CERT_FILE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt
