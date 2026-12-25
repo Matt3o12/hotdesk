@@ -43,6 +43,19 @@ in
     ruff check --no-cache nix tests
   '';
 
+  completion =
+    check "completion"
+      [
+        hotdesk
+        pkgs.bashInteractive
+        pkgs.fish
+        pkgs.python3
+        pkgs.zsh
+      ]
+      ''
+        python3 tests/completion.py ${hotdesk}/share
+      '';
+
   # lychee does not start without certificates, even though it stays offline.
   links = check "links" [ pkgs.lychee ] ''
     export SSL_CERT_FILE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt

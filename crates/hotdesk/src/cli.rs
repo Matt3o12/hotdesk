@@ -7,12 +7,12 @@ use std::{
 };
 
 use anyhow::{Result, ensure};
-use clap::{ArgGroup, Parser};
+use clap::{ArgGroup, Parser, ValueHint};
 use hotdesk_config::Memory;
 use hotdesk_dev_shell::Choice;
 use hotdesk_folders::Added;
 
-const SHELL: &str = "shell";
+pub const SHELL: &str = "shell";
 
 /// All commands. A profile cannot have the same name.
 pub const COMMANDS: &[&str] = &[SHELL, "config", "cache", "projects"];
@@ -52,12 +52,12 @@ pub struct Cli {
 
     /// Make another folder available in the VM, at the same path. With :ro at the end, the VM can
     /// only read it
-    #[arg(long, value_name = "FOLDER[:ro]")]
+    #[arg(long, value_name = "FOLDER[:ro]", value_hint = ValueHint::DirPath)]
     add_dir: Vec<OsString>,
 
     /// Dev shell for the session: NAME, FOLDER or FOLDER#NAME of a flake, or none for the plain system
     /// [default: that of the project, if it has one]
-    #[arg(long, value_name = "SHELL")]
+    #[arg(long, value_name = "SHELL", value_hint = ValueHint::DirPath)]
     pub dev_shell: Option<Choice>,
 
     /// Prepare the dev shell again, for example if it depends on something that hotdesk cannot notice
@@ -95,6 +95,7 @@ pub enum CacheAction {
     /// Delete the caches of a project. Sessions that still run keep their copies until they end
     Delete {
         /// A folder in the project [default: the current one]
+        #[arg(value_hint = ValueHint::DirPath)]
         folder: Option<PathBuf>,
     },
 }
@@ -105,11 +106,13 @@ pub enum ProjectsAction {
     Set {
         group: String,
         /// A folder in the project [default: the current one]
+        #[arg(value_hint = ValueHint::DirPath)]
         folder: Option<PathBuf>,
     },
     /// Forget to which group a project belongs. hotdesk asks again when it has to know
     Forget {
         /// A folder in the project [default: the current one]
+        #[arg(value_hint = ValueHint::DirPath)]
         folder: Option<PathBuf>,
     },
     /// Remove what you have answered for folders that no longer exist

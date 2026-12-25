@@ -77,6 +77,9 @@ The user can still log in by hand there.
 
 ## Completion
 
-Completion for bash, fish and zsh covers commands, options, the profiles that are enabled,
+Completion for bash, fish and zsh covers commands, options, the profiles that are enabled, project groups,
 and running VMs where a command expects one. It is part of the package, and the Nix build
 installs it.
+
+The shell asks hotdesk each time, so a new profile is there at once. If the configuration has a mistake, only the
+names in it are missing.

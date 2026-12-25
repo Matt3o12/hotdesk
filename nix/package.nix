@@ -3,6 +3,7 @@
   stdenv,
   rustPlatform,
   e2fsprogs,
+  installShellFiles,
   jq,
 }:
 
@@ -34,12 +35,23 @@ rustPlatform.buildRustPackage {
   ]
   ++ lib.optional stdenv.hostPlatform.isLinux "--package=hotdesk-cloud-hypervisor";
   cargoTestFlags = [ "--workspace" ];
+  nativeBuildInputs = [ installShellFiles ];
   nativeCheckInputs = [
     # Creates disks. The finished command gets it with the other tools.
     e2fsprogs
     # For a script that runs in the VM, which has it as well.
     jq
   ];
+
+  # The scripts only ask hotdesk, so they fit every configuration. zsh loads its script when somebody completes
+  # for the first time, and would only define a function then.
+  postInstall = lib.optionalString (stdenv.buildPlatform.canExecute stdenv.hostPlatform) ''
+    for shell in bash fish zsh; do
+      HOTDESK_COMPLETE=$shell $out/bin/hotdesk > hotdesk.$shell
+    done
+    echo '[[ $funcstack[1] != _hotdesk ]] || _clap_dynamic_completer_hotdesk "$@"' >> hotdesk.zsh
+    installShellCompletion hotdesk.{bash,fish,zsh}
+  '';
 
   meta = {
     inherit (manifest) description;

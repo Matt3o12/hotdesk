@@ -1,6 +1,7 @@
 mod backend;
 mod caches;
 mod cli;
+mod completion;
 mod configuration;
 mod dev_shell;
 mod files;
@@ -38,6 +39,14 @@ use crate::{
 };
 
 fn main() -> ExitCode {
+    match completion::answer() {
+        Ok(false) => {}
+        Ok(true) => return ExitCode::SUCCESS,
+        Err(error) => {
+            hotdesk_notice::error(error);
+            return ExitCode::FAILURE;
+        }
+    }
     let cli = Cli::parse();
     match start(&cli) {
         Ok(Outcome::Exited(status)) => ExitCode::from(status),

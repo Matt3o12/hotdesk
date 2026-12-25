@@ -1,0 +1,177 @@
+//! Completes the command line for bash, fish and zsh. The shell runs hotdesk for this each time, because only the
+//! configuration says which profiles there are.
+
+use std::{env, ffi::OsString};
+
+use clap::{Arg, Command, CommandFactory, ValueHint, builder::PossibleValuesParser};
+use clap_complete::{
+    CompleteEnv,
+    env::{Bash, Fish, Shells, Zsh},
+};
+use hotdesk_config::Global;
+
+use crate::{
+    cli::{Cli, SHELL, is_command},
+    configuration::read_global,
+    settings,
+};
+
+/// Contains the name of the shell that wants to complete something, or to know how that works.
+const VARIABLE: &str = "HOTDESK_COMPLETE";
+
+/// Answers the shell, if it has started hotdesk. Then there is nothing else to do.
+pub fn answer() -> clap::error::Result<bool> {
+    let words: Vec<_> = env::args_os().collect();
+    // Nobody wants to read about mistakes in a file while typing.
+    let global = || {
+        let home = settings::home().ok()?;
+        read_global(&home).ok()
+    };
+    CompleteEnv::with_factory(|| command(&global().unwrap_or_default(), &words))
+        .var(VARIABLE)
+        .shells(Shells(&[&Bash, &Fish, &Zsh]))
+        // Found through PATH, so that the script also fits the next version.
+        .completer("hotdesk")
+        .try_complete(words.clone(), env::current_dir().ok().as_deref())
+}
+
+/// The command line with everything that is possible for this user.
+fn command(global: &Global, words: &[OsString]) -> Command {
+    // hotdesk refuses a profile with the name of a command when it is used.
+    let profiles = global.profiles.enabled().filter(|name| !is_command(name));
+    let profiles: Vec<_> = profiles.map(ToOwned::to_owned).collect();
+    let groups: Vec<_> = global.groups.keys().cloned().collect();
+    // Another option can also have one of these words as its value, but then only a suggestion is wrong.
+    let has_profile = words
+        .iter()
+        .any(|word| word == "--profile" || word.as_encoded_bytes().starts_with(b"--profile="));
+
+    let one_of = |id: &'static str, values: &[String]| {
+        let values = values.to_vec();
+        move |arg: Arg| {
+            if arg.get_id() == id {
+                arg.value_parser(PossibleValuesParser::new(values.clone()))
+            } else {
+                arg
+            }
+        }
+    };
+    let mut command = Cli::command()
+        .mut_args(one_of("profile", &profiles))
+        .mut_subcommand("projects", |projects| {
+            projects.mut_subcommand("set", |set| set.mut_args(one_of("group", &groups)))
+        })
+        // The help lists them in another way.
+        .mut_subcommands(|command| command.hide(false))
+        .subcommand(with_arguments(SHELL.to_owned()).about("Open a shell instead of an agent"));
+    if has_profile {
+        // It is only for these.
+        command = command
+            .mut_subcommand("cache", |cache| cache.hide(true))
+            .mut_subcommand("projects", |projects| projects.hide(true));
+    } else {
+        let profiles = profiles.into_iter().map(|name| {
+            let about = format!("Start the profile {name}");
+            with_arguments(name).about(about)
+        });
+        command = command.subcommands(profiles);
+    }
+    command
+}
+
+/// What follows is for another program. It is often a file.
+fn with_arguments(name: String) -> Command {
+    let arguments = Arg::new("arguments")
+        .num_args(0..)
+        .trailing_var_arg(true)
+        .allow_hyphen_values(true)
+        .value_hint(ValueHint::AnyPath);
+    Command::new(name).disable_help_flag(true).arg(arguments)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap_complete::engine::complete;
+    use std::{fs, path::Path};
+
+    /// What is possible for the last word.
+    fn completed(words: &[&str]) -> Vec<String> {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("config.toml");
+        fs::write(
+            &file,
+            "[project-groups]\nclient = []\nown = []\n[profiles.claude]\nenable = false\n\
+             [profiles.work]\ninherits = \"claude\"\n[profiles.private]\ninherits = \"claude\"\n\
+             [profiles.cache]\ninherits = \"claude\"",
+        )
+        .unwrap();
+        fs::write(folder.path().join("a-file"), "").unwrap();
+        fs::create_dir(folder.path().join("a-folder")).unwrap();
+        let global = Global::read(&file, Path::new("/")).unwrap();
+        let words: Vec<_> = ["hotdesk"]
+            .iter()
+            .chain(words)
+            .map(OsString::from)
+            .collect();
+        let mut command = command(&global, &words);
+        let last = words.len() - 1;
+        let found = complete(&mut command, words, last, Some(folder.path())).unwrap();
+        let mut found: Vec<_> = found
+            .iter()
+            .map(|candidate| candidate.get_value().to_string_lossy().into_owned())
+            .filter(|word| !word.starts_with('-'))
+            .collect();
+        found.sort();
+        found
+    }
+
+    #[test]
+    fn the_definition_is_valid() {
+        for words in [&[] as &[OsString], &["--profile".into()]] {
+            command(&Global::default(), words).debug_assert();
+        }
+    }
+
+    #[test]
+    fn profiles_and_commands_come_first() {
+        let commands = ["cache", "config", "private", "projects", "shell", "work"];
+        assert_eq!(completed(&[""]), commands);
+        assert_eq!(completed(&["--memory", "2G", ""]), commands);
+        assert_eq!(completed(&["wo"]), ["work"]);
+        assert_eq!(completed(&["cl"]), [""; 0]);
+    }
+
+    #[test]
+    fn a_profile_can_be_an_option() {
+        assert_eq!(completed(&["--profile", ""]), ["private", "work"]);
+        assert_eq!(completed(&["--profile", "w"]), ["work"]);
+        assert_eq!(completed(&["--profile", "work", ""]), ["config", "shell"]);
+        assert_eq!(completed(&["--profile=work", "s"]), ["shell"]);
+    }
+
+    #[test]
+    fn commands_have_their_own_words() {
+        assert_eq!(completed(&["projects", "set", ""]), ["client", "own"]);
+        assert_eq!(completed(&["projects", "f"]), ["forget"]);
+        assert_eq!(completed(&["cache", "d"]), ["delete"]);
+        for folder in [
+            &["cache", "delete", "a"] as &[&str],
+            &["projects", "set", "own", "a"],
+            &["projects", "forget", "a"],
+            &["--add-dir", "a"],
+        ] {
+            assert_eq!(completed(folder), ["a-folder/"], "{folder:?}");
+        }
+    }
+
+    #[test]
+    fn everything_after_a_profile_belongs_to_the_agent() {
+        for start in ["work", "shell"] {
+            for words in [&[start, "a"] as &[&str], &[start, "--memory", "a"]] {
+                assert_eq!(completed(words), ["a-file", "a-folder/"], "{words:?}");
+            }
+            assert_eq!(completed(&[start, "wo"]), [""; 0]);
+        }
+    }
+}

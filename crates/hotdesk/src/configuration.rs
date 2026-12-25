@@ -61,13 +61,10 @@ pub struct GroupFolders {
 impl GroupFolders {
     /// Only needs the global file.
     pub fn load(home: &Path) -> Result<Self> {
-        let (file, exists) = find_global(home)?;
-        let folders = if exists {
-            Global::read(&file, home)?.groups
-        } else {
-            BTreeMap::new()
-        };
-        Ok(Self { file, folders })
+        Ok(Self {
+            file: find_global(home)?.0,
+            folders: read_global(home)?.groups,
+        })
     }
 
     pub fn names(&self) -> Vec<&str> {
@@ -405,6 +402,14 @@ fn named(variable: &str) -> Result<Option<PathBuf>> {
     path(variable)?
         .map(|path| existing(variable, path))
         .transpose()
+}
+
+/// What the global file says. Without one, there are only the defaults.
+pub fn read_global(home: &Path) -> Result<Global> {
+    match find_global(home)? {
+        (file, true) => Global::read(&file, home),
+        (_, false) => Ok(Global::default()),
+    }
 }
 
 /// The global file, and whether it exists.
