@@ -65,6 +65,9 @@ pub struct Folders {
     pub project: PathBuf,
     /// Those that the agent can write to, the project first.
     pub repositories: Vec<Repository>,
+    /// Everything else that belongs to the repository of the project: its worktrees and the shared Git
+    /// folder. Another session could write to them.
+    related: Vec<PathBuf>,
     pub rules: Vec<Rule>,
     /// What does not work as the user may expect.
     pub warnings: Vec<String>,
@@ -73,15 +76,23 @@ pub struct Folders {
 /// Fails if the path leads through a link that the VM could have changed. Then an agent would decide
 /// which folder the next VM gets.
 pub fn check_links(path: &Path, rules: &[Rule]) -> Result<()> {
-    let is_writable = |link: &Path| {
-        rules.iter().any(|rule| {
-            matches!(
-                rule,
-                Rule::Mount(Mount { source, access: Access::Writable, .. })
-                    if link.starts_with(source)
-            )
-        })
-    };
+    check_links_in(path, &writable(rules))
+}
+
+fn writable(rules: &[Rule]) -> Vec<&Path> {
+    let sources = rules.iter().filter_map(|rule| match rule {
+        Rule::Mount(Mount {
+            source,
+            access: Access::Writable,
+            ..
+        }) => Some(source.as_path()),
+        _ => None,
+    });
+    sources.collect()
+}
+
+fn check_links_in(path: &Path, writable: &[&Path]) -> Result<()> {
+    let is_writable = |link: &Path| writable.iter().any(|folder| link.starts_with(folder));
     if let Some(link) = links(path).into_iter().find(|link| is_writable(link)) {
         bail!(
             "{} leads through the link {}, which an agent can change, because the VM can write to \
@@ -127,6 +138,7 @@ fn find_outside(system: &'static [&str], request: &Request, git: &Git) -> Result
         current: current.clone(),
         project: project.to_owned(),
         repositories: Vec::new(),
+        related: Vec::new(),
         rules: Vec::new(),
         warnings,
     };
@@ -143,6 +155,14 @@ fn find_outside(system: &'static [&str], request: &Request, git: &Git) -> Result
         let worktrees = repository.other_worktrees(git)?;
         found.link(repository.aliases());
         found.link(worktrees.aliases);
+        // An agent can make Git forget the main one.
+        found.related = [
+            repository.common_dir.clone(),
+            repository.main_worktree().to_owned(),
+        ]
+        .into_iter()
+        .chain(worktrees.folders.iter().cloned())
+        .collect();
         for folder in worktrees.folders {
             if limits.check(&folder).is_ok() {
                 // The main one contains the shared Git folder.
@@ -228,6 +248,24 @@ fn resolve(folders: &[Added], limits: &Limits, warnings: &mut Vec<String>) -> Re
 }
 
 impl Folders {
+    /// Fails if a VM could change this file, which decides what the next one gets. That includes the VMs of
+    /// other sessions in the same repository. `state` is another folder that the VM can write to.
+    pub fn check_out_of_reach(&self, file: &Path, state: &Path) -> Result<()> {
+        let mut folders = writable(&self.rules);
+        folders.extend(self.related.iter().map(PathBuf::as_path));
+        folders.push(state);
+        check_links_in(file, &folders)?;
+        let real = fs::canonicalize(file)?;
+        for folder in folders {
+            ensure!(
+                !real.starts_with(folder),
+                "an agent could change it, because it is in {}. Move it out of there",
+                folder.display()
+            );
+        }
+        Ok(())
+    }
+
     /// Stands for the project in everything that hotdesk keeps for it. All worktrees of a repository are
     /// one project here.
     pub fn identity(&self) -> &Path {
@@ -337,7 +375,7 @@ impl Limits {
 }
 
 /// Resolves links in the part of the path that exists.
-fn real(path: &Path) -> PathBuf {
+pub fn real(path: &Path) -> PathBuf {
     let mut missing = Vec::<OsString>::new();
     for parent in path.ancestors() {
         if let Ok(mut real) = fs::canonicalize(parent) {
@@ -650,6 +688,57 @@ mod tests {
         ] {
             assert!(limits.check(Path::new(folder)).is_ok(), "{folder}");
         }
+    }
+
+    #[test]
+    fn a_file_that_an_agent_can_change_is_refused() {
+        let host = Host::new();
+        for path in [
+            "own/file",
+            "data/file",
+            "main/file",
+            "main/.git/file",
+            "tree/file",
+            "state/file",
+        ] {
+            fs::create_dir_all(host.path(path).parent().unwrap()).unwrap();
+            fs::write(host.path(path), "").unwrap();
+        }
+        // The first one leads out of the project, and the second one into it.
+        symlink("../own/file", host.path("tree/out")).unwrap();
+        symlink("../tree/file", host.path("own/in")).unwrap();
+        let check = |current: &str, file: &str| {
+            let added = [Added {
+                path: host.path("data"),
+                read_only: false,
+            }];
+            let request = Request {
+                current: &host.path(current),
+                added: &added,
+                home: &host.path(""),
+                cache: &host.path(".cache/hotdesk"),
+            };
+            let folders = find_outside(&[], &request, &Git::new("false".into())).unwrap();
+            folders.check_out_of_reach(&host.path(file), &host.path("state"))
+        };
+        for current in ["main", "tree"] {
+            check(current, "own/file").unwrap();
+            for file in [
+                "main/file",
+                "main/.git/file",
+                "tree/file",
+                "tree/out",
+                "own/in",
+                "data/file",
+                "state/file",
+                "missing",
+            ] {
+                assert!(check(current, file).is_err(), "{current}: {file}");
+            }
+        }
+        // Only from outside of the repository
+        check("own", "tree/file").unwrap();
+        assert!(check("own", "own/file").is_err());
     }
 
     #[test]

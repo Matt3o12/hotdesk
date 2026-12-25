@@ -10,7 +10,7 @@ use std::{
 
 /// Tells the user something while hotdesk goes on.
 pub fn notice(message: impl Display) {
-    let message = escape(&message.to_string(), |_| false);
+    let message = printable(&message.to_string());
     let _ = writeln!(stderr(), "hotdesk: {message}");
 }
 
@@ -18,6 +18,11 @@ pub fn notice(message: impl Display) {
 pub fn error(message: impl Display) {
     let message = escape(&message.to_string(), |c| matches!(c, '\n' | '\t'));
     let _ = writeln!(stderr(), "hotdesk: {message}");
+}
+
+/// Text for one line of output, for example the name of a file.
+pub fn printable(text: &str) -> String {
+    escape(text, |_| false)
 }
 
 /// Not for characters that control the terminal, change the direction of text or are invisible.
