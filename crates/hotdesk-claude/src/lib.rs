@@ -58,14 +58,20 @@ const SURROUNDINGS: &str = include_str!("surroundings.md");
 /// Added to the surroundings, followed by a list of the folders.
 const CACHES: &str = include_str!("caches.md");
 
-/// Where an administrator of the host limits what Claude may do. In `/Library`.
-const ORGANIZATION: &[&str] = &[
-    "Application Support/ClaudeCode/CLAUDE.md",
-    "Application Support/ClaudeCode/managed-mcp.json",
-    "Application Support/ClaudeCode/managed-settings.d",
-    "Application Support/ClaudeCode/managed-settings.json",
-    "Managed Preferences/com.anthropic.claudecode.plist",
+/// Where an administrator of the host limits what Claude may do: on macOS, and on Linux.
+const ORGANIZATION: [&str; 2] = ["Library/Application Support/ClaudeCode", "etc/claude-code"];
+const ORGANIZATION_FILES: &[&str] = &[
+    "CLAUDE.md",
+    "managed-mcp.json",
+    "managed-settings.d",
+    "managed-settings.json",
 ];
+/// macOS also has settings for all users, and in a folder with the name of a user for this one.
+const PREFERENCES: &str = "Library/Managed Preferences";
+const PREFERENCES_FILE: &str = "com.anthropic.claudecode.plist";
+
+/// Only exists in hotdesk's VMs. If this is one, the files above are those of hotdesk.
+const INSIDE: &str = "run/hotdesk";
 
 /// Without a file, Claude complains if an earlier VM has left a backup of its own in the folder.
 const EMPTY: &[u8] = b"{}";
@@ -186,7 +192,7 @@ pub fn rules(
         variables::forwarded(environment.iter().cloned())
             .map(|(name, value)| Rule::Variable(name, value)),
     );
-    if has_organization(Path::new("/Library"), host.home) {
+    if has_organization(Path::new("/"), host.home) {
         section.warnings.push(
             "the settings of your organization for Claude Code do not apply in the VM".to_owned(),
         );
@@ -265,18 +271,21 @@ fn surroundings(caches: &[PathBuf]) -> String {
     text
 }
 
-fn has_organization(library: &Path, home: &Path) -> bool {
-    // There is also a file for each user.
-    let own = home.file_name().map(|user| {
-        library
-            .join("Managed Preferences")
-            .join(user)
-            .join("com.anthropic.claudecode.plist")
-    });
+fn has_organization(system: &Path, home: &Path) -> bool {
+    if system.join(INSIDE).exists() {
+        return false;
+    }
+    let preferences = system.join(PREFERENCES);
+    let own = home.file_name().map(|user| preferences.join(user));
+    let preferences = own.into_iter().chain([preferences]);
     ORGANIZATION
         .iter()
-        .map(|path| library.join(path))
-        .chain(own)
+        .flat_map(|folder| {
+            ORGANIZATION_FILES
+                .iter()
+                .map(move |file| system.join(folder).join(file))
+        })
+        .chain(preferences.map(|folder| folder.join(PREFERENCES_FILE)))
         .any(|path| path.exists())
 }
 
@@ -687,23 +696,32 @@ mod tests {
 
     #[test]
     fn limits_of_an_organization_are_noticed() {
-        let library = tempfile::tempdir().unwrap();
-        let library = library.path();
         let home = Path::new("/Users/me");
-        let preferences = library.join("Managed Preferences");
-        for user in ["me", "other"] {
-            fs::create_dir_all(preferences.join(user)).unwrap();
+        let system = tempfile::tempdir().unwrap();
+        let system = system.path();
+        let write = |path: &str| {
+            let path = system.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "").unwrap();
+        };
+        let preferences = "Library/Managed Preferences";
+        write(&format!("{preferences}/other/{PREFERENCES_FILE}"));
+        assert!(!has_organization(system, home));
+        write(&format!("{preferences}/me/{PREFERENCES_FILE}"));
+        assert!(has_organization(system, home));
+        assert!(!has_organization(system, Path::new("/Users/you")));
+        for file in [
+            "Library/Application Support/ClaudeCode/managed-mcp.json",
+            "etc/claude-code/managed-settings.json",
+        ] {
+            write(file);
+            assert!(has_organization(system, Path::new("/Users/you")), "{file}");
+            fs::remove_file(system.join(file)).unwrap();
         }
-        let name = "com.anthropic.claudecode.plist";
-        fs::write(preferences.join("other").join(name), "").unwrap();
-        assert!(!has_organization(library, home));
-        fs::write(preferences.join("me").join(name), "").unwrap();
-        assert!(has_organization(library, home));
-        assert!(!has_organization(library, Path::new("/Users/you")));
-        let folder = library.join("Application Support/ClaudeCode");
-        fs::create_dir_all(&folder).unwrap();
-        fs::write(folder.join("managed-mcp.json"), "").unwrap();
-        assert!(has_organization(library, Path::new("/Users/you")));
+        // In a VM, hotdesk itself has written them.
+        write("etc/claude-code/managed-settings.json");
+        fs::create_dir_all(system.join(INSIDE)).unwrap();
+        assert!(!has_organization(system, home));
     }
 
     #[test]
