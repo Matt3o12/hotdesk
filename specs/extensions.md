@@ -12,12 +12,36 @@ An extension produces the same generic rules as the built-in sections, see
 ## What one may do
 
 - Add mounts, files, environment variables and storage
-- Start something in the VM before the agent starts
+- Start or change something in the VM before the agent starts
+- Ask the host for an ability of the VM that is usually off
 - Run a service on the host for as long as it is needed
 
-An extension is off unless the configuration enables it. It cannot do anything that the
-configuration could not grant, and it has its own section there. The first real extension
-should shape the interface.
+An extension is off unless the configuration enables it, and it has its own section there. Apart from
+preparing the VM and asking for such an ability, it cannot do anything that the rest of the
+configuration could not grant. The interface grows with the
+extensions that exist, and is not designed in advance.
+
+## KVM
+
+With this extension, programs in the VM can run VMs of their own, for example to work on hotdesk itself.
+
+```toml
+[kvm]
+enable = true   # default: false
+require = true  # default. With false, a session without KVM is possible
+```
+
+- **It gives the agent access to KVM** and prepares the VM's memory so that VMs in it start fast.
+- **It is off by default**, because the start takes slightly longer with it. Without it, a VM is the same as
+  before and has no KVM.
+- **It exposes more of the host.** The agent can reach the host's code for nested virtualization, which is out
+  of reach otherwise.
+- **Not every computer can do this.** A Mac needs an M3 chip or a newer one, and macOS 15 or newer. hotdesk finds
+  this out before it prepares anything, and says what is missing. By default, it refuses to start then. With
+  `require = false`, it warns and goes on without KVM.
+- **hotdesk installs no hypervisor**, and has no setting for one. Projects differ in which one they need, and
+  in which version. It comes from the project's [dev shell](dev-shells.md), like all other tools.
+- **Only sessions have KVM.** The VM that prepares a dev shell does not.
 
 ## Containers
 

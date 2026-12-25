@@ -14,7 +14,7 @@ hotdesk-vm.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 rustix.workspace = true
 
-[target.'cfg(target_os = "macos")'.dev-dependencies]
+[dev-dependencies]
 tempfile.workspace = true
 
 

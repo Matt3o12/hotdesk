@@ -222,6 +222,7 @@ dependencies = [
  "hotdesk-files",
  "hotdesk-folders",
  "hotdesk-git",
+ "hotdesk-kvm",
  "hotdesk-notice",
  "hotdesk-prepared",
  "hotdesk-repository",
@@ -231,6 +232,7 @@ dependencies = [
  "hotdesk-trust",
  "hotdesk-variables",
  "hotdesk-vfkit",
+ "hotdesk-vm",
  "rustix",
  "signal-hook",
  "tempfile",
@@ -328,6 +330,14 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "hotdesk-repository",
+ "hotdesk-rules",
+]
+
+[[package]]
+name = "hotdesk-kvm"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
  "hotdesk-rules",
 ]
 

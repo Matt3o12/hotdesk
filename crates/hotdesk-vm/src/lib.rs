@@ -15,6 +15,8 @@ pub struct Machine {
     pub shares: Vec<Share>,
     /// The vsock port of a guest agent that can set the clock after the host slept.
     pub clock_port: Option<u32>,
+    /// The VM can run VMs of its own. Only if [`Backend::check_nesting`] succeeds.
+    pub nested: bool,
 }
 
 /// A raw image that the VM sees as a disk.
@@ -75,4 +77,7 @@ pub trait Backend {
     ///
     /// Fails if the platform cannot provide such a VM, for example because it has less memory.
     fn command(&self, machine: &Machine) -> anyhow::Result<Launch>;
+
+    /// Fails with the reason if VMs of this platform cannot run VMs of their own. This is quick, but not free.
+    fn check_nesting(&self) -> anyhow::Result<()>;
 }

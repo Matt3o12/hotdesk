@@ -51,6 +51,9 @@ const STORING_INTERVAL: Duration = Duration::from_millis(5);
 /// How long the VM may take to store what it still has in memory, and to shut down.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// More than the setup of a VM has to say if it succeeds. Usually, that is nothing.
+const MAX_WARNINGS: usize = 10;
+
 /// More than a VM has to say about its disk.
 const MAX_RESULT: u64 = 16 << 20;
 
@@ -146,14 +149,15 @@ impl Vm<'_> {
         );
         loop {
             if let Some(status) = client.exit()? {
+                let messages = fs::read(&log).unwrap_or_default();
+                let messages = String::from_utf8_lossy(&messages);
                 if status.success() {
+                    for warning in messages.lines().take(MAX_WARNINGS) {
+                        notice(warning);
+                    }
                     return Ok(());
                 }
-                let reason = fs::read(&log).unwrap_or_default();
-                return Err(self.lost(&format!(
-                    "cannot set up the VM: {}",
-                    String::from_utf8_lossy(&reason).trim()
-                )));
+                return Err(self.lost(&format!("cannot set up the VM: {}", messages.trim())));
             }
             self.wait(Some(deadline))?;
             if Instant::now() >= deadline {

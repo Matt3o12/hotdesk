@@ -20,6 +20,7 @@ pub struct Layer {
     pub env: BTreeMap<String, Switch<Variable>>,
     pub caches: BTreeMap<String, Switch<Cache>>,
     pub git: Git,
+    pub kvm: Kvm,
 }
 
 #[derive(Debug, Default, PartialEq, Eq, Deserialize)]
@@ -27,6 +28,13 @@ pub struct Layer {
 pub struct Git {
     pub copy_ignore: Option<bool>,
     pub other_worktrees: Option<bool>,
+}
+
+#[derive(Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Kvm {
+    pub enable: Option<bool>,
+    pub require: Option<bool>,
 }
 
 impl Layer {
@@ -237,6 +245,8 @@ mod tests {
             ("[env]\nA = { value = \"a\" }", "unknown field `value`"),
             ("[git]\nignore = true", "unknown field `ignore`"),
             ("[git]\ncopy-ignore = 1", "expected a boolean"),
+            ("[kvm]\nhypervisor = \"a\"", "unknown field `hypervisor`"),
+            ("[kvm]\nenable = \"yes\"", "expected a boolean"),
             ("[caches", "TOML parse error"),
         ] {
             let error = format!("{:#}", read(content).unwrap_err());

@@ -108,6 +108,7 @@ pub struct Config {
     pub env: Entries<Variable>,
     pub caches: Entries<Cache>,
     pub git: Git,
+    pub kvm: Kvm,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -116,6 +117,14 @@ pub struct Git {
     pub copy_ignore: Setting<bool>,
     /// Whether the VM can read the other worktrees of the project.
     pub other_worktrees: Setting<bool>,
+}
+
+/// Whether programs in the VM can run VMs of their own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Kvm {
+    pub enable: Setting<bool>,
+    /// Whether it is an error if this is not possible.
+    pub require: Setting<bool>,
 }
 
 impl Default for Config {
@@ -131,6 +140,10 @@ impl Default for Config {
             git: Git {
                 copy_ignore: Setting::default(true),
                 other_worktrees: Setting::default(true),
+            },
+            kvm: Kvm {
+                enable: Setting::default(false),
+                require: Setting::default(true),
             },
         }
     }
@@ -148,6 +161,7 @@ impl Config {
             env,
             caches,
             git,
+            kvm,
         } = layer;
         self.memory.replace(memory, source);
         self.cpus.replace(cpus, source);
@@ -160,6 +174,8 @@ impl Config {
         self.git
             .other_worktrees
             .replace(git.other_worktrees, source);
+        self.kvm.enable.replace(kvm.enable, source);
+        self.kvm.require.replace(kvm.require, source);
     }
 }
 
@@ -213,6 +229,12 @@ mod tests {
             (false, &global)
         );
         assert_eq!(git.other_worktrees.source, project);
+
+        config.apply(layer("[kvm]\nenable = true"), &global);
+        config.apply(layer("[kvm]\nrequire = false"), &project);
+        let Kvm { enable, require } = &config.kvm;
+        assert_eq!((enable.value, &enable.source), (true, &global));
+        assert_eq!((require.value, &require.source), (false, &project));
     }
 
     #[test]

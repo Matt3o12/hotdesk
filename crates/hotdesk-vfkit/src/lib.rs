@@ -4,7 +4,7 @@ mod shared;
 
 use std::{
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
     thread::available_parallelism,
 };
 
@@ -20,6 +20,9 @@ const SMALLEST_MAC_MIB: u64 = 8 << 10;
 /// Apple's framework accepts 23 next to the other devices, and otherwise only says that something
 /// is invalid.
 const MAX_SHARES: usize = 20;
+
+/// No value that vfkit knows. It repeats it in its message.
+const WRONG_OPTION: &str = "nesting-works";
 
 #[derive(Debug)]
 pub struct Vfkit {
@@ -90,10 +93,37 @@ impl Backend for Vfkit {
                 share.tag
             ));
         }
+        if machine.nested {
+            command.arg("--nested");
+        }
         if let Some(port) = machine.clock_port {
             command.args(["--timesync", &format!("vsockPort={port}")]);
         }
         Ok(Launch { command, open })
+    }
+
+    /// Only vfkit can ask Apple's framework. It does so before it looks at the option for the clock, which is wrong
+    /// here, so there is never a VM.
+    fn check_nesting(&self) -> Result<()> {
+        let output = Command::new(&self.program)
+            .args(["--log-level", "error"])
+            .args(["--kernel", "/dev/null", "--initrd", "/dev/null"])
+            .args(["--kernel-cmdline", "none", "--nested"])
+            .args(["--timesync", WRONG_OPTION])
+            .stdin(Stdio::null())
+            .output()
+            .with_context(|| format!("cannot run {}", self.program.display()))?;
+        let errors = String::from_utf8_lossy(&output.stderr);
+        // The rest is its usage text.
+        let reason = errors.lines().next().unwrap_or("no reason given");
+        if reason.contains(WRONG_OPTION) {
+            return Ok(());
+        }
+        ensure!(
+            !reason.contains("nested virtualization is not supported"),
+            "this Mac cannot run VMs inside of a VM. That needs an M3 chip or a newer one, and macOS 15 or newer"
+        );
+        bail!("vfkit cannot tell whether this Mac runs VMs inside of a VM: {reason}")
     }
 }
 
@@ -158,6 +188,8 @@ fn socket_path(path: &Path) -> Result<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{fs, os::unix::fs::PermissionsExt};
+
     #[cfg(target_os = "macos")]
     use hotdesk_vm::Share;
     use hotdesk_vm::{Channel, Disk};
@@ -202,6 +234,7 @@ mod tests {
             ],
             shares: Vec::new(),
             clock_port: Some(1024),
+            nested: false,
         }
     }
 
@@ -230,6 +263,39 @@ mod tests {
             "vsockPort=1024",
         ] {
             assert!(arguments.iter().any(|a| a == expected), "{expected}");
+        }
+        assert_eq!(position("--nested"), None);
+    }
+
+    #[test]
+    fn finds_out_whether_vms_can_run_others() {
+        let nested = Machine {
+            nested: true,
+            ..machine()
+        };
+        assert!(arguments(&nested).unwrap().contains(&"--nested".to_owned()));
+
+        let check = |message: &str| {
+            let folder = tempfile::tempdir().unwrap();
+            let program = folder.path().join("vfkit");
+            let script = format!("#!/bin/sh\necho '{message}' >&2\necho Usage: >&2\nexit 1\n");
+            fs::write(&program, script).unwrap();
+            fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+            Vfkit::new(program).check_nesting()
+        };
+        assert!(check("Error: unknown option for timesync parameter: nesting-works").is_ok());
+        for (message, reason) in [
+            (
+                "Error: nested virtualization is not supported",
+                "an M3 chip",
+            ),
+            ("Error: unknown flag: --nested", "unknown flag"),
+        ] {
+            let error = check(message).unwrap_err().to_string();
+            assert!(
+                error.contains(reason) && !error.contains("Usage"),
+                "{error}"
+            );
         }
     }
 

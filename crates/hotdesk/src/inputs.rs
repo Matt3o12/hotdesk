@@ -26,6 +26,7 @@ pub struct Inputs<'a> {
     settings: &'a Settings,
     folders: &'a Folders,
     state: &'a ClaudeState,
+    extensions: Vec<Rule>,
     pub trust: Trust,
     git: Vec<Rule>,
     files: Files<'a>,
@@ -41,6 +42,7 @@ impl<'a> Inputs<'a> {
         settings: &'a Settings,
         folders: &'a Folders,
         state: &'a ClaudeState,
+        extensions: Vec<Rule>,
     ) -> Result<Self> {
         let git = hotdesk_git::rules(
             &settings.git,
@@ -74,6 +76,7 @@ impl<'a> Inputs<'a> {
             settings,
             folders,
             state,
+            extensions,
             trust,
             git,
             files,
@@ -108,6 +111,7 @@ impl<'a> Inputs<'a> {
             terminal(),
             self.files.rules()?,
             self.caches.clone(),
+            self.extensions.clone(),
         ]
         .concat();
         let Combined {

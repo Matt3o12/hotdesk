@@ -32,6 +32,10 @@ pub enum Rule {
     /// An environment variable. ssh passes it on, so it cannot be one that means something to ssh
     /// itself, such as `HOME`.
     Variable(String, OsString),
+    /// A part of a shell script for the VM's root. It runs before the agent starts, after everything else is
+    /// in place. If a command fails, the session does not start. The user sees what it writes to
+    /// standard error.
+    Script(String),
 }
 
 /// A folder that both sides see live.
@@ -134,6 +138,8 @@ pub struct Plan {
     /// None of them contains anything else in this plan, or another one.
     pub caches: Vec<Cache>,
     pub variables: Vec<(String, OsString)>,
+    /// In the order of the rules
+    pub scripts: Vec<String>,
     /// Optional folders that the VM does not see, usually because there are too many.
     pub left_out: Vec<PathBuf>,
 }
@@ -159,6 +165,7 @@ impl Plan {
                 Rule::Placeholder(path) => placeholders.push(path),
                 Rule::Link(link) => links.push(link),
                 Rule::Cache(cache) => caches.push(cache),
+                Rule::Script(script) => plan.scripts.push(script),
                 Rule::Variable(name, value) => {
                     plan.variables.retain(|(other, _)| *other != name);
                     plan.variables.push((name, value));

@@ -153,6 +153,9 @@ fn script(plan: &Plan) -> (OsString, Vec<u8>) {
     if !plan.caches.is_empty() {
         script.show_caches(&plan.caches);
     }
+    for part in &plan.scripts {
+        script.0.push(part);
+    }
     (script.0, contents)
 }
 

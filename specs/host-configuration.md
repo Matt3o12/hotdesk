@@ -15,6 +15,7 @@ Everything that reaches a VM is described by a few generic rules:
 | **Cover**    | Shown in the VM instead of a file in a mounted folder               |
 | **Variable** | An environment variable, passed on or set                           |
 | **Cache**    | A folder that only VMs see and that survives them                   |
+| **Script**   | Prepares the VM as its administrator, before the agent starts       |
 
 Copied files and covers are independent of the original. Changes in the VM are lost, and the host's
 file is never modified. If the host replaces a covered file during a session, the VM may see the
@@ -23,7 +24,7 @@ original from then on.
 The terminal's colours and the time zone are passed on. The language is not, because the VM only has
 a neutral one.
 
-Users can write such rules themselves for tools that hotdesk does not know.
+Users can write such rules themselves for tools that hotdesk does not know, except for scripts.
 
 ## Named sections
 
@@ -31,7 +32,8 @@ Tools that need more than a plain copy have their own section, such as `[git]`. 
 only produces rules.** The core applies the rules and does not know Git or any other tool.
 
 - Git and the agents are built in and work without any configuration.
-- [Extensions](extensions.md) work in the same way, but have to be switched on.
+- [Extensions](extensions.md) work in the same way, but have to be switched on. They can also ask for an
+  ability of the VM that is usually off.
 - Every part of a section can be switched off or replaced.
 - `hotdesk config` shows whether each part is on, so that it stays clear what the VM receives.
 

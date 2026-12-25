@@ -61,6 +61,8 @@ pub struct Setup<'a> {
     pub prepared: Option<PathBuf>,
     pub cpus: u32,
     pub memory_mib: u64,
+    /// Whether the VM can run VMs of its own.
+    pub nested: bool,
     /// What to run in the VM.
     pub command: Vec<OsString>,
     /// Where to run it, a path in the VM.
@@ -295,6 +297,7 @@ impl Prestart {
             ],
             shares: shares(setup.plan),
             clock_port: Some(CLOCK_PORT),
+            nested: setup.nested,
         };
         let connection = Connection {
             ssh: setup.tools.ssh.clone(),

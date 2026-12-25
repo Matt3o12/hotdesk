@@ -19,6 +19,9 @@ VMs are small by default, and projects that need more say so in their configurat
 Memory is a limit, not a reservation. Several busy VMs can still exceed what the host
 has, so hotdesk should warn about that.
 
+A VM can only run VMs of its own if the [configuration](extensions.md#kvm) asks for it and the platform
+allows it.
+
 ## Mounts
 
 _Milestone "Mounts"._ Before it, a VM sees nothing of the host.

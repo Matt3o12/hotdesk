@@ -19,10 +19,12 @@ use anyhow::{Context, Result, ensure};
 use clap::Parser;
 use hotdesk_config::Config;
 use hotdesk_folders::{Folders, Request};
+use hotdesk_kvm::Kvm;
 use hotdesk_notice::notice;
 use hotdesk_rules::Plan;
 use hotdesk_session::{DiskGone, Outcome, Question, Setup, Signals};
 use hotdesk_vfkit::Vfkit;
+use hotdesk_vm::Backend;
 use signal_hook::low_level::emulate_default_handler;
 
 use crate::{
@@ -81,11 +83,21 @@ fn run(cli: &Cli, command: &[OsString], settings: &Settings) -> Result<Outcome> 
     // A dev shell can take minutes. Find out before that whether the rest is possible.
     let state = claude_state(settings, &folders, cli.starts_agent())?;
     configuration.check_out_of_reach(&folders, &state.folder)?;
-    let inputs = Inputs::new(config, settings, &folders, &state)?;
+    let backend = Vfkit::new(settings.vfkit.clone());
+    let Kvm {
+        nested,
+        rules: extensions,
+        warning,
+    } = hotdesk_kvm::kvm(config.kvm.enable.value, config.kvm.require.value, || {
+        backend.check_nesting()
+    })?;
+    if let Some(warning) = warning {
+        notice(warning);
+    }
+    let inputs = Inputs::new(config, settings, &folders, &state, extensions)?;
     let cache_disk = caches::Disk::new(settings, &folders);
 
     let signals = Signals::register()?;
-    let backend = Vfkit::new(settings.vfkit.clone());
     let nothing = Plan::new(Vec::new())?;
     let setup = setup(config, settings, &folders, &backend, &nothing);
     let remember = |answer: &[u8]| inputs.trust.remember(answer);
@@ -126,6 +138,7 @@ fn run(cli: &Cli, command: &[OsString], settings: &Settings) -> Result<Outcome> 
         let result = hotdesk_session::run(
             &Setup {
                 prepared: disk,
+                nested,
                 command,
                 plan: &plan,
                 question: question.as_deref().map(|script| Question {
@@ -189,6 +202,8 @@ fn setup<'a>(
         prepared: None,
         cpus: config.cpus.value.get(),
         memory_mib: config.memory.value.mib(),
+        // Only the session needs it.
+        nested: false,
         command: Vec::new(),
         current: folders.current.clone(),
         plan: nothing,

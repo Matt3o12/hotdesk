@@ -25,6 +25,7 @@ impl Config {
             env,
             caches,
             git,
+            kvm,
         } = self;
         line("memory", &quote(&memory.value.to_string()), &memory.source);
         line("cpus", &cpus.value.to_string(), &cpus.source);
@@ -52,13 +53,21 @@ impl Config {
             let Kind::Copy = kind;
             format!("{{ path = {}, type = \"copy\" }}", quote(path))
         });
-        text.push_str("\n[git]\n");
-        for (name, setting) in [
-            ("copy-ignore", &git.copy_ignore),
-            ("other-worktrees", &git.other_worktrees),
+        for (section, settings) in [
+            (
+                "git",
+                [
+                    ("copy-ignore", &git.copy_ignore),
+                    ("other-worktrees", &git.other_worktrees),
+                ],
+            ),
+            ("kvm", [("enable", &kvm.enable), ("require", &kvm.require)]),
         ] {
-            let source = printable(&setting.source.to_string());
-            let _ = writeln!(text, "{name} = {}  # {source}", setting.value);
+            let _ = writeln!(text, "\n[{section}]");
+            for (name, setting) in settings {
+                let source = printable(&setting.source.to_string());
+                let _ = writeln!(text, "{name} = {}  # {source}", setting.value);
+            }
         }
         text
     }
@@ -128,6 +137,8 @@ mod tests {
         build = "target"
         [git]
         copy-ignore = false
+        [kvm]
+        enable = true
     "#;
 
     fn config(content: &str, file: &str) -> Config {
@@ -165,6 +176,10 @@ build = { path = "target", type = "copy" }  # /x.toml
 [git]
 copy-ignore = false  # /x.toml
 other-worktrees = true  # default
+
+[kvm]
+enable = true  # /x.toml
+require = true  # default
 "#
         );
     }

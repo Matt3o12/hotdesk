@@ -11,7 +11,9 @@ import fcntl
 import hashlib
 import json
 import os
+import platform
 import pty
+import re
 import select
 import shutil
 import signal
@@ -1033,6 +1035,14 @@ class ProjectTest(Test):
         self.assertEqual((result.returncode, result.stdout), (1, b""))
         self.assertIn(message, result.stderr.decode())
 
+    def tools_without_vfkit(self):
+        """A folder with the programs that hotdesk runs on the host, for a test that adds its own vfkit."""
+        tools = self.folder("tools")
+        for tool in Path(os.environ["HOTDESK_E2E_TOOLS"]).iterdir():
+            if tool.name != "vfkit":
+                (tools / tool.name).symlink_to(tool)
+        return tools
+
     def git(self, *arguments, cwd):
         """Runs Git on the host."""
         output = subprocess.run(
@@ -1159,10 +1169,7 @@ class Folders(ProjectTest):
         self.assertIn(b"right", outputs)
 
     def test_vfkit_without_support_for_read_only_folders_is_refused(self):
-        tools = self.folder("tools")
-        for tool in Path(os.environ["HOTDESK_E2E_TOOLS"]).iterdir():
-            if tool.name != "vfkit":
-                (tools / tool.name).symlink_to(tool)
+        tools = self.tools_without_vfkit()
         (tools / "vfkit").symlink_to(os.environ["HOTDESK_E2E_PLAIN_VFKIT"])
         env = environment(HOTDESK_TOOLS=tools)
         project, other = self.folder("project"), self.folder("other")
@@ -3198,9 +3205,93 @@ class ConfigurationLimits(ConfigurationTest):
                 self.refuse("which an agent can change")
 
 
+def supports_nesting():
+    """What Apple says, and not what hotdesk finds out: M3 or newer, and macOS 15 or newer."""
+    command = ["/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string"]
+    chip = subprocess.check_output(command).decode()
+    release = int(platform.mac_ver()[0].split(".")[0])
+    return release >= 15 and not re.match(r"Apple M[12]\b", chip)
+
+
+class Kvm(ConfigurationTest):
+    SCRIPT = """
+        create_vm() {
+            perl -e 'open(my $kvm, "+<", "/dev/kvm") or die "$!\n"; ioctl($kvm, 0xAE01, 0) or die "$!\n"' &&
+                echo created
+        }
+        create_vm
+        # The system may still be busy with its devices.
+        sudo udevadm trigger --settle /dev/kvm
+        create_vm
+        cat /sys/kernel/mm/transparent_hugepage/enabled /sys/kernel/mm/transparent_hugepage/shmem_enabled
+    """
+    WITHOUT = """
+        sudo ls /dev/kvm 2> /dev/null || echo no KVM
+        cat /sys/kernel/mm/transparent_hugepage/enabled /sys/kernel/mm/transparent_hugepage/shmem_enabled
+    """
+    # Huge pages are off, as nothing asks for them.
+    NOTHING = (
+        "no KVM\nalways madvise [never]\nalways within_size advise [never] deny force\n"
+    )
+
+    def setUp(self):
+        super().setUp()
+        self.project = self.folder("project")
+
+    def session(self, script, **variables):
+        env = self.variables(**variables)
+        return run("shell", "-c", script, cwd=self.project, env=env)
+
+    def without_nesting(self):
+        """The tools of hotdesk on a Mac that cannot run VMs in a VM."""
+        tools = self.tools_without_vfkit()
+        original = Path(os.environ["HOTDESK_E2E_TOOLS"]) / "vfkit"
+        (tools / "vfkit").write_text(f"""#!/bin/sh
+            case " $* " in *" --nested "*)
+                echo "Error: nested virtualization is not supported" >&2
+                exit 1
+            esac
+            exec {original} "$@"
+        """)
+        (tools / "vfkit").chmod(0o755)
+        return tools
+
+    @unittest.skipUnless(supports_nesting(), "needs an M3 or newer, and macOS 15")
+    def test_the_agent_can_create_a_vm(self):
+        self.file.write_text("[kvm]\nenable = true\n")
+        result = self.session(self.SCRIPT)
+        self.assertEqual(result.stderr, b"")
+        self.assertEqual(
+            result.stdout.decode().splitlines(),
+            [
+                "created",
+                "created",
+                "always [madvise] never",
+                "always within_size [advise] never deny force",
+            ],
+        )
+
+    def test_it_is_off_by_default(self):
+        result = self.session(self.WITHOUT)
+        self.assertEqual((result.stdout.decode(), result.stderr), (self.NOTHING, b""))
+
+    def test_a_computer_that_cannot_do_it(self):
+        tools = self.without_nesting()
+        self.global_file.write_text("[kvm]\nenable = true\n")
+        refused = self.session("echo started", HOTDESK_TOOLS=tools)
+        self.assertEqual((refused.returncode, refused.stdout), (1, b""))
+        self.assertIn(b"an M3 chip", refused.stderr)
+        self.assertIn(b"require = false", refused.stderr)
+        self.file.write_text("[kvm]\nrequire = false\n")
+        result = self.session(self.WITHOUT, HOTDESK_TOOLS=tools)
+        self.assertEqual(result.stdout.decode(), self.NOTHING)
+        self.assertIn(b"the VM has no KVM: this Mac cannot", result.stderr)
+        self.assertEqual(result.stderr.count(b"\n"), 1)
+
+
 class ConfiguredDevShell(DevShellTest):
     def test_only_the_session_gets_what_the_file_says(self):
-        look = "grep virtiofs /proc/mounts; ls /srv"
+        look = "grep virtiofs /proc/mounts; ls /dev | grep -x kvm || true; ls /srv"
         (self.project / "build.sh").write_text(
             f"{self.BUILD}\n({look}) > $out/seen 2>&1 || true\n"
         )
@@ -3217,6 +3308,9 @@ class ConfiguredDevShell(DevShellTest):
             EDITOR = "nano"
             HOOK = false
             "NAM*" = { forward = true }
+            [kvm]
+            enable = true
+            require = false
         """)
         # The shell also has these variables.
         flake = self.project / "flake.nix"
@@ -3258,6 +3352,8 @@ class ConfiguredDevShell(DevShellTest):
         # Only the copy of the flake
         self.assertEqual(before.count("virtiofs"), 1, before)
         self.assertNotIn("copy", before)
+        self.assertNotIn("kvm", before.splitlines())
+        self.assertEqual("kvm" in after.splitlines(), supports_nesting())
         self.assertGreater(after.count("virtiofs"), 1, after)
         self.assertTrue(after.endswith("copy\nsecret\nnano off default host\n"), after)
 
