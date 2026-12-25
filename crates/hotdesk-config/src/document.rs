@@ -191,6 +191,10 @@ mod tests {
                 "[caches]\na = { path = \"a\", size = 1 }",
                 "unknown field `size`",
             ),
+            (
+                "[caches]\na = { path = \"a\", key = \":wortree\" }",
+                "':wortree' cannot be the key of a cache. Possible are ':repo', ':worktree', ':global'",
+            ),
             ("[caches]\na = \"a\"\na = \"b\"", "duplicate key"),
             ("caches = 1", "invalid type"),
             ("[mounts]\na = \"\"", "the path is empty"),

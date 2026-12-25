@@ -1,6 +1,6 @@
 [package]
 name = "hotdesk-cache"
-description = "Keeps the caches of projects, and decides where they can appear in a VM"
+description = "Keeps caches between sessions, and decides where they can appear in a VM"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

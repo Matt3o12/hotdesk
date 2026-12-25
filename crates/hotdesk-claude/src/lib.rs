@@ -108,6 +108,14 @@ impl State {
     }
 }
 
+/// A folder in the VM that is kept for later VMs, but that the host does not see.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cache {
+    pub path: PathBuf,
+    /// Whether other projects can use it, too
+    pub is_shared: bool,
+}
+
 /// What the rules depend on. All paths are those of the host and without links.
 #[derive(Debug)]
 pub struct Host<'a> {
@@ -117,8 +125,7 @@ pub struct Host<'a> {
     pub state: &'a Path,
     /// Folders that have the same path in the VM, including the state.
     pub visible: &'a [PathBuf],
-    /// Folders in the VM that are kept for later VMs, but that the host does not see.
-    pub caches: &'a [PathBuf],
+    pub caches: &'a [Cache],
     pub programs: &'a Programs,
 }
 
@@ -176,7 +183,7 @@ pub fn overlaps(pattern: &str) -> bool {
 
 /// For a VM that gets no login, no state and no variables of Claude. The user can still log in there by hand, so
 /// Claude knows where it is.
-pub fn without_account(caches: &[PathBuf]) -> Section {
+pub fn without_account(caches: &[Cache]) -> Section {
     Section {
         rules: managed(caches),
         ..Section::default()
@@ -184,7 +191,7 @@ pub fn without_account(caches: &[PathBuf]) -> Section {
 }
 
 /// What Claude has to know about every VM. Nothing in it comes from the user.
-fn managed(caches: &[PathBuf]) -> Vec<Rule> {
+fn managed(caches: &[Cache]) -> Vec<Rule> {
     let settings = json!({ "sandbox": { "enabled": false } });
     vec![
         Rule::File(File::new(MANAGED_SETTINGS, settings.to_string())),
@@ -312,12 +319,17 @@ pub fn rules(
     Ok(section)
 }
 
-fn surroundings(caches: &[PathBuf]) -> String {
+fn surroundings(caches: &[Cache]) -> String {
     let mut text = SURROUNDINGS.to_owned();
     if !caches.is_empty() {
         text.push_str(CACHES);
         for cache in caches {
-            let _ = writeln!(text, "  - `{}`", cache.display());
+            let remark = if cache.is_shared {
+                ". Other projects of the user share it and see what is in it"
+            } else {
+                ""
+            };
+            let _ = writeln!(text, "  - `{}`{remark}", cache.path.display());
         }
     }
     text
@@ -688,9 +700,18 @@ mod tests {
     #[test]
     fn claude_learns_which_folders_are_caches() {
         assert_eq!(surroundings(&[]), SURROUNDINGS);
-        let text = surroundings(&["/work/target".into(), "/home/agent/.a b".into()]);
+        let cache = |path: &str, is_shared| Cache {
+            path: path.into(),
+            is_shared,
+        };
+        let text = surroundings(&[
+            cache("/work/target", false),
+            cache("/home/agent/.a b", true),
+        ]);
         assert!(text.starts_with(SURROUNDINGS));
-        assert!(text.ends_with("again.\n  - `/work/target`\n  - `/home/agent/.a b`\n"));
+        assert!(text.ends_with(
+            "again.\n  - `/work/target`\n  - `/home/agent/.a b`. Other projects of the user share it and see what is in it\n"
+        ));
     }
 
     #[test]

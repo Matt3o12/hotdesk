@@ -75,7 +75,8 @@ A cache has a name and a path in the VM at which it appears. The configuration l
 - **A session only sees what was saved when it started.** Next to a long session, a second one builds again what
   the first has already built.
 - **All caches of this type are saved together**, so they always fit each other. They share one disk, and
-  each appears at its own path. More caches therefore do not make the start slower.
+  each appears at its own path. More caches therefore do not make the start slower. Caches with different
+  [keys](#better-caches) are on different disks.
 - **Deleting is final, and applies to all caches of a project.** Sessions that still run keep their copy, but
   do not bring it back.
 - **The host never reads the content.** It creates an empty disk and from then on only copies it, because an
@@ -123,6 +124,9 @@ a repository.
 - **When a worktree is gone, its caches are deleted** at the end of the next session in the same repository, so that no
   start has to wait for it. The folder has to be missing, and Git must not know the worktree any more. One on a disk
   that is not connected is kept.
+- **Each key is saved by itself.** If the caches with one key cannot be saved, the others still are.
+- **The number of keys in a session is limited**, together with the number of mounted folders, because each needs a device
+  of the VM. Too many are an error before the VM starts.
 - **Caches of a project that is gone stay**, because no session looks after them any more. The user can delete them all
   with [one command](cli.md#commands).
 - **Shared caches suit downloads**, which are the same for all projects.

@@ -44,12 +44,13 @@ rustPlatform.buildRustPackage {
   ];
 
   # The scripts only ask hotdesk, so they fit every configuration. zsh loads its script when somebody completes
-  # for the first time, and would only define a function then.
+  # for the first time, and would only define a function then. Bash needs help with a colon.
   postInstall = lib.optionalString (stdenv.buildPlatform.canExecute stdenv.hostPlatform) ''
     for shell in bash fish zsh; do
       HOTDESK_COMPLETE=$shell $out/bin/hotdesk > hotdesk.$shell
     done
     echo '[[ $funcstack[1] != _hotdesk ]] || _clap_dynamic_completer_hotdesk "$@"' >> hotdesk.zsh
+    cat ${./completion.bash} >> hotdesk.bash
     installShellCompletion hotdesk.{bash,fish,zsh}
   '';
 

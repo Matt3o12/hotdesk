@@ -217,6 +217,7 @@ mod tests {
             }),
             Rule::Cache(Cache {
                 name: "a".into(),
+                key: ":repo".into(),
                 target: "/home/agent/.cache/a".into(),
                 within: HOME.into(),
             }),

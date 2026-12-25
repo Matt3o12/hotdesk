@@ -11,6 +11,7 @@ use clap_complete::{
 use hotdesk_config::Global;
 
 use crate::{
+    caches,
     cli::{Cli, SHELL, is_command},
     configuration::read_global,
     settings,
@@ -27,16 +28,27 @@ pub fn answer() -> clap::error::Result<bool> {
         let home = settings::home().ok()?;
         read_global(&home).ok()
     };
-    CompleteEnv::with_factory(|| command(&global().unwrap_or_default(), &words))
-        .var(VARIABLE)
-        .shells(Shells(&[&Bash, &Fish, &Zsh]))
-        // Found through PATH, so that the script also fits the next version.
-        .completer("hotdesk")
-        .try_complete(words.clone(), env::current_dir().ok().as_deref())
+    let keys = || {
+        let cache = settings::cache(&settings::home().ok()?).ok()?;
+        caches::shared_keys(&cache).ok()
+    };
+    CompleteEnv::with_factory(|| {
+        let (global, keys) = (global(), keys());
+        command(
+            &global.unwrap_or_default(),
+            &keys.unwrap_or_default(),
+            &words,
+        )
+    })
+    .var(VARIABLE)
+    .shells(Shells(&[&Bash, &Fish, &Zsh]))
+    // Found through PATH, so that the script also fits the next version.
+    .completer("hotdesk")
+    .try_complete(words.clone(), env::current_dir().ok().as_deref())
 }
 
-/// The command line with everything that is possible for this user.
-fn command(global: &Global, words: &[OsString]) -> Command {
+/// The command line with everything that is possible for this user. `keys` are those that several projects share.
+fn command(global: &Global, keys: &[String], words: &[OsString]) -> Command {
     // hotdesk refuses a profile with the name of a command when it is used.
     let profiles = global.profiles.enabled().filter(|name| !is_command(name));
     let profiles: Vec<_> = profiles.map(ToOwned::to_owned).collect();
@@ -60,6 +72,9 @@ fn command(global: &Global, words: &[OsString]) -> Command {
         .mut_args(one_of("profile", &profiles))
         .mut_subcommand("projects", |projects| {
             projects.mut_subcommand("set", |set| set.mut_args(one_of("group", &groups)))
+        })
+        .mut_subcommand("cache", |cache| {
+            cache.mut_subcommand("delete", |delete| delete.mut_args(one_of("key", keys)))
         })
         // The help lists them in another way.
         .mut_subcommands(|command| command.hide(false))
@@ -115,7 +130,8 @@ mod tests {
             .chain(words)
             .map(OsString::from)
             .collect();
-        let mut command = command(&global, &words);
+        let keys = [":global".to_owned(), "team".to_owned()];
+        let mut command = command(&global, &keys, &words);
         let last = words.len() - 1;
         let found = complete(&mut command, words, last, Some(folder.path())).unwrap();
         let mut found: Vec<_> = found
@@ -130,7 +146,7 @@ mod tests {
     #[test]
     fn the_definition_is_valid() {
         for words in [&[] as &[OsString], &["--profile".into()]] {
-            command(&Global::default(), words).debug_assert();
+            command(&Global::default(), &[], words).debug_assert();
         }
     }
 
@@ -157,7 +173,12 @@ mod tests {
     fn commands_have_their_own_words() {
         assert_eq!(completed(&["projects", "set", ""]), ["client", "own"]);
         assert_eq!(completed(&["projects", "f"]), ["forget"]);
-        assert_eq!(completed(&["cache", "d"]), ["delete"]);
+        assert_eq!(completed(&["cache", ""]), ["cleanup", "delete", "list"]);
+        assert_eq!(
+            completed(&["cache", "delete", "--key", ""]),
+            [":global", "team"]
+        );
+        assert_eq!(completed(&["cache", "delete", "--key", ":"]), [":global"]);
         assert_eq!(
             completed(&["doctor", "--config", "a"]),
             ["a-file", "a-folder/"]

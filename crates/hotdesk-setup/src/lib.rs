@@ -9,7 +9,7 @@ use std::{
     path::Path,
 };
 
-use hotdesk_rules::{Access, Cache, HOME, Plan, USER};
+use hotdesk_rules::{Access, HOME, Plan, USER};
 use hotdesk_ssh::quote;
 
 /// The name of a mount for the VM and the platform. It depends on the position in the plan.
@@ -30,9 +30,11 @@ const TUNNEL: &str = "hotdesk-tunnel.service";
 /// Holds the files that cover others.
 const COVERS: &str = "/etc/hotdesk/covers";
 
-/// How the VM recognises the disk with the caches. The platform has to pass this on as its name, for which
-/// there are 20 bytes.
-pub const CACHE_DISK: &str = "hotdesk-cache-copy";
+/// How the VM recognises a disk with caches: by its position in [`Plan::cache_keys`]. The platform has to pass this on as
+/// its name, for which there are 20 bytes.
+pub fn cache_disk(position: usize) -> String {
+    format!("hotdesk-cache-{position}")
+}
 
 const MOUNT_CACHES: &str = include_str!("mount-caches.sh");
 
@@ -150,9 +152,7 @@ fn script(plan: &Plan) -> (OsString, Vec<u8>) {
         script.0.push("mount --bind -- ");
         script.line(&[cover.as_os_str(), file.target.as_os_str()]);
     }
-    if !plan.caches.is_empty() {
-        script.show_caches(&plan.caches);
-    }
+    script.show_caches(plan);
     for part in &plan.scripts {
         script.0.push(part);
     }
@@ -175,12 +175,34 @@ pub fn flush(plan: &Plan) -> OsString {
     script.0
 }
 
-/// A script for the end of a session with caches. It stops everything that still runs, and prints
-/// [`UNCHANGED`] or, once the disk is complete and not in use any more, [`READY`]. If it fails, it prints the
-/// reason.
+/// A script for the end of a session with caches. It stops everything that still runs. [`Saved`] understands what it
+/// prints.
 pub const SAVE_CACHES: &str = include_str!("save-caches.sh");
-pub const UNCHANGED: &str = "unchanged";
-pub const READY: &str = "ready";
+
+/// What the VM says about a disk with caches at the end
+#[derive(Debug, PartialEq, Eq)]
+pub enum Saved {
+    Unchanged,
+    /// It is complete and not in use any more.
+    Ready,
+    Failed(String),
+}
+
+impl Saved {
+    /// `output` is what [`SAVE_CACHES`] has printed so far, and `position` that of the disk. Nothing if it does not say
+    /// anything about this one.
+    pub fn find(output: &str, position: usize) -> Option<Self> {
+        // The last line can be incomplete.
+        let lines = output.split_inclusive('\n');
+        let mut lines = lines.filter_map(|line| line.strip_suffix('\n')?.split_once(' '));
+        let (_, result) = lines.find(|(number, _)| *number == position.to_string())?;
+        Some(match result {
+            "unchanged" => Self::Unchanged,
+            "ready" => Self::Ready,
+            reason => Self::Failed(reason.to_owned()),
+        })
+    }
+}
 
 struct Script(OsString);
 
@@ -195,19 +217,24 @@ impl Script {
     }
 
     /// Comes after everything else, because a cache can be in a shared folder.
-    fn show_caches(&mut self, caches: &[Cache]) {
-        self.0.push(MOUNT_CACHES);
-        self.0.push(format!("open_caches {CACHE_DISK}\n"));
-        for cache in caches {
-            let words = [OsStr::new(&cache.name), cache.target.as_os_str()];
-            self.0.push("check_place ");
-            self.line(&words);
-            self.0.push("create_place ");
-            self.line(&[cache.target.as_os_str(), USER.as_ref()]);
-            self.0.push("show_cache ");
-            self.line(&[&words[..], &[USER.as_ref()]].concat());
+    fn show_caches(&mut self, plan: &Plan) {
+        if !plan.caches.is_empty() {
+            self.0.push(MOUNT_CACHES);
         }
-        self.0.push("start_caches\n");
+        for (position, key) in plan.cache_keys().into_iter().enumerate() {
+            self.0.push(format!("open_caches {position} "));
+            self.line(&[key.as_ref()]);
+            for cache in plan.caches.iter().filter(|cache| cache.key == key) {
+                let words = [OsStr::new(&cache.name), cache.target.as_os_str()];
+                self.0.push("check_place ");
+                self.line(&words);
+                self.0.push("create_place ");
+                self.line(&[cache.target.as_os_str(), USER.as_ref()]);
+                self.0.push("show_cache ");
+                self.line(&[&words[..], &[USER.as_ref()]].concat());
+            }
+            self.0.push("start_caches\n");
+        }
     }
 
     /// Creates folders with their parents. Those in the home folder belong to the user.
@@ -237,7 +264,7 @@ impl Script {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hotdesk_rules::{File, Link, Mount};
+    use hotdesk_rules::{Cache, File, Link, Mount};
     use std::{
         fs,
         os::unix::fs::{PermissionsExt, symlink},
@@ -362,8 +389,9 @@ mod tests {
 
     #[test]
     fn caches_come_last_and_their_folders_belong_to_the_user() {
-        let cache = |name: &str, target: &str| Cache {
+        let cache = |name: &str, key: &str, target: &str| Cache {
             name: name.into(),
+            key: key.into(),
             target: target.into(),
             within: "/p".into(),
         };
@@ -374,23 +402,33 @@ mod tests {
         };
         assert_eq!(lines(&without).len(), 2);
         let plan = Plan {
-            caches: vec![cache("a", "/home/agent/.a/b"), cache("b", "/p/it's")],
+            caches: vec![
+                cache("a", ":repo", "/home/agent/.a/b"),
+                cache("b", "work", "/p/b"),
+                cache("c", ":repo", "/p/it's"),
+            ],
             mounts,
             ..Plan::default()
         };
         let lines = lines(&plan);
         let calls = lines
             .iter()
-            .position(|line| line == "open_caches hotdesk-cache-copy");
+            .position(|line| line.starts_with("open_caches 0"));
         assert_eq!(
-            lines[calls.unwrap() + 1..],
+            lines[calls.unwrap()..],
             [
+                "open_caches 0 ':repo' ",
                 "check_place 'a' '/home/agent/.a/b' ",
                 "create_place '/home/agent/.a/b' 'agent' ",
                 "show_cache 'a' '/home/agent/.a/b' 'agent' ",
-                r"check_place 'b' '/p/it'\''s' ",
+                r"check_place 'c' '/p/it'\''s' ",
                 r"create_place '/p/it'\''s' 'agent' ",
-                r"show_cache 'b' '/p/it'\''s' 'agent' ",
+                r"show_cache 'c' '/p/it'\''s' 'agent' ",
+                "start_caches",
+                "open_caches 1 'work' ",
+                "check_place 'b' '/p/b' ",
+                "create_place '/p/b' 'agent' ",
+                "show_cache 'b' '/p/b' 'agent' ",
                 "start_caches",
             ]
         );
@@ -424,27 +462,43 @@ mod tests {
     #[test]
     fn the_disk_is_found_by_its_name() {
         let (_folder, root) = temporary();
-        for (disk, serial) in [("vda", ""), ("vdb", "other"), ("vdc", CACHE_DISK)] {
+        for (disk, serial) in [
+            ("vda", ""),
+            ("vdb", "hotdesk-cache-10"),
+            ("vdc", "hotdesk-cache-1"),
+        ] {
             write(&root, &format!("sys/block/{disk}/serial"), serial);
         }
         write(&root, "sys/block/vdc/stat", "  1 2 3 4 5 6 777 8 9\n");
         fs::create_dir_all(root.join("run/hotdesk")).unwrap();
-        let script = |name: &str| {
-            format!(
-                "set -eu\nmount() {{ echo \"$*\"; }}; sync() {{ :; }}\n{MOUNT_CACHES}\n\
-                 open_caches {name}\nstart_caches\ncat /run/hotdesk/caches/start"
-            )
+        let run = |mount: &str, number: u32, key: &str| {
+            let script = format!(
+                "set -eu\nmount() {{ {mount}; }}; sync() {{ :; }}\n{MOUNT_CACHES}\n\
+                 open_caches {number} {key}\nstart_caches\ncat /run/hotdesk/caches/start"
+            );
+            run_in(&root, &script)
         };
-        let (success, output) = run_in(&root, &script(CACHE_DISK));
+        let (success, output) = run("echo \"$*\"", 1, ":repo");
         assert!(success, "{output}");
-        let copy = root.join("run/hotdesk/caches/copy");
+        let copy = root.join("run/hotdesk/caches/1");
         let mount = format!(
-            "-t ext4 -o noatime,noinit_itable,nobarrier /dev/vdc {}\nvdc 777\n",
+            "-t ext4 -o noatime,noinit_itable,nobarrier /dev/vdc {}\n1 vdc 777\n",
             copy.display()
         );
         assert_eq!(output, mount);
         assert!(copy.join(".opened").is_file());
-        assert!(!run_in(&root, &script("missing")).0);
+        assert!(!run("true", 2, ":repo").0);
+        for (key, command) in [
+            (":repo", "delete"),
+            (":worktree", "delete"),
+            (":global", "delete --key :global"),
+            ("work", "delete --key work"),
+        ] {
+            let expected = format!(
+                "the caches with the key '{key}' are damaged. 'hotdesk cache {command}' deletes them\n"
+            );
+            assert_eq!(run("false", 1, key), (false, expected));
+        }
     }
 
     #[test]
@@ -505,7 +559,7 @@ mod tests {
     #[test]
     fn links_on_the_disk_are_refused() {
         let (_folder, root) = temporary();
-        let copy = root.join("run/hotdesk/caches/copy");
+        let copy = root.join("run/hotdesk/caches/0");
         write(&copy, "file", "");
         fs::create_dir_all(root.join("place")).unwrap();
         symlink("/", copy.join("link")).unwrap();
@@ -514,7 +568,7 @@ mod tests {
             let place = root.join("place");
             let script = format!(
                 "set -eu\nmount() {{ echo mounted; }}\ninstall() {{ mkdir \"$7\"; }}\n{MOUNT_CACHES}\n\
-                 show_cache {name} {} agent",
+                 number=0 remedy=x\nshow_cache {name} {} agent",
                 place.display()
             );
             run_in(&root, &script)
@@ -537,7 +591,7 @@ mod tests {
     /// after so many attempts.
     fn save(written: &str, signal: &str, attempts: u32) -> (bool, String, String) {
         let (_folder, root) = temporary();
-        write(&root, "run/hotdesk/caches/start", "vdb 100\n");
+        write(&root, "run/hotdesk/caches/start", "0 vdb 100\n");
         write(
             &root,
             "sys/block/vdb/stat",
@@ -595,7 +649,7 @@ mod tests {
             save("101", "TERM", 1),
             expected(
                 true,
-                "ready\n",
+                "0 ready\n",
                 "-s TERM 30 31\n-s CONT 30 31\nsync -f\nfstrim\nsync /dev/vdb\n"
             )
         );
@@ -603,19 +657,31 @@ mod tests {
             save("100", "HUP", 1),
             expected(
                 true,
-                "unchanged\n",
+                "0 unchanged\n",
                 "-s TERM 30 31\n-s CONT 30 31\n-s HUP 30 31\nsync -f\n"
             )
         );
         // Others are only stopped if they are in the way.
         let (success, output, log) = save("101", "KILL", 2);
-        assert!(success && output == "ready\n", "{output}");
+        assert!(success && output == "0 ready\n", "{output}");
         assert!(
             log.ends_with("-s KILL 30 31\nsync -f\nfstrim\n-s KILL 40\nsync /dev/vdb\n"),
             "{log}"
         );
         let (success, output, _) = save("101", "KILL", 1000);
-        assert!(!success);
-        assert_eq!(output, "something in the VM still uses them\n");
+        // The others can still be saved.
+        assert!(success);
+        assert_eq!(output, "0 something in the VM still uses them\n");
+    }
+
+    #[test]
+    fn each_disk_has_its_own_result() {
+        let output = "sync: a message\n1 ready\n10 unchanged\n2 is in use\n3 rea";
+        let find = |position| Saved::find(output, position);
+        assert_eq!(find(1), Some(Saved::Ready));
+        assert_eq!(find(10), Some(Saved::Unchanged));
+        assert_eq!(find(2), Some(Saved::Failed("is in use".into())));
+        assert_eq!(find(0), None);
+        assert_eq!(find(3), None);
     }
 }

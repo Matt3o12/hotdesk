@@ -2668,9 +2668,10 @@ class CacheTest(ProjectTest):
         self.assertEqual((result.returncode, messages), (0, ""), result.stdout)
         return result.stdout.decode()
 
-    def start(self, script):
+    def start(self, script, cwd=None):
         """Starts a session, and returns once the script has printed a line."""
-        process = start("shell", "-ec", script, cwd=self.main, env=self.variables())
+        cwd = cwd or self.main
+        process = start("shell", "-ec", script, cwd=cwd, env=self.variables())
         line = process.stdout.readline()
         if line != b"ready\n":
             self.fail(f"{line!r}, {process.communicate(timeout=TIMEOUT)}")
@@ -2882,6 +2883,7 @@ class CacheLimits(CacheTest):
             ('[caches]\na = { path = "a", type = "pool" }', "unknown variant `pool`"),
             ('[caches]\na = { path = "a", size = 1 }', "unknown field `size`"),
             ("[caches]\na = { }", "missing field `path`"),
+            ('[caches]\na = { path = "a", key = ":all" }', "Possible are ':repo'"),
             ('[caches]\n"a/b" = "a"', "cannot be the name of a cache"),
             ('[caches]\na = "../a"', "must not contain '..'"),
             ('[caches]\na = "/var/a"', "neither in the project nor in the home folder"),
@@ -2935,7 +2937,7 @@ class CacheLimits(CacheTest):
         (self.main / "rust/target").unlink()
 
         # An agent can change the disk itself.
-        disk = "/run/hotdesk/caches/copy"
+        disk = "/run/hotdesk/caches/0"
         for command in "ln -s /etc", "touch":
             with self.subTest(command):
                 self.use(f"""
@@ -2954,8 +2956,265 @@ class CacheLimits(CacheTest):
             self.assertNotIn("cache", output)
         self.assertNotIn(str(self.main), self.cache()[0])
 
+    def test_the_number_of_keys_is_limited(self):
+        def configure(count):
+            lines = (
+                f'c{n} = {{ path = "~/c/{n}", key = "limit-{n}" }}'
+                for n in range(count)
+            )
+            self.configure("\n".join(["[caches]", *lines]))
+
+        # The project is the only folder of the host.
+        configure(20)
+        output = self.use("for n in ~/c/*; do echo $n > $n/file; done; ls ~/c | wc -l")
+        self.assertEqual(output.strip(), "20")
+        output = self.use("cat ~/c/*/file | sort -u | wc -l")
+        self.assertEqual(output.strip(), "20")
+        configure(21)
+        self.refuse("this one needs 1 and 21")
+        result = run("doctor", cwd=self.main, env=self.variables())
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(b"this one needs 1 and 21", result.stdout)
+        for number in range(20):
+            self.cache("delete", "--key", f"limit-{number}")
+
+
+class CacheKeys(CacheTest):
+    """Every test has keys of its own, because all of them share the folder with the caches."""
+
+    def setUp(self):
+        super().setUp()
+        self.key = f"key-{self.root.stat().st_ino}"
+        self.configure(f"""
+            [caches]
+            repo = "repo"
+            tree = {{ path = "tree", key = ":worktree" }}
+            all = {{ path = "~/all", key = ":global" }}
+            own = {{ path = "~/own", key = "{self.key}" }}
+        """)
+        # Another test could have left something there.
+        run("cache", "delete", "--key", ":global", env=environment())
+
+    PATHS = "repo tree ~/all ~/own"
+
+    def fill(self, word, cwd=None):
+        self.use(f"for path in {self.PATHS}; do echo {word} > $path/file; done", cwd)
+
+    def content(self, cwd=None):
+        """The words in the caches of the repository, the worktree, all projects, and with an own key."""
+        script = (
+            f"for path in {self.PATHS}; do cat $path/file 2> /dev/null || echo -; done"
+        )
+        return self.use(script, cwd).split()
+
+    def test_who_shares_a_cache(self):
+        tree = self.worktree(self.main, "linked")
+        other = self.repository("other")
+        self.fill("main")
+        # Nothing was saved for this one, so it starts with a copy.
+        self.assertEqual(self.content(tree), ["main"] * 4)
+        self.fill("linked", tree)
+        self.assertEqual(self.content(), ["linked", "main", "linked", "linked"])
+        self.assertEqual(self.content(other), ["-", "-", "linked", "linked"])
+
+        # Another project can have them at other paths, but needs the same names.
+        self.configure(f"""
+            [caches]
+            all = {{ path = "elsewhere", key = ":global" }}
+            own = {{ path = "~/deep/own", key = "{self.key}" }}
+            another = {{ path = "~/another", key = "{self.key}" }}
+        """)
+        script = "cat elsewhere/file ~/deep/own/file; ls -A ~/another; "
+        output = self.use(f"{script}touch ~/another/new", other)
+        self.assertEqual(output, "linked\nlinked\n")
+
+    def test_a_project_without_git(self):
+        folder = self.folder("plain")
+        self.fill("plain", folder)
+        self.assertEqual(self.content(folder), ["plain"] * 4)
+        script = 'test "$(stat -c %d repo)" = "$(stat -c %d tree)" && echo same'
+        self.assertEqual(self.use(script, folder), "same\n")
+        lines = [line for line in self.cache()[0].splitlines() if str(folder) in line]
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0].endswith(f"  {folder}"), lines)
+
+    def test_two_sessions_at_the_same_time(self):
+        tree = self.worktree(self.main, "linked")
+        self.fill("before")
+        script = f"""
+            echo ready; read -r _
+            for path in {self.PATHS}; do echo NAME > $path/file; echo > $path/NAME; done
+        """
+        first = self.start(script.replace("NAME", "first"))
+        second = self.start(script.replace("NAME", "second"), tree)
+        self.assertEqual(self.end(second), "")
+        self.assertEqual(self.end(first), "")
+        # The last one replaces everything that both share, and nothing else.
+        self.assertEqual(self.content(), ["first"] * 4)
+        self.assertEqual(self.content(tree), ["first", "second", "first", "first"])
+        output = self.use("ls repo tree ~/all ~/own", tree)
+        self.assertEqual(output.count("second"), 1, output)
+
+    def test_only_what_has_changed_is_saved(self):
+        self.fill("old")
+        reader = self.start("echo ready; read -r _; echo new > ~/own/file")
+        self.fill("other")
+        self.assertEqual(self.end(reader), "")
+        self.assertEqual(self.content(), ["other", "other", "other", "new"])
+
+    def test_one_that_cannot_be_saved_does_not_stop_the_others(self):
+        self.fill("old")
+        fake = "/usr/local/bin/umount"
+        process = self.start(f"""
+            for path in {self.PATHS}; do echo new > $path/file; done
+            disk=$(findmnt -no SOURCE ~/all | sed 's/\\[.*//')
+            printf '#!/bin/sh\ncase "$*" in *%s) exit 1;; esac; exec /usr/bin/umount "$@"\n' \\
+                "$disk" | sudo tee {fake} > /dev/null
+            sudo chmod +x {fake}
+            echo ready; read -r _; exit 7
+        """)
+        stderr = self.end(process, status=7)
+        self.assertIn("with the key ':global' are not saved", stderr)
+        self.assertIn("still uses them", stderr)
+        self.assertEqual(stderr.count("not saved"), 1, stderr)
+        self.assertEqual(self.content(), ["new", "new", "old", "new"])
+
+    def test_a_damaged_one_can_be_deleted(self):
+        self.fill("old")
+        self.use("""
+            sudo umount ~/own
+            sudo sh -ec 'own=$(echo /run/hotdesk/caches/*/own); rm -r "$own"; touch "$own"'
+        """)
+        command = f"hotdesk cache delete --key {self.key}"
+        result = run("shell", "-c", "true", cwd=self.main, env=self.variables())
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(command, result.stderr.decode())
+        self.cache("delete", "--key", self.key)
+        self.assertEqual(self.content()[3], "-")
+
+    def test_the_format_of_a_repository_stays_the_same(self):
+        """Caches from before there were keys have exactly these files."""
+        self.fill("old")
+        name = hashlib.sha256(os.fsencode(self.main)).hexdigest()
+        folder = CACHE / "caches" / name
+        files = sorted(path.name for path in folder.iterdir())
+        self.assertEqual(files, ["copy.img", "generation", "project"])
+        self.assertEqual((folder / "project").read_bytes(), os.fsencode(self.main))
+
+
+class CacheWorktrees(CacheTest):
+    """Caches of worktrees, and what happens to them when the worktree is gone."""
+
+    def setUp(self):
+        super().setUp()
+        self.configure("""
+            [caches]
+            build = { path = "build", key = ":worktree" }
+            other = "other"
+        """)
+
+    def listed(self, *arguments):
+        """What is shown of this test, without the space."""
+        output = self.cache(*(arguments or ["list"]))[0]
+        lines = [line for line in output.splitlines() if str(self.root) in line]
+        return [line.split("  ", 1)[1].strip() for line in map(str.strip, lines)]
+
+    def fill(self, folder):
+        self.use(f"echo {folder.name} | tee build/file other/file", folder)
+
+    def test_the_main_one_and_a_new_one(self):
+        trees = [self.worktree(self.main, name) for name in ("a", "b", "c")]
+        self.fill(trees[0])
+        self.fill(self.main)
+        # The last one counts, and the main one is a worktree too. Looking does not save anything.
+        for _ in range(2):
+            self.assertEqual(self.use("cat build/file", trees[1]), "main\n")
+            self.assertEqual(self.use("cat build/file", trees[0]), "a\n")
+        self.fill(trees[0])
+        self.assertEqual(self.use("cat build/file", trees[2]), "a\n")
+        self.assertEqual(
+            self.listed(),
+            [
+                str(self.main),
+                f"{self.main}  worktree {trees[0]}",
+                f"{self.main}  worktree {self.main}",
+            ],
+        )
+
 
 class CacheCommand(CacheTest):
+    def test_delete_belongs_to_a_project_or_a_key(self):
+        key = f"key-{self.root.stat().st_ino}"
+        self.configure(f"""
+            [caches]
+            repo = "repo"
+            tree = {{ path = "tree", key = ":worktree" }}
+            own = {{ path = "~/own", key = "{key}" }}
+        """)
+        trees = [self.worktree(self.main, name) for name in ("a", "b")]
+        for folder in self.main, *trees:
+            self.use("date | tee repo/file tree/file ~/own/file", folder)
+        # A single worktree that is gone, as the list shows it
+        shutil.rmtree(trees[1])
+        _, stderr = self.cache("delete", trees[1])
+        self.assertIn(f"deleted the caches of the worktree {trees[1]} (", stderr)
+        self.assertEqual(self.cache()[0].count(str(self.main)), 4)
+        _, stderr = self.cache("delete", cwd=trees[0])
+        self.assertIn(f"the caches of {self.main} and its worktrees (", stderr)
+        output, _ = self.cache()
+        self.assertNotIn(str(self.main), output)
+        self.assertRegex(output, rf"(?m)^ *[0-9.]+ [kMG]B  {key}$")
+
+        _, stderr = self.cache("delete", "--key", key)
+        self.assertIn(f"deleted the caches with the key '{key}' (", stderr)
+        _, stderr = self.cache("delete", "--key", key, status=1)
+        self.assertIn(f"there are no caches with the key '{key}'", stderr)
+        for arguments, message in (
+            (["--key", ":repo"], "'hotdesk cache delete' in the project"),
+            (["--key", ":worktree"], "'hotdesk cache delete' in the project"),
+            (["--key", ":other"], "Possible are"),
+            (["--key", key, self.main], "cannot be used with"),
+        ):
+            _, stderr = self.cache("delete", *arguments, status=2)
+            self.assertIn(message, stderr)
+
+    def test_cleanup(self):
+        self.configure("""
+            [caches]
+            repo = "repo"
+            tree = { path = "tree", key = ":worktree" }
+        """)
+        tree = self.worktree(self.main, "linked")
+        self.use("date | tee repo/file tree/file", tree)
+        other = self.repository("other\x1b[2J")
+        self.use("date > repo/file", other)
+        # What other tests have left behind
+        self.cache("cleanup", "--force")
+        self.cache("cleanup", status=2)
+        self.cache("cleanup", "--dry", "--force", status=2)
+        _, stderr = self.cache("cleanup", "--dry")
+        self.assertIn("there are no caches of projects or worktrees that", stderr)
+
+        shutil.rmtree(tree)
+        shutil.rmtree(other)
+        before = self.cache()[0]
+        output, stderr = self.cache("cleanup", "--dry")
+        self.assertIn("nothing was deleted", stderr)
+        self.assertNotIn("\x1b", output + before)
+        gone, project = output.splitlines()
+        self.assertIn(f"worktree {tree}  (the worktree no longer exists", gone)
+        self.assertRegex(project, r"\[2J  \(the project no longer exists\)$")
+        self.assertEqual(self.cache("list")[0], before)
+
+        output, stderr = self.cache("cleanup", "--force")
+        self.assertEqual(output.splitlines(), [gone, project])
+        self.assertIn("these caches were deleted", stderr)
+        # What still exists stays.
+        lines = [
+            line for line in self.cache()[0].splitlines() if str(self.main) in line
+        ]
+        self.assertEqual(len(lines), 1, lines)
+
     def test_show_and_delete(self):
         self.assertNotIn(str(self.main), self.cache()[0])
         _, stderr = self.cache("delete", status=1)
@@ -4421,7 +4680,7 @@ class Doctor(ConfigurationTest):
         found = self.doctor(*options, "doctor", status=1)
         # With the project, and with Claude's state
         self.expect(
-            found["problem"], "at most 20 folders", "at most 20 folders of this"
+            found["problem"], "at most 20 folders", "at most 20 folders of the host"
         )
 
     def test_too_many_worktrees(self):
@@ -5153,11 +5412,20 @@ class StartTime(DevShellTest):
 
     def test_start_time_with_caches(self):
         config = self.root / "hotdesk.toml"
-        config.write_text('[caches]\na = "~/.a"\nb = "target"\n')
+        one = '[caches]\na = "~/.a"\nb = "target"\n'
+        three = '[caches]\na = "~/.a"\n' + "".join(
+            f'{name} = {{ path = "{path}", key = "{key}" }}\n'
+            for name, path, key in (("b", "target", ":global"), ("c", "~/.c", "start"))
+        )
         env = environment(HOTDESK_PROJECT_CONFIG=config)
-        self.measure(PROJECT, env)
-        # The end takes longer if there is something to save.
-        self.measure(PROJECT, env, "echo; date > target/file")
+        for text, script in (
+            (one, "date > target/file"),
+            (three, "date | tee target/file ~/.a/file > ~/.c/file"),
+        ):
+            config.write_text(text)
+            self.measure(PROJECT, env)
+            # The end takes longer if there is something to save.
+            self.measure(PROJECT, env, f"echo; {script}")
 
     def measure(self, project, env, script="echo", options=()):
         first, total = [], []

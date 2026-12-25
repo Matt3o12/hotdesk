@@ -7,8 +7,8 @@ use std::{
 };
 
 use anyhow::{Result, ensure};
-use clap::{ArgGroup, Parser, ValueHint};
-use hotdesk_config::Memory;
+use clap::{Parser, ValueHint};
+use hotdesk_config::{Key, Memory};
 use hotdesk_dev_shell::Choice;
 use hotdesk_folders::Added;
 
@@ -33,7 +33,7 @@ pub fn is_command(name: &str) -> bool {
     after_help = "Profiles:\n  claude  Claude Code. The global file can change or disable it, and add others\n\n\
                   Commands:\n  shell     Open a shell instead of an agent. Its arguments go to Bash\n  \
                   config    Print the settings for a session here, and where each one comes from\n  \
-                  cache     Show the caches of all projects, or delete those of one\n  \
+                  cache     Show all caches, or delete some of them\n  \
                   projects  Show or change which project group a project belongs to\n  \
                   doctor    Check this computer and the configuration without starting a VM",
     disable_help_subcommand = true
@@ -88,7 +88,7 @@ enum Start {
     /// Print the settings for a session here, and where each one comes from
     #[command(hide = true)]
     Config,
-    /// Show the caches of all projects and the space that they take
+    /// Show all caches and the space that they take
     #[command(hide = true)]
     Cache {
         #[command(subcommand)]
@@ -113,12 +113,43 @@ enum Start {
 
 #[derive(Debug, Clone, PartialEq, Eq, clap::Subcommand)]
 pub enum CacheAction {
-    /// Delete the caches of a project. Sessions that still run keep their copies until they end
+    /// Show all caches and the space that they take. The same as without a command
+    List,
+    /// Delete the caches of a project and its worktrees, or those with a common key. Sessions that still run keep their
+    /// copies until they end
     Delete {
         /// A folder in the project [default: the current one]
         #[arg(value_hint = ValueHint::DirPath)]
         folder: Option<PathBuf>,
+        /// Delete the caches that all projects with this key share, for example :global, and none of a project
+        #[arg(long, value_name = "KEY", conflicts_with = "folder", value_parser = shared_key)]
+        key: Option<String>,
     },
+    /// Delete the caches of projects and worktrees that no longer exist
+    Cleanup(How),
+}
+
+/// Whether to clean up
+#[derive(Debug, Clone, PartialEq, Eq, clap::Args)]
+#[group(required = true, multiple = false)]
+pub struct How {
+    /// Only show what would be removed
+    #[arg(long)]
+    pub dry: bool,
+    /// Remove it
+    #[arg(long)]
+    force: bool,
+}
+
+/// A key that does not belong to a project.
+fn shared_key(text: &str) -> Result<String, String> {
+    match text.parse()? {
+        Key::Repo | Key::Worktree => Err(
+            "these caches belong to a project. 'hotdesk cache delete' in the project, or with its folder, deletes them"
+                .to_owned(),
+        ),
+        key @ (Key::Global | Key::Own(_)) => Ok(key.to_string()),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, clap::Subcommand)]
@@ -137,15 +168,7 @@ pub enum ProjectsAction {
         folder: Option<PathBuf>,
     },
     /// Remove what you have answered for folders that no longer exist
-    #[command(group = ArgGroup::new("how").required(true))]
-    Cleanup {
-        /// Only show them
-        #[arg(long, group = "how")]
-        dry: bool,
-        /// Remove them
-        #[arg(long, group = "how")]
-        force: bool,
-    },
+    Cleanup(How),
 }
 
 /// Runs in a VM.
@@ -289,15 +312,49 @@ mod tests {
         assert_eq!(action(&["cache"]), None);
         let delete = |folder: Option<&str>| {
             let folder = folder.map(PathBuf::from);
-            Some(CacheAction::Delete { folder })
+            Some(CacheAction::Delete { folder, key: None })
         };
         assert_eq!(action(&["cache", "delete"]), delete(None));
         assert_eq!(action(&["cache", "delete", "/a b"]), delete(Some("/a b")));
+        assert_eq!(action(&["cache", "list"]), Some(CacheAction::List));
+        for key in [":global", "work"] {
+            let expected = CacheAction::Delete {
+                folder: None,
+                key: Some(key.to_owned()),
+            };
+            assert_eq!(action(&["cache", "delete", "--key", key]), Some(expected));
+        }
+        let error = |args: &[&str]| parse(&[&["cache", "delete"], args].concat()).unwrap_err();
+        for key in [":repo", ":worktree"] {
+            let error = error(&["--key", key]).to_string();
+            assert!(
+                error.contains("'hotdesk cache delete' in the project"),
+                "{error}"
+            );
+        }
+        assert!(error(&["--key", ":a"]).to_string().contains("Possible are"));
+        let both = error(&["--key", "work", "/a"]);
+        assert_eq!(both.kind(), ErrorKind::ArgumentConflict);
         assert!(parse(&["cache", "remove"]).is_err());
     }
 
     #[test]
     fn cleaning_up_needs_a_decision() {
+        for command in ["cache", "projects"] {
+            for (args, is_valid) in [
+                (&["--dry"] as &[&str], true),
+                (&["--force"], true),
+                (&[], false),
+                (&["--dry", "--force"], false),
+            ] {
+                let args = [&[command, "cleanup"], args].concat();
+                assert_eq!(parse(&args).is_ok(), is_valid, "{args:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn answers_can_be_shown_and_changed() {
         let parse = |args: &[&str]| parse(&[&["projects"], args].concat());
         for args in [
             &[] as &[&str],
@@ -306,18 +363,11 @@ mod tests {
             &["forget"],
             &["forget", "/a"],
             &["cleanup", "--dry"],
-            &["cleanup", "--force"],
         ] {
             let cli = parse(args).unwrap();
             assert!(matches!(cli.task().unwrap(), Task::Projects(_)));
         }
-        for wrong in [
-            &["cleanup"] as &[&str],
-            &["cleanup", "--dry", "--force"],
-            &["set"],
-        ] {
-            assert!(parse(wrong).is_err(), "{wrong:?}");
-        }
+        assert!(parse(&["set"]).is_err());
     }
 
     #[test]

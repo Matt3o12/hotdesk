@@ -22,7 +22,7 @@ use hotdesk_projects::Groups;
 use hotdesk_rules::{Plan, Rule};
 use hotdesk_session::check_memory;
 use hotdesk_variables::Wanted;
-use hotdesk_vm::Backend;
+use hotdesk_vm::{Backend, check_devices};
 
 use crate::{
     backend, caches, check_dev_shell,
@@ -547,7 +547,7 @@ impl Session<'_> {
             plan,
             ..
         } = planned;
-        if let Err(error) = self.settings.backend.check_shares(plan.mounts.len()) {
+        if let Err(error) = check_devices(plan.mounts.len(), plan.cache_keys().len()) {
             report.problem("folders", &error);
         }
         report.warnings(topic, warnings);
@@ -673,6 +673,8 @@ fn check_config(config: &Config, claude: &[Rule]) -> Result<()> {
         caches::places(config)?,
     ];
     let plan = Plan::new(rules.concat())?;
+    // Every session sees at least the project.
+    check_devices(1, plan.cache_keys().len())?;
     hotdesk_ssh::check_variables(&plan.variables)
 }
 
@@ -698,7 +700,8 @@ mod tests {
             "",
             "dev-shell = \"~/missing#a\"\n[mounts]\na = \"/missing\"\n[env]\nA = { file = \"~/missing\" }\n\
              B = { forward = true }\n[files]\na = \"~/missing\"\nb = \"missing\"\nc = \"/root/.missing\"\n\
-             [caches]\na = \"target\"\nb = \"~/.b\"\nc = \"/somewhere/target\"",
+             [caches]\na = \"target\"\nb = \"~/.b\"\nc = \"/somewhere/target\"\n\
+             d = { path = \"d\", key = \":worktree\" }\ne = { path = \"e\", key = \"work\" }",
             "cpus = 100000\nmemory = \"9999G\"\n[kvm]\nenable = true",
             "[project-groups]\na = [\"~/a\", \"/missing\"]\n[profiles.work]\ninherits = \"claude\"\n\
              state = \"/missing\"\nallowed-in = [\"a\"]",
@@ -762,6 +765,7 @@ mod tests {
             "[caches]\na = \"~/.claude/b\"",
             "[caches]\na = \"/x/../y\"",
             "[caches]\na = \"/x/.git\"",
+            "[caches]\na = { path = \"a\", key = \":all\" }",
         ] {
             let found = found(&content(line));
             assert!(
@@ -803,6 +807,22 @@ mod tests {
         let found = found(&format!("[env]\n{variables}\n[files]\na = \"/etc/a\"\n"));
         assert_eq!(found.len(), 2, "{found:?}");
         assert!(found[0].1.contains("the file 'a'") && found[1].1.contains("1010 environment"));
+    }
+
+    #[test]
+    fn there_can_be_too_many_keys() {
+        let content = |count: usize| {
+            let caches = (0..count).map(|number| {
+                format!("c{number} = {{ path = \"c{number}\", key = \"key{number}\" }}\n")
+            });
+            format!("[caches]\n{}", caches.collect::<String>())
+        };
+        assert_eq!(found(&content(20)), []);
+        let found = found(&content(21));
+        assert!(
+            found.len() == 1 && found[0].1.contains("at most 21"),
+            "{found:?}"
+        );
     }
 
     #[test]

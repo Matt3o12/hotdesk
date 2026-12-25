@@ -15,21 +15,21 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, Error, Result, anyhow, ensure};
+use anyhow::{Context, Result, anyhow, ensure};
 use hotdesk_disk::{Progress, Template};
 use hotdesk_notice::notice;
 use hotdesk_rules::{Access, Mount, Plan, USER};
 use hotdesk_run::{Run, remove_dead};
 use hotdesk_ssh::{Connection, Program};
 use hotdesk_terminal::Terminal;
-use hotdesk_vm::{Backend, Channel, Direction, Disk, Launch, Machine, Share};
+use hotdesk_vm::{Backend, Channel, Direction, Disk, Launch, Machine, Share, check_devices};
 use rustix::termios::tcgetwinsize;
 
 use crate::signals::Patience;
 pub use crate::signals::Signals;
 use crate::{
     console::Console,
-    vm::{Client, End, Vm, store_disk},
+    vm::{CacheDisk, Client, End, Vm, store_disk},
 };
 
 // What the image promises, see nix/vm-image/default.nix.
@@ -73,18 +73,18 @@ pub struct Setup<'a> {
     pub plan: &'a Plan,
     /// Something to find out at the end.
     pub question: Option<Question<'a>>,
-    /// The disk for the caches in the plan. It is not used if there are none.
+    /// The disks for the caches in the plan. They are not used if there are none.
     pub caches: Option<Caches<'a>>,
 }
 
-/// Where the disk with the caches comes from and goes to.
+/// Where the disks with caches come from and go to. There is one for each key.
 #[derive(Clone)]
 pub struct Caches<'a> {
-    /// Creates the disk at this path.
-    pub open: &'a dyn Fn(&Path) -> Result<()>,
-    /// Receives the disk at the end and moves it, if the session has changed something. The VM is gone by
-    /// then, and the disk is complete and stored for certain. It is deleted if it is not moved.
-    pub keep: &'a dyn Fn(&Path) -> Result<()>,
+    /// Creates the disk for this key at this path.
+    pub open: &'a dyn Fn(&str, &Path) -> Result<()>,
+    /// Receives the disk for this key at the end and moves it, if the session has changed something on it. The VM is
+    /// gone by then, and the disk is complete and stored for certain. It is deleted if it is not moved.
+    pub keep: &'a dyn Fn(&str, &Path) -> Result<()>,
 }
 
 /// A script that runs in the VM after the program has ended. The agent has controlled the VM until then,
@@ -135,8 +135,8 @@ struct State {
     unsaved: bool,
     /// What the VM says to the question at the end.
     answer: Option<Vec<u8>>,
-    /// Why the caches of this session are lost.
-    lost_caches: Option<Error>,
+    /// The keys of caches that are lost, and why
+    lost_caches: Vec<(String, String)>,
     /// The terminal belongs to hotdesk again.
     has_left: bool,
 }
@@ -204,16 +204,31 @@ pub fn run(setup: &Setup, signals: &Signals) -> Result<Outcome> {
              may be missing in your folders",
         );
     }
-    if let Some(reason) = &state.lost_caches {
+    for (caches, reason) in summarize(&state.lost_caches, setup.plan.cache_keys().len()) {
         notice(format!(
-            "the caches of this session are not saved: {reason:#}. The next one starts with those from \
-             before"
+            "{caches} are not saved: {reason}. The next one starts with those from before"
         ));
     }
     if let (Some(question), Some(answer)) = (&setup.question, &state.answer) {
         (question.answer)(answer);
     }
     outcome(result, signals)
+}
+
+/// Which caches are lost, and why. Says it only once if that is the same for all disks of the session.
+fn summarize(lost: &[(String, String)], disks: usize) -> Vec<(String, &str)> {
+    if let [(_, reason), others @ ..] = lost
+        && lost.len() == disks
+        && others.iter().all(|(_, other)| other == reason)
+    {
+        return vec![("the caches of this session".to_owned(), reason)];
+    }
+    lost.iter()
+        .map(|(key, reason)| {
+            let caches = format!("the caches of this session with the key '{key}'");
+            (caches, reason.as_str())
+        })
+        .collect()
 }
 
 /// Runs a program that changes the VM's own disk, which is kept if this succeeds. What the program
@@ -237,12 +252,14 @@ fn outcome(result: Result<End>, signals: &Signals) -> Result<Outcome> {
     }
 }
 
+type Create<'a> = Box<dyn Fn(&Path) -> Result<()> + 'a>;
+
 /// A disk besides that of the system.
 struct Extra<'a> {
     /// The name of its file
-    file: &'static str,
-    serial: Option<&'static str>,
-    create: &'a dyn Fn(&Path) -> Result<()>,
+    file: String,
+    serial: Option<String>,
+    create: Create<'a>,
 }
 
 /// Fails if this is too little for any VM. The computer can also have less than a VM should get, which its backend finds
@@ -264,8 +281,9 @@ struct Prestart {
 }
 
 impl Prestart {
-    fn new(setup: &Setup, extra: Option<&Extra>, signals: &Signals) -> Result<Self> {
+    fn new(setup: &Setup, extra: &[Extra], signals: &Signals) -> Result<Self> {
         check_memory(setup.memory_mib)?;
+        check_devices(setup.plan.mounts.len(), extra.len())?;
         let stopped = || signals.stop().is_some();
         let runs = setup.cache.join("runs");
         if let Err(error) = remove_dead(&runs, &stopped)
@@ -281,9 +299,9 @@ impl Prestart {
             path: folder.join("root.img"),
             serial: None,
         }];
-        disks.extend(extra.map(|extra| Disk {
-            path: folder.join(extra.file),
-            serial: extra.serial,
+        disks.extend(extra.iter().map(|extra| Disk {
+            path: folder.join(&extra.file),
+            serial: extra.serial.clone(),
         }));
         let machine = Machine {
             kernel: setup.kernel.clone(),
@@ -333,7 +351,7 @@ impl Prestart {
     fn start<'a>(
         self,
         setup: &Setup,
-        extra: Option<&Extra>,
+        extra: &[Extra],
         signals: &'a Signals,
         deadline: &mut Instant,
     ) -> Result<Vm<'a>, End> {
@@ -350,8 +368,8 @@ impl Prestart {
                 },
             )?;
         }
-        if let Some(extra) = extra {
-            (extra.create)(&folder.join(extra.file))?;
+        for extra in extra {
+            (extra.create)(&folder.join(&extra.file))?;
         }
         hotdesk_proxy::start(&folder.join("net.sock"))
             .context("cannot provide a network for the VM")?;
@@ -394,12 +412,24 @@ fn run_in_vm(
         caches.is_some() || setup.plan.caches.is_empty(),
         "there is no disk for the caches"
     );
-    let extra = caches.map(|caches| Extra {
-        file: "caches.img",
-        serial: Some(hotdesk_setup::CACHE_DISK),
-        create: caches.open,
-    });
-    let prestart = Prestart::new(setup, extra.as_ref(), signals)?;
+    let mut extra = Vec::new();
+    if let Some(caches) = caches {
+        for (position, key) in setup.plan.cache_keys().into_iter().enumerate() {
+            extra.push(Extra {
+                file: format!("caches-{position}.img"),
+                serial: Some(hotdesk_setup::cache_disk(position)),
+                create: Box::new(move |disk| (caches.open)(key, disk)),
+            });
+        }
+    }
+    let prestart = Prestart::new(setup, &extra, signals)?;
+    let cache_disks = extra.iter().zip(setup.plan.cache_keys());
+    let cache_disks: Vec<_> = cache_disks
+        .map(|(extra, key)| CacheDisk {
+            key: key.to_owned(),
+            path: prestart.run.path().join(&extra.file),
+        })
+        .collect();
     let program = Program {
         command: setup.command.clone(),
         folder: Some(setup.current.clone()),
@@ -413,7 +443,7 @@ fn run_in_vm(
     let mut ssh_command = connection.command(&program, &login)?;
 
     let mut deadline = Instant::now();
-    let mut vm = match prestart.start(setup, extra.as_ref(), signals, &mut deadline) {
+    let mut vm = match prestart.start(setup, &extra, signals, &mut deadline) {
         Ok(vm) => vm,
         Err(end) => return Ok(end),
     };
@@ -444,14 +474,22 @@ fn run_in_vm(
         state.answer = vm.answer(question.script, &root, &mut patience).ok();
     }
     // This stops everything in the VM, so it comes last.
-    if let (Some(caches), Some(extra)) = (caches, extra) {
+    if let Some(caches) = caches {
         // It can take long enough for messages.
         let ended_by_itself = matches!(end, End::Program(_)) && signals.stop().is_none();
         state.leave(terminal, ended_by_itself);
-        let disk = vm.run.path().join(extra.file);
-        state.lost_caches = flushed
-            .and_then(|()| vm.save_caches(&root, &disk, &mut patience, caches.keep))
-            .err();
+        let keep = |disk: &CacheDisk| (caches.keep)(&disk.key, &disk.path);
+        let lost = flushed.and_then(|()| vm.save_caches(&root, &cache_disks, &mut patience, &keep));
+        state.lost_caches = match lost {
+            Ok(lost) => lost
+                .into_iter()
+                .map(|(disk, reason)| (disk.key.clone(), format!("{reason:#}")))
+                .collect(),
+            Err(reason) => cache_disks
+                .into_iter()
+                .map(|disk| (disk.key, format!("{reason:#}")))
+                .collect(),
+        };
     }
     Ok(end)
 }
@@ -461,19 +499,16 @@ fn prepare_in_vm(setup: &Setup, preparation: &Preparation, signals: &Signals) ->
         setup.plan.caches.is_empty(),
         "a VM that prepares its disk must not see caches"
     );
-    let clone_other;
-    let extra = match &preparation.other_disk {
-        Some(original) => {
-            clone_other = |target: &Path| clone_prepared(original, target);
-            Some(Extra {
-                file: "other.img",
-                serial: None,
-                create: &clone_other,
-            })
-        }
-        None => None,
+    let clone_other = |original: &PathBuf| Extra {
+        file: "other.img".to_owned(),
+        serial: None,
+        create: Box::new({
+            let original = original.clone();
+            move |target| clone_prepared(&original, target)
+        }),
     };
-    let prestart = Prestart::new(setup, extra.as_ref(), signals)?;
+    let extra: Vec<_> = preparation.other_disk.iter().map(clone_other).collect();
+    let prestart = Prestart::new(setup, &extra, signals)?;
     let mut environment = setup.plan.variables.clone();
     if let Ok(size) = tcgetwinsize(stderr()) {
         environment.push(("COLUMNS".to_owned(), size.ws_col.to_string().into()));
@@ -495,7 +530,7 @@ fn prepare_in_vm(setup: &Setup, preparation: &Preparation, signals: &Signals) ->
         .stdout(stderr().as_fd().try_clone_to_owned()?);
 
     let mut deadline = Instant::now();
-    let mut vm = match prestart.start(setup, extra.as_ref(), signals, &mut deadline) {
+    let mut vm = match prestart.start(setup, &extra, signals, &mut deadline) {
         Ok(vm) => vm,
         Err(end) => return Ok(end),
     };
@@ -546,4 +581,31 @@ fn read_cmdline(image: &Path) -> Result<String> {
     let text =
         fs::read_to_string(&path).with_context(|| format!("cannot read {}", path.display()))?;
     Ok(text.trim().to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_same_reason_is_only_given_once() {
+        let lost = |list: &[(&str, &str)], disks| {
+            let own = |(key, reason): &(&str, &str)| ((*key).to_owned(), (*reason).to_owned());
+            let lost: Vec<_> = list.iter().map(own).collect();
+            let summary = summarize(&lost, disks).into_iter();
+            summary
+                .map(|(caches, reason)| format!("{caches}: {reason}"))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(lost(&[], 1), [""; 0]);
+        let all = ["the caches of this session: full"];
+        assert_eq!(lost(&[(":repo", "full")], 1), all);
+        assert_eq!(lost(&[(":repo", "full"), ("a", "full")], 2), all);
+        let a = "the caches of this session with the key 'a': full";
+        assert_eq!(lost(&[("a", "full")], 2), [a]);
+        assert_eq!(
+            lost(&[("a", "full"), (":repo", "gone")], 2),
+            [a, "the caches of this session with the key ':repo': gone"]
+        );
+    }
 }

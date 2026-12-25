@@ -5,16 +5,17 @@ use std::{
     fs::{self, File},
     io::Read,
     os::{fd::OwnedFd, unix::process::CommandExt},
-    path::Path,
+    path::{Path, PathBuf},
     process::{Child, ExitStatus, Stdio},
     thread::{JoinHandle, sleep, spawn},
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, Error, Result, anyhow, bail, ensure};
+use anyhow::{Context, Error, Result, anyhow, ensure};
 use hotdesk_notice::notice;
 use hotdesk_rules::Plan;
 use hotdesk_run::Run;
+use hotdesk_setup::Saved;
 use hotdesk_ssh::Connection;
 use rustix::process::{Pid, Signal, kill_process};
 
@@ -79,6 +80,12 @@ impl From<Error> for End {
     fn from(error: Error) -> Self {
         Self::VmLost(error)
     }
+}
+
+/// A disk of this session with all caches that have the same key
+pub struct CacheDisk {
+    pub key: String,
+    pub path: PathBuf,
 }
 
 /// Everything here returns early if the session cannot go on.
@@ -245,7 +252,7 @@ impl Vm<'_> {
     pub fn flush(&mut self, plan: &Plan, root: &Connection, patience: &mut Patience) -> Result<()> {
         let script = hotdesk_setup::flush(plan);
         let result = self.finish(&script, root, FLUSH_TIMEOUT, patience, None)?;
-        ensure!(result.is_success, "the VM could not store your folders");
+        ensure!(result.status?, "the VM could not store your folders");
         Ok(())
     }
 
@@ -257,44 +264,67 @@ impl Vm<'_> {
         patience: &mut Patience,
     ) -> Result<Vec<u8>> {
         let result = self.finish(script, root, ANSWER_TIMEOUT, patience, None)?;
-        ensure!(result.is_success, "the VM has no answer");
+        ensure!(result.status?, "the VM has no answer");
         Ok(result.output)
     }
 
-    /// Stops everything in the VM, and then the VM itself. If the disk with the caches has changed, `keep`
-    /// receives it. Fails if it is not complete, or if the user does not want to wait.
-    pub fn save_caches(
+    /// Stops everything in the VM, and then the VM itself. `keep` receives each of the disks with caches that has
+    /// changed. Returns those that are lost, because they are not complete, or because the user does not want to wait.
+    pub fn save_caches<'a>(
         &mut self,
         root: &Connection,
-        disk: &Path,
+        disks: &'a [CacheDisk],
         patience: &mut Patience,
-        keep: &dyn Fn(&Path) -> Result<()>,
-    ) -> Result<()> {
+        keep: &dyn Fn(&CacheDisk) -> Result<()>,
+    ) -> Result<Vec<(&'a CacheDisk, Error)>> {
         let mut slow = Slow::new();
         let script = hotdesk_setup::SAVE_CACHES.as_ref();
         let result = self.finish(script, root, SAVE_TIMEOUT, patience, Some(&mut slow))?;
         let output = String::from_utf8_lossy(&result.output);
-        match (result.is_success, output.trim()) {
-            (true, hotdesk_setup::UNCHANGED) => return Ok(()),
-            (true, hotdesk_setup::READY) => {}
-            (_, "") => bail!("the VM could not finish them"),
-            (_, reason) => bail!("the VM could not finish them ({reason})"),
+        let mut ready = Vec::new();
+        let mut lost = Vec::new();
+        for (position, disk) in disks.iter().enumerate() {
+            let reason = match Saved::find(&output, position) {
+                Some(Saved::Unchanged) => continue,
+                // Nothing in the VM uses it any more, so this still holds if something else has failed after that.
+                Some(Saved::Ready) => {
+                    ready.push(disk);
+                    continue;
+                }
+                Some(Saved::Failed(reason)) => {
+                    anyhow!("the VM could not finish them ({reason})")
+                }
+                None => match &result.status {
+                    Err(error) => anyhow!("{error:#}"),
+                    Ok(_) => anyhow!("the VM could not finish them"),
+                },
+            };
+            lost.push((disk, reason));
+        }
+        if ready.is_empty() {
+            return Ok(lost);
         }
         self.run.stop_vm();
         patience.next_step();
-        store_disk(disk, self.signals, || {
-            slow.check();
-            patience.check()
-        })?;
-        ensure!(
-            hotdesk_disk::is_clean(disk)?,
-            "the VM has left their disk in a bad state"
-        );
-        keep(disk)
+        for disk in ready {
+            let stored = store_disk(&disk.path, self.signals, || {
+                slow.check();
+                patience.check()
+            });
+            let kept = stored.and_then(|()| {
+                ensure!(
+                    hotdesk_disk::is_clean(&disk.path)?,
+                    "the VM has left their disk in a bad state"
+                );
+                keep(disk)
+            });
+            lost.extend(kept.err().map(|error| (disk, error)));
+        }
+        Ok(lost)
     }
 
     /// Runs a script as root after the program has ended. This also happens after a signal. Only a second
-    /// one ends it early. Fails with the reason if the script does not come to an end.
+    /// one ends it early, and then this fails.
     fn finish(
         &mut self,
         script: &OsStr,
@@ -315,29 +345,36 @@ impl Vm<'_> {
                 .spawn()?,
         );
         let output = read(client.0.stdout.take(), MAX_ANSWER);
-        while Instant::now() < deadline {
+        let status = loop {
             patience.check()?;
             if let Some(status) = client.exit()? {
-                // It ends with ssh.
-                let output = output.join().unwrap_or_default();
-                return Ok(Finished {
-                    is_success: status.success(),
-                    output,
-                });
+                break Ok(status.success());
+            }
+            if Instant::now() >= deadline {
+                break Err(anyhow!(
+                    "the VM has not finished within {} seconds",
+                    timeout.as_secs()
+                ));
             }
             let wake = slow.as_mut().and_then(|slow| slow.check());
             let wake = wake.map_or(deadline, |wake| wake.min(deadline));
             if self.signals.wait(self.console.reader(), Some(wake))? {
                 self.console.read();
             }
-            ensure!(self.run.vm_exit()?.is_none(), "the VM has stopped");
-            ensure!(!self.console.is_crashed(), "the VM has crashed");
-            ensure!(!self.console.is_restarted(), "the VM was restarted");
-        }
-        bail!(
-            "the VM has not finished within {} seconds",
-            timeout.as_secs()
-        )
+            if self.run.vm_exit()?.is_some() {
+                break Err(anyhow!("the VM has stopped"));
+            }
+            if self.console.is_crashed() {
+                break Err(anyhow!("the VM has crashed"));
+            }
+            if self.console.is_restarted() {
+                break Err(anyhow!("the VM was restarted"));
+            }
+        };
+        // The output ends with ssh.
+        drop(client);
+        let output = output.join().unwrap_or_default();
+        Ok(Finished { status, output })
     }
 
     /// The file `login` exists once the login has succeeded, which has to happen before the
@@ -419,7 +456,9 @@ impl Vm<'_> {
 
 /// What a script at the end has done.
 struct Finished {
-    is_success: bool,
+    /// Whether it has succeeded, or why it did not come to an end
+    status: Result<bool>,
+    /// Also what it has printed before it was given up
     output: Vec<u8>,
 }
 

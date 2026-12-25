@@ -18,21 +18,22 @@ pub struct Places<'a> {
     pub git_dirs: &'a [PathBuf],
 }
 
-/// Turns a name and a path from the configuration into a rule. `~` is the home folder in the VM, and a
+/// Turns an entry of the configuration into a rule. The key says who shares the cache. `~` is the home folder in the VM, and a
 /// relative path starts at the project. [`hotdesk_rules::Plan`] checks whether it fits to the other rules.
-pub fn rule(name: &str, path: &str, places: &Places) -> Result<Rule> {
-    checked_rule(name, path, places, &check_folders)
+pub fn rule(name: &str, path: &str, key: &str, places: &Places) -> Result<Rule> {
+    checked_rule(name, path, key, places, &check_folders)
 }
 
 /// The same without looking at the folders of this computer.
-pub fn rule_anywhere(name: &str, path: &str, places: &Places) -> Result<Rule> {
-    checked_rule(name, path, places, &|_, _| Ok(()))
+pub fn rule_anywhere(name: &str, path: &str, key: &str, places: &Places) -> Result<Rule> {
+    checked_rule(name, path, key, places, &|_, _| Ok(()))
 }
 
 /// `check` gets the place and the project if one contains the other.
 fn checked_rule(
     name: &str,
     path: &str,
+    key: &str,
     places: &Places,
     check: &dyn Fn(&Path, &Path) -> Result<()>,
 ) -> Result<Rule> {
@@ -47,6 +48,7 @@ fn checked_rule(
         .map(|(target, within)| {
             Rule::Cache(Cache {
                 name: name.to_owned(),
+                key: key.to_owned(),
                 target,
                 within,
             })
@@ -170,7 +172,7 @@ mod tests {
                 current: &self.project.join("rust/src"),
                 git_dirs: &[self.project.join(".bare")],
             };
-            match rule("name", path, &places)? {
+            match rule("name", path, ":repo", &places)? {
                 Rule::Cache(cache) => Ok(cache),
                 other => bail!("{other:?}"),
             }

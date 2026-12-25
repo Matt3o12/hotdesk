@@ -32,7 +32,7 @@ use hotdesk_session::{DiskGone, Outcome, Question, Setup, Signals};
 use signal_hook::low_level::emulate_default_handler;
 
 use crate::{
-    cli::{CacheAction, Cli, Program, Task},
+    cli::{Cli, Program, Task},
     configuration::Configuration,
     dev_shell::{DevShell, Wish},
     extensions::{Extensions, extensions},
@@ -73,10 +73,7 @@ fn start(cli: &Cli) -> Result<Outcome> {
             let configuration = Configuration::load(cli, &home)?;
             stdout().write_all(configuration.show(&home)?.as_bytes())?;
         }
-        Task::Cache(None) => caches::list(&Settings::from_environment()?)?,
-        Task::Cache(Some(CacheAction::Delete { folder })) => {
-            caches::delete(&Settings::from_environment()?, folder.as_deref())?;
-        }
+        Task::Cache(action) => caches::command(action, &Settings::from_environment()?)?,
         Task::Doctor(file) => {
             let is_healthy = match file {
                 Some(file) => doctor::contents(cli, file)?,
@@ -126,7 +123,7 @@ fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
     } = extensions(config, &settings.backend)?;
     let git = git(config, settings, &folders)?;
     let inputs = Inputs::new(config, settings, &folders, state, git, extensions)?;
-    let cache_disk = caches::Disk::new(settings, &folders);
+    let cache_disks = caches::Disks::new(settings, &folders);
 
     let signals = Signals::register()?;
     let nothing = Plan::new(Vec::new())?;
@@ -173,8 +170,8 @@ fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
                     answer: &remember,
                 }),
                 caches: Some(hotdesk_session::Caches {
-                    open: &|disk| cache_disk.open(disk),
-                    keep: &|disk| cache_disk.keep(disk),
+                    open: &|key, disk| cache_disks.open(key, disk),
+                    keep: &|key, disk| cache_disks.keep(key, disk),
                 }),
                 ..setup.clone()
             },

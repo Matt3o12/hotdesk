@@ -262,6 +262,7 @@ mod tests {
     fn the_vm_that_prepares_a_shell_has_no_caches() {
         let session = Plan::new(vec![Rule::Cache(hotdesk_rules::Cache {
             name: "a".into(),
+            key: ":repo".into(),
             target: "/home/agent/.a".into(),
             within: "/home/agent".into(),
         })])
@@ -287,8 +288,8 @@ mod tests {
             plan: &session,
             question: None,
             caches: Some(Caches {
-                open: &|_| bail!("this is only for the session"),
-                keep: &|_| bail!("this is only for the session"),
+                open: &|_, _| bail!("this is only for the session"),
+                keep: &|_, _| bail!("this is only for the session"),
             }),
         };
         let plan = Plan::default();

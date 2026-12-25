@@ -6,6 +6,7 @@ mod document;
 mod entry;
 mod entry_error;
 mod host_path;
+mod key;
 mod layer;
 mod memory;
 mod profile;
@@ -24,6 +25,7 @@ pub use crate::{
     entry::{Cache, File, Kind, Mount, Switch, Variable},
     entry_error::{EntryError, Section},
     host_path::resolve,
+    key::Key,
     layer::Layer,
     memory::Memory,
     profile::{Chosen, Limits, Profiles, is_name},

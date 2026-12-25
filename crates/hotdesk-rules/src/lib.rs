@@ -91,6 +91,8 @@ pub struct Link {
 pub struct Cache {
     /// Tells it apart from the other ones.
     pub name: String,
+    /// Says who shares it. Caches with the same key are on one disk.
+    pub key: String,
     /// Where it appears in the VM.
     pub target: PathBuf,
     /// The home folder or the project, whichever contains the target. No other mounted folder may do that.
@@ -145,6 +147,17 @@ pub struct Plan {
 }
 
 impl Plan {
+    /// The keys of all caches, each one once. There is a disk for each of them, in this order.
+    pub fn cache_keys(&self) -> Vec<&str> {
+        let mut keys = Vec::new();
+        for cache in &self.caches {
+            if !keys.contains(&cache.key.as_str()) {
+                keys.push(cache.key.as_str());
+            }
+        }
+        keys
+    }
+
     /// Of several files or variables with the same name, the last one counts.
     ///
     /// Fails if a folder should be read-only, but another rule makes it writable. The order of the
@@ -216,6 +229,7 @@ impl Plan {
             name,
             target,
             within,
+            ..
         } = &cache;
         let place = target.display();
         for other in &self.caches {
@@ -545,6 +559,7 @@ mod tests {
         let within = if target.starts_with(HOME) { HOME } else { "/p" };
         Rule::Cache(Cache {
             name: name.into(),
+            key: ":repo".into(),
             target: target.into(),
             within: within.into(),
         })

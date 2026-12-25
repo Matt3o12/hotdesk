@@ -216,7 +216,10 @@ fn claude(
     let caches: Vec<_> = caches
         .iter()
         .filter_map(|rule| match rule {
-            Rule::Cache(cache) => Some(cache.target.clone()),
+            Rule::Cache(cache) => Some(hotdesk_claude::Cache {
+                path: cache.target.clone(),
+                is_shared: crate::caches::is_shared(&cache.key),
+            }),
             _ => None,
         })
         .collect();

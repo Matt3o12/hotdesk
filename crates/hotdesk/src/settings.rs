@@ -29,7 +29,7 @@ pub struct Settings {
 impl Settings {
     pub fn from_environment() -> Result<Self> {
         let home = home()?;
-        let cache = path("HOTDESK_CACHE_DIR")?.unwrap_or_else(|| home.join(".cache/hotdesk"));
+        let cache = cache(&home)?;
         let state = path("HOTDESK_STATE_DIR")?.unwrap_or_else(|| home.join(".local/state/hotdesk"));
         let tools = path("HOTDESK_TOOLS")?;
         let tool = |name: &str| match &tools {
@@ -58,6 +58,11 @@ impl Settings {
     pub fn own(&self) -> [&Path; 2] {
         [&self.cache, &self.state]
     }
+}
+
+/// The folder with everything that can be deleted at any time.
+pub fn cache(home: &Path) -> Result<PathBuf> {
+    Ok(path("HOTDESK_CACHE_DIR")?.unwrap_or_else(|| home.join(".cache/hotdesk")))
 }
 
 pub fn home() -> Result<PathBuf> {

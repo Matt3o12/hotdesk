@@ -1,5 +1,5 @@
-# Functions for the setup script. They show the caches at their places. All caches are folders on one disk,
-# which is mounted once.
+# Functions for the setup script. They show the caches at their places. All caches with the same key are folders on
+# one disk, which is mounted once.
 #
 # An agent may have put links on the disk or into the project. That is why every path has to be the real
 # one, before and after something is mounted there.
@@ -11,24 +11,30 @@ fail() {
   exit 1
 }
 
-# $1: how the host calls the disk. Its place among the disks can change.
+# $1: the number of the disk, $2: the key of its caches. What follows is about this disk, until start_caches. The host
+# has given it a name, because its place among the disks can change.
 open_caches() {
+  number=$1
+  case $2 in
+    :repo | :worktree) remedy="'hotdesk cache delete'" ;;
+    *) remedy="'hotdesk cache delete --key $2'" ;;
+  esac
   disk=
   for serial in /sys/block/*/serial; do
     id=
     # There is no line break at the end, which counts as an error.
     read -r id < "$serial" || :
-    if [ "$id" = "$1" ]; then
+    if [ "$id" = "hotdesk-cache-$number" ]; then
       disk=${serial%/serial}
       disk=${disk##*/}
     fi
   done
   [ -n "$disk" ] || fail "the disk with the caches is missing"
-  mkdir -p "$caches/copy"
+  mkdir -p "$caches/$number"
   # Reading should not count as a change. The host stores the disk only after the VM is gone, so nothing
   # in here has to wait until something is stored for certain.
-  mount -t ext4 -o noatime,noinit_itable,nobarrier "/dev/$disk" "$caches/copy" ||
-    fail "the caches of this project are damaged. 'hotdesk cache delete' deletes them"
+  mount -t ext4 -o noatime,noinit_itable,nobarrier "/dev/$disk" "$caches/$number" ||
+    fail "the caches with the key '$2' are damaged. $remedy deletes them"
 }
 
 # $1: name, $2: where it should appear. Runs before this folder is created.
@@ -49,12 +55,12 @@ create_place() {
 
 # $1 and $2 as for check_place. $3: the user
 show_cache() {
-  folder=$caches/copy/$1
+  folder=$caches/$number/$1
   if [ ! -e "$folder" ] && [ ! -L "$folder" ]; then
     install -d -o "$3" -g "$3" -- "$folder"
   fi
   if [ -L "$folder" ] || [ ! -d "$folder" ]; then
-    fail "the cache '$1' is not a folder any more. 'hotdesk cache delete' deletes the caches of this project"
+    fail "the cache '$1' is not a folder any more. $remedy deletes it"
   fi
   mount --bind -- "$folder" "$2"
   # Another VM can change the project at the same time.
@@ -66,13 +72,13 @@ show_cache() {
 # Remembers how much was written up to now. Everything after that is a change.
 start_caches() {
   # The file system takes a note when the first file is opened.
-  opened=$caches/copy/.opened
+  opened=$caches/$number/.opened
   if [ -L "$opened" ] || [ ! -f "$opened" ]; then
     rm -rf -- "$opened"
     : > "$opened"
   fi
   : < "$opened"
-  sync -f "$caches/copy"
+  sync -f "$caches/$number"
   read -r _ _ _ _ _ _ written _ < "/sys/block/$disk/stat"
-  echo "$disk $written" > "$caches/start"
+  echo "$number $disk $written" >> "$caches/start"
 }

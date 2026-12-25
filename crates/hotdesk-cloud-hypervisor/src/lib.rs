@@ -22,9 +22,6 @@ use hotdesk_vm::{Backend, Direction, Launch, Machine, check_program, compare_res
 /// Linux stores the path of a socket in 108 bytes, including the zero at the end.
 const MAX_SOCKET_PATH: usize = 107;
 
-/// The hypervisor could take a few more, but not with all other devices. The same as on macOS.
-const MAX_SHARES: usize = 20;
-
 const KVM: &str = "/dev/kvm";
 
 #[derive(Debug)]
@@ -38,7 +35,6 @@ pub struct CloudHypervisor {
 impl CloudHypervisor {
     fn describe(&self, machine: &Machine) -> Result<Launch> {
         let socket = connect_channels(machine)?;
-        self.check_shares(machine.shares.len())?;
 
         // Everything ends with this process.
         let own = std::process::id();
@@ -82,7 +78,10 @@ impl CloudHypervisor {
             .args(["--vsock", &format!("cid=3,socket={socket}")])
             .arg("--disk");
         for disk in &machine.disks {
-            let serial = disk.serial.map(|serial| format!(",serial={serial}"));
+            let serial = disk
+                .serial
+                .as_ref()
+                .map(|serial| format!(",serial={serial}"));
             // The type is always given. Otherwise, a VM could choose it with what it writes to its disk.
             command.arg(format!(
                 "path={},image_type=qcow2,backing_files=on{}",
@@ -117,14 +116,6 @@ impl Backend for CloudHypervisor {
 
     fn check_resources(&self, cpus: u32, memory_mib: u64) -> Result<()> {
         compare_resources(cpus, memory_mib, "this computer", host_memory_mib())
-    }
-
-    fn check_shares(&self, count: usize) -> Result<()> {
-        ensure!(
-            count <= MAX_SHARES,
-            "a VM can use at most {MAX_SHARES} folders of this computer, and this one needs {count}"
-        );
-        Ok(())
     }
 
     /// The hypervisor creates a VM before it looks at the kernel, which is empty here, so nothing ever runs.
@@ -255,7 +246,7 @@ mod tests {
                 },
                 Disk {
                     path: "/run dir/other.img".into(),
-                    serial: Some("other"),
+                    serial: Some("other".into()),
                 },
             ],
             channels: vec![

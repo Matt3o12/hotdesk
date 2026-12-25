@@ -442,10 +442,14 @@ impl Folders {
     /// Stands for the project in everything that hotdesk keeps for it. All worktrees of a repository are
     /// one project here.
     pub fn identity(&self) -> &Path {
-        self.repositories
-            .iter()
-            .find(|repository| repository.folder == self.project)
-            .map_or(&self.project, |repository| repository.main_worktree())
+        self.repository()
+            .map_or(&self.project, Repository::main_worktree)
+    }
+
+    /// That of the project, if it uses Git
+    pub fn repository(&self) -> Option<&Repository> {
+        let mut repositories = self.repositories.iter();
+        repositories.find(|repository| repository.folder == self.project)
     }
 
     fn mount(&mut self, folder: &Path, access: Access) {

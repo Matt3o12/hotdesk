@@ -9,7 +9,6 @@ from pathlib import Path
 BLOCK = re.compile(r"^```toml\n(.*?)^```$", re.MULTILINE | re.DOTALL)
 # What hotdesk says about parts of examples that are only ideas for later.
 EXPECTED = {
-    'key = ":worktree"': "unknown field `key`",
     "[cargo]": "unknown field `cargo`",
     "[nix.caches": "unknown field `nix`",
     "[ports]": "unknown field `ports`",

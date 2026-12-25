@@ -51,9 +51,10 @@ impl Config {
             Variable::File(path) => format!("{{ file = {} }}", quote(&path.display().to_string())),
             Variable::Forward => "{ forward = true }".to_owned(),
         });
-        section(&mut text, "caches", caches, |Cache { path, kind }| {
+        section(&mut text, "caches", caches, |Cache { path, kind, key }| {
             let Kind::Copy = kind;
-            format!("{{ path = {}, type = \"copy\" }}", quote(path))
+            let (path, key) = (quote(path), quote(&key.to_string()));
+            format!("{{ path = {path}, type = \"copy\", key = {key} }}")
         });
         for (section, settings) in [
             (
@@ -142,6 +143,7 @@ mod tests {
         TOKEN = { file = "/token" }
         [caches]
         build = "target"
+        shared = { path = "~/.a", key = "work" }
         [git]
         copy-ignore = false
         [kvm]
@@ -180,7 +182,8 @@ FIXED = "quote \" and \\"  # /x.toml
 TOKEN = { file = "/token" }  # /x.toml
 
 [caches]
-build = { path = "target", type = "copy" }  # /x.toml
+build = { path = "target", type = "copy", key = ":repo" }  # /x.toml
+shared = { path = "~/.a", type = "copy", key = "work" }  # /x.toml
 
 [git]
 copy-ignore = false  # /x.toml

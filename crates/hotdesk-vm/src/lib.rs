@@ -52,6 +52,25 @@ pub fn compare_resources(
     Ok(())
 }
 
+/// Every platform can provide this many next to the other devices. Apple's framework accepts two more, and otherwise only
+/// says that something is invalid.
+const MAX_SHARES: usize = 20;
+const MAX_SHARES_AND_DISKS: usize = 21;
+
+/// Fails if a VM cannot get that many folders of the host, or disks besides that of the system.
+pub fn check_devices(shares: usize, disks: usize) -> anyhow::Result<()> {
+    ensure!(
+        shares <= MAX_SHARES,
+        "a VM can use at most {MAX_SHARES} folders of the host, and this one needs {shares}"
+    );
+    ensure!(
+        shares + disks <= MAX_SHARES_AND_DISKS,
+        "a VM can have at most {MAX_SHARES_AND_DISKS} folders of the host and disks together, and this one needs \
+         {shares} and {disks}. Caches with the same key share a disk"
+    );
+    Ok(())
+}
+
 /// Fails if a program that a backend needs does not run. It has to know the option `--version`.
 pub fn check_program(program: &Path) -> anyhow::Result<()> {
     let output = Command::new(program)
@@ -76,7 +95,7 @@ pub struct Disk {
     pub path: PathBuf,
     /// The VM can recognise the disk by this serial number, which has at most 20 characters. The order of the
     /// disks is not certain, except for the first one.
-    pub serial: Option<&'static str>,
+    pub serial: Option<String>,
 }
 
 /// Connects a vsock port with a Unix socket on the host.
@@ -135,9 +154,6 @@ pub trait Backend {
     /// Fails if this computer has less than a VM should get. [`Backend::command`] does the same.
     fn check_resources(&self, cpus: u32, memory_mib: u64) -> anyhow::Result<()>;
 
-    /// Fails if a VM cannot get that many folders of the host. [`Backend::command`] does the same.
-    fn check_shares(&self, count: usize) -> anyhow::Result<()>;
-
     /// Fails with the reason if VMs of this platform cannot run VMs of their own. This is quick, but not free.
     fn check_nesting(&self) -> anyhow::Result<()>;
 
@@ -173,6 +189,17 @@ mod tests {
         );
         assert_eq!(check(1, 100, Some(100)), Ok(()));
         assert_eq!(check(1, 200, None), Ok(()));
+    }
+
+    #[test]
+    fn folders_and_disks_share_a_limit() {
+        for (shares, disks) in [(20, 0), (20, 1), (1, 20)] {
+            assert!(check_devices(shares, disks).is_ok(), "{shares} {disks}");
+        }
+        let error = |shares, disks| check_devices(shares, disks).unwrap_err().to_string();
+        assert!(error(21, 0).contains("at most 20 folders of the host"));
+        assert!(error(20, 2).contains("this one needs 20 and 2"));
+        assert!(error(1, 21).contains("at most 21 folders"));
     }
 
     #[test]

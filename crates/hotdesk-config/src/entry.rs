@@ -7,7 +7,7 @@ use serde::{
     de::{DeserializeOwned, Error, MapAccess, Visitor, value::MapAccessDeserializer},
 };
 
-use crate::host_path;
+use crate::{Key, host_path};
 
 /// Nothing if the user has switched it off.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -167,6 +167,8 @@ pub struct Cache {
     pub path: String,
     #[serde(default, rename = "type")]
     pub kind: Kind,
+    #[serde(default)]
+    pub key: Key,
 }
 
 /// What happens to a cache when several sessions use it.
@@ -186,6 +188,7 @@ impl Entry for Cache {
         Ok(Self {
             path: text.to_owned(),
             kind: Kind::default(),
+            key: Key::default(),
         })
     }
 

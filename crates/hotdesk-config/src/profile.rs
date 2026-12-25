@@ -213,7 +213,7 @@ fn limits(profiles: &[(&str, &Profile)]) -> Option<Limits> {
     })
 }
 
-/// Whether this can be the name of a profile or a group. It is a word on the command line, and must not look like
+/// Whether this can be the name of a profile or a group, or the key of a cache. It is a word on the command line, and must not look like
 /// an option.
 pub fn is_name(name: &str) -> bool {
     let is_plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';

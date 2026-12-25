@@ -1,30 +1,30 @@
 //! Keeps the caches of projects between sessions.
 //!
-//! All caches of a project are on one disk. A session gets a clone of it, which replaces the saved one at the
+//! All caches with the same owner are on one disk. A session gets a clone of it, which replaces the saved one at the
 //! end. The host never looks at what is on it, because an agent decides about that.
 //!
-//!   lock                       held for a moment by whoever uses the rest
-//!   <project>/project          the project's path, to tell the user
-//!   <project>/generation       changes when the caches are deleted
-//!   <project>/copy.img         the disk, missing until a session has saved one
+//!   lock                     held for a moment by whoever uses the rest
+//!   <owner>/project          the project's path. Missing if several projects can share the disk
+//!   <owner>/worktree         the path of the worktree, if it belongs to a single one
+//!   <owner>/key              what the projects that share the disk have in common
+//!   <owner>/generation       changes when the caches are deleted
+//!   <owner>/copy.img         the disk, missing until a session has saved one
 
+mod owner;
 mod place;
 
 use std::{
     fs::{self, DirBuilder, File, TryLockError},
     io::{ErrorKind, Read},
-    os::unix::{
-        ffi::{OsStrExt, OsStringExt},
-        fs::{DirBuilderExt, MetadataExt},
-    },
+    os::unix::fs::{DirBuilderExt, MetadataExt},
     path::{Path, PathBuf},
     thread::sleep,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use anyhow::{Context, Result, ensure};
-use sha2::{Digest, Sha256};
 
+pub use crate::owner::Owner;
 pub use crate::place::{Places, rule, rule_anywhere};
 
 /// It cannot grow later. This only limits what a project can have at once, because space is only used for
@@ -35,27 +35,26 @@ const SIZE: u64 = 256 << 30;
 const LOCK_TIMEOUT: Duration = Duration::from_secs(5);
 
 const LOCK: &str = "lock";
-const PROJECT: &str = "project";
 const GENERATION: &str = "generation";
 const DISK: &str = "copy.img";
 
-/// The caches of all projects, in one folder.
+/// All caches, in one folder.
 #[derive(Debug, Clone)]
 pub struct Caches {
     folder: PathBuf,
 }
 
-/// The right to replace the caches of a project. It ends when they are deleted.
+/// The right to replace the caches of an owner. It ends when they are deleted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ticket {
     folder: PathBuf,
     generation: String,
 }
 
-/// The caches of one project.
+/// The caches of one owner.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Saved {
-    pub project: PathBuf,
+    pub owner: Owner,
     /// The space that they use on the host, in bytes.
     pub space: u64,
 }
@@ -67,24 +66,27 @@ impl Caches {
     }
 
     /// Creates a disk for a session: a copy of what was saved last, or an empty one. The target has to be on
-    /// the same volume.
-    pub fn open(&self, project: &Path, target: &Path, mke2fs: &Path) -> Result<Ticket> {
+    /// the same volume. For a new worktree, it is a copy of what was saved last for any worktree of the project.
+    pub fn open(&self, owner: &Owner, target: &Path, mke2fs: &Path) -> Result<Ticket> {
         self.create()?;
         let lock = self.lock()?;
-        let folder = self.of(project);
+        let folder = self.of(owner);
         create_folder(&folder)?;
         let generation = if let Some(generation) = read_generation(&folder) {
             generation
         } else {
             // Left behind if deleting was interrupted
             remove(&folder.join(DISK))?;
-            fs::write(folder.join(PROJECT), project.as_os_str().as_bytes())?;
+            owner.write(&folder)?;
             let generation = random()?;
             fs::write(folder.join(GENERATION), &generation)?;
             generation
         };
-        let disk = folder.join(DISK);
-        if disk.exists() {
+        let mut disk = Some(folder.join(DISK)).filter(|disk| disk.exists());
+        if disk.is_none() && matches!(owner, Owner::Worktree { .. }) {
+            disk = self.newest_worktree(owner.project())?;
+        }
+        if let Some(disk) = disk {
             // Nobody can delete or replace it until this is done.
             hotdesk_disk::clone(&disk, target)?;
         } else {
@@ -101,52 +103,85 @@ impl Caches {
         if read_generation(&ticket.folder).as_ref() != Some(&ticket.generation) {
             return Ok(false);
         }
+        // Tells which one was saved last.
+        File::open(disk)?.set_modified(SystemTime::now())?;
         fs::rename(disk, ticket.folder.join(DISK))
             .with_context(|| format!("cannot write to {}", ticket.folder.display()))?;
         Ok(true)
     }
 
-    /// Everything that is saved, sorted by project.
+    /// Everything that is saved: first what several projects can share, then sorted by project.
     pub fn list(&self) -> Result<Vec<Saved>> {
+        let mut found = Vec::new();
+        for (folder, owner) in self.folders()? {
+            if let Some(space) = space(&folder) {
+                found.push(Saved { owner, space });
+            }
+        }
+        found.sort_by(|a, b| (a.owner.project(), &a.owner).cmp(&(b.owner.project(), &b.owner)));
+        Ok(found)
+    }
+
+    /// Whether there is any owner that matches, also if nothing was saved for it.
+    pub fn contains(&self, matches: impl Fn(&Owner) -> bool) -> Result<bool> {
+        Ok(self.folders()?.iter().any(|(_, owner)| matches(owner)))
+    }
+
+    /// Deletes all caches whose owner matches, also for sessions that still run: these keep their copies, but cannot
+    /// save them any more. Returns what was saved for them, if anything.
+    pub fn delete(&self, matches: impl Fn(&Owner) -> bool) -> Result<Vec<Saved>> {
+        // Without any, there may be no folder for the lock.
+        if !self.contains(&matches)? {
+            return Ok(Vec::new());
+        }
+        let _lock = self.lock()?;
+        let mut deleted = Vec::new();
+        // Somebody else may have deleted some in the meantime.
+        for (folder, owner) in self.folders()? {
+            if !matches(&owner) {
+                continue;
+            }
+            let space = space(&folder).unwrap_or_default();
+            // First, so that no session can bring them back, even if this is interrupted. Then what takes space.
+            remove(&folder.join(GENERATION))?;
+            remove(&folder.join(DISK))?;
+            fs::remove_dir_all(&folder)
+                .with_context(|| format!("cannot delete {}", folder.display()))?;
+            deleted.push(Saved { owner, space });
+        }
+        Ok(deleted)
+    }
+
+    /// The disk that was saved last for any worktree of the project.
+    fn newest_worktree(&self, project: Option<&Path>) -> Result<Option<PathBuf>> {
+        let disks = self.folders()?.into_iter().filter_map(|(folder, owner)| {
+            let is_candidate =
+                matches!(owner, Owner::Worktree { .. }) && owner.project() == project;
+            // Without this, somebody wanted to delete it.
+            read_generation(&folder).filter(|_| is_candidate)?;
+            let disk = folder.join(DISK);
+            let time = disk.metadata().ok()?.modified().ok()?;
+            Some((time, disk))
+        });
+        Ok(disks.max().map(|(_, disk)| disk))
+    }
+
+    /// The folders of all owners, also of those for which nothing was saved
+    fn folders(&self) -> Result<Vec<(PathBuf, Owner)>> {
         let entries = match fs::read_dir(&self.folder) {
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
             entries => entries.with_context(|| format!("cannot read {}", self.folder.display()))?,
         };
         let mut found = Vec::new();
         for entry in entries {
-            found.extend(saved(&entry?.path()));
+            let folder = entry?.path();
+            found.extend(Owner::read(&folder).map(|owner| (folder, owner)));
         }
-        found.sort_by(|a, b| a.project.cmp(&b.project));
         Ok(found)
     }
 
-    /// Deletes the caches of a project, also for sessions that still run: these keep their copies, but cannot
-    /// save them any more. Returns what was saved, or nothing if there is nothing to delete.
-    pub fn delete(&self, project: &Path) -> Result<Option<Saved>> {
-        let folder = self.of(project);
-        if !folder.exists() {
-            return Ok(None);
-        }
-        let _lock = self.lock()?;
-        // Somebody else may have deleted it in the meantime.
-        if !folder.exists() {
-            return Ok(None);
-        }
-        let saved = saved(&folder).unwrap_or(Saved {
-            project: project.to_owned(),
-            space: 0,
-        });
-        // First, so that no session can bring them back, even if this is interrupted. Then what takes space.
-        remove(&folder.join(GENERATION))?;
-        remove(&folder.join(DISK))?;
-        fs::remove_dir_all(&folder)
-            .with_context(|| format!("cannot delete {}", folder.display()))?;
-        Ok(Some(saved))
-    }
-
-    fn of(&self, project: &Path) -> PathBuf {
-        let name = Sha256::digest(project.as_os_str().as_bytes());
-        self.folder.join(format!("{name:x}"))
+    fn of(&self, owner: &Owner) -> PathBuf {
+        self.folder.join(owner.id())
     }
 
     fn create(&self) -> Result<()> {
@@ -204,14 +239,10 @@ fn create_folder(folder: &Path) -> Result<()> {
         .with_context(|| format!("cannot create {}", folder.display()))
 }
 
-/// Nothing if this is no project, or if nothing was saved for it.
-fn saved(folder: &Path) -> Option<Saved> {
-    let project = fs::read(folder.join(PROJECT)).ok()?;
+/// How much the saved disk takes on the host, or nothing if there is none.
+fn space(folder: &Path) -> Option<u64> {
     let metadata = folder.join(DISK).metadata().ok()?;
-    Some(Saved {
-        project: std::ffi::OsString::from_vec(project).into(),
-        space: metadata.blocks() * 512,
-    })
+    Some(metadata.blocks() * 512)
 }
 
 fn read_generation(folder: &Path) -> Option<String> {
@@ -273,8 +304,12 @@ mod tests {
 
         /// Starts a session, whose disk gets this name.
         fn open(&self, project: &str, name: &str) -> Ticket {
+            self.open_for(&Owner::Project(project.into()), name)
+        }
+
+        fn open_for(&self, owner: &Owner, name: &str) -> Ticket {
             self.caches
-                .open(Path::new(project), &self.path(name), Path::new("mke2fs"))
+                .open(owner, &self.path(name), Path::new("mke2fs"))
                 .unwrap()
         }
 
@@ -286,8 +321,12 @@ mod tests {
 
         /// What the next session finds.
         fn content(&self, project: &str) -> String {
+            self.content_for(&Owner::Project(project.into()))
+        }
+
+        fn content_for(&self, owner: &Owner) -> String {
             let path = self.path("next");
-            self.open(project, "next");
+            self.open_for(owner, "next");
             hotdesk_disk::finish(&path).unwrap();
             let is_new = path.metadata().unwrap().len() == SIZE;
             let content = if is_new {
@@ -299,22 +338,28 @@ mod tests {
             content
         }
 
-        fn projects(&self) -> Vec<PathBuf> {
+        fn owners(&self) -> Vec<Owner> {
             let saved = self.caches.list().unwrap().into_iter();
-            saved.map(|saved| saved.project).collect()
+            saved.map(|saved| saved.owner).collect()
+        }
+
+        fn delete(&self, project: &str) -> Vec<Saved> {
+            let project = Some(Path::new(project));
+            let deleted = self.caches.delete(|owner| owner.project() == project);
+            deleted.unwrap()
         }
     }
 
     #[test]
     fn the_last_session_wins() {
         let host = host();
-        assert_eq!(host.projects(), [] as [PathBuf; 0]);
+        assert_eq!(host.owners(), [] as [Owner; 0]);
         let one = host.open(PROJECT_A, "1");
         hotdesk_disk::finish(&host.path("1")).unwrap();
         assert!(hotdesk_disk::is_clean(&host.path("1")).unwrap());
         let two = host.open(PROJECT_A, "2");
         // Nothing was saved yet.
-        assert_eq!(host.projects(), [] as [PathBuf; 0]);
+        assert_eq!(host.owners(), [] as [Owner; 0]);
         assert!(host.save(&two, "2", "two"));
         assert_eq!(host.content(PROJECT_A), "two");
         assert!(host.save(&one, "1", "one"));
@@ -323,20 +368,20 @@ mod tests {
 
         // Other projects do not see it.
         assert_eq!(host.content("/work/b"), "new");
-        assert_eq!(host.projects(), [Path::new(PROJECT_A)]);
+        assert_eq!(host.owners(), [Owner::Project(PROJECT_A.into())]);
         assert!(host.caches.list().unwrap()[0].space >= 512);
     }
 
     #[test]
     fn deleted_caches_do_not_come_back() {
         let host = host();
-        assert_eq!(host.caches.delete(Path::new(PROJECT_A)).unwrap(), None);
+        assert_eq!(host.delete(PROJECT_A), []);
         let first = host.open(PROJECT_A, "1");
         let old = host.open(PROJECT_A, "2");
         assert!(host.save(&first, "1", "one"));
-        let deleted = host.caches.delete(Path::new(PROJECT_A)).unwrap().unwrap();
-        assert_eq!(deleted.project, Path::new(PROJECT_A));
-        assert!(deleted.space > 0);
+        let deleted = host.delete(PROJECT_A);
+        assert_eq!(deleted[0].owner, Owner::Project(PROJECT_A.into()));
+        assert!(deleted[0].space > 0);
         assert!(!host.save(&old, "2", "old"));
         assert_eq!(host.content(PROJECT_A), "new");
 
@@ -346,9 +391,9 @@ mod tests {
         assert!(!host.save(&old, "2", "old"));
         assert_eq!(host.content(PROJECT_A), "three");
         // A session that has not saved anything yet counts as well.
-        host.caches.delete(Path::new(PROJECT_A)).unwrap();
+        host.delete(PROJECT_A);
         let running = host.open(PROJECT_A, "4");
-        assert!(host.caches.delete(Path::new(PROJECT_A)).unwrap().is_some());
+        assert_eq!(host.delete(PROJECT_A)[0].space, 0);
         assert!(!host.save(&running, "4", "four"));
     }
 
@@ -360,13 +405,13 @@ mod tests {
         // After the first step
         fs::remove_file(old.folder.join(GENERATION)).unwrap();
         assert!(!host.save(&old, "2", "two"));
-        assert_eq!(host.projects(), [Path::new(PROJECT_A)]);
+        assert_eq!(host.owners(), [Owner::Project(PROJECT_A.into())]);
         // The next session does not use what is left, and deleting it again works too.
         assert_eq!(host.content(PROJECT_A), "new");
-        assert_eq!(host.projects(), [] as [PathBuf; 0]);
+        assert_eq!(host.owners(), [] as [Owner; 0]);
         assert!(!host.save(&old, "2", "two"));
         fs::remove_file(old.folder.join(GENERATION)).unwrap();
-        host.caches.delete(Path::new(PROJECT_A)).unwrap().unwrap();
+        assert_eq!(host.delete(PROJECT_A).len(), 1);
         assert!(!old.folder.exists());
     }
 
@@ -375,14 +420,14 @@ mod tests {
         let host = host();
         host.open(PROJECT_A, "1");
         let lock = host.caches.lock().unwrap();
-        let folder = host.caches.of(Path::new(PROJECT_A));
+        let folder = host.caches.of(&Owner::Project(PROJECT_A.into()));
         thread::scope(|scope| {
-            let second = scope.spawn(|| host.caches.delete(Path::new(PROJECT_A)));
+            let second = scope.spawn(|| host.delete(PROJECT_A));
             // It waits by now, and the first one is done.
             sleep(Duration::from_millis(50));
             fs::remove_dir_all(folder).unwrap();
             drop(lock);
-            assert_eq!(second.join().unwrap().unwrap(), None);
+            assert_eq!(second.join().unwrap(), []);
         });
     }
 
@@ -399,11 +444,83 @@ mod tests {
                         assert!(host.path(&name).exists());
                         host.save(&ticket, &name, "content");
                         let _ = fs::remove_file(host.path(&name));
-                        host.caches.delete(Path::new(PROJECT_A)).unwrap();
+                        host.delete(PROJECT_A);
                     }
                 });
             }
         });
-        assert_eq!(host.projects(), [] as [PathBuf; 0]);
+        assert_eq!(host.owners(), [] as [Owner; 0]);
+    }
+
+    fn worktree(folder: &str) -> Owner {
+        Owner::Worktree {
+            project: PROJECT_A.into(),
+            folder: folder.into(),
+        }
+    }
+
+    #[test]
+    fn each_owner_has_its_own_disk() {
+        let host = host();
+        let shared = [":global", "work"].map(|key| Owner::Key(key.into()));
+        let owners = [
+            &shared[..],
+            &[
+                Owner::Project(PROJECT_A.into()),
+                worktree("/tree"),
+                worktree(PROJECT_A),
+                Owner::Project("/work/b".into()),
+            ],
+        ]
+        .concat();
+        for (number, owner) in owners.iter().enumerate().rev() {
+            let name = number.to_string();
+            let ticket = host.open_for(owner, &name);
+            assert!(host.save(&ticket, &name, &format!("{owner:?}")));
+        }
+        assert_eq!(host.owners(), owners);
+        for owner in &owners {
+            assert_eq!(host.content_for(owner), format!("{owner:?}"));
+        }
+        // Those that other projects can use are left alone.
+        assert_eq!(host.delete(PROJECT_A).len(), 3);
+        assert_eq!(host.owners(), [&owners[..2], &owners[5..]].concat());
+        let is_global = |owner: &Owner| *owner == shared[0];
+        assert_eq!(host.caches.delete(is_global).unwrap().len(), 1);
+        assert_eq!(host.owners(), [&owners[1..2], &owners[5..]].concat());
+    }
+
+    #[test]
+    fn a_new_worktree_starts_with_what_was_saved_last() {
+        let host = host();
+        let repository = host.open(PROJECT_A, "1");
+        assert!(host.save(&repository, "1", "of all"));
+        assert_eq!(host.content_for(&worktree("/new")), "new");
+        let (a, b) = (
+            host.open_for(&worktree("/a"), "a"),
+            host.open_for(&worktree("/b"), "b"),
+        );
+        // The order of the ends counts, and not when something was written.
+        fs::write(host.path("a"), "a").unwrap();
+        assert!(host.save(&b, "b", "b"));
+        assert!(host.caches.save(&a, &host.path("a")).unwrap());
+        assert_eq!(host.content_for(&worktree("/new")), "a");
+        assert_eq!(host.content_for(&worktree("/b")), "b");
+        // Nothing was saved for it so far.
+        assert_eq!(host.owners().len(), 3);
+        // The deletion of the newest one was interrupted.
+        fs::remove_file(a.folder.join(GENERATION)).unwrap();
+        assert_eq!(host.content_for(&worktree("/new")), "b");
+        fs::write(a.folder.join(GENERATION), &a.generation).unwrap();
+        // Not for another repository
+        let other = Owner::Worktree {
+            project: "/work/b".into(),
+            folder: "/c".into(),
+        };
+        assert_eq!(host.content_for(&other), "new");
+        // It is its own copy from now on.
+        let new = host.open_for(&worktree("/new"), "new");
+        assert!(host.save(&new, "new", "changed"));
+        assert_eq!(host.content_for(&worktree("/a")), "a");
     }
 }

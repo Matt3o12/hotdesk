@@ -16,10 +16,6 @@ const MAX_SOCKET_PATH: usize = 103;
 /// Every supported Mac has at least this much memory.
 const SMALLEST_MAC_MIB: u64 = 8 << 10;
 
-/// Apple's framework accepts 23 next to the other devices, and otherwise only says that something
-/// is invalid.
-const MAX_SHARES: usize = 20;
-
 /// No value that vfkit knows. It repeats it in its message.
 const WRONG_OPTION: &str = "nesting-works";
 
@@ -64,7 +60,10 @@ impl Backend for Vfkit {
             .args(["--device", "virtio-rng"])
             .args(["--device", "virtio-serial,logFilePath=/dev/fd/1"]);
         for disk in &machine.disks {
-            let serial = disk.serial.map(|serial| format!(",deviceId={serial}"));
+            let serial = disk
+                .serial
+                .as_ref()
+                .map(|serial| format!(",deviceId={serial}"));
             command.arg("--device").arg(format!(
                 "virtio-blk,path={}{}",
                 option_value(&disk.path)?,
@@ -83,7 +82,6 @@ impl Backend for Vfkit {
                 socket_path(&channel.socket)?
             ));
         }
-        self.check_shares(machine.shares.len())?;
         let mut open = Vec::new();
         for share in &machine.shares {
             let (path, file) = shared::open(&share.folder)?;
@@ -120,14 +118,6 @@ impl Backend for Vfkit {
             .then(host_memory_mib)
             .flatten();
         compare_resources(cpus, memory_mib, "this Mac", available)
-    }
-
-    fn check_shares(&self, count: usize) -> Result<()> {
-        ensure!(
-            count <= MAX_SHARES,
-            "a VM can use at most {MAX_SHARES} folders of this Mac, and this one needs {count}"
-        );
-        Ok(())
     }
 
     /// Only vfkit can ask Apple's framework. It does so before it looks at the option for the clock, which is wrong
@@ -266,10 +256,10 @@ mod tests {
         }
     }
 
-    fn disk(path: &str, serial: Option<&'static str>) -> Disk {
+    fn disk(path: &str, serial: Option<&str>) -> Disk {
         Disk {
             path: path.into(),
-            serial,
+            serial: serial.map(ToOwned::to_owned),
         }
     }
 
@@ -424,9 +414,6 @@ mod tests {
             .collect();
         assert!(shares[0].ends_with(",mountTag=tag"), "{shares:?}");
         assert!(shares[1].ends_with(",mountTag=tag,readOnly"), "{shares:?}");
-
-        assert!(with_shares(vec![share(false); MAX_SHARES]).is_ok());
-        assert!(with_shares(vec![share(false); MAX_SHARES + 1]).is_err());
     }
 
     #[test]

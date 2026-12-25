@@ -380,7 +380,7 @@ pub fn command(action: Option<&ProjectsAction>, settings: &Settings) -> Result<(
                 project.display()
             );
         }
-        Some(ProjectsAction::Cleanup { dry, .. }) => cleanup(&answers(settings), *dry),
+        Some(ProjectsAction::Cleanup(how)) => cleanup(&answers(settings), how.dry),
     }
 }
 
@@ -446,20 +446,21 @@ fn list(assigned: &GroupFolders, groups: &Groups) -> Result<()> {
     Ok(())
 }
 
+/// Whether a folder does not exist any more. If it is there but cannot be reached, it still counts.
+pub fn is_gone(folder: &Path) -> bool {
+    let found = folder.symlink_metadata();
+    found.is_err_and(|error| matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory))
+}
+
+/// The answers for folders that are gone.
+fn gone(answers: &Answers) -> Result<BTreeMap<PathBuf, String>> {
+    let answers = answers.read()?.into_iter();
+    Ok(answers.filter(|(folder, _)| is_gone(folder)).collect())
+}
+
 /// Removes the answers for folders that are gone, or only shows them.
 fn cleanup(answers: &Answers, is_dry: bool) -> Result<()> {
-    let is_gone = |folder: &Path| {
-        let found = folder.symlink_metadata();
-        // If it is there but cannot be reached, the answer still counts.
-        found.is_err_and(|error| {
-            matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
-        })
-    };
-    let gone: BTreeMap<_, _> = answers
-        .read()?
-        .into_iter()
-        .filter(|(folder, _)| is_gone(folder))
-        .collect();
+    let gone = gone(answers)?;
     if gone.is_empty() {
         notice("there is no answer for a folder that no longer exists");
         return Ok(());
