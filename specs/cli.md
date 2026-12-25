@@ -49,11 +49,13 @@ _Milestone "Better caches"_ adds the [keys](configuration.md#who-shares-a-cache)
 - `hotdesk cache list` shows all caches with the space they take: those with a common key, those of projects, and
   those of single worktrees. It says which projects and worktrees no longer exist. `hotdesk cache` alone does the same.
 - `hotdesk cache delete` includes the caches of the project's worktrees, but never those with a common key.
-  `hotdesk cache delete --key KEY` deletes these, for example with `:global`. If the given folder is a worktree that no
-  longer exists, only the caches of this worktree are deleted, because nothing leads from there to the project.
+  `hotdesk cache delete --key KEY` deletes these, for example with `:global`. If the given folder was a worktree
+  and is none any more, only the caches of this worktree are deleted, because nothing leads from there to the project.
 - `hotdesk cache cleanup` deletes the caches of projects and worktrees that no longer exist, and shows them. That
   includes those on a disk that is not connected. It needs either `--dry`, which only shows them, or `--force`.
-  It says for each one whether the project or only the worktree is missing.
+  It says for each one whether the project or only the worktree is missing, and whether Git still knows the worktree.
+  This also shows which ones the end of the next session [would delete by itself](storage.md#better-caches), and which it
+  would keep.
 
 `hotdesk projects list`, or `hotdesk projects` alone, lists folders with their [group](configuration.md#project-groups) and where it comes from: the
 configuration, or an answer of the user. It also shows which folders of the configuration are missing, and which answers

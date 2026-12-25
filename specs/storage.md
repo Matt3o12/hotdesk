@@ -82,7 +82,8 @@ A cache has a name and a path in the VM at which it appears. The configuration l
 - **The host never reads the content.** It creates an empty disk and from then on only copies it, because an
   agent decides what is on it.
 - A VM that prepares a dev shell gets no caches, because it runs code of the project before the session.
-- **The agent is told which folders are caches**, because they are kept but the host does not see what is in them.
+- **The agent is told which folders are caches**, because they are kept but the host does not see what is in them. It is
+  also told which of them other projects share.
 - It grows until the user deletes it. It is not part of the host's backups, as far as the platform allows that.
 
 **A cache belongs to one project** unless the user chooses [something else](#better-caches), and all worktrees of a
@@ -123,7 +124,10 @@ a repository.
   to build everything again.
 - **When a worktree is gone, its caches are deleted** at the end of the next session in the same repository, so that no
   start has to wait for it. The folder has to be missing, and Git must not know the worktree any more. One on a disk
-  that is not connected is kept.
+  that is not connected is kept. If there are too many to do this quickly, later sessions delete the rest. A failure is
+  only mentioned.
+- **An agent can change what Git knows**, but not more than that: at worst, caches of its own repository are kept or
+  deleted. If it makes the list very long, hotdesk stops reading it and keeps everything.
 - **Each key is saved by itself.** If the caches with one key cannot be saved, the others still are.
 - **The number of keys in a session is limited**, together with the number of mounted folders, because each needs a device
   of the VM. Too many are an error before the VM starts.

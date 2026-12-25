@@ -182,6 +182,7 @@ fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
             notice(format!("cannot delete old dev shells: {error:#}"));
         }
         if !matches!(&result, Err(error) if error.is::<DiskGone>()) {
+            caches::remove_old_worktrees(settings, &folders);
             return result;
         }
         // Another hotdesk has cleaned up at the wrong moment.

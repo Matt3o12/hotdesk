@@ -33,6 +33,7 @@ hotdesk-variables.workspace = true
 hotdesk-vm.workspace = true
 rustix.workspace = true
 signal-hook.workspace = true
+unicode-normalization.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 hotdesk-cloud-hypervisor.workspace = true

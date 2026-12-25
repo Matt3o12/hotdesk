@@ -13,13 +13,13 @@ mod git;
 use std::{
     cmp::Reverse,
     ffi::OsStr,
-    fs,
+    fs::{self, ReadDir},
     io::ErrorKind,
     os::unix::ffi::OsStrExt,
     path::{Component, Path, PathBuf},
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 
 pub use crate::git::{Answer, Git};
 
@@ -27,6 +27,9 @@ const DOT_GIT: &str = ".git";
 
 /// Files with a reference contain one path.
 const MAX_REFERENCE: u64 = 64 << 10;
+
+/// The longest path that Linux accepts. macOS accepts less.
+const MAX_PATH: usize = 4096;
 
 /// A folder of the user together with its Git data. All paths are free of links.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -201,6 +204,32 @@ impl Repository {
         })
     }
 
+    /// Where Git expects its linked worktrees, also those that are missing. The paths are as Git has written them. One
+    /// that cannot be read is an error, because nobody knows what it was about.
+    ///
+    /// An agent can change this list and make it very long. That is why it is read step by step, and what turns out to be
+    /// no worktree is a step too.
+    pub fn known_worktrees(&self) -> Result<impl Iterator<Item = Result<Option<PathBuf>>>> {
+        // Without it, nothing can be said about them.
+        fs::read_dir(&self.common_dir)
+            .with_context(|| format!("cannot read {}", self.common_dir.display()))?;
+        let entries = self.read_entries()?.into_iter().flatten();
+        Ok(entries.map(|entry| {
+            let entry = entry?.path();
+            if !is_entry(&entry, &self.common_dir) {
+                return Ok(None);
+            }
+            let dot_git = reference(&entry.join("gitdir"), "")?;
+            let folder = dot_git.as_deref().and_then(Path::parent);
+            ensure!(
+                folder.is_none_or(|folder| folder.as_os_str().len() < MAX_PATH),
+                "the path in {} is too long",
+                entry.display()
+            );
+            Ok(folder.map(Path::to_owned))
+        }))
+    }
+
     /// The worktree or submodule that contains this folder, if it is inside this worktree but its
     /// `.git` is missing. Git would take the folder for a part of this worktree.
     ///
@@ -244,22 +273,25 @@ impl Repository {
 
     /// The folders of all linked worktrees in the shared Git folder.
     fn entries(&self) -> Result<Vec<PathBuf>> {
-        let folder = self.common_dir.join("worktrees");
-        let entries = match fs::read_dir(&folder) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(error) => {
-                return Err(error).with_context(|| format!("cannot read {}", folder.display()));
-            }
-        };
         let mut found = Vec::new();
-        for entry in entries {
+        for entry in self.read_entries()?.into_iter().flatten() {
             let entry = entry?.path();
             if is_entry(&entry, &self.common_dir) {
                 found.push(entry);
             }
         }
         Ok(found)
+    }
+
+    /// Everything that is next to them, too. Nothing if there never was a linked worktree.
+    fn read_entries(&self) -> Result<Option<ReadDir>> {
+        let folder = self.common_dir.join("worktrees");
+        match fs::read_dir(&folder) {
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+            entries => entries
+                .map(Some)
+                .with_context(|| format!("cannot read {}", folder.display())),
+        }
     }
 
     fn is_bare(&self, git: &Git) -> Result<bool> {
@@ -454,6 +486,37 @@ mod tests {
         for folder in ["main", "a", "main/nested/b"] {
             assert_eq!(host.main_worktree(folder), host.path("main"), "{folder}");
         }
+    }
+
+    #[test]
+    fn git_still_knows_missing_worktrees() {
+        let host = Host::new();
+        host.git_dir("main/.git");
+        let known = || {
+            let main = host.open("main").unwrap();
+            let known = main.known_worktrees().unwrap();
+            known.collect::<Result<Vec<_>>>().map(|known| {
+                let mut known: Vec<_> = known.into_iter().flatten().collect();
+                known.sort();
+                known
+            })
+        };
+        assert_eq!(known().unwrap(), [] as [PathBuf; 0]);
+        host.worktree("main/.git", "a", "a");
+        host.worktree("main/.git", "gone", "gone");
+        fs::remove_dir_all(host.path("gone")).unwrap();
+        assert_eq!(known().unwrap(), ["a", "gone"].map(|p| host.path(p)));
+
+        // Nobody knows what this one was about.
+        for length in [100_000, 5000] {
+            host.write("main/.git/worktrees/gone/gitdir", &"a/".repeat(length / 2));
+            assert!(known().is_err());
+        }
+        let main = host.open("main").unwrap();
+        fs::remove_dir_all(host.path("main/.git/worktrees")).unwrap();
+        assert_eq!(known().unwrap(), [] as [PathBuf; 0]);
+        fs::remove_dir_all(host.path("main")).unwrap();
+        assert!(main.known_worktrees().is_err());
     }
 
     #[test]

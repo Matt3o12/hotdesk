@@ -30,6 +30,11 @@ pub fn identity(folder: &Path, home: &Path) -> Result<PathBuf> {
     Ok(identity.to_owned())
 }
 
+/// Whether this folder, which must be free of links, is a project itself, and not only a part of one.
+pub fn is_root(folder: &Path, home: &Path) -> bool {
+    root(folder, home) == folder
+}
+
 /// The folder must be free of links.
 fn root<'a>(folder: &'a Path, home: &Path) -> &'a Path {
     hotdesk_repository::project(folder, &real(home))

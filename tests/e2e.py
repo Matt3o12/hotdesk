@@ -2765,6 +2765,9 @@ class CacheContent(CacheTest):
         )
         for path in paths:
             self.assertIn(path, output)
+        self.configure('[caches]\na = { path = "~/a", key = ":global" }')
+        output = self.use("tail -n 1 /etc/claude-code/CLAUDE.md")
+        self.assertIn("`/home/agent/a`. Other projects of the user share it", output)
 
     def test_space_is_given_back(self):
         self.use("head -c 300M /dev/urandom > rust/target/large")
@@ -2970,6 +2973,16 @@ class CacheLimits(CacheTest):
         self.assertEqual(output.strip(), "20")
         output = self.use("cat ~/c/*/file | sort -u | wc -l")
         self.assertEqual(output.strip(), "20")
+        if IS_MAC and has_rosetta():
+            # This is one more device, besides the most disks and besides the most folders.
+            for count, more in (20, 0), (1, 19):
+                configure(count)
+                folders = [self.folder(f"more/{number}") for number in range(more)]
+                options = [text for folder in folders for text in ("--add-dir", folder)]
+                script = ("shell", "-c", "ls -d /run/rosetta")
+                env = self.variables()
+                result = run("--rosetta", *options, *script, cwd=self.main, env=env)
+                self.assertEqual(result.stdout, b"/run/rosetta\n", result.stderr)
         configure(21)
         self.refuse("this one needs 1 and 21")
         result = run("doctor", cwd=self.main, env=self.variables())
@@ -3141,6 +3154,109 @@ class CacheWorktrees(CacheTest):
             ],
         )
 
+    def test_a_removed_one_is_forgotten_at_the_end(self):
+        removed, moved, kept = [
+            self.worktree(self.main, name) for name in ("removed", "moved", "kept")
+        ]
+        elsewhere = self.repository("elsewhere")
+        elsewhere_tree = self.worktree(elsewhere, "elsewhere-tree")
+        for folder in removed, moved, kept, elsewhere_tree:
+            self.fill(folder)
+        self.git("worktree", "remove", "--force", removed, cwd=self.main)
+        self.git("worktree", "remove", "--force", elsewhere_tree, cwd=elsewhere)
+        # As if it was on a disk that is not connected
+        moved.rename(self.root / "hidden")
+
+        gone = "(the worktree no longer exists"
+        expected = [
+            f"{elsewhere}  worktree {elsewhere_tree}  {gone})",
+            f"{self.main}  worktree {moved}  {gone}, but Git still knows it)",
+            f"{self.main}  worktree {removed}  {gone})",
+        ]
+        self.assertEqual(self.listed("cleanup", "--dry"), expected)
+
+        session = self.start("echo ready; read -r _")
+        # Not at the start
+        self.assertEqual(self.listed("cleanup", "--dry"), expected)
+        self.assertEqual(self.end(session), "")
+        self.assertEqual(self.listed("cleanup", "--dry"), expected[:2])
+        self.assertIn(f"{self.main}  worktree {kept}", self.listed())
+        # It comes back with its caches.
+        (self.root / "hidden").rename(moved)
+        self.assertEqual(self.use("cat build/file", moved), "moved\n")
+
+    def test_an_agent_can_only_affect_its_own_repository(self):
+        own, other = self.worktree(self.main, "own"), self.repository("another")
+        foreign = self.worktree(other, "foreign")
+        for folder in own, foreign:
+            self.fill(folder)
+        foreign.rename(self.root / "hidden")
+        script = "rm -rf .git/worktrees; ln -s ../../another/.git/worktrees .git"
+        self.use(f"{script}/worktrees")
+        self.assertIn(f"{self.main}  worktree {own}", self.listed())
+        self.assertEqual(len(self.listed("cleanup", "--dry")), 1)
+
+    def test_the_two_ways_to_write_an_accent(self):
+        """Git can write a path in another way than the disk. Both are the same folder on a Mac."""
+        tree = self.worktree(self.main, "disk-a\u0308/tree")
+        self.fill(tree)
+        entry = self.main / ".git/worktrees/tree/gitdir"
+        entry.write_text(f"{self.root}/disk-\u00e4/tree/.git\n")
+        tree.parent.rename(self.root / "hidden")
+        self.use("true")
+        (line,) = self.listed("cleanup", "--dry")
+        self.assertIn("but Git still knows it", line)
+
+    def test_a_long_list_does_not_hold_up_the_end(self):
+        entries = self.main / ".git/worktrees"
+        for count, path in (
+            (1500, "/a" * 32000),
+            (900, "/a" * 32000),
+            (900, "/a" * 2000),
+            (900, "/a" * 500),
+            (5000, None),
+            (5, "/a"),
+        ):
+            with self.subTest(count=count, length=path and len(path)):
+                tree = self.worktree(self.main, f"tree-{count}-{len(path or '')}")
+                self.fill(tree)
+                shutil.rmtree(tree)
+                # Git does not know the worktree any more, but something else.
+                shutil.rmtree(entries)
+                for number in range(count):
+                    entry = entries / str(number)
+                    entry.mkdir(parents=True)
+                    if path:
+                        (entry / "gitdir").write_text(f"{path}/.git\n")
+                process = self.start("echo ready; read -r _; exit 5")
+                begin = time.monotonic()
+                stderr = self.end(process, status=5)
+                self.assertLess(time.monotonic() - begin, 5)
+                begin = time.monotonic()
+                lines = [line for line in self.listed() if str(tree) in line]
+                self.assertLess(time.monotonic() - begin, 5)
+                if count == 5:
+                    self.assertEqual((stderr, lines), ("", []))
+                elif "cannot delete the caches" in stderr:
+                    self.assertIn("but Git may still know it", lines[0])
+                else:
+                    # This computer was fast enough to read everything.
+                    self.assertEqual((count, lines), (900, []))
+                shutil.rmtree(entries)
+
+    def test_a_failure_is_only_mentioned(self):
+        tree = self.worktree(self.main, "tree")
+        self.fill(tree)
+        shutil.rmtree(tree)
+        entry = self.main / ".git/worktrees/tree/gitdir"
+        entry.write_text("a" * 100_000)
+        result = run("shell", "-c", "exit 5", cwd=self.main, env=self.variables())
+        self.assertEqual(result.returncode, 5)
+        self.assertIn(b"cannot delete the caches of worktrees", result.stderr)
+        remark = "(the worktree no longer exists, but Git may still know it)"
+        expected = [f"{self.main}  worktree {tree}  {remark}"]
+        self.assertEqual(self.listed("cleanup", "--dry"), expected)
+
 
 class CacheCommand(CacheTest):
     def test_delete_belongs_to_a_project_or_a_key(self):
@@ -3158,6 +3274,14 @@ class CacheCommand(CacheTest):
         shutil.rmtree(trees[1])
         _, stderr = self.cache("delete", trees[1])
         self.assertIn(f"deleted the caches of the worktree {trees[1]} (", stderr)
+        self.assertEqual(self.cache()[0].count(str(self.main)), 4)
+        # What is left of a worktree is inside of the project, but is no part of it.
+        inside = self.worktree(self.main, "main/inside")
+        self.use("date > tree/file", inside)
+        self.git("worktree", "remove", "--force", inside, cwd=self.main)
+        inside.mkdir()
+        _, stderr = self.cache("delete", inside)
+        self.assertIn(f"deleted the caches of the worktree {inside} (", stderr)
         self.assertEqual(self.cache()[0].count(str(self.main)), 4)
         _, stderr = self.cache("delete", cwd=trees[0])
         self.assertIn(f"the caches of {self.main} and its worktrees (", stderr)
@@ -3202,7 +3326,7 @@ class CacheCommand(CacheTest):
         self.assertIn("nothing was deleted", stderr)
         self.assertNotIn("\x1b", output + before)
         gone, project = output.splitlines()
-        self.assertIn(f"worktree {tree}  (the worktree no longer exists", gone)
+        self.assertIn(f"worktree {tree}  (the worktree no longer exists, but", gone)
         self.assertRegex(project, r"\[2J  \(the project no longer exists\)$")
         self.assertEqual(self.cache("list")[0], before)
 

@@ -5,7 +5,8 @@ use std::{
     collections::BTreeMap,
     env,
     io::{Write, stdout},
-    path::Path,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Error, Result, bail, ensure};
@@ -13,14 +14,23 @@ use hotdesk_cache::{Caches, Owner, Places, Saved, Ticket};
 use hotdesk_config::{Cache, Config, Key, Kind, Section, Source};
 use hotdesk_folders::{Folders, NOWHERE, real};
 use hotdesk_notice::{notice, printable};
+use hotdesk_repository::Repository;
 use hotdesk_rules::{HOME, Plan, Rule};
 use hotdesk_vm::check_devices;
+use unicode_normalization::UnicodeNormalization;
 
 use crate::{
     cli::CacheAction,
-    projects::{identity, is_gone},
+    projects::{identity, is_gone, is_root},
     settings::Settings,
 };
+
+/// Nobody should have to wait for this at the end of a session. Even a large disk takes less.
+const CLEANING: Duration = Duration::from_millis(500);
+
+/// The same for reading which worktrees Git knows, because an agent can make this list as long as it wants.
+const READING: Duration = Duration::from_millis(250);
+const MAX_WORKTREES: usize = 1000;
 
 /// The caches that the configuration lists. `others` are rules that they have to fit to.
 pub fn rules(config: &Config, folders: &Folders, others: &[Rule]) -> Result<Vec<Rule>> {
@@ -163,20 +173,85 @@ impl<'a> Disks<'a> {
     }
 }
 
-/// What the owner of a cache was, if it does not exist any more. That includes everything on a disk that is not
-/// connected.
-enum Missing {
-    Project,
-    Worktree,
+/// Deletes the caches of worktrees of this project that are gone. This is for the end of a session, so that no start
+/// has to wait for it, and never makes one fail.
+pub fn remove_old_worktrees(settings: &Settings, folders: &Folders) {
+    let Some(repository) = folders.repository() else {
+        return;
+    };
+    let caches = all(settings);
+    let remove = || -> Result<()> {
+        let mut gone = caches.worktrees(folders.identity())?;
+        gone.retain(|owner| matches!(missing(owner), Some(Missing::Worktree(_))));
+        if gone.is_empty() {
+            return Ok(());
+        }
+        let known = KnownWorktrees::of(repository)?;
+        let start = Instant::now();
+        for owner in gone {
+            if matches!(missing(&owner), Some(Missing::Worktree(folder)) if !known.contains(folder))
+            {
+                caches.delete(|other| *other == owner)?;
+            }
+            if start.elapsed() > CLEANING {
+                // The next session goes on.
+                break;
+            }
+        }
+        Ok(())
+    };
+    if let Err(error) = remove() {
+        notice(format!(
+            "cannot delete the caches of worktrees that no longer exist: {error:#}"
+        ));
+    }
 }
 
-fn missing(owner: &Owner) -> Option<Missing> {
+/// What the owner of a cache was, if it does not exist any more. That includes everything on a disk that is not
+/// connected.
+enum Missing<'a> {
+    Project,
+    Worktree(&'a Path),
+}
+
+fn missing(owner: &Owner) -> Option<Missing<'_>> {
     if owner.project().is_some_and(is_gone) {
         return Some(Missing::Project);
     }
     match owner {
-        Owner::Worktree { folder, .. } if is_gone(folder) => Some(Missing::Worktree),
+        Owner::Worktree { folder, .. } if is_gone(folder) => Some(Missing::Worktree(folder)),
         _ => None,
+    }
+}
+
+/// The worktrees that Git has not forgotten. An agent can change this list, so nothing but the caches of its own
+/// project may depend on it.
+struct KnownWorktrees(Vec<String>);
+
+impl KnownWorktrees {
+    fn of(repository: &Repository) -> Result<Self> {
+        let start = Instant::now();
+        let mut names = Vec::new();
+        for (number, path) in repository.known_worktrees()?.enumerate() {
+            // Without the rest, nobody can say what is missing in it.
+            ensure!(
+                number < MAX_WORKTREES && start.elapsed() < READING,
+                "Git's list of worktrees is too long"
+            );
+            names.extend(path?.as_deref().map(Self::name));
+        }
+        Ok(Self(names))
+    }
+
+    fn contains(&self, folder: &Path) -> bool {
+        self.0.contains(&Self::name(folder))
+    }
+
+    /// For a folder that is missing, nobody can say whether upper and lower case make a difference, or the two ways to
+    /// write an accent. If in doubt, it is the same one, and its caches stay.
+    fn name(path: &Path) -> String {
+        let name: String = real(path).to_string_lossy().nfd().collect();
+        name.to_lowercase().nfd().collect()
     }
 }
 
@@ -203,14 +278,20 @@ fn list(caches: &Caches) -> Result<()> {
 
 fn print(saved: &[Saved]) -> Result<()> {
     let mut stdout = stdout();
+    let mut lists = Lists::new();
     for Saved { owner, space } in saved {
-        writeln!(stdout, "{:>8}  {}", size(*space), describe(owner))?;
+        writeln!(
+            stdout,
+            "{:>8}  {}",
+            size(*space),
+            describe(owner, &mut lists)
+        )?;
     }
     Ok(())
 }
 
 /// One line about an owner, and whether it still exists.
-fn describe(owner: &Owner) -> String {
+fn describe(owner: &Owner, lists: &mut Lists) -> String {
     let path = |path: &Path| printable(&path.display().to_string());
     let name = match owner {
         Owner::Key(key) => printable(key),
@@ -222,9 +303,30 @@ fn describe(owner: &Owner) -> String {
     let remark = match missing(owner) {
         None => return name,
         Some(Missing::Project) => "the project no longer exists",
-        Some(Missing::Worktree) => "the worktree no longer exists",
+        Some(Missing::Worktree(folder)) => match is_known(owner, folder, lists) {
+            Some(false) => "the worktree no longer exists",
+            Some(true) => "the worktree no longer exists, but Git still knows it",
+            None => "the worktree no longer exists, but Git may still know it",
+        },
     };
     format!("{name}  ({remark})")
+}
+
+/// Which worktrees Git knows, for each project. Nothing if that cannot be read.
+type Lists = BTreeMap<PathBuf, Option<KnownWorktrees>>;
+
+/// Whether Git still knows this worktree of a project that exists. Nothing if nobody can say.
+fn is_known(owner: &Owner, folder: &Path, lists: &mut Lists) -> Option<bool> {
+    let project = owner.project()?;
+    let read = || match Repository::open(project)? {
+        Some(repository) => KnownWorktrees::of(&repository),
+        // The project does not use Git any more.
+        None => Ok(KnownWorktrees(Vec::new())),
+    };
+    let list = lists
+        .entry(project.to_owned())
+        .or_insert_with(|| read().ok());
+    list.as_ref().map(|known| known.contains(folder))
 }
 
 /// The keys of all caches that several projects can share.
@@ -245,28 +347,26 @@ fn delete(caches: &Caches, folder: Option<&Path>, home: &Path) -> Result<()> {
     };
     let folder = real(&folder);
     let delete = |project: &Path| caches.delete(|owner| owner.project() == Some(project));
+    let is_worktree = |owner: &Owner| matches!(owner, Owner::Worktree { folder: worktree, .. } if *worktree == folder);
     // As the list shows it, also if the project does not exist any more
     let mut deleted = delete(&folder)?;
+    // What is left of a removed worktree can be inside another project, which has nothing to do with this.
+    let is_leftover = !is_root(&folder, home) && caches.contains(is_worktree)?;
+    if deleted.is_empty() && folder.exists() && !is_leftover {
+        deleted = delete(&identity(&folder, home)?)?;
+    }
     if deleted.is_empty() {
-        deleted = if folder.exists() {
-            delete(&identity(&folder, home)?)?
-        } else {
-            // Nothing leads from there to the project.
-            let is_same = |owner: &Owner| matches!(owner, Owner::Worktree { folder: worktree, .. } if *worktree == folder);
-            caches.delete(is_same)?
-        };
+        // Nothing leads from there to the project.
+        deleted = caches.delete(is_worktree)?;
     }
     let what = match deleted.as_slice() {
         [] => bail!(
             "there are no caches for {}. 'hotdesk cache' lists those that exist",
             folder.display()
         ),
-        [
-            Saved {
-                owner: Owner::Worktree { folder, .. },
-                ..
-            },
-        ] => format!("the worktree {}", folder.display()),
+        all if all.iter().all(|saved| is_worktree(&saved.owner)) => {
+            format!("the worktree {}", folder.display())
+        }
         [first, others @ ..] => {
             let project = first.owner.project().unwrap_or(&folder).display();
             if others.is_empty() {

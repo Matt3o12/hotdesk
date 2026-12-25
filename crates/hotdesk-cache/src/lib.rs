@@ -122,6 +122,16 @@ impl Caches {
         Ok(found)
     }
 
+    /// The worktrees of a project that have caches, or had a session that could save some.
+    pub fn worktrees(&self, project: &Path) -> Result<Vec<Owner>> {
+        let is_worktree = |owner: &Owner| {
+            matches!(owner, Owner::Worktree { .. }) && owner.project() == Some(project)
+        };
+        let folders = self.folders()?.into_iter();
+        let owners = folders.map(|(_, owner)| owner);
+        Ok(owners.filter(is_worktree).collect())
+    }
+
     /// Whether there is any owner that matches, also if nothing was saved for it.
     pub fn contains(&self, matches: impl Fn(&Owner) -> bool) -> Result<bool> {
         Ok(self.folders()?.iter().any(|(_, owner)| matches(owner)))
@@ -508,6 +518,10 @@ mod tests {
         assert_eq!(host.content_for(&worktree("/b")), "b");
         // Nothing was saved for it so far.
         assert_eq!(host.owners().len(), 3);
+        assert_eq!(
+            host.caches.worktrees(Path::new(PROJECT_A)).unwrap().len(),
+            3
+        );
         // The deletion of the newest one was interrupted.
         fs::remove_file(a.folder.join(GENERATION)).unwrap();
         assert_eq!(host.content_for(&worktree("/new")), "b");
