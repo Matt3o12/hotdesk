@@ -23,6 +23,7 @@ hotdesk-repository.workspace = true
 hotdesk-rules.workspace = true
 hotdesk-session.workspace = true
 hotdesk-trust.workspace = true
+hotdesk-variables.workspace = true
 hotdesk-vfkit.workspace = true
 rustix.workspace = true
 signal-hook.workspace = true

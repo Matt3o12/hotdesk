@@ -228,6 +228,7 @@ dependencies = [
  "hotdesk-rules",
  "hotdesk-session",
  "hotdesk-trust",
+ "hotdesk-variables",
  "hotdesk-vfkit",
  "rustix",
  "signal-hook",
@@ -422,6 +423,15 @@ dependencies = [
  "anyhow",
  "sha2",
  "tempfile",
+]
+
+[[package]]
+name = "hotdesk-variables"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "hotdesk-config",
+ "hotdesk-rules",
 ]
 
 [[package]]

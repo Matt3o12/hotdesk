@@ -16,6 +16,9 @@ use anyhow::{Result, ensure};
 /// one.
 const MAX_SCRIPT: usize = (128 << 10) - 1;
 
+/// The SSH server ignores what comes after these.
+const MAX_VARIABLES: usize = 128;
+
 /// Exists in the VM if the program has ended with 255 by itself.
 const ENDED: &str = "/tmp/.hotdesk-exit-255";
 
@@ -58,6 +61,20 @@ impl Connection {
             "the arguments are too long: {} bytes, and {MAX_SCRIPT} are possible",
             script.len()
         );
+
+        let variables = &program.environment;
+        ensure!(
+            variables.len() <= MAX_VARIABLES,
+            "the VM would get {} environment variables, and {MAX_VARIABLES} are possible",
+            variables.len()
+        );
+        for (name, value) in variables {
+            // Linux has the same limit for a variable, which also contains its name.
+            ensure!(
+                name.len() + value.len() < MAX_SCRIPT,
+                "the environment variable {name} is too long for the VM"
+            );
+        }
 
         let mut command = self.ssh();
         command
@@ -268,6 +285,30 @@ mod tests {
         assert!(arguments.contains(&"SendEnv=TOKEN"));
         assert!(!arguments.iter().any(|a| a.contains("secret")));
         assert!(arguments.contains(&"ProxyCommand='connect' '/50%% off/it'\\''s.sock'"));
+    }
+
+    #[test]
+    fn variables_that_would_be_lost_are_refused() {
+        let connection = Connection {
+            ssh: "ssh".into(),
+            connect: "connect".into(),
+            socket: "/ssh.sock".into(),
+            user: "agent".into(),
+        };
+        let error = |environment| {
+            let program = Program {
+                environment,
+                ..Program::default()
+            };
+            let result = connection.command(&program, Path::new("/connected"));
+            result.err().map(|error| error.to_string())
+        };
+        let many = |count| (0..count).map(|n| (format!("A{n}"), "1".into())).collect();
+        assert_eq!(error(many(128)), None);
+        assert!(error(many(129)).unwrap().contains("129 environment"));
+        let message = error(vec![("LONG".into(), "secret".repeat(30_000).into())]).unwrap();
+        assert!(message.contains("LONG is too long"), "{message}");
+        assert!(!message.contains("secret"));
     }
 
     #[test]

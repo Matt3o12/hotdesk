@@ -78,7 +78,8 @@ The agent, everything it starts, and `hotdesk shell` get the same environment.
 - **More tools are one command away.** `nix run nixpkgs#<tool>` uses a pinned nixpkgs, so it
   is quick, repeatable and does not need the global registry. Such tools last until the end
   of the session.
-- **The user's own variables** only get in if the configuration forwards them.
+- **The user's own variables** only get in if the [configuration](configuration.md#variables) says so. They
+  count as set by hotdesk.
 
 ## What belongs in the shell
 

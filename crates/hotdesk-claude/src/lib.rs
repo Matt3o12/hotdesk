@@ -37,6 +37,11 @@ use crate::store::Copies;
 const VARIABLE: &str = "CLAUDE_CONFIG_DIR";
 const SETTINGS: &str = "settings.json";
 
+/// Variables that nobody else can set. This one decides which folder is mounted, and comes from the host.
+pub const RESERVED: &[&str] = &[VARIABLE];
+/// Variables of Claude Code. This crate knows which of them make sense in a VM.
+pub const DECIDED: &[&str] = &["ANTHROPIC_*", "CLAUDE*"];
+
 /// A login that Claude has stored in the state, as it does in a VM.
 const CREDENTIALS: &str = ".credentials.json";
 /// A login in the environment.

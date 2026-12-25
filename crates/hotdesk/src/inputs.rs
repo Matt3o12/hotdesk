@@ -7,12 +7,19 @@ use hotdesk_config::Config;
 use hotdesk_folders::Folders;
 use hotdesk_notice::notice;
 use hotdesk_rules::{Plan, Rule};
+use hotdesk_variables::{Claims, Wanted};
 
 use crate::{
     caches,
     files::{Files, Reader},
     settings::Settings,
     trust::Trust,
+};
+
+/// The core does not know which variables belong to a tool.
+const CLAIMS: Claims = Claims {
+    reserved: &[hotdesk_git::RESERVED, hotdesk_claude::RESERVED],
+    decided: &[hotdesk_claude::DECIDED],
 };
 
 pub struct Inputs<'a> {
@@ -23,12 +30,14 @@ pub struct Inputs<'a> {
     git: Vec<Rule>,
     files: Files<'a>,
     caches: Vec<Rule>,
+    reader: Reader<'a>,
+    variables: Wanted<'a>,
 }
 
 impl<'a> Inputs<'a> {
     /// Preparing a dev shell can take minutes. This finds out before that whether the rest is possible.
     pub fn new(
-        config: &Config,
+        config: &'a Config,
         settings: &'a Settings,
         folders: &'a Folders,
         state: &'a ClaudeState,
@@ -43,10 +52,24 @@ impl<'a> Inputs<'a> {
         let mut others = [folders.rules.clone(), git.clone()].concat();
         if config.files.active().next().is_some() {
             // The programs of the dev shell are missing, but they make no difference for the places.
-            let claude = claude(settings, folders, state, &[], &[], &trust.known())?;
+            let claude = claude(
+                settings,
+                folders,
+                state,
+                &[],
+                &[],
+                &trust.known(),
+                env::vars_os().collect(),
+            )?;
             others.extend(claude.rules);
         }
         let reader = Reader::new(folders, &state.folder);
+        let variables = Wanted::new(&config.env, CLAIMS)?;
+        for (file, origin) in variables.files() {
+            reader
+                .open(file, hotdesk_variables::MAX_SIZE)
+                .with_context(|| format!("cannot set {origin}"))?;
+        }
         let files = Files::new(config, reader, &settings.home, others)?;
         let caches = caches::rules(config, folders, &[git.clone(), files.places()].concat())?;
         Ok(Self {
@@ -57,12 +80,17 @@ impl<'a> Inputs<'a> {
             git,
             files,
             caches,
+            reader,
+            variables,
         })
     }
 
     /// Reads the rest and combines everything. `programs` are those of the dev shell. Also returns a script
     /// that asks Claude at the end whether the user trusts the project.
     pub fn plan(&self, programs: &[String]) -> Result<(Plan, Option<OsString>)> {
+        let variables = self.variables.find(env::vars_os(), &|file| {
+            self.reader.open(file, hotdesk_variables::MAX_SIZE)?.read()
+        })?;
         let claude = claude(
             self.settings,
             self.folders,
@@ -70,21 +98,21 @@ impl<'a> Inputs<'a> {
             programs,
             &self.caches,
             &self.trust.known(),
+            variables.environment.clone(),
         )?;
         for warning in &claude.warnings {
             notice(warning);
         }
-        let plan = Plan::new(
-            [
-                self.folders.rules.clone(),
-                self.git.clone(),
-                claude.rules,
-                terminal(),
-                self.files.rules()?,
-                self.caches.clone(),
-            ]
-            .concat(),
-        )?;
+        let rules = [
+            self.folders.rules.clone(),
+            self.git.clone(),
+            claude.rules,
+            terminal(),
+            self.files.rules()?,
+            self.caches.clone(),
+        ]
+        .concat();
+        let plan = Plan::new(variables.combine(rules))?;
         Ok((plan, claude.trust_question))
     }
 }
@@ -128,6 +156,7 @@ fn claude(
     programs: &[String],
     caches: &[Rule],
     trust: &hotdesk_claude::Trust,
+    environment: Vec<(OsString, OsString)>,
 ) -> Result<hotdesk_claude::Section> {
     let mut visible: Vec<_> = folders
         .rules
@@ -160,7 +189,7 @@ fn claude(
             programs: &hotdesk_claude::Programs::new(&programs),
         },
         trust,
-        env::vars_os(),
+        environment.into_iter(),
     )
 }
 

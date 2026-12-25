@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, fs, num::NonZeroU32, path::Path};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 
-use crate::{Cache, File, Memory, Mount, Switch, host_path};
+use crate::{Cache, File, Memory, Mount, Switch, Variable, host_path};
 
 /// More than anybody writes by hand.
 const MAX_SIZE: u64 = 1 << 20;
@@ -17,6 +17,7 @@ pub struct Layer {
     pub dev_shell: Option<String>,
     pub mounts: BTreeMap<String, Switch<Mount>>,
     pub files: BTreeMap<String, Switch<File>>,
+    pub env: BTreeMap<String, Switch<Variable>>,
     pub caches: BTreeMap<String, Switch<Cache>>,
     pub git: Git,
 }
@@ -51,9 +52,15 @@ impl Layer {
         for File { source, .. } in active(&mut self.files) {
             *source = host_path::resolve(source, folder, home);
         }
+        for variable in active(&mut self.env) {
+            if let Variable::File(path) = variable {
+                *path = host_path::resolve(path, folder, home);
+            }
+        }
     }
 
-    pub(crate) fn parse(content: &str) -> Result<Self> {
+    /// Paths stay as the user has written them.
+    pub fn parse(content: &str) -> Result<Self> {
         Ok(toml::from_str(content)?)
     }
 }
@@ -164,6 +171,24 @@ mod tests {
     }
 
     #[test]
+    fn variables_have_three_forms() {
+        let mut layer = Layer::parse(
+            "[env]\nA = \"1\"\nB = { file = \"b\" }\nC = { forward = true }\nD = false",
+        )
+        .unwrap();
+        layer.resolve(Path::new("/work"), Path::new("/home/me"));
+        assert_eq!(
+            layer.env.into_values().collect::<Vec<_>>(),
+            [
+                Switch(Some(Variable::Value("1".to_owned()))),
+                Switch(Some(Variable::File("/work/b".into()))),
+                Switch(Some(Variable::Forward)),
+                Switch(None),
+            ]
+        );
+    }
+
+    #[test]
     fn mistakes_are_explained() {
         for (content, message) in [
             ("memori = \"4G\"", "unknown field `memori`"),
@@ -200,6 +225,16 @@ mod tests {
                 "[files]\na = { target = \"~/.a\" }",
                 "missing field `source`",
             ),
+            ("[env]\nA = 1", "expected a text in quotes"),
+            ("[env]\nA = true", "only false is possible"),
+            ("[env]\nA = \"\\u0000\"", "cannot contain a zero"),
+            ("[env]\nA = {}", "either 'file' or 'forward'"),
+            (
+                "[env]\nA = { file = \"/a\", forward = true }",
+                "either 'file' or 'forward'",
+            ),
+            ("[env]\nA = { forward = false }", "use false instead"),
+            ("[env]\nA = { value = \"a\" }", "unknown field `value`"),
             ("[git]\nignore = true", "unknown field `ignore`"),
             ("[git]\ncopy-ignore = 1", "expected a boolean"),
             ("[caches", "TOML parse error"),

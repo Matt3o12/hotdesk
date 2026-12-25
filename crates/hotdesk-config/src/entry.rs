@@ -110,6 +110,56 @@ impl Entry for File {
     }
 }
 
+/// Where an environment variable for the VM gets its value from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Variable {
+    Value(String),
+    /// A file that contains only the value
+    File(PathBuf),
+    /// The variable with the same name on the host
+    Forward,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VariableTable {
+    file: Option<PathBuf>,
+    forward: Option<bool>,
+}
+
+impl Entry for Variable {
+    const EXPECTED: &str = "a text in quotes, { file = \"...\" }, { forward = true }";
+    type Table = VariableTable;
+
+    fn short(text: &str) -> Result<Self, String> {
+        if text.contains('\0') {
+            return Err("a variable cannot contain a zero".to_owned());
+        }
+        Ok(Self::Value(text.to_owned()))
+    }
+
+    fn long(table: VariableTable) -> Result<Self, String> {
+        match table {
+            VariableTable {
+                file: Some(file),
+                forward: None,
+            } => {
+                host_path::check(&file.to_string_lossy())?;
+                Ok(Self::File(file))
+            }
+            VariableTable {
+                file: None,
+                forward: Some(true),
+            } => Ok(Self::Forward),
+            VariableTable {
+                file: None,
+                forward: Some(false),
+            } => Err("to switch it off, use false instead of the table".to_owned()),
+            _ => Err("either 'file' or 'forward' is needed".to_owned()),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Cache {

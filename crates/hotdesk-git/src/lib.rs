@@ -26,6 +26,9 @@ const FORCED: &[(&str, &str)] = &[
     ("tag.forceSignAnnotated", "false"),
 ];
 
+/// Variables that this section needs for itself.
+pub const RESERVED: &[&str] = &["GIT_CONFIG*"];
+
 /// A folder that belongs to no repository.
 const NOWHERE: &str = "/";
 
