@@ -6,6 +6,7 @@ mod entry;
 mod host_path;
 mod layer;
 mod memory;
+mod show;
 
 use std::{
     collections::BTreeMap,

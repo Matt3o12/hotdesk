@@ -19,6 +19,7 @@ use hotdesk_folders::Added;
     override_usage = "hotdesk [OPTIONS] PROFILE [AGENT ARGUMENTS...]\n       hotdesk [OPTIONS] COMMAND",
     after_help = "Profiles:\n  claude  Claude Code\n\n\
                   Commands:\n  shell   Open a shell instead of an agent. Its arguments go to Bash\n  \
+                  config  Print the settings for a session here, and where each one comes from\n  \
                   cache   Show the caches of all projects, or delete those of one",
     disable_help_subcommand = true
 )]
@@ -52,6 +53,9 @@ pub struct Cli {
 
 #[derive(Debug, clap::Subcommand)]
 enum Start {
+    /// Print the settings for a session here, and where each one comes from
+    #[command(hide = true)]
+    Config,
     /// Show the caches of all projects and the space that they take
     #[command(hide = true)]
     Cache {
@@ -75,6 +79,8 @@ pub enum CacheAction {
 pub enum Task<'a> {
     /// Run this command in a VM.
     Run(Vec<OsString>),
+    /// Show the settings.
+    Config,
     /// Look after the caches. Without an action, show them.
     Cache(Option<&'a CacheAction>),
 }
@@ -100,6 +106,7 @@ impl Cli {
 
     pub fn task(&self) -> Result<Task<'_>> {
         let words = match &self.start {
+            Start::Config => return Ok(Task::Config),
             Start::Cache { action } => return Ok(Task::Cache(action.as_ref())),
             Start::Name(words) => words,
         };
@@ -110,7 +117,7 @@ impl Cli {
             Some("claude") => &["claude"],
             Some("shell") => &["bash", "--login"],
             _ => bail!(
-                "there is no profile or command named '{}'. Available are: claude, shell, cache",
+                "there is no profile or command named '{}'. Available are: claude, shell, config, cache",
                 name.display()
             ),
         };
@@ -159,7 +166,7 @@ mod tests {
     fn caches_can_be_shown_and_deleted() {
         let action = |args: &[&str]| match parse(args).unwrap().task().unwrap() {
             Task::Cache(action) => action.cloned(),
-            Task::Run(command) => panic!("{command:?}"),
+            Task::Run(_) | Task::Config => panic!("not the caches"),
         };
         assert_eq!(action(&["cache"]), None);
         let delete = |folder: Option<&str>| {
@@ -170,6 +177,14 @@ mod tests {
         assert_eq!(action(&["cache", "delete", "/a b"]), delete(Some("/a b")));
         assert!(parse(&["cache", "remove"]).is_err());
         assert!(!parse(&["cache"]).unwrap().starts_agent());
+    }
+
+    #[test]
+    fn options_have_an_effect_on_the_settings() {
+        let cli = parse(&["--memory", "8G", "config"]).unwrap();
+        assert!(matches!(cli.task().unwrap(), Task::Config));
+        assert!(!cli.starts_agent());
+        assert!(parse(&["config", "a"]).is_err());
     }
 
     #[test]

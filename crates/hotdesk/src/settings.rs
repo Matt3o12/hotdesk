@@ -26,7 +26,7 @@ pub struct Settings {
 
 impl Settings {
     pub fn from_environment() -> Result<Self> {
-        let home = env::home_dir().context("the home folder is unknown")?;
+        let home = home()?;
         let cache = path("HOTDESK_CACHE_DIR")?.unwrap_or_else(|| home.join(".cache/hotdesk"));
         let state = path("HOTDESK_STATE_DIR")?.unwrap_or_else(|| home.join(".local/state/hotdesk"));
         let tools = path("HOTDESK_TOOLS")?;
@@ -56,6 +56,10 @@ impl Settings {
     pub fn own(&self) -> [&Path; 2] {
         [&self.cache, &self.state]
     }
+}
+
+pub fn home() -> Result<PathBuf> {
+    env::home_dir().context("the home folder is unknown")
 }
 
 /// An absolute path from a variable. An empty one counts as missing.

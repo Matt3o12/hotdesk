@@ -13,6 +13,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use hotdesk_config::{Config, Layer, Source, Switch};
 use hotdesk_dev_shell::Choice;
 use hotdesk_folders::{Added, Folders, real};
+use hotdesk_notice::printable;
 
 use crate::{
     cli::Cli,
@@ -149,6 +150,37 @@ impl Configuration {
             self.dev_shell = choice;
         }
         self.config.apply(layer, source);
+    }
+
+    /// The settings and their sources, as text for a terminal. Reads nothing that they name.
+    pub fn show(&self) -> String {
+        let Files {
+            global,
+            has_global,
+            project,
+        } = &self.files;
+        let mut lines = vec![
+            if *has_global {
+                format!("# Global file: {}", global.display())
+            } else {
+                format!("# Global file: none, there is no {}", global.display())
+            },
+            match project {
+                Some(file) => format!("# Project file: {}", file.display()),
+                None => format!("# Project file: none, {PROJECT} is not set"),
+            },
+        ];
+        // They have no name.
+        for option in self.added.iter().filter(|added| added.origin.is_none()) {
+            let access = if option.read_only {
+                "read-only"
+            } else {
+                "writable"
+            };
+            lines.push(format!("# {ADD_DIR}: {}, {access}", option.path.display()));
+        }
+        let lines: Vec<_> = lines.iter().map(|line| printable(line)).collect();
+        format!("{}\n\n{}", lines.join("\n"), self.config.show())
     }
 
     /// Fails if a VM could change one of the files, or create one that is missing. They decide what the next VM
@@ -297,5 +329,29 @@ mod tests {
         let expected = format!("{}/shells#ci", folder.path().display());
         assert_eq!(shell(&[]), Some(expected));
         assert_eq!(shell(&["--dev-shell", "./a"]).as_deref(), Some("./a"));
+    }
+
+    #[test]
+    fn the_settings_are_shown_without_control_characters() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().join("a\n\x1b[2J");
+        fs::create_dir(&root).unwrap();
+        let options = ["--memory", "3G", "--add-dir", "/b\x07:ro"];
+        let shown = configuration(&root, "cpus = 3\n[mounts]\nnotes = \"/c\"", &options).show();
+        assert!(!shown.contains(['\x1b', '\x07']), "{shown:?}");
+        for line in [
+            "# Global file: none, there is no",
+            "# Project file: ",
+            "# --add-dir: /b\\u{7}, read-only",
+            "memory = \"3G\"  # --memory",
+            "cpus = 3  # ",
+            "notes = { path = \"/c\"",
+        ] {
+            let found = shown
+                .lines()
+                .filter(|other| other.starts_with(line))
+                .count();
+            assert_eq!(found, 1, "{line}\n{shown}");
+        }
     }
 }

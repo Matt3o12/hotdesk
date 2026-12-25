@@ -33,7 +33,7 @@ only produces rules.** The core applies the rules and does not know Git or any o
 - Git and the agents are built in and work without any configuration.
 - [Extensions](extensions.md) work in the same way, but have to be switched on.
 - Every part of a section can be switched off or replaced.
-- `hotdesk config` shows the resulting rules, so that it stays clear what the VM receives.
+- `hotdesk config` shows whether each part is on, so that it stays clear what the VM receives.
 
 ## Git
 

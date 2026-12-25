@@ -7,7 +7,13 @@ mod inputs;
 mod settings;
 mod trust;
 
-use std::{env, ffi::OsString, process::ExitCode, thread};
+use std::{
+    env,
+    ffi::OsString,
+    io::{Write, stdout},
+    process::ExitCode,
+    thread,
+};
 
 use anyhow::{Context, Result, ensure};
 use clap::Parser;
@@ -44,20 +50,27 @@ fn main() -> ExitCode {
 }
 
 fn start(cli: &Cli) -> Result<Outcome> {
+    match cli.task()? {
+        Task::Run(command) => return run(cli, &command, &settings()?),
+        // This works everywhere, and without anything that a VM needs.
+        Task::Config => {
+            let configuration = Configuration::load(cli, &settings::home()?)?;
+            stdout().write_all(configuration.show().as_bytes())?;
+        }
+        Task::Cache(None) => caches::list(&settings()?)?,
+        Task::Cache(Some(CacheAction::Delete { folder })) => {
+            caches::delete(&settings()?, folder.as_deref())?;
+        }
+    }
+    Ok(Outcome::Exited(0))
+}
+
+fn settings() -> Result<Settings> {
     ensure!(
         cfg!(target_os = "macos"),
         "hotdesk cannot start VMs on this system yet, only on macOS"
     );
-    let task = cli.task()?;
-    let settings = Settings::from_environment()?;
-    match task {
-        Task::Run(command) => return run(cli, &command, &settings),
-        Task::Cache(None) => caches::list(&settings)?,
-        Task::Cache(Some(CacheAction::Delete { folder })) => {
-            caches::delete(&settings, folder.as_deref())?;
-        }
-    }
-    Ok(Outcome::Exited(0))
+    Settings::from_environment()
 }
 
 /// Runs a command in a VM.

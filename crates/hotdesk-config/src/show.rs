@@ -1,0 +1,195 @@
+//! Prints settings in the same form as in a file, each with its source.
+//!
+//! The text can come from anywhere, so nothing in it may control the terminal or look like another line.
+
+use std::fmt::Write;
+
+use hotdesk_notice::{is_visible, printable};
+
+use crate::{Cache, Config, Entries, File, Kind, Mount, Source, Switch, Variable};
+
+impl Config {
+    /// Can be used as a file again. Contains no secrets, only where they are.
+    pub fn show(&self) -> String {
+        let mut text = String::new();
+        let mut line = |name: &str, value: &str, source: &Source| {
+            let source = printable(&source.to_string());
+            let _ = writeln!(text, "{name} = {value}  # {source}");
+        };
+        let Self {
+            memory,
+            cpus,
+            dev_shell,
+            mounts,
+            files,
+            env,
+            caches,
+            git,
+        } = self;
+        line("memory", &quote(&memory.value.to_string()), &memory.source);
+        line("cpus", &cpus.value.to_string(), &cpus.source);
+        match &dev_shell.value {
+            Some(name) => line("dev-shell", &quote(name), &dev_shell.source),
+            None => text.push_str("# dev-shell: that of the project, if it has one\n"),
+        }
+        section(&mut text, "mounts", mounts, |Mount { path, read_only }| {
+            let path = quote(&path.display().to_string());
+            format!("{{ path = {path}, read-only = {read_only} }}")
+        });
+        section(&mut text, "files", files, |File { source, target }| {
+            let source = quote(&source.display().to_string());
+            match target {
+                Some(target) => format!("{{ source = {source}, target = {} }}", quote(target)),
+                None => source,
+            }
+        });
+        section(&mut text, "env", env, |variable| match variable {
+            Variable::Value(value) => quote(value),
+            Variable::File(path) => format!("{{ file = {} }}", quote(&path.display().to_string())),
+            Variable::Forward => "{ forward = true }".to_owned(),
+        });
+        section(&mut text, "caches", caches, |Cache { path, kind }| {
+            let Kind::Copy = kind;
+            format!("{{ path = {}, type = \"copy\" }}", quote(path))
+        });
+        text.push_str("\n[git]\n");
+        for (name, setting) in [
+            ("copy-ignore", &git.copy_ignore),
+            ("other-worktrees", &git.other_worktrees),
+        ] {
+            let source = printable(&setting.source.to_string());
+            let _ = writeln!(text, "{name} = {}  # {source}", setting.value);
+        }
+        text
+    }
+}
+
+fn section<T>(text: &mut String, name: &str, entries: &Entries<T>, show: impl Fn(&T) -> String) {
+    if entries.0.is_empty() {
+        return;
+    }
+    let _ = writeln!(text, "\n[{name}]");
+    for (name, setting) in &entries.0 {
+        let value = match &setting.value {
+            Switch(Some(value)) => show(value),
+            Switch(None) => "false".to_owned(),
+        };
+        let source = printable(&setting.source.to_string());
+        let _ = writeln!(text, "{} = {value}  # {source}", key(name));
+    }
+}
+
+fn key(name: &str) -> String {
+    let is_plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+    if !name.is_empty() && name.chars().all(is_plain) {
+        name.to_owned()
+    } else {
+        quote(name)
+    }
+}
+
+/// A string for TOML, on one line
+fn quote(text: &str) -> String {
+    let mut quoted = String::from('"');
+    for c in text.chars() {
+        match c {
+            '"' | '\\' => quoted.extend(['\\', c]),
+            '\n' => quoted.push_str("\\n"),
+            '\t' => quoted.push_str("\\t"),
+            c if is_visible(c) => quoted.push(c),
+            c => {
+                let _ = write!(quoted, "\\U{:08X}", u32::from(c));
+            }
+        }
+    }
+    quoted.push('"');
+    quoted
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Layer;
+
+    const CONTENT: &str = r#"
+        memory = "1536M"
+        dev-shell = "~/shells#ci"
+        [mounts]
+        notes = "/notes"
+        "with space" = false
+        [files]
+        a = "/a"
+        b = { source = "/b", target = "~/.b" }
+        [env]
+        "RUST_*" = { forward = true }
+        FIXED = "quote \" and \\"
+        TOKEN = { file = "/token" }
+        [caches]
+        build = "target"
+        [git]
+        copy-ignore = false
+    "#;
+
+    fn config(content: &str, file: &str) -> Config {
+        let mut config = Config::default();
+        config.apply(Layer::parse(content).unwrap(), &Source::File(file.into()));
+        config
+    }
+
+    #[test]
+    fn every_setting_has_a_source() {
+        let mut config = config(CONTENT, "/x.toml");
+        config.cpus.value = 3.try_into().unwrap();
+        assert_eq!(
+            config.show(),
+            r#"memory = "1536M"  # /x.toml
+cpus = 3  # default
+dev-shell = "~/shells#ci"  # /x.toml
+
+[mounts]
+notes = { path = "/notes", read-only = false }  # /x.toml
+"with space" = false  # /x.toml
+
+[files]
+a = "/a"  # /x.toml
+b = { source = "/b", target = "~/.b" }  # /x.toml
+
+[env]
+FIXED = "quote \" and \\"  # /x.toml
+"RUST_*" = { forward = true }  # /x.toml
+TOKEN = { file = "/token" }  # /x.toml
+
+[caches]
+build = { path = "target", type = "copy" }  # /x.toml
+
+[git]
+copy-ignore = false  # /x.toml
+other-worktrees = true  # default
+"#
+        );
+    }
+
+    #[test]
+    fn the_result_means_the_same_as_the_files() {
+        let strange = "[env]\nA = \"\\u001b]0;x\\u0007\\n# B\\u202e \\u00e9\\t\"\n\
+                       [mounts]\n\"a\\nb = 1\" = \"/\\u0000\\u009b\"";
+        assert!(
+            Layer::parse(strange).is_err(),
+            "a zero is no part of a path"
+        );
+        for content in [CONTENT, &strange.replace("\\u0000", ""), ""] {
+            let first = config(content, "/x\n\x1b.toml");
+            let shown = first.show();
+            assert!(
+                shown.chars().all(|c| c == '\n' || is_visible(c)),
+                "{shown:?}"
+            );
+            let second = config(&shown, "/x\n\x1b.toml");
+            assert_eq!(second.mounts, first.mounts);
+            assert_eq!(second.files, first.files);
+            assert_eq!(second.env, first.env);
+            assert_eq!(second.caches, first.caches);
+            assert_eq!(second.show().lines().count(), shown.lines().count());
+        }
+    }
+}
