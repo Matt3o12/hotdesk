@@ -1,0 +1,16 @@
+[package]
+name = "hotdesk-git"
+description = "Rules that make Git work in a VM as the user expects"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+hotdesk-repository.workspace = true
+hotdesk-rules.workspace = true
+
+[lints]
+workspace = true

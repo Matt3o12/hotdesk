@@ -25,6 +25,7 @@ tempfile = "3"
 
 hotdesk-disk.path = "crates/hotdesk-disk"
 hotdesk-folders.path = "crates/hotdesk-folders"
+hotdesk-git.path = "crates/hotdesk-git"
 hotdesk-repository.path = "crates/hotdesk-repository"
 hotdesk-rules.path = "crates/hotdesk-rules"
 hotdesk-run.path = "crates/hotdesk-run"

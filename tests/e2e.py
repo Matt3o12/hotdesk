@@ -854,6 +854,358 @@ class Folders(ProjectTest):
         self.assertIn(b"did not confirm", stderr)
 
 
+class GitTest(ProjectTest):
+    def test_commits_are_correct_on_the_host(self):
+        main = self.repository()
+        linked = self.worktree(main, "linked")
+        # Would need a program and a key that only the host has
+        for key in "commit.gpgSign", "tag.gpgSign":
+            self.git("config", key, "true", cwd=main)
+        for folder in main, linked:
+            with self.subTest(folder.name):
+                self.script(
+                    """
+                    git status --porcelain
+                    echo second >> file
+                    git commit -qam "from the VM"
+                    git tag -m tag "$1"
+                    """,
+                    f"tag-{folder.name}",
+                    cwd=folder,
+                )
+                log = self.git("log", "-1", "--format=%an|%ae|%cn|%s", cwd=folder)
+                self.assertEqual(log, "Global|global@example.com|Global|from the VM")
+                self.assertEqual(
+                    self.git("show", "HEAD:file", cwd=folder), "first\nsecond"
+                )
+                self.assertEqual(self.git("status", "--porcelain", cwd=folder), "")
+                for name in "HEAD", f"tag-{folder.name}":
+                    content = self.git("cat-file", "-p", name, cwd=folder)
+                    self.assertNotIn("SIGNATURE", content)
+                self.assertEqual(self.git("fsck", "--strict", cwd=folder), "")
+
+    def test_other_worktrees_are_read_only(self):
+        main = self.repository()
+        project = self.worktree(main, "project")
+        nested = self.worktree(main, "main/nested")
+        inside = self.worktree(main, "project/inside")
+        other = self.worktree(main, "other")
+        self.script(
+            """
+            for folder; do
+                cat "$folder/file" > /dev/null
+                ! sudo touch "$folder/new" 2> /dev/null
+            done
+            # Belongs to the project
+            touch inside/new
+            """,
+            main,
+            nested,
+            other,
+            cwd=project,
+        )
+        self.assertTrue((inside / "new").exists())
+
+    def test_worktrees_stay_registered(self):
+        main = self.repository()
+        project = self.worktree(main, "project")
+        self.worktree(main, "main/nested")
+        self.worktree(main, "project/inside")
+        # More than are mounted
+        for number in range(12):
+            self.worktree(main, f"many/{number}")
+        registered = self.git("worktree", "list", cwd=main)
+        for folder in project, main:
+            with self.subTest(folder.name):
+                command = "git worktree prune -v && git gc -q && git worktree list"
+                result = run("shell", "-c", command, cwd=folder)
+                self.assertEqual(result.returncode, 0)
+                self.assertIn(b"other worktrees cannot be read", result.stderr)
+                self.assertEqual(len(result.stdout.splitlines()), 16)
+                self.assertEqual(self.git("worktree", "list", cwd=main), registered)
+                self.git("fsck", "--strict", cwd=main)
+
+    def test_identities_and_ignored_files(self):
+        project, own, included, main = (
+            self.repository(name)
+            for name in ("project", "own", "in*[cluded]", "in*[cluded] main")
+        )
+        # Only its shared Git folder has a name that matches.
+        linked = self.worktree(main, "linked")
+        self.git("config", "user.name", 'Own "x" \\ ä', cwd=own)
+        (self.root / "identity").write_text("[user]\n\temail = included@example.com\n")
+        ignore = self.root / "ignore"
+        ignore.write_text("*.ignored\n")
+        config = self.root / "gitconfig"
+        self.git("config", "--file", config, "include.path", GIT_CONFIG, cwd=ROOT)
+        self.git("config", "--file", config, "core.excludesFile", ignore, cwd=ROOT)
+        # The pattern has a quote and brackets.
+        pattern = "gitdir:**/in[*][[]cluded[]]*/**"
+        key = f"includeIf.{pattern}.path"
+        self.git("config", "--file", config, key, self.root / "identity", cwd=ROOT)
+        output = self.script(
+            """
+            touch a.ignored b; git status --porcelain
+            for folder; do
+                git -C "$folder" commit -q --allow-empty -m new
+                git -C "$folder" log -1 --format='%an|%ae'
+            done
+            git init -q ~/new; cd ~/new; git commit -q --allow-empty -m new
+            git log -1 --format='%an|%ae'
+            """,
+            project,
+            own,
+            included,
+            linked,
+            cwd=project,
+            options=[f"--add-dir={folder}" for folder in (own, included, linked)],
+            env=environment(GIT_CONFIG_GLOBAL=config),
+        )
+        self.assertEqual(
+            output.splitlines(),
+            [
+                "?? b",
+                "Global|global@example.com",
+                'Own "x" \\ ä|global@example.com',
+                "Global|included@example.com",
+                "Global|included@example.com",
+                "Global|global@example.com",
+            ],
+        )
+
+    def test_without_an_identity_commits_fail(self):
+        result = run(
+            "shell",
+            "-c",
+            "git commit --allow-empty -m new",
+            cwd=self.repository(),
+            env=environment(GIT_CONFIG_GLOBAL="/dev/null"),
+        )
+        self.assertEqual(result.returncode, 128)
+        self.assertIn(b"auto-detection is disabled", result.stderr)
+
+    def test_a_repository_cannot_run_programs_on_the_host(self):
+        project = self.repository()
+        linked = self.worktree(project, "linked")
+        trace = ROOT / "trace"
+        program = self.root / "program"
+        program.write_text(f"#!/bin/sh\necho \"$0 $@\" >> '{trace}'\n")
+        program.chmod(0o755)
+        hooks = project / ".git/hooks"
+        hooks.mkdir(exist_ok=True)
+        for hook in "post-index-change", "reference-transaction", "post-checkout":
+            shutil.copy(program, hooks / hook)
+        for key in (
+            "core.fsmonitor",
+            "core.pager",
+            "pager.config",
+            "alias.config",
+            "core.sshCommand",
+            "core.editor",
+            "credential.helper",
+            "gpg.program",
+            "diff.external",
+        ):
+            value = f"!{program}" if key.startswith("alias") else program
+            self.git("config", key, value, cwd=project)
+        # This does run them.
+        self.git("status", cwd=project)
+        self.assertTrue(trace.exists())
+        trace.unlink()
+        for folder in project, linked:
+            self.script("true", cwd=folder)
+        self.assertFalse(trace.exists())
+
+    def test_a_vm_cannot_make_the_next_one_see_more(self):
+        secret = self.folder("documents")
+        (secret / "secret").write_text("top-secret")
+        other = self.repository("other")
+        other_tree = self.worktree(other, "other-tree")
+        main = self.repository()
+        linked = self.worktree(main, "linked")
+        count = (
+            "grep -c virtiofs /proc/mounts; sudo grep -r top-secret /etc /home || true"
+        )
+
+        # What an agent could do in a session
+        self.script(
+            """
+            git config core.worktree "$1"
+            git config core.excludesFile "$1/secret"
+            cd .git/worktrees
+            mkdir a b
+            echo "$1/.git" > a/gitdir
+            echo "$2/.git" > b/gitdir
+            ln -s "$3/.git/worktrees/other-tree" other-tree
+            """,
+            secret,
+            other_tree,
+            other,
+            cwd=main,
+        )
+        # The project and the linked worktree
+        self.assertEqual(self.script(count, cwd=main), "2\n")
+        self.git(
+            "config", "--file", ".git/config", "--unset", "core.worktree", cwd=main
+        )
+
+        for target in other / ".git", other / ".git/worktrees/other-tree":
+            with self.subTest(target):
+                self.script('echo "gitdir: $1" > .git', target, cwd=linked)
+                self.assert_refused("does not refer back", cwd=linked)
+                self.git("worktree", "repair", linked, cwd=main)
+
+    def test_a_configuration_that_never_ends(self):
+        project = self.repository()
+        os.mkfifo(self.root / "fifo")
+        self.git("config", "include.path", self.root / "fifo", cwd=project)
+        begin = time.monotonic()
+        self.assert_refused("does not finish", cwd=project)
+        self.assertLess(time.monotonic() - begin, 15)
+
+    def test_a_project_does_not_grow_when_its_git_file_is_lost(self):
+        main = self.repository()
+        nested = self.worktree(main, "main/nested")
+        allow = ["-c", "protocol.file.allow=always"]
+        source = self.repository("source")
+        self.git(*allow, "submodule", "add", "-q", source, "module", cwd=main)
+        self.git("commit", "-qam", "module", cwd=main)
+        for folder, *repair in (
+            (nested, "worktree", "repair"),
+            (main / "module", *allow, "submodule", "update", "--init"),
+        ):
+            with self.subTest(folder.name):
+                self.script("rm .git", cwd=folder)
+                self.assert_refused("without its .git", cwd=folder)
+                self.git(*repair, cwd=main)
+                self.script("git status", cwd=folder)
+
+    def test_added_worktrees(self):
+        source = self.repository()
+        bare = self.root / "bare.git"
+        self.git("clone", "-q", "--bare", source, bare, cwd=self.root)
+        tree = self.worktree(bare, "tree")
+        project = self.folder("project")
+        added = [["--add-dir", f"{bare}:ro"], ["--add-dir", str(tree)]]
+        for first, second in added, reversed(added):
+            self.assert_refused(
+                f"{tree} needs to write to {bare}", *first, *second, cwd=project
+            )
+
+        # Git also works in a read-only one, no matter how many worktrees the project has.
+        main = self.repository("many")
+        for number in range(11):
+            self.worktree(main, f"trees/{number}")
+        result = run(
+            *("--add-dir", f"{tree}:ro", "shell", "-c", 'git -C "$1" log --format=%s'),
+            *("sh", tree),
+            cwd=main,
+        )
+        self.assertEqual(result.stdout, b"first\n", result.stderr)
+
+        # Without usable Git data, the files are still there.
+        shutil.move(tree, self.root / "moved")
+        result = run(
+            *("--add-dir", f"{self.root}/moved:ro", "shell", "-c", 'cat "$1/file"'),
+            *("sh", self.root / "moved"),
+            cwd=project,
+        )
+        self.assertEqual(result.stdout, b"first\n")
+        self.assertIn(b"Git will not work in", result.stderr)
+        self.assert_refused(
+            "does not refer back", "--add-dir", f"{self.root}/moved", cwd=project
+        )
+
+    def test_other_cases_lead_to_the_same_folder(self):
+        main = self.repository()
+        project = self.worktree(main, "project")
+        self.worktree(main, "other")
+        self.worktree(main, "main/nested")
+        entries = main / ".git/worktrees"
+        for path in *entries.glob("*/gitdir"), project / ".git":
+            text = path.read_text()
+            head, _, tail = text.partition(str(self.root))
+            path.write_text(
+                f"{head}{self.root}{tail.swapcase()}".replace(".GIT", ".git")
+            )
+        expected = sorted(p.name for p in entries.iterdir())
+        # In the last case, the host resolves the paths, because the VM sees everything.
+        for folder, *options in (project,), (main,), (project, "--add-dir", self.root):
+            with self.subTest(folder.name, options=options):
+                self.script(
+                    "git worktree prune; git commit -q --allow-empty -m new",
+                    cwd=folder,
+                    options=map(str, options),
+                )
+                self.assertEqual(sorted(p.name for p in entries.iterdir()), expected)
+                self.assertEqual(
+                    self.git("log", "-1", "--format=%s", cwd=folder), "new"
+                )
+
+    def test_very_many_worktrees(self):
+        main = self.repository()
+        # As Git would create them, but much faster
+        for number in range(1300):
+            folder = self.folder(f"trees/{number}")
+            entry = main / f".git/worktrees/{number}"
+            entry.mkdir(parents=True)
+            (entry / "gitdir").write_text(f"{folder}/.git\n")
+            (entry / "commondir").write_text("../..\n")
+            (entry / "HEAD").write_text("ref: refs/heads/main\n")
+            (folder / ".git").write_text(f"gitdir: {entry}\n")
+        begin = time.monotonic()
+        result = run("shell", "-c", "git worktree prune; ls .git/worktrees", cwd=main)
+        self.assertEqual(len(result.stdout.splitlines()), 1300, result.stderr)
+        self.assertLess(time.monotonic() - begin, 10)
+
+    def test_a_submodule_is_a_project_of_its_own(self):
+        source = self.repository("source")
+        main = self.repository()
+        allow = ["-c", "protocol.file.allow=always"]
+        self.git(*allow, "submodule", "add", "-q", source, "module", cwd=main)
+        self.script(
+            "git commit -q --allow-empty -m new; ! ls ../file 2> /dev/null",
+            cwd=main / "module",
+        )
+        log = self.git("log", "-1", "--format=%an %s", cwd=main / "module")
+        self.assertEqual(log, "Global new")
+        # Also as a part of the whole
+        self.script("git -C module commit -q --allow-empty -m again", cwd=main)
+
+    def test_a_bare_repository_with_worktrees(self):
+        folder = self.folder("project")
+        self.git("clone", "-q", "--bare", self.repository(), ".bare", cwd=folder)
+        (folder / ".git").write_text("gitdir: ./.bare\n")
+        one = self.worktree(folder, "project/one")
+        two = self.worktree(folder, "project/two")
+        (folder / "notes").touch()
+        self.script(
+            """
+            git commit -q --allow-empty -m new
+            git worktree prune
+            ! sudo touch "$1/new" 2> /dev/null
+            ! ls ../notes 2> /dev/null
+            """,
+            two,
+            cwd=one,
+        )
+        self.assertEqual(self.git("log", "-1", "--format=%s", cwd=one), "new")
+        self.script("git worktree prune", cwd=folder / ".bare")
+        listed = self.git("worktree", "list", cwd=folder)
+        self.assertEqual(len(listed.splitlines()), 3)
+
+    def test_a_separate_git_folder_has_to_be_allowed(self):
+        folder = self.folder("project")
+        git_dir = self.root / "data"
+        self.git("init", "-q", "--separate-git-dir", git_dir, cwd=folder)
+        self.assert_refused("--add-dir", cwd=folder)
+        self.script(
+            "git commit -q --allow-empty -m new",
+            cwd=folder,
+            options=["--add-dir", str(git_dir)],
+        )
+
+
 class StartTime(Test):
     def test_start_time(self):
         first, total = [], []

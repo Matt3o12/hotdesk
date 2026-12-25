@@ -156,6 +156,7 @@ dependencies = [
  "anyhow",
  "clap",
  "hotdesk-folders",
+ "hotdesk-git",
  "hotdesk-repository",
  "hotdesk-rules",
  "hotdesk-session",
@@ -187,6 +188,15 @@ dependencies = [
  "hotdesk-repository",
  "hotdesk-rules",
  "tempfile",
+]
+
+[[package]]
+name = "hotdesk-git"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "hotdesk-repository",
+ "hotdesk-rules",
 ]
 
 [[package]]

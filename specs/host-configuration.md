@@ -36,11 +36,18 @@ copying the user's. Editors, pagers and diff tools in the original are often hos
 
 - **Identity:** name and email, as Git on the host resolves them for the project and for
   every added repository. Different identities for different repositories keep working. If
-  there is none, commits fail instead of using an invented one.
+  there is none, commits fail instead of using an invented one. Repositories inside a mounted one
+  use its identity. New ones elsewhere in the VM get the user's global one.
 - **Ignore rules:** a copy of the user's global ignore file, so that an agent does not commit
-  files that Git hides on the host.
+  files that Git hides on the host. Only the user's configuration decides which file that is, not
+  the project's, because an agent could make it name any file. If the user keeps this file or
+  Git's configuration in a folder that an agent can write to, such as a project with dotfiles, the
+  agent decides what the next VM gets a copy of.
 - **Safe defaults for a VM:** no commit signing, and Git does not clean up worktrees that it
   cannot see.
+
+An agent can write to a repository's configuration, and Git runs programs that are named there.
+hotdesk therefore only uses Git on the host to read settings, which runs none of them.
 
 Aliases and other preferences are not passed on. A user who wants them can provide a Git
 configuration for the VM, which is applied on top.

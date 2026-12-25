@@ -58,7 +58,9 @@ fn start(cli: &Cli) -> Result<Outcome> {
     for warning in &folders.warnings {
         notice(warning);
     }
-    let plan = Plan::new([folders.rules, terminal()].concat())?;
+    let git = hotdesk_git::rules(&settings.git, &folders.repositories)
+        .context("cannot find out who you are for Git")?;
+    let plan = Plan::new([folders.rules, git, terminal()].concat())?;
     if !plan.left_out.is_empty() {
         notice(&format!(
             "{} other worktrees cannot be read in the VM, because there are too many",
