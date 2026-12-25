@@ -9,8 +9,8 @@ pub struct Machine {
     pub cmdline: String,
     pub cpus: u32,
     pub memory_mib: u64,
-    /// A raw image that belongs to this VM alone.
-    pub disk: PathBuf,
+    /// Raw images that belong to this VM alone. The first one is the system's.
+    pub disks: Vec<PathBuf>,
     pub channels: Vec<Channel>,
     pub shares: Vec<Share>,
     /// The vsock port of a guest agent that can set the clock after the host slept.

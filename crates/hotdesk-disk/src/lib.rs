@@ -9,7 +9,7 @@ use std::{
     fs::{self, File, FileTimes, TryLockError},
     hash::{DefaultHasher, Hash, Hasher},
     io::{ErrorKind, Read, Write},
-    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+    os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     process::Command,
     thread::sleep,
@@ -69,10 +69,7 @@ impl Template<'_> {
                     Ok(file) => {
                         // Remember when it was last used.
                         file.set_times(FileTimes::new().set_modified(SystemTime::now()))?;
-                        // This makes a clone where the file system can do it.
-                        fs::copy(&template, target)
-                            .with_context(|| format!("cannot create {}", target.display()))?;
-                        return Ok(());
+                        return clone(&template, target);
                     }
                     Err(error) if error.kind() == ErrorKind::NotFound => {}
                     Err(error) => {
@@ -93,8 +90,8 @@ impl Template<'_> {
         }
     }
 
-    /// The name depends on everything that decides about the content.
-    fn path(&self) -> Result<PathBuf> {
+    /// Stands for everything that decides about the content.
+    pub fn id(&self) -> Result<String> {
         let image = self
             .image
             .canonicalize()
@@ -107,7 +104,11 @@ impl Template<'_> {
         metadata.len().hash(&mut hasher);
         metadata.modified()?.hash(&mut hasher);
         metadata.ino().hash(&mut hasher);
-        Ok(self.folder.join(format!("{:016x}.img", hasher.finish())))
+        Ok(format!("{:016x}", hasher.finish()))
+    }
+
+    fn path(&self) -> Result<PathBuf> {
+        Ok(self.folder.join(self.id()?).with_extension("img"))
     }
 
     /// Waits for the lock, but not when the user wants to stop.
@@ -214,6 +215,25 @@ impl Template<'_> {
     }
 }
 
+/// Creates a copy that does not use space until one of the two changes, where the file system can do
+/// that. Nobody may write to the disk at the same time.
+pub fn clone(disk: &Path, target: &Path) -> Result<()> {
+    fs::copy(disk, target).with_context(|| format!("cannot create {}", target.display()))?;
+    Ok(())
+}
+
+/// Whether the file system on a disk was unmounted properly and without errors. Without a journal, it
+/// could be damaged otherwise.
+pub fn is_clean(disk: &Path) -> Result<bool> {
+    // In the superblock of ext4: a fixed number, followed by the state
+    const PLACE: u64 = 1024 + 56;
+    const EXT4: [u8; 2] = [0x53, 0xef];
+    const CLEAN: [u8; 2] = [1, 0];
+    let mut found = [0; 4];
+    File::open(disk)?.read_exact_at(&mut found, PLACE)?;
+    Ok(found == [EXT4, CLEAN].concat().as_slice())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -299,6 +319,20 @@ mod tests {
         assert!(format!("{error:#}").contains("broken"));
         assert_eq!(setup.files(), ["lock"]);
         assert!(!target.exists());
+    }
+
+    #[test]
+    fn a_disk_is_only_clean_after_an_unmount() {
+        let folder = tempfile::tempdir().unwrap();
+        let disk = folder.path().join("disk");
+        let mut content = vec![0; 4096];
+        for (state, is_clean) in [(1, true), (0, false), (2, false), (3, false)] {
+            content.splice(1080..1084, [0x53, 0xef, state, 0]);
+            fs::write(&disk, &content).unwrap();
+            assert_eq!(super::is_clean(&disk).unwrap(), is_clean, "{state}");
+        }
+        fs::write(&disk, vec![0; 4096]).unwrap();
+        assert!(!super::is_clean(&disk).unwrap());
     }
 
     #[test]

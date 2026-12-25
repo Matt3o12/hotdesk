@@ -1,29 +1,35 @@
-//! One session: start a VM, connect the terminal to a program in it, delete the VM.
+//! One session: start a VM, connect the terminal to a program in it, delete the VM. Or a VM that only
+//! prepares its own disk for later sessions.
 
 mod console;
 mod signals;
+mod vm;
 
 use std::{
     ffi::OsString,
-    fs::{self, File},
-    os::unix::process::CommandExt,
+    fmt, fs,
+    io::{IsTerminal, stderr},
+    os::fd::AsFd,
     path::{Path, PathBuf},
-    process::{Child, ExitStatus, Stdio},
-    thread::sleep,
+    process::Stdio,
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, Error, Result, anyhow, ensure};
+use anyhow::{Context, Result, anyhow, ensure};
 use hotdesk_disk::{Progress, Template};
 use hotdesk_notice::notice;
 use hotdesk_rules::{Access, Mount, Plan, USER};
 use hotdesk_run::{Run, remove_dead};
 use hotdesk_ssh::{Connection, Program};
 use hotdesk_terminal::Terminal;
-use hotdesk_vm::{Backend, Channel, Direction, Machine, Share};
-use rustix::process::{Pid, Signal, kill_process};
+use hotdesk_vm::{Backend, Channel, Direction, Launch, Machine, Share};
+use rustix::termios::tcgetwinsize;
 
-use crate::{console::Console, signals::Signals};
+pub use crate::signals::Signals;
+use crate::{
+    console::Console,
+    vm::{Client, End, Vm},
+};
 
 // What the image promises, see nix/vm-image/default.nix.
 const SSH_PORT: u32 = 22;
@@ -40,17 +46,8 @@ const START_TIMEOUT: Duration = Duration::from_secs(30);
 /// is written.
 const DISK_SIZE: u64 = 64 << 30;
 
-/// How ssh reports its own errors.
-const SSH_ERROR: u8 = 255;
-
-/// How long to look for the reason when the connection is lost.
-const LOST_TIMEOUT: Duration = Duration::from_secs(2);
-
-/// How long the VM may take to finish writing to folders of the host. Usually this is a matter of
-/// milliseconds.
-const FLUSH_TIMEOUT: Duration = Duration::from_secs(10);
-
 /// Everything a session needs to know.
+#[derive(Clone)]
 pub struct Setup<'a> {
     pub backend: &'a dyn Backend,
     pub tools: Tools,
@@ -59,6 +56,8 @@ pub struct Setup<'a> {
     pub kernel: PathBuf,
     /// Folder with the system disk and the kernel command line that belongs to it.
     pub image: PathBuf,
+    /// A disk that [`prepare`] has made from the same image. Otherwise, the VM starts with the image.
+    pub prepared: Option<PathBuf>,
     pub cpus: u32,
     pub memory_mib: u64,
     /// What to run in the VM.
@@ -69,8 +68,21 @@ pub struct Setup<'a> {
     pub plan: &'a Plan,
 }
 
+/// What to do with a VM that prepares its own disk.
+pub struct Preparation<'a> {
+    /// A second disk for the VM. It gets a clone.
+    pub other_disk: Option<PathBuf>,
+    /// The program leaves this file in the VM if it succeeds.
+    pub result: &'a str,
+    /// A script for the VM's root, after the program has succeeded.
+    pub finish: &'a str,
+    /// Receives the disk after the VM has shut down, and the content of the file. The disk is deleted
+    /// if it is not moved.
+    pub keep: &'a dyn Fn(&Path, &[u8]) -> Result<()>,
+}
+
 /// Programs on the host.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Tools {
     pub ssh: PathBuf,
     pub connect: PathBuf,
@@ -85,24 +97,6 @@ pub enum Outcome {
     Stopped(i32),
 }
 
-/// Why a session has ended. It also tells whether the VM can still be used, for example to finish
-/// writing to folders of the host.
-#[derive(Debug)]
-enum End {
-    /// The program has ended by itself. The VM still runs.
-    Program(u8),
-    /// The user wants to stop. The VM still runs if it was ready.
-    Stopped,
-    /// The VM has stopped, was restarted, or cannot be reached.
-    VmLost(Error),
-}
-
-impl From<Error> for End {
-    fn from(error: Error) -> Self {
-        Self::VmLost(error)
-    }
-}
-
 /// What is known about a session, also if it has failed.
 #[derive(Debug, Default)]
 struct State {
@@ -112,12 +106,45 @@ struct State {
     unsaved: bool,
 }
 
-/// Returns when the VM is gone.
-pub fn run(setup: &Setup) -> Result<Outcome> {
-    let signals = Signals::register()?;
+impl Setup<'_> {
+    /// How the disk for new VMs is made. It is only made when it is needed.
+    fn template(&self) -> Template<'_> {
+        template(&self.cache, &self.image, &self.tools)
+    }
+}
+
+fn template<'a>(cache: &Path, image: &Path, tools: &'a Tools) -> Template<'a> {
+    Template {
+        folder: cache.join("templates"),
+        image: image.join("root.img"),
+        size: DISK_SIZE,
+        resize2fs: &tools.resize2fs,
+    }
+}
+
+/// Stands for the system that new VMs have. A prepared disk only fits as long as this is the same.
+pub fn system(cache: &Path, image: &Path, tools: &Tools) -> Result<String> {
+    template(cache, image, tools).id()
+}
+
+/// The prepared disk of a [`Setup`] was deleted before the VM could start. Nothing has happened yet, so
+/// another one can be used.
+#[derive(Debug)]
+pub struct DiskGone;
+
+impl fmt::Display for DiskGone {
+    fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        formatter.write_str("the prepared disk was deleted")
+    }
+}
+
+impl std::error::Error for DiskGone {}
+
+/// Runs a program for the user. Fails with [`DiskGone`] if that is the reason. Returns when the VM is gone.
+pub fn run(setup: &Setup, signals: &Signals) -> Result<Outcome> {
     let terminal = Terminal::save();
     let mut state = State::default();
-    let result = run_in_vm(setup, &signals, &terminal, &mut state);
+    let result = run_in_vm(setup, signals, &terminal, &mut state);
 
     let stopped = signals.stop();
     let ended_by_itself = matches!(result, Ok(End::Program(_))) && stopped.is_none();
@@ -132,7 +159,20 @@ pub fn run(setup: &Setup) -> Result<Outcome> {
              may be missing in your folders",
         );
     }
-    if let Some(signal) = stopped {
+    outcome(result, signals)
+}
+
+/// Runs a program that changes the VM's own disk, which is kept if this succeeds. What the program
+/// writes goes to standard error, and it gets no input.
+pub fn prepare(setup: &Setup, preparation: &Preparation, signals: &Signals) -> Result<Outcome> {
+    let terminal = Terminal::save();
+    let result = prepare_in_vm(setup, preparation, signals);
+    terminal.restore();
+    outcome(result, signals)
+}
+
+fn outcome(result: Result<End>, signals: &Signals) -> Result<Outcome> {
+    if let Some(signal) = signals.stop() {
         // Errors are only a consequence.
         return Ok(Outcome::Stopped(signal));
     }
@@ -143,100 +183,147 @@ pub fn run(setup: &Setup) -> Result<Outcome> {
     }
 }
 
+/// A VM that is about to start, with everything that can fail before that.
+struct Prestart {
+    run: Run,
+    machine: Machine,
+    launch: Launch,
+    connection: Connection,
+    root: Connection,
+}
+
+impl Prestart {
+    fn new(setup: &Setup, has_other_disk: bool, signals: &Signals) -> Result<Self> {
+        ensure!(
+            setup.memory_mib >= MIN_MEMORY_MIB,
+            "the VM needs at least {MIN_MEMORY_MIB} MB of memory"
+        );
+        let stopped = || signals.stop().is_some();
+        let runs = setup.cache.join("runs");
+        if let Err(error) = remove_dead(&runs, &stopped)
+            && !stopped()
+        {
+            // This does not affect a new VM.
+            notice(format!("{error:#}"));
+        }
+        let run = Run::create(&runs, &stopped)?;
+        let folder = run.path();
+
+        let mut disks = vec![folder.join("root.img")];
+        if has_other_disk {
+            disks.push(folder.join("other.img"));
+        }
+        let machine = Machine {
+            kernel: setup.kernel.clone(),
+            cmdline: read_cmdline(&setup.image)?,
+            cpus: setup.cpus,
+            memory_mib: setup.memory_mib,
+            disks,
+            channels: vec![
+                Channel {
+                    direction: Direction::ToVm,
+                    port: SSH_PORT,
+                    socket: folder.join("ssh.sock"),
+                },
+                Channel {
+                    direction: Direction::ToHost,
+                    port: PROXY_PORT,
+                    // Only the user can open the folder, so nothing but this VM uses the proxy.
+                    socket: folder.join("net.sock"),
+                },
+            ],
+            shares: shares(setup.plan),
+            clock_port: Some(CLOCK_PORT),
+        };
+        let connection = Connection {
+            ssh: setup.tools.ssh.clone(),
+            connect: setup.tools.connect.clone(),
+            socket: folder.join("ssh.sock"),
+            user: USER.into(),
+        };
+        let root = Connection {
+            user: "root".into(),
+            ..connection.clone()
+        };
+        let launch = setup.backend.command(&machine)?;
+        Ok(Self {
+            run,
+            machine,
+            launch,
+            connection,
+            root,
+        })
+    }
+
+    /// Creates the disks, starts the VM and prepares it for programs.
+    fn start<'a>(
+        self,
+        setup: &Setup,
+        other_disk: Option<&Path>,
+        signals: &'a Signals,
+        deadline: &mut Instant,
+    ) -> Result<Vm<'a>, End> {
+        let folder = self.run.path().to_owned();
+        let disks = [setup.prepared.as_deref(), other_disk];
+        for (disk, original) in self.machine.disks.iter().zip(disks) {
+            if let Some(original) = original {
+                hotdesk_disk::clone(original, disk).map_err(|error| {
+                    if original.exists() {
+                        error
+                    } else {
+                        DiskGone.into()
+                    }
+                })?;
+            } else {
+                setup.template().clone_to(
+                    disk,
+                    &Progress {
+                        preparing: &|| notice("preparing the disk for new VMs, once per version"),
+                        stopped: &|| signals.stop().is_some(),
+                    },
+                )?;
+            }
+        }
+        hotdesk_proxy::start(&folder.join("net.sock"))
+            .context("cannot provide a network for the VM")?;
+        *deadline = Instant::now() + START_TIMEOUT;
+        let mut run = self.run;
+        let mut vm = Vm {
+            console: Console::new(run.start_vm(&self.launch.command)?),
+            run,
+            signals,
+            _open: self.launch.open,
+        };
+        vm.wait_until_ready(*deadline)?;
+        vm.set_up(setup.plan, &self.root, *deadline)?;
+        Ok(vm)
+    }
+}
+
 fn run_in_vm(
     setup: &Setup,
     signals: &Signals,
     terminal: &Terminal,
     state: &mut State,
 ) -> Result<End> {
-    ensure!(
-        setup.memory_mib >= MIN_MEMORY_MIB,
-        "the VM needs at least {MIN_MEMORY_MIB} MB of memory"
-    );
-    let stopped = || signals.stop().is_some();
-    let runs = setup.cache.join("runs");
-    if let Err(error) = remove_dead(&runs, &stopped)
-        && !stopped()
-    {
-        // This does not affect a new VM.
-        notice(format!("{error:#}"));
-    }
-    let mut run = Run::create(&runs, &stopped)?;
-    let folder = run.path().to_owned();
-
-    // Only the user can open the folder, so nothing but this VM uses the proxy.
-    let network = folder.join("net.sock");
-    let machine = Machine {
-        kernel: setup.kernel.clone(),
-        cmdline: read_cmdline(&setup.image)?,
-        cpus: setup.cpus,
-        memory_mib: setup.memory_mib,
-        disk: folder.join("root.img"),
-        channels: vec![
-            Channel {
-                direction: Direction::ToVm,
-                port: SSH_PORT,
-                socket: folder.join("ssh.sock"),
-            },
-            Channel {
-                direction: Direction::ToHost,
-                port: PROXY_PORT,
-                socket: network.clone(),
-            },
-        ],
-        shares: shares(setup.plan),
-        clock_port: Some(CLOCK_PORT),
-    };
-    let connection = Connection {
-        ssh: setup.tools.ssh.clone(),
-        connect: setup.tools.connect.clone(),
-        socket: folder.join("ssh.sock"),
-        user: USER.into(),
-    };
+    let prestart = Prestart::new(setup, false, signals)?;
     let program = Program {
         command: setup.command.clone(),
         folder: Some(setup.current.clone()),
         environment: setup.plan.variables.clone(),
         terminal: terminal.is_interactive(),
     };
-    let login = folder.join("connected");
-    // Both can fail because of what the user has asked for. Find out before the slow part.
-    let launch = setup.backend.command(&machine)?;
+    let login = prestart.run.path().join("connected");
+    let connection = prestart.connection.clone();
+    let root = prestart.root.clone();
+    // This can fail because of what the user has asked for. Find out before the slow part.
     let mut ssh_command = connection.command(&program, &login)?;
 
-    let root = Connection {
-        user: "root".into(),
-        ..connection.clone()
+    let mut deadline = Instant::now();
+    let mut vm = match prestart.start(setup, None, signals, &mut deadline) {
+        Ok(vm) => vm,
+        Err(end) => return Ok(end),
     };
-
-    let template = Template {
-        folder: setup.cache.join("templates"),
-        image: setup.image.join("root.img"),
-        size: DISK_SIZE,
-        resize2fs: &setup.tools.resize2fs,
-    };
-    template.clone_to(
-        &machine.disk,
-        &Progress {
-            preparing: &|| notice("preparing the disk for new VMs, once per version"),
-            stopped: &stopped,
-        },
-    )?;
-
-    hotdesk_proxy::start(&network).context("cannot provide a network for the VM")?;
-    let deadline = Instant::now() + START_TIMEOUT;
-    let mut vm = Vm {
-        console: Console::new(run.start_vm(&launch.command)?),
-        run,
-        signals,
-    };
-    if let Err(end) = vm
-        .wait_until_ready(deadline)
-        .and_then(|()| vm.set_up(setup.plan, &root, deadline))
-    {
-        return Ok(end);
-    }
-
     let mut client = Client(
         ssh_command
             .spawn()
@@ -256,6 +343,60 @@ fn run_in_vm(
     Ok(end)
 }
 
+fn prepare_in_vm(setup: &Setup, preparation: &Preparation, signals: &Signals) -> Result<End> {
+    let other_disk = preparation.other_disk.as_deref();
+    let prestart = Prestart::new(setup, other_disk.is_some(), signals)?;
+    let mut environment = setup.plan.variables.clone();
+    if let Ok(size) = tcgetwinsize(stderr()) {
+        environment.push(("COLUMNS".to_owned(), size.ws_col.to_string().into()));
+    }
+    let program = Program {
+        command: setup.command.clone(),
+        folder: None,
+        environment,
+        // Programs show their progress differently then.
+        terminal: stderr().is_terminal(),
+    };
+    let login = prestart.run.path().join("connected");
+    let connection = prestart.connection.clone();
+    let root = prestart.root.clone();
+    let disk = prestart.run.path().join("root.img");
+    let mut ssh_command = connection.command(&program, &login)?;
+    ssh_command
+        .stdin(Stdio::null())
+        .stdout(stderr().as_fd().try_clone_to_owned()?);
+
+    let mut deadline = Instant::now();
+    let mut vm = match prestart.start(setup, other_disk, signals, &mut deadline) {
+        Ok(vm) => vm,
+        Err(end) => return Ok(end),
+    };
+    let mut client = Client(
+        ssh_command
+            .spawn()
+            .with_context(|| format!("cannot run {}", setup.tools.ssh.display()))?,
+    );
+    let end = vm.wait_for_program(&mut client, &connection, &login, deadline);
+    drop(client);
+    match end {
+        Ok(End::Program(0)) => {}
+        Ok(end) | Err(end) => return Ok(end),
+    }
+    let result = match vm
+        .ask(&root, &format!("cat {}", preparation.result))
+        .and_then(|result| vm.shut_down(&root, preparation.finish).map(|()| result))
+    {
+        Ok(result) => result,
+        Err(end) => return Ok(end),
+    };
+    ensure!(
+        hotdesk_disk::is_clean(&disk)?,
+        "the VM has left its disk in a bad state"
+    );
+    (preparation.keep)(&disk, &result)?;
+    Ok(End::Program(0))
+}
+
 fn shares(plan: &Plan) -> Vec<Share> {
     let share = |(position, mount): (usize, &Mount)| Share {
         tag: hotdesk_setup::tag(position),
@@ -263,232 +404,6 @@ fn shares(plan: &Plan) -> Vec<Share> {
         read_only: mount.access != Access::Writable,
     };
     plan.mounts.iter().enumerate().map(share).collect()
-}
-
-/// The running VM, and what can happen while waiting for it.
-struct Vm<'a> {
-    console: Console,
-    run: Run,
-    signals: &'a Signals,
-}
-
-impl Vm<'_> {
-    /// Waits until something happens or the deadline has passed. Fails if the session cannot go
-    /// on.
-    ///
-    /// A crash or a reboot does not stop the VM: it starts again in the same process, and
-    /// connections to it hang.
-    fn wait(&mut self, deadline: Option<Instant>) -> Result<(), End> {
-        if self.signals.wait(self.console.reader(), deadline)? {
-            self.console.read();
-        }
-        if self.signals.stop().is_some() {
-            return Err(End::Stopped);
-        }
-        if let Some(status) = self.run.vm_exit()? {
-            // The process is gone, so this ends.
-            while self.console.reader().is_some() {
-                self.console.read();
-            }
-            return Err(self.lost(&format!("the VM has stopped ({status})")));
-        }
-        if self.console.is_crashed() {
-            return Err(self.lost("the VM has crashed"));
-        }
-        if self.console.is_restarted() {
-            return Err(self.lost("the VM was restarted, which ends the session"));
-        }
-        Ok(())
-    }
-
-    fn wait_until_ready(&mut self, deadline: Instant) -> Result<(), End> {
-        while !self.console.is_ready() {
-            self.wait(Some(deadline))?;
-            if Instant::now() >= deadline {
-                return Err(self.timeout());
-            }
-        }
-        Ok(())
-    }
-
-    /// Writes files and mounts folders in the VM.
-    fn set_up(&mut self, plan: &Plan, root: &Connection, deadline: Instant) -> Result<(), End> {
-        let setup = hotdesk_setup::setup(plan);
-        // With files instead of pipes, nobody has to wait for the other side.
-        let input = self.run.path().join("setup");
-        let log = self.run.path().join("setup.log");
-        fs::write(&input, setup.input).context("cannot store files for the VM")?;
-        let opened = File::open(&input).context("cannot store files for the VM")?;
-        // It can contain secrets, which should not stay behind if hotdesk is killed.
-        fs::remove_file(&input).context("cannot store files for the VM")?;
-        let mut client = Client(
-            root.script(&setup.command)
-                .stdin(opened)
-                .stdout(Stdio::null())
-                .stderr(File::create(&log).context("cannot store files for the VM")?)
-                .spawn()
-                .context("cannot run ssh")?,
-        );
-        loop {
-            if let Some(status) = client.exit()? {
-                if status.success() {
-                    return Ok(());
-                }
-                let reason = fs::read(&log).unwrap_or_default();
-                return Err(self.lost(&format!(
-                    "cannot set up the VM: {}",
-                    String::from_utf8_lossy(&reason).trim()
-                )));
-            }
-            self.wait(Some(deadline))?;
-            if Instant::now() >= deadline {
-                return Err(self.timeout());
-            }
-        }
-    }
-
-    /// Lets the VM finish writing to folders of the host, and returns whether it has done so. This
-    /// also happens after a signal. Only a second one ends it early.
-    fn flush(&mut self, plan: &Plan, root: &Connection) -> Result<bool> {
-        let deadline = Instant::now() + FLUSH_TIMEOUT;
-        let mut client = Client(
-            root.script(&hotdesk_setup::flush(plan))
-                // Ctrl-C in the terminal should not end it.
-                .process_group(0)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()?,
-        );
-        let mut is_stopping = self.signals.stop().is_some();
-        self.signals.is_impatient();
-        while Instant::now() < deadline {
-            if self.signals.is_impatient() {
-                if is_stopping {
-                    return Ok(false);
-                }
-                is_stopping = true;
-            }
-            if let Some(status) = client.exit()? {
-                return Ok(status.success());
-            }
-            if self.signals.wait(self.console.reader(), Some(deadline))? {
-                self.console.read();
-            }
-            if self.run.vm_exit()?.is_some()
-                || self.console.is_crashed()
-                || self.console.is_restarted()
-            {
-                return Ok(false);
-            }
-        }
-        Ok(false)
-    }
-
-    /// The file `login` exists once the login has succeeded, which has to happen before the
-    /// deadline.
-    fn wait_for_program(
-        &mut self,
-        client: &mut Client,
-        connection: &Connection,
-        login: &Path,
-        deadline: Instant,
-    ) -> Result<End, End> {
-        let mut deadline = Some(deadline);
-        let status = loop {
-            if let Some(status) = client.exit()? {
-                break status;
-            }
-            self.wait(deadline)?;
-            // Whether the login has succeeded only matters when time is up.
-            if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-                if !login.exists() {
-                    return Err(self.timeout());
-                }
-                deadline = None;
-            }
-        };
-
-        let status = status
-            .code()
-            .and_then(|code| u8::try_from(code).ok())
-            .context("ssh was stopped by a signal")?;
-        if status != SSH_ERROR {
-            return Ok(End::Program(status));
-        }
-        if !login.exists() {
-            return Err(self.lost("cannot log in to the VM"));
-        }
-        if self.has_ended(connection)? {
-            return Ok(End::Program(status));
-        }
-        Err(self.lost("the connection to the VM was lost, which ends the session"))
-    }
-
-    /// Whether the program has ended by itself with the status that ssh uses for its errors.
-    /// Fails with the reason if the VM is about to stop.
-    fn has_ended(&mut self, connection: &Connection) -> Result<bool, End> {
-        let deadline = Instant::now() + LOST_TIMEOUT;
-        let mut check = Client(
-            connection
-                .check_ended()
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .context("cannot run ssh")?,
-        );
-        while Instant::now() < deadline {
-            if check.exit()?.is_some_and(|status| status.success()) {
-                return Ok(true);
-            }
-            self.wait(Some(deadline))?;
-        }
-        Ok(false)
-    }
-
-    fn timeout(&self) -> End {
-        self.lost(&format!(
-            "the VM was not ready within {} seconds",
-            START_TIMEOUT.as_secs()
-        ))
-    }
-
-    fn lost(&self, message: &str) -> End {
-        End::VmLost(match self.console.text().as_str() {
-            "" => anyhow!("{message}"),
-            log => anyhow!("{message}. This is what it has written:\n{log}"),
-        })
-    }
-}
-
-/// The local end of the connection. Dropping it stops the process.
-struct Client(Child);
-
-impl Client {
-    /// The result if the process has ended.
-    fn exit(&mut self) -> Result<Option<ExitStatus>> {
-        Ok(self.0.try_wait()?)
-    }
-}
-
-impl Drop for Client {
-    fn drop(&mut self) {
-        // Give ssh the chance to restore the terminal. Do not count on it: it may be suspended.
-        let Some(pid) = i32::try_from(self.0.id()).ok().and_then(Pid::from_raw) else {
-            return;
-        };
-        let end = Instant::now() + Duration::from_millis(500);
-        while let Ok(None) = self.0.try_wait() {
-            if Instant::now() > end {
-                let _ = self.0.kill();
-                let _ = self.0.wait();
-                return;
-            }
-            let _ = kill_process(pid, Signal::TERM);
-            sleep(Duration::from_millis(5));
-        }
-    }
 }
 
 fn read_cmdline(image: &Path) -> Result<String> {

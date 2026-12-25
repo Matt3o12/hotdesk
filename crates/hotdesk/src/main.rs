@@ -8,7 +8,7 @@ use clap::Parser;
 use hotdesk_folders::{Folders, Request};
 use hotdesk_notice::notice;
 use hotdesk_rules::{Plan, Rule};
-use hotdesk_session::{Outcome, Setup};
+use hotdesk_session::{Outcome, Setup, Signals};
 use hotdesk_vfkit::Vfkit;
 use signal_hook::low_level::emulate_default_handler;
 
@@ -71,18 +71,20 @@ fn start(cli: &Cli) -> Result<Outcome> {
         ));
     }
 
-    hotdesk_session::run(&Setup {
+    let setup = Setup {
         backend: &Vfkit::new(settings.vfkit),
         tools: settings.tools,
         cache: settings.cache,
         kernel: settings.kernel,
         image: settings.image,
+        prepared: None,
         cpus: cli.cpus.unwrap_or_else(cli::default_cpus),
         memory_mib: cli.memory.mib(),
         command,
         current: folders.current,
         plan: &plan,
-    })
+    };
+    hotdesk_session::run(&setup, &Signals::register()?)
 }
 
 /// Also for a shell, which has the same environment as an agent.

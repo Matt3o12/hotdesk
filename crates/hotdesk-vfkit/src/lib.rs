@@ -53,10 +53,12 @@ impl Backend for Vfkit {
                 machine.cmdline
             ))
             .args(["--device", "virtio-rng"])
-            .args(["--device", "virtio-serial,logFilePath=/dev/fd/1"])
-            .arg("--device")
-            .arg(format!("virtio-blk,path={}", option_value(&machine.disk)?));
-
+            .args(["--device", "virtio-serial,logFilePath=/dev/fd/1"]);
+        for disk in &machine.disks {
+            command
+                .arg("--device")
+                .arg(format!("virtio-blk,path={}", option_value(disk)?));
+        }
         for channel in &machine.channels {
             // vfkit's words say what the host does.
             let direction = match channel.direction {
@@ -172,7 +174,7 @@ mod tests {
             cmdline: "console=hvc0 root=/dev/vda".into(),
             cpus: 1,
             memory_mib: 2048,
-            disk: "/run dir/root.img".into(),
+            disks: vec!["/run dir/root.img".into(), "/run dir/other.img".into()],
             channels: vec![
                 Channel {
                     direction: Direction::ToVm,
@@ -202,6 +204,11 @@ mod tests {
     #[test]
     fn describes_the_machine() {
         let arguments = arguments(&machine()).unwrap();
+        let position = |text: &str| arguments.iter().position(|a| a == text);
+        assert!(
+            position("virtio-blk,path=/run dir/root.img")
+                < position("virtio-blk,path=/run dir/other.img")
+        );
         for expected in [
             "linux,kernel=/kernel,initrd=/dev/null,cmdline=\"console=hvc0 root=/dev/vda\"",
             "virtio-blk,path=/run dir/root.img",
@@ -254,7 +261,7 @@ mod tests {
     #[test]
     fn refuses_what_vfkit_would_misunderstand() {
         let with_disk = |path: &str| Machine {
-            disk: path.into(),
+            disks: vec![path.into()],
             ..machine()
         };
         assert!(arguments(&with_disk("/a,b/root.img")).is_err());
