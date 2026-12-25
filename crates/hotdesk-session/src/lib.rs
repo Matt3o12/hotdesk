@@ -20,7 +20,7 @@ use hotdesk_rules::{Access, Mount, Plan, USER};
 use hotdesk_run::{Run, remove_dead};
 use hotdesk_ssh::{Connection, Program};
 use hotdesk_terminal::Terminal;
-use hotdesk_vm::{Backend, Channel, Machine, Share};
+use hotdesk_vm::{Backend, Channel, Direction, Machine, Share};
 use rustix::process::{Pid, Signal, kill_process};
 
 use crate::{console::Console, signals::Signals};
@@ -28,6 +28,7 @@ use crate::{console::Console, signals::Signals};
 // What the image promises, see nix/vm-image/default.nix.
 const SSH_PORT: u32 = 22;
 const CLOCK_PORT: u32 = 1024;
+const PROXY_PORT: u32 = 1080;
 /// With less, the system in the VM does not start reliably.
 const MIN_MEMORY_MIB: u64 = 128;
 
@@ -163,16 +164,26 @@ fn run_in_vm(
     let mut run = Run::create(&runs, &stopped)?;
     let folder = run.path().to_owned();
 
+    // Only the user can open the folder, so nothing but this VM uses the proxy.
+    let network = folder.join("net.sock");
     let machine = Machine {
         kernel: setup.kernel.clone(),
         cmdline: read_cmdline(&setup.image)?,
         cpus: setup.cpus,
         memory_mib: setup.memory_mib,
         disk: folder.join("root.img"),
-        channels: vec![Channel {
-            port: SSH_PORT,
-            socket: folder.join("ssh.sock"),
-        }],
+        channels: vec![
+            Channel {
+                direction: Direction::ToVm,
+                port: SSH_PORT,
+                socket: folder.join("ssh.sock"),
+            },
+            Channel {
+                direction: Direction::ToHost,
+                port: PROXY_PORT,
+                socket: network.clone(),
+            },
+        ],
         shares: shares(setup.plan),
         clock_port: Some(CLOCK_PORT),
     };
@@ -212,6 +223,7 @@ fn run_in_vm(
         },
     )?;
 
+    hotdesk_proxy::start(&network).context("cannot provide a network for the VM")?;
     let deadline = Instant::now() + START_TIMEOUT;
     let mut vm = Vm {
         console: Console::new(run.start_vm(&launch.command)?),
@@ -324,7 +336,7 @@ impl Vm<'_> {
                 }
                 let reason = fs::read(&log).unwrap_or_default();
                 return Err(self.lost(&format!(
-                    "cannot set up the folders in the VM: {}",
+                    "cannot set up the VM: {}",
                     String::from_utf8_lossy(&reason).trim()
                 )));
             }

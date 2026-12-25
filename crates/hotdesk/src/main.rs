@@ -55,6 +55,11 @@ fn start(cli: &Cli) -> Result<Outcome> {
     for warning in &folders.warnings {
         notice(warning);
     }
+    if let Some(name) = proxy(env::vars_os()) {
+        notice(format!(
+            "{name} is not used. Connections from the VM are made directly by this computer"
+        ));
+    }
     let git = hotdesk_git::rules(&settings.git, &folders.repositories)
         .context("cannot find out who you are for Git")?;
     let claude = claude(cli, &settings, &folders)?;
@@ -124,6 +129,19 @@ fn claude(cli: &Cli, settings: &Settings, folders: &Folders) -> Result<Vec<Rule>
         notice(warning);
     }
     Ok(section.rules)
+}
+
+/// A variable that tells programs on the host to use a proxy. The VM cannot get it, because its own
+/// proxy is hotdesk.
+fn proxy(environment: impl Iterator<Item = (OsString, OsString)>) -> Option<String> {
+    environment
+        .filter(|(_, value)| !value.is_empty())
+        .filter_map(|(name, _)| name.into_string().ok())
+        .find(|name| {
+            ["ALL_PROXY", "HTTPS_PROXY", "HTTP_PROXY"]
+                .iter()
+                .any(|proxy| name.eq_ignore_ascii_case(proxy))
+        })
 }
 
 /// Only what a terminal needs. ssh passes on `TERM` itself.

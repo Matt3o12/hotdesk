@@ -20,6 +20,13 @@ pub fn tag(position: usize) -> String {
 /// Exists in the VM once it is ready, and belongs to root.
 const SCRIPT: &str = "/run/hotdesk/setup";
 
+/// Exists in the VM once programs can use the network. Usually, this is the case before the setup is
+/// done.
+const NETWORK: &str = "/run/hotdesk/network";
+
+/// Creates that file.
+const TUNNEL: &str = "hotdesk-tunnel.service";
+
 /// Holds the files that cover others.
 const COVERS: &str = "/etc/hotdesk/covers";
 
@@ -33,16 +40,35 @@ pub struct Setup {
     pub input: Vec<u8>,
 }
 
-/// Writes the files and mounts the folders. Variables are not part of it.
+/// Writes the files and mounts the folders, and waits for the network. Variables are not part of it.
 ///
 /// The script is a part of the input, because its length is not limited there.
 pub fn setup(plan: &Plan) -> Setup {
     let (script, contents) = script(plan);
     let length = script.len();
     Setup {
-        command: format!("head -c {length} > {SCRIPT} && exec sh {SCRIPT}").into(),
+        command: format!(
+            "head -c {length} > {SCRIPT} && sh {SCRIPT} && {}",
+            wait_for_network(NETWORK)
+        )
+        .into(),
         input: [script.into_vec(), contents].concat(),
     }
+}
+
+/// A command that returns once this file exists. It fails with a message if that will not happen.
+///
+/// The service is started again a few times, and only counts as failed after the last one. Asking for
+/// that takes longer than usually the whole wait, so it is rare.
+fn wait_for_network(file: &str) -> String {
+    format!(
+        "{{ n=0; until [ -e {file} ]; do \
+         n=$((n + 1)); \
+         if [ $((n % 40)) = 0 ] && systemctl -q is-failed {TUNNEL}; then \
+         echo \"the network does not start: $(journalctl -q -b -u {TUNNEL} -t tunnel -o cat -n 1)\" >&2; \
+         exit 1; fi; \
+         sleep 0.005; done; }}"
+    )
 }
 
 /// The script, and the contents of all files one after the other.
@@ -237,6 +263,26 @@ mod tests {
                 "mount --bind -- '/etc/hotdesk/covers/0' '/a/file' ",
             ]
         );
+    }
+
+    #[test]
+    fn a_network_that_does_not_start_ends_the_wait() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("network");
+        let wait = wait_for_network(file.to_str().unwrap());
+        let run = |systemctl: &str| {
+            let script =
+                format!("systemctl() {{ {systemctl}; }}; journalctl() {{ echo reason; }}; {wait}");
+            let output = Command::new("sh").arg("-c").arg(script).output().unwrap();
+            let message = String::from_utf8(output.stderr).unwrap();
+            (output.status.code(), message)
+        };
+        let message = "the network does not start: reason\n".to_owned();
+        assert_eq!(run("true"), (Some(1), message));
+        // It is started again, and works then.
+        let later = format!(": > '{}'; false", file.display());
+        assert_eq!(run(&later), (Some(0), String::new()));
+        assert_eq!(run("exit 9"), (Some(0), String::new()));
     }
 
     #[test]

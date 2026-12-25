@@ -17,13 +17,22 @@ pub struct Machine {
     pub clock_port: Option<u32>,
 }
 
-/// Lets the host connect to a server in the VM.
+/// Connects a vsock port with a Unix socket on the host.
 #[derive(Debug, Clone)]
 pub struct Channel {
-    /// The vsock port on which the server in the VM listens.
+    pub direction: Direction,
     pub port: u32,
-    /// The Unix socket that the backend creates on the host.
     pub socket: PathBuf,
+}
+
+/// Who opens the connections of a channel. When one side has finished sending, the other has to
+/// notice it, and can still send.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Direction {
+    /// The host connects to a server in the VM. The backend creates the socket.
+    ToVm,
+    /// The VM connects to a server on the host, which creates the socket before the VM starts.
+    ToHost,
 }
 
 /// A folder of the host that the VM can mount.

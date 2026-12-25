@@ -12,7 +12,7 @@ deleted afterwards. Your project folder, the agent's own state and the caches
 stay.
 
 **Status:** early development. `hotdesk claude` and `hotdesk shell` open in a new VM that sees
-the project, but it has no network yet.
+the project and has a network, but not the tools of the project yet.
 
 ## Goals
 

@@ -9,7 +9,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use hotdesk_vm::{Backend, Launch, Machine};
+use hotdesk_vm::{Backend, Direction, Launch, Machine};
 
 /// macOS stores the path of a socket in 104 bytes, including the zero at the end.
 const MAX_SOCKET_PATH: usize = 103;
@@ -58,8 +58,13 @@ impl Backend for Vfkit {
             .arg(format!("virtio-blk,path={}", option_value(&machine.disk)?));
 
         for channel in &machine.channels {
+            // vfkit's words say what the host does.
+            let direction = match channel.direction {
+                Direction::ToVm => "connect",
+                Direction::ToHost => "listen",
+            };
             command.arg("--device").arg(format!(
-                "virtio-vsock,port={},socketURL={},connect",
+                "virtio-vsock,port={},socketURL={},{direction}",
                 channel.port,
                 socket_path(&channel.socket)?
             ));
@@ -168,10 +173,18 @@ mod tests {
             cpus: 1,
             memory_mib: 2048,
             disk: "/run dir/root.img".into(),
-            channels: vec![Channel {
-                port: 22,
-                socket: "/run/ssh.sock".into(),
-            }],
+            channels: vec![
+                Channel {
+                    direction: Direction::ToVm,
+                    port: 22,
+                    socket: "/run/ssh.sock".into(),
+                },
+                Channel {
+                    direction: Direction::ToHost,
+                    port: 1080,
+                    socket: "/run/net.sock".into(),
+                },
+            ],
             shares: Vec::new(),
             clock_port: Some(1024),
         }
@@ -193,6 +206,7 @@ mod tests {
             "linux,kernel=/kernel,initrd=/dev/null,cmdline=\"console=hvc0 root=/dev/vda\"",
             "virtio-blk,path=/run dir/root.img",
             "virtio-vsock,port=22,socketURL=/run/ssh.sock,connect",
+            "virtio-vsock,port=1080,socketURL=/run/net.sock,listen",
             "vsockPort=1024",
         ] {
             assert!(arguments.iter().any(|a| a == expected), "{expected}");
@@ -247,6 +261,7 @@ mod tests {
 
         let with_socket = |path: String| Machine {
             channels: vec![Channel {
+                direction: Direction::ToVm,
                 port: 22,
                 socket: path.into(),
             }],

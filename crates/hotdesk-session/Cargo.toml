@@ -11,6 +11,7 @@ publish.workspace = true
 anyhow.workspace = true
 hotdesk-disk.workspace = true
 hotdesk-notice.workspace = true
+hotdesk-proxy.workspace = true
 hotdesk-rules.workspace = true
 hotdesk-run.workspace = true
 hotdesk-setup.workspace = true
