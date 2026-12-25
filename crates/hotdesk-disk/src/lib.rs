@@ -1,0 +1,340 @@
+//! Prepares system disks and hands out copy-on-write clones.
+//!
+//! The image that hotdesk ships is small and lives in the Nix store. That is another volume, so
+//! it cannot be cloned from there. It is copied to the cache folder once and enlarged. This
+//! template is never written to again. Its clones do not depend on it, so it can be deleted
+//! while VMs are running.
+
+use std::{
+    fs::{self, File, FileTimes, TryLockError},
+    hash::{DefaultHasher, Hash, Hasher},
+    io::{ErrorKind, Read, Write},
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+    path::{Path, PathBuf},
+    process::Command,
+    thread::sleep,
+    time::{Duration, SystemTime},
+};
+
+use anyhow::{Context, Result, bail, ensure};
+
+/// Templates of other versions are deleted when nobody used them for this long.
+const KEEP_UNUSED: Duration = Duration::from_hours(7 * 24);
+
+/// Change this when templates are prepared differently.
+const FORMAT: u32 = 1;
+
+/// How to turn an image into a disk.
+#[derive(Debug)]
+pub struct Template<'a> {
+    /// Folder for the templates. Clones have to be on the same volume.
+    pub folder: PathBuf,
+    /// An ext4 file system without partitions.
+    pub image: PathBuf,
+    /// Size of the disk in bytes. It only uses space for what is written.
+    pub size: u64,
+    pub resize2fs: &'a Path,
+}
+
+/// How the caller takes part in work that can last for seconds.
+pub struct Progress<'a> {
+    /// Called when a template has to be prepared first.
+    pub preparing: &'a dyn Fn(),
+    /// Work ends with an error soon after this returns true.
+    pub stopped: &'a dyn Fn() -> bool,
+}
+
+impl Progress<'_> {
+    fn check(&self) -> Result<()> {
+        ensure!(!(self.stopped)(), "interrupted");
+        Ok(())
+    }
+}
+
+impl Template<'_> {
+    /// Creates a new disk at `target`.
+    pub fn clone_to(&self, target: &Path, progress: &Progress) -> Result<()> {
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&self.folder)
+            .with_context(|| format!("cannot create {}", self.folder.display()))?;
+        let template = self.path()?;
+
+        loop {
+            {
+                // As long as someone holds this lock, no template is deleted.
+                let _lock = self.lock(File::try_lock_shared, progress)?;
+                match File::open(&template) {
+                    Ok(file) => {
+                        // Remember when it was last used.
+                        file.set_times(FileTimes::new().set_modified(SystemTime::now()))?;
+                        // This makes a clone where the file system can do it.
+                        fs::copy(&template, target)
+                            .with_context(|| format!("cannot create {}", target.display()))?;
+                        return Ok(());
+                    }
+                    Err(error) if error.kind() == ErrorKind::NotFound => {}
+                    Err(error) => {
+                        return Err(error)
+                            .with_context(|| format!("cannot open {}", template.display()));
+                    }
+                }
+            }
+
+            let _lock = self.lock(File::try_lock, progress)?;
+            // Someone else may have prepared it in the meantime.
+            if !template.exists() {
+                self.remove_old()?;
+                (progress.preparing)();
+                self.prepare(&template, progress)
+                    .context("cannot prepare the VM's disk")?;
+            }
+        }
+    }
+
+    /// The name depends on everything that decides about the content.
+    fn path(&self) -> Result<PathBuf> {
+        let image = self
+            .image
+            .canonicalize()
+            .with_context(|| format!("cannot find the image {}", self.image.display()))?;
+        let metadata = image.metadata()?;
+        let mut hasher = DefaultHasher::new();
+        FORMAT.hash(&mut hasher);
+        self.size.hash(&mut hasher);
+        image.hash(&mut hasher);
+        metadata.len().hash(&mut hasher);
+        metadata.modified()?.hash(&mut hasher);
+        metadata.ino().hash(&mut hasher);
+        Ok(self.folder.join(format!("{:016x}.img", hasher.finish())))
+    }
+
+    /// Waits for the lock, but not when the user wants to stop.
+    fn lock(
+        &self,
+        try_lock: fn(&File) -> Result<(), TryLockError>,
+        progress: &Progress,
+    ) -> Result<File> {
+        let path = self.folder.join("lock");
+        let file = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .with_context(|| format!("cannot open {}", path.display()))?;
+        loop {
+            match try_lock(&file) {
+                Ok(()) => return Ok(file),
+                Err(TryLockError::WouldBlock) => {
+                    progress.check()?;
+                    sleep(Duration::from_millis(20));
+                }
+                Err(TryLockError::Error(error)) => {
+                    return Err(error).with_context(|| format!("cannot lock {}", path.display()));
+                }
+            }
+        }
+    }
+
+    /// Only for the holder of the exclusive lock.
+    fn prepare(&self, template: &Path, progress: &Progress) -> Result<()> {
+        // Nobody else writes at the same time, so the name does not have to be unique. If
+        // this fails, the next attempt removes the file.
+        let temporary = template.with_extension("tmp");
+        let result = self.write(&temporary, progress);
+        if result.is_err() {
+            let _ = fs::remove_file(&temporary);
+            // An interrupted resize2fs is not the reason for the failure.
+            progress.check()?;
+        }
+        result?;
+        fs::rename(&temporary, template)?;
+        Ok(())
+    }
+
+    fn write(&self, path: &Path, progress: &Progress) -> Result<()> {
+        let mut from = File::open(&self.image)
+            .with_context(|| format!("cannot open {}", self.image.display()))?;
+        let mut to = File::options()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(path)?;
+
+        let mut buffer = vec![0; 8 << 20];
+        loop {
+            progress.check()?;
+            let length = from.read(&mut buffer)?;
+            let Some(data) = buffer.get(..length).filter(|data| !data.is_empty()) else {
+                break;
+            };
+            to.write_all(data)?;
+        }
+        ensure!(
+            to.metadata()?.len() <= self.size,
+            "the image is larger than the disk"
+        );
+        to.set_len(self.size)?;
+
+        let output = Command::new(self.resize2fs)
+            // Otherwise it writes a gigabyte of zeros. The kernel does not need them.
+            .env("RESIZE2FS_FORCE_LAZY_ITABLE_INIT", "1")
+            .arg(path)
+            .output()
+            .with_context(|| format!("cannot run {}", self.resize2fs.display()))?;
+        if !output.status.success() {
+            bail!(
+                "resize2fs failed: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+        }
+        // After a power failure, there must not be a finished name with half the content.
+        to.sync_all()?;
+        Ok(())
+    }
+
+    /// Only for the holder of the exclusive lock.
+    fn remove_old(&self) -> Result<()> {
+        for entry in fs::read_dir(&self.folder)? {
+            let path = entry?.path();
+            let unused =
+                || -> Option<Duration> { path.metadata().ok()?.modified().ok()?.elapsed().ok() };
+            let remove = match path.extension().and_then(|e| e.to_str()) {
+                Some("tmp") => true,
+                Some("img") => unused().is_some_and(|time| time > KEEP_UNUSED),
+                _ => false,
+            };
+            if remove {
+                fs::remove_file(&path)
+                    .with_context(|| format!("cannot delete {}", path.display()))?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        os::unix::fs::PermissionsExt,
+        sync::atomic::{AtomicUsize, Ordering},
+        thread,
+    };
+
+    struct Setup {
+        root: tempfile::TempDir,
+        resize2fs: PathBuf,
+    }
+
+    /// Uses a script in place of resize2fs, which is not needed to test the rest.
+    fn setup(resize2fs: &str) -> Setup {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("image"), "content").unwrap();
+        let script = root.path().join("resize2fs");
+        fs::write(&script, format!("#!/bin/sh\n{resize2fs}\n")).unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        Setup {
+            root,
+            resize2fs: script,
+        }
+    }
+
+    impl Setup {
+        fn template(&self) -> Template<'_> {
+            Template {
+                folder: self.root.path().join("templates"),
+                image: self.root.path().join("image"),
+                size: 1 << 20,
+                resize2fs: &self.resize2fs,
+            }
+        }
+
+        fn files(&self) -> Vec<String> {
+            let mut names: Vec<_> = fs::read_dir(self.root.path().join("templates"))
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            names
+        }
+    }
+
+    const QUIET: Progress = Progress {
+        preparing: &|| {},
+        stopped: &|| false,
+    };
+
+    #[test]
+    fn concurrent_starts_prepare_the_template_once() {
+        let setup = setup("sleep 0.1");
+        let prepared = AtomicUsize::new(0);
+        thread::scope(|scope| {
+            for i in 0..8 {
+                let (setup, prepared) = (&setup, &prepared);
+                scope.spawn(move || {
+                    let progress = Progress {
+                        preparing: &|| {
+                            prepared.fetch_add(1, Ordering::Relaxed);
+                        },
+                        stopped: &|| false,
+                    };
+                    let target = setup.root.path().join(format!("disk{i}"));
+                    setup.template().clone_to(&target, &progress).unwrap();
+                    let disk = fs::read(target).unwrap();
+                    assert_eq!(disk.len(), 1 << 20);
+                    assert!(disk.starts_with(b"content\0"));
+                });
+            }
+        });
+        assert_eq!(prepared.into_inner(), 1);
+    }
+
+    #[test]
+    fn failures_leave_no_template() {
+        let setup = setup("echo broken >&2; exit 1");
+        let target = setup.root.path().join("disk");
+        let error = setup.template().clone_to(&target, &QUIET).unwrap_err();
+        assert!(format!("{error:#}").contains("broken"));
+        assert_eq!(setup.files(), ["lock"]);
+        assert!(!target.exists());
+    }
+
+    #[test]
+    fn stops_when_asked() {
+        let setup = setup("");
+        let progress = Progress {
+            preparing: &|| {},
+            stopped: &|| true,
+        };
+        let target = setup.root.path().join("disk");
+        assert!(setup.template().clone_to(&target, &progress).is_err());
+        assert_eq!(setup.files(), ["lock"]);
+    }
+
+    #[test]
+    fn only_unused_templates_are_deleted() {
+        let setup = setup("");
+        let template = setup.template();
+        template
+            .clone_to(&setup.root.path().join("disk"), &QUIET)
+            .unwrap();
+        let recent = template.path().unwrap();
+
+        let old = template.folder.join("old.img");
+        let file = File::create(&old).unwrap();
+        file.set_modified(SystemTime::now() - 2 * KEEP_UNUSED)
+            .unwrap();
+        fs::write(template.folder.join("crashed.tmp"), "").unwrap();
+
+        // A new version of the image
+        fs::write(&template.image, "new content").unwrap();
+        template
+            .clone_to(&setup.root.path().join("disk2"), &QUIET)
+            .unwrap();
+        assert!(recent.exists());
+        assert!(!old.exists());
+        assert_eq!(setup.files().len(), 3);
+    }
+}
