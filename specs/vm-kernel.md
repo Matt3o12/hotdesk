@@ -19,6 +19,7 @@ kinds of hardware, and a VM needs almost none of that.
 - A network tunnel, for programs that ignore proxy settings
 - What systemd and sandboxed programs expect
 - Containers, although they come late
+- VMs inside of the VM. They only work if the host allows it.
 
 ## Cost
 
