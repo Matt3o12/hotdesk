@@ -227,6 +227,7 @@ dependencies = [
  "hotdesk-repository",
  "hotdesk-rules",
  "hotdesk-session",
+ "hotdesk-ssh",
  "hotdesk-trust",
  "hotdesk-variables",
  "hotdesk-vfkit",

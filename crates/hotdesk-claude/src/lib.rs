@@ -129,6 +129,8 @@ pub struct Section {
     /// A script for the VM after Claude has ended. It prints `true` if the user trusts the project now.
     /// Missing if this is known, if Claude keeps the answer itself, or if its state is damaged.
     pub trust_question: Option<OsString>,
+    /// The user has taken care of the login at a cloud provider.
+    has_cloud_login: bool,
 }
 
 /// Creates an empty folder for the state, as Claude Code itself would do. Returns whether it was
@@ -145,14 +147,20 @@ pub fn create(folder: &Path) -> Result<bool> {
     Ok(true)
 }
 
+/// `named` are the variables that the user passes on or sets on purpose. They reach the VM anyway.
+///
 /// Nothing on the host is changed. Without a state folder, the VM only has an empty one of its own.
 pub fn rules(
     state: &State,
     host: &Host,
     trust: &Trust,
     environment: impl Iterator<Item = (OsString, OsString)>,
+    named: &[String],
 ) -> Result<Section> {
-    let mut section = Section::default();
+    let mut section = Section {
+        has_cloud_login: named.iter().any(|name| variables::is_cloud_login(name)),
+        ..Section::default()
+    };
     let managed = json!({ "sandbox": { "enabled": false } });
     section.rules.extend([
         Rule::File(File::new(MANAGED_SETTINGS, managed.to_string())),
@@ -163,7 +171,8 @@ pub fn rules(
     let environment: Vec<_> = environment.collect();
     for (name, value) in &environment {
         let name = name.to_string_lossy();
-        if name == variables::SHELL_PREFIX && !value.is_empty() {
+        if name == variables::SHELL_PREFIX && !value.is_empty() && !named.iter().any(|n| *n == name)
+        {
             section.warnings.push(format!(
                 "{name} is not passed on, because the VM may not have the program"
             ));
@@ -400,6 +409,9 @@ impl Section {
     }
 
     fn warn_about_cloud(&mut self, name: &str) {
+        if self.has_cloud_login {
+            return;
+        }
         let warning = format!(
             "{name} is set, but the credentials of cloud providers are not passed on. Claude may not \
              be able to log in"
@@ -532,6 +544,15 @@ mod tests {
         }
 
         fn section_with(&self, is_named: bool, environment: &[(&str, &str)]) -> Section {
+            self.section_naming(is_named, environment, &[])
+        }
+
+        fn section_naming(
+            &self,
+            is_named: bool,
+            environment: &[(&str, &str)],
+            named: &[String],
+        ) -> Section {
             let folder = self.home.join(".claude");
             let project = self.home.join("project");
             let programs = Programs::new("/usr/bin/bash\n/usr/bin/cat\n/usr/bin/sh\n");
@@ -553,7 +574,7 @@ mod tests {
                 repository: &project,
                 is_known: self.is_trusted,
             };
-            rules(&state, &host, &trust, environment).unwrap()
+            rules(&state, &host, &trust, environment, named).unwrap()
         }
     }
 
@@ -704,6 +725,24 @@ mod tests {
         assert!(section.has_warning("CLAUDE_CODE_USE_BEDROCK is set"));
         assert!(section.has_warning("CLAUDE_CODE_SHELL_PREFIX is not passed on"));
         assert!(!format!("{section:?}").contains("top-secret"));
+    }
+
+    #[test]
+    fn variables_that_the_user_has_named_are_not_missing() {
+        let fixture = Fixture::new();
+        fixture.write(
+            ".claude/settings.json",
+            r#"{"env": {"CLAUDE_CODE_USE_BEDROCK": "1"}}"#,
+        );
+        let environment = [
+            ("CLAUDE_CODE_USE_BEDROCK", "1"),
+            ("CLAUDE_CODE_SHELL_PREFIX", "wrapper"),
+        ];
+        for login in ["AWS_PROFILE", "CLAUDE_CODE_USE_BEDROCK"] {
+            let named = [login, "CLAUDE_CODE_SHELL_PREFIX"].map(ToOwned::to_owned);
+            let section = fixture.section_naming(false, &environment, &named);
+            assert_eq!(section.warnings, [] as [String; 0]);
+        }
     }
 
     #[test]

@@ -53,7 +53,8 @@ not depend on a particular agent. Claude Code is the first and the default.
   nothing that they name is run on the host.
 - **Variables for Claude are passed on**, except for those that contain paths of the host or describe
   a session of Claude in which hotdesk was started. Credentials of cloud providers are not passed
-  on either, and hotdesk says so if Claude is set up to use one.
+  on either, and hotdesk says so if Claude is set up to use one. The [configuration](configuration.md#variables)
+  can pass on any of them.
 - **Logging in:** logins stored in the configuration folder and tokens in the environment
   work directly. A login stored in the macOS Keychain is not visible in the VM, so the
   user logs in there once. This login is stored in the configuration folder.

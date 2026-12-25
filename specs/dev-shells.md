@@ -70,16 +70,17 @@ The agent, everything it starts, and `hotdesk shell` get the same environment.
   session starts, in the project, and cannot ask for input. A hook that ends the shell also ends the
   session, and hotdesk says so. Replacing the shell with another one (`exec zsh`) is left out.
 - **What hotdesk sets wins** over variables of the shell, for example those for the network and for the
-  agent. Only the language and the editor are up to the shell. An exception are variables that a hook
-  makes read-only.
+  agent. Exceptions are the language and the editor, which are up to the shell, and variables that a hook makes
+  read-only.
+- **The user's own variables** only get in if the [configuration](configuration.md#variables) says so. Those with
+  an exact name win over the shell, also if they are switched off, and also for the language and the editor. The
+  shell wins over those that only match a pattern.
 - **The interactive shell is a complete one.** Dev shells often bring a minimal Bash without
   history or completion, which must not replace it.
 - **Nothing waits for input by surprise.** Git uses no pager, and an editor is always set.
 - **More tools are one command away.** `nix run nixpkgs#<tool>` uses a pinned nixpkgs, so it
   is quick, repeatable and does not need the global registry. Such tools last until the end
   of the session.
-- **The user's own variables** only get in if the [configuration](configuration.md#variables) says so. They
-  count as set by hotdesk.
 
 ## What belongs in the shell
 

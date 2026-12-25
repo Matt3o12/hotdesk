@@ -22,6 +22,7 @@ hotdesk-prepared.workspace = true
 hotdesk-repository.workspace = true
 hotdesk-rules.workspace = true
 hotdesk-session.workspace = true
+hotdesk-ssh.workspace = true
 hotdesk-trust.workspace = true
 hotdesk-variables.workspace = true
 hotdesk-vfkit.workspace = true

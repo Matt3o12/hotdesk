@@ -45,6 +45,23 @@ pub struct Program {
     pub terminal: bool,
 }
 
+/// Whether a program can get all of these variables. [`Connection::command`] fails otherwise.
+pub fn check_variables(variables: &[(String, OsString)]) -> Result<()> {
+    ensure!(
+        variables.len() <= MAX_VARIABLES,
+        "the VM would get {} environment variables, and {MAX_VARIABLES} are possible",
+        variables.len()
+    );
+    for (name, value) in variables {
+        // Linux has the same limit for a variable, which also contains its name.
+        ensure!(
+            name.len() + value.len() < MAX_SCRIPT,
+            "the environment variable {name} is too long for the VM"
+        );
+    }
+    Ok(())
+}
+
 impl Connection {
     /// The exit status of the command is that of the program. ssh uses 255 for its own errors,
     /// so this one can mean two things. [`Connection::check_ended`] tells them apart.
@@ -62,19 +79,7 @@ impl Connection {
             script.len()
         );
 
-        let variables = &program.environment;
-        ensure!(
-            variables.len() <= MAX_VARIABLES,
-            "the VM would get {} environment variables, and {MAX_VARIABLES} are possible",
-            variables.len()
-        );
-        for (name, value) in variables {
-            // Linux has the same limit for a variable, which also contains its name.
-            ensure!(
-                name.len() + value.len() < MAX_SCRIPT,
-                "the environment variable {name} is too long for the VM"
-            );
-        }
+        check_variables(&program.environment)?;
 
         let mut command = self.ssh();
         command

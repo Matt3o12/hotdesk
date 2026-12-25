@@ -176,25 +176,24 @@ a certain tool, see [host-configuration](host-configuration.md).
   agent can change is an error, like for [files](#files-of-the-host).
 - **Files** are copied at the start. Without a `target`, a file appears at the same place, relative to the home
   folder if it is in there. See [below](#files-of-the-host).
-- **Variables** have a fixed value, are read from a file when the VM starts, or are passed on from the host. A
-  name can contain `*` if it is passed on. A variable with its exact name always wins over such a pattern,
-  whichever file they are in.
+- **Variables** have a fixed value, are read from a file when the VM starts, or are passed on from the host. If
+  they are passed on, a name can end with `*`, which stands for everything that starts like this.
 - **A file for a variable contains only its value.** A line break at the end does not count.
 
 ### Variables
 
-- **An entry with an exact name wins over everything else**, also over what hotdesk sets itself, such as the
-  editor, or passes on for the agent. With `false`, the VM does not get the variable at all.
-- **A pattern only adds variables.** It never replaces what hotdesk sets, and leaves the agent's variables to the
-  rules for [the agent](agent-runtimes.md#claude-code). A pattern with `false` also excludes what it matches from
-  other patterns and from what hotdesk passes on by itself.
-- **Some variables cannot be changed**, because the session depends on them: the user, the shell and its search
+- **An exact name wins over everything else:** over the dev shell, patterns, and what hotdesk sets or passes on
+  itself, such as the editor. With `false`, the session does not have the variable at all.
+- **A pattern only adds variables that nobody else sets.** It gives way to the dev shell and to hotdesk, and leaves
+  the agent's variables to the rules for [the agent](agent-runtimes.md#claude-code). With `false`, it only
+  switches off the same pattern from a more general file.
+- **Some variables cannot be changed**, because the session depends on them: the user, the terminal, the shell and its search
   path, folders for temporary files, the proxy, SSH, and what hotdesk needs for Git, for itself and for the
   agent's state. Naming one is an error, and patterns leave them out. Git can be configured with a
   [file](#files-of-the-host).
 - **A variable that the host does not have is not set.** This is no error.
 - **Only sessions get them.** The VM that prepares a dev shell does not, and it does not get mounts or files
-  either. A dev shell can still decide about the language, the editor and its search paths.
+  either.
 - **Secrets are read as late as possible**, but a missing file is noticed early. For links, the same holds as for
   [other files of the host](#files-of-the-host).
 - On the host, values are not visible to other users, and hotdesk never prints one that comes from a file or is

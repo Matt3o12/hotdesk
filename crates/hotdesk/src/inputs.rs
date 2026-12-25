@@ -7,7 +7,7 @@ use hotdesk_config::Config;
 use hotdesk_folders::Folders;
 use hotdesk_notice::notice;
 use hotdesk_rules::{Plan, Rule};
-use hotdesk_variables::{Claims, Wanted};
+use hotdesk_variables::{Claims, Combined, Found, Wanted};
 
 use crate::{
     caches,
@@ -50,25 +50,23 @@ impl<'a> Inputs<'a> {
         .context("cannot find out who you are for Git")?;
         let trust = Trust::new(settings, folders);
         let mut others = [folders.rules.clone(), git.clone()].concat();
-        if config.files.active().next().is_some() {
-            // The programs of the dev shell are missing, but they make no difference for the places.
-            let claude = claude(
-                settings,
-                folders,
-                state,
-                &[],
-                &[],
-                &trust.known(),
-                env::vars_os().collect(),
-            )?;
-            others.extend(claude.rules);
-        }
         let reader = Reader::new(folders, &state.folder);
         let variables = Wanted::new(&config.env, CLAIMS)?;
-        for (file, origin) in variables.files() {
+        for (file, max, origin) in variables.files() {
             reader
-                .open(file, hotdesk_variables::MAX_SIZE)
+                .open(file, max)
                 .with_context(|| format!("cannot set {origin}"))?;
+        }
+        if !variables.is_empty() || config.files.active().next().is_some() {
+            // The programs of the dev shell are missing, but they make no difference for places and names. The
+            // secrets are not read yet.
+            let found = variables.find(env::vars_os(), &|_, _| Ok(Vec::new()))?;
+            let claude = claude(settings, folders, state, &[], &[], &trust.known(), &found)?;
+            others.extend(claude.rules);
+            let mut rules = [others.clone(), terminal()].concat();
+            rules.retain(|rule| matches!(rule, Rule::Variable(..)));
+            let plan = Plan::new(found.combine(rules).rules)?;
+            hotdesk_ssh::check_variables(&plan.variables)?;
         }
         let files = Files::new(config, reader, &settings.home, others)?;
         let caches = caches::rules(config, folders, &[git.clone(), files.places()].concat())?;
@@ -88,8 +86,8 @@ impl<'a> Inputs<'a> {
     /// Reads the rest and combines everything. `programs` are those of the dev shell. Also returns a script
     /// that asks Claude at the end whether the user trusts the project.
     pub fn plan(&self, programs: &[String]) -> Result<(Plan, Option<OsString>)> {
-        let variables = self.variables.find(env::vars_os(), &|file| {
-            self.reader.open(file, hotdesk_variables::MAX_SIZE)?.read()
+        let variables = self.variables.find(env::vars_os(), &|file, max| {
+            self.reader.open(file, max)?.read()
         })?;
         let claude = claude(
             self.settings,
@@ -98,7 +96,7 @@ impl<'a> Inputs<'a> {
             programs,
             &self.caches,
             &self.trust.known(),
-            variables.environment.clone(),
+            &variables,
         )?;
         for warning in &claude.warnings {
             notice(warning);
@@ -112,7 +110,14 @@ impl<'a> Inputs<'a> {
             self.caches.clone(),
         ]
         .concat();
-        let plan = Plan::new(variables.combine(rules))?;
+        let Combined {
+            mut rules,
+            exact,
+            off,
+            matching,
+        } = variables.combine(rules);
+        rules.extend(hotdesk_dev_shell::priorities(&exact, &off, &matching));
+        let plan = Plan::new(rules)?;
         Ok((plan, claude.trust_question))
     }
 }
@@ -156,7 +161,7 @@ fn claude(
     programs: &[String],
     caches: &[Rule],
     trust: &hotdesk_claude::Trust,
-    environment: Vec<(OsString, OsString)>,
+    variables: &Found,
 ) -> Result<hotdesk_claude::Section> {
     let mut visible: Vec<_> = folders
         .rules
@@ -189,7 +194,8 @@ fn claude(
             programs: &hotdesk_claude::Programs::new(&programs),
         },
         trust,
-        environment.into_iter(),
+        variables.environment.iter().cloned(),
+        &variables.names(),
     )
 }
 

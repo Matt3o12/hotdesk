@@ -5,10 +5,18 @@ if [ -n "${HOTDESK_DEV_SHELL_PATH-}" ]; then
   export PATH="$HOTDESK_DEV_SHELL_PATH"
 elif [ -n "${BASH_VERSION-}" ]; then
   # What hotdesk and the system have set stays as it is, such as the proxy, Claude's variables and an
-  # interactive SHELL. A project may know better about paths, the language and the editor.
+  # interactive SHELL. A project may know better about paths, the language and the editor. If the user's
+  # configuration has variables, the file changes the two lists.
+  hotdesk_open="XDG_DATA_DIRS LANG EDITOR"
+  hotdesk_off=
+  # shellcheck disable=SC1091
+  if [ -e /etc/hotdesk/variables ]; then . /etc/hotdesk/variables; fi
   hotdesk_kept=$(
-    unset PATH XDG_DATA_DIRS LANG EDITOR PWD OLDPWD SHLVL _
+    # shellcheck disable=SC2086 # These are several names.
+    unset PATH PWD OLDPWD SHLVL _ $hotdesk_open
     export -p
+    # The hook may change how words are split, so this has to be a command already.
+    echo "unset $hotdesk_off"
   )
   # A command that fails in the shell's start-up hook must not end the session, also with "bash -e".
   case $- in *e*) hotdesk_errors=-e ;; *) hotdesk_errors=+e ;; esac
@@ -31,6 +39,6 @@ elif [ -n "${BASH_VERSION-}" ]; then
   # Complains about variables that the hook has made read-only.
   eval "$hotdesk_kept"
   set "$hotdesk_errors"
-  unset hotdesk_kept hotdesk_errors hotdesk_trap
+  unset hotdesk_kept hotdesk_errors hotdesk_trap hotdesk_open hotdesk_off
   export HOTDESK_DEV_SHELL_PATH="$PATH"
 fi

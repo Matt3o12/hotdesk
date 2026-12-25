@@ -1,7 +1,7 @@
 //! Which environment variables a session gets because the user wants it.
 //!
-//! An entry with an exact name wins over everything: over patterns, and over what other parts of hotdesk set
-//! or pass on. A pattern only adds what nobody else decides about.
+//! An entry with an exact name wins over everything: over the dev shell, over patterns, and over what other
+//! parts of hotdesk set or pass on. A pattern only adds what nobody else decides about.
 
 use std::{
     collections::BTreeMap,
@@ -10,7 +10,7 @@ use std::{
     path::Path,
 };
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use hotdesk_config::{Entries, Switch, Variable};
 use hotdesk_rules::Rule;
 
@@ -25,6 +25,8 @@ const RESERVED: &[&str] = &[
     "PWD",
     "SHELL",
     "SHLVL",
+    // ssh passes it on by itself.
+    "TERM",
     "USER",
     "_",
     // Folders that are other ones in the VM
@@ -52,8 +54,13 @@ const RESERVED: &[&str] = &[
     "HOTDESK_*",
 ];
 
-/// Longer than any secret. Linux does not start a program with a variable of this size.
-pub const MAX_SIZE: u64 = (128 << 10) - 1;
+/// Longer than any secret. Linux does not start a program with a variable of this size, including its name.
+const MAX_SIZE: u64 = (128 << 10) - 2;
+
+/// The length that a value can have.
+fn max_size(name: &str) -> u64 {
+    MAX_SIZE.saturating_sub(name.len() as u64)
+}
 
 /// Variables that other parts of hotdesk decide about. Each is a name or a pattern.
 #[derive(Debug, Clone, Copy, Default)]
@@ -69,8 +76,8 @@ pub struct Claims<'a> {
 pub struct Wanted<'a> {
     claims: Claims<'a>,
     exact: BTreeMap<&'a str, (&'a Switch<Variable>, String)>,
-    /// Whether variables that match are passed on.
-    patterns: Vec<(&'a str, bool)>,
+    /// Variables that match are passed on.
+    patterns: Vec<&'a str>,
 }
 
 /// The variables for one session. This can contain secrets.
@@ -81,6 +88,17 @@ pub struct Found {
     /// The environment of the host as the user wants others to see it: with the variables that have an exact
     /// name, and without those that are switched off.
     pub environment: Vec<(OsString, OsString)>,
+}
+
+/// All variables of a session, and who has decided about them.
+pub struct Combined {
+    pub rules: Vec<Rule>,
+    /// The user has set these by their names,
+    pub exact: Vec<String>,
+    /// has switched these off,
+    pub off: Vec<String>,
+    /// and only passes these on with a pattern.
+    pub matching: Vec<String>,
 }
 
 impl<'a> Wanted<'a> {
@@ -97,18 +115,19 @@ impl<'a> Wanted<'a> {
                 setting.source
             );
             if name.contains('*') {
+                let start = name.strip_suffix('*').unwrap_or_default();
                 ensure!(
-                    is_plain(&name.replace('*', "_")),
-                    "{origin} has an unusual name"
+                    name == "*" || is_plain(start),
+                    "{origin} has an unusual name. A '*' can only be at the end"
                 );
-                let is_passed_on = match &setting.value {
-                    Switch(None) => false,
-                    Switch(Some(Variable::Forward)) => true,
+                match &setting.value {
+                    // This was only about the entry in a more general file.
+                    Switch(None) => {}
+                    Switch(Some(Variable::Forward)) => wanted.patterns.push(name),
                     Switch(Some(_)) => {
-                        anyhow::bail!("{origin} has no single name, so it can only be passed on")
+                        bail!("{origin} has no single name, so it can only be passed on")
                     }
-                };
-                wanted.patterns.push((name, is_passed_on));
+                }
             } else {
                 ensure!(is_plain(name), "{origin} has an unusual name");
                 ensure!(
@@ -125,21 +144,27 @@ impl<'a> Wanted<'a> {
         matches_any(&[RESERVED], name) || matches_any(self.claims.reserved, name)
     }
 
-    /// The files with values, each with a description for messages.
-    pub fn files(&self) -> impl Iterator<Item = (&Path, &str)> {
+    /// The files with values, each with the length that is possible and a description for messages.
+    pub fn files(&self) -> impl Iterator<Item = (&Path, u64, &str)> {
         self.exact
-            .values()
-            .filter_map(|(value, origin)| match value {
-                Switch(Some(Variable::File(path))) => Some((path.as_path(), origin.as_str())),
+            .iter()
+            .filter_map(|(name, (value, origin))| match value {
+                Switch(Some(Variable::File(path))) => {
+                    Some((path.as_path(), max_size(name), origin.as_str()))
+                }
                 _ => None,
             })
     }
 
-    /// Reads all values. `host` is the environment of the host.
+    pub fn is_empty(&self) -> bool {
+        self.exact.is_empty() && self.patterns.is_empty()
+    }
+
+    /// Reads all values. `host` is the environment of the host, and `read` gets a file and its possible length.
     pub fn find(
         &self,
         host: impl Iterator<Item = (OsString, OsString)>,
-        read: &dyn Fn(&Path) -> Result<Vec<u8>>,
+        read: &dyn Fn(&Path, u64) -> Result<Vec<u8>>,
     ) -> Result<Found> {
         let mut host: Vec<_> = host.collect();
         let mut exact = Vec::new();
@@ -151,7 +176,7 @@ impl<'a> Wanted<'a> {
                     continue;
                 }
                 Switch(Some(Variable::Value(value))) => value.into(),
-                Switch(Some(Variable::File(path))) => read(path)
+                Switch(Some(Variable::File(path))) => read(path, max_size(name))
                     .and_then(from_file)
                     .with_context(|| format!("cannot set {origin}"))?,
                 Switch(Some(Variable::Forward)) => {
@@ -165,15 +190,12 @@ impl<'a> Wanted<'a> {
             exact.push(((*name).to_owned(), value));
         }
 
-        host.retain(|(name, _)| {
-            let name = name.to_string_lossy();
-            !self.exact.contains_key(&*name) && !self.matches(&name, false)
-        });
+        host.retain(|(name, _)| !self.exact.contains_key(&*name.to_string_lossy()));
         let matching = host
             .iter()
             .filter_map(|(name, value)| Some((name.to_str()?, value)))
             .filter(|(name, _)| {
-                self.matches(name, true)
+                self.patterns.iter().any(|pattern| matches(pattern, name))
                     && is_plain(name)
                     && !self.is_reserved(name)
                     && !matches_any(self.claims.decided, name)
@@ -192,28 +214,39 @@ impl<'a> Wanted<'a> {
             environment: host,
         })
     }
-
-    /// Whether a pattern passes this name on, or switches it off.
-    fn matches(&self, name: &str, is_passed_on: bool) -> bool {
-        self.patterns
-            .iter()
-            .any(|(pattern, passed_on)| *passed_on == is_passed_on && matches(pattern, name))
-    }
 }
 
 impl Found {
+    /// Those that the user has set by their names or passes on with a pattern
+    pub fn names(&self) -> Vec<String> {
+        let all = self.exact.iter().chain(&self.matching);
+        all.map(|(name, _)| name.clone()).collect()
+    }
+
     /// Adds the variables to rules from everywhere else.
-    pub fn combine(self, rules: Vec<Rule>) -> Vec<Rule> {
-        let variable = |(name, value)| Rule::Variable(name, value);
+    pub fn combine(mut self, mut rules: Vec<Rule>) -> Combined {
+        let names = |variables: &[(String, _)]| -> Vec<_> {
+            variables.iter().map(|(name, _)| name.clone()).collect()
+        };
+        let set: Vec<_> = rules
+            .iter()
+            .filter_map(|rule| match rule {
+                Rule::Variable(name, _) => Some(name.clone()),
+                _ => None,
+            })
+            .collect();
+        self.matching.retain(|(name, _)| !set.contains(name));
+        let (exact, matching) = (names(&self.exact), names(&self.matching));
+        rules.retain(|rule| !matches!(rule, Rule::Variable(name, _) if self.off.contains(name)));
         // The last one with a name counts.
-        let mut all: Vec<_> = self.matching.into_iter().map(variable).collect();
-        all.extend(
-            rules
-                .into_iter()
-                .filter(|rule| !matches!(rule, Rule::Variable(name, _) if self.off.contains(name))),
-        );
-        all.extend(self.exact.into_iter().map(variable));
-        all
+        let own = self.matching.into_iter().chain(self.exact);
+        rules.extend(own.map(|(name, value)| Rule::Variable(name, value)));
+        Combined {
+            rules,
+            exact,
+            off: self.off,
+            matching,
+        }
     }
 }
 
@@ -249,23 +282,12 @@ fn matches_any(patterns: &[&[&str]], name: &str) -> bool {
         .any(|pattern| matches(pattern, name))
 }
 
-/// A `*` stands for any number of characters.
+/// A `*` at the end stands for any number of characters.
 fn matches(pattern: &str, name: &str) -> bool {
-    let mut parts = pattern.split('*');
-    let Some(mut rest) = name.strip_prefix(parts.next().unwrap_or_default()) else {
-        return false;
-    };
-    let Some(last) = parts.next_back() else {
-        // There is no star.
-        return rest.is_empty();
-    };
-    for part in parts {
-        match rest.split_once(part) {
-            Some((_, after)) => rest = after,
-            None => return false,
-        }
+    match pattern.strip_suffix('*') {
+        Some(start) => name.starts_with(start),
+        None => name == pattern,
     }
-    rest.ends_with(last)
 }
 
 #[cfg(test)]
@@ -289,8 +311,9 @@ mod tests {
     fn find(content: &str, host: &[(&str, &str)]) -> Result<Found> {
         let entries = entries(content);
         let host = host.iter().map(|(name, value)| (name.into(), value.into()));
-        Wanted::new(&entries, CLAIMS)?.find(host, &|path| {
+        Wanted::new(&entries, CLAIMS)?.find(host, &|path, max| {
             assert_eq!(path, Path::new("/token"));
+            assert!(max > 100_000);
             Ok(b"secret\n".to_vec())
         })
     }
@@ -301,7 +324,7 @@ mod tests {
             .iter()
             .map(|(name, value)| Rule::Variable((*name).to_owned(), value.into()))
             .collect();
-        let rules = find(content, host).unwrap().combine(own);
+        let rules = find(content, host).unwrap().combine(own).rules;
         let plan = hotdesk_rules::Plan::new(rules).unwrap();
         let mut variables: Vec<_> = plan
             .variables
@@ -356,16 +379,28 @@ mod tests {
     }
 
     #[test]
-    fn a_pattern_that_is_switched_off_wins_over_others() {
+    fn a_pattern_that_is_switched_off_is_as_good_as_missing() {
         let host = [("AWS_KEY", "1"), ("AWS_REGION", "2"), ("OTHER", "3")];
         assert_eq!(
             session(
-                "\"*\" = { forward = true }\n\"AWS_*\" = false\nAWS_REGION = { forward = true }",
+                "\"*\" = false\n\"AWS_*\" = { forward = true }\n\"AWS_R*\" = false",
                 &host,
-                &[]
+                &[("OTHER", "own")]
             ),
-            ["AWS_REGION=2", "OTHER=3"]
+            ["AWS_KEY=1", "AWS_REGION=2", "OTHER=own"]
         );
+    }
+
+    #[test]
+    fn it_is_known_who_has_decided() {
+        let host = [("RUST_LOG", "1"), ("RUST_A", "2"), ("RUST_OWN", "3")];
+        let content = "\"RUST_*\" = { forward = true }\nRUST_A = \"1\"\nB = false\n\
+                       MISSING = { forward = true }";
+        let own = vec![Rule::Variable("RUST_OWN".to_owned(), "own".into())];
+        let combined = find(content, &host).unwrap().combine(own);
+        assert_eq!(combined.exact, ["RUST_A"]);
+        assert_eq!(combined.off, ["B"]);
+        assert_eq!(combined.matching, ["RUST_LOG"]);
     }
 
     #[test]
@@ -388,13 +423,8 @@ mod tests {
     #[test]
     fn others_see_the_environment_as_the_user_wants_it() {
         let found = find(
-            "AGENT_KEY = { file = \"/token\" }\nAGENT_A = false\n\"AGENT_B*\" = false",
-            &[
-                ("AGENT_KEY", "host"),
-                ("AGENT_A", "1"),
-                ("AGENT_B1", "1"),
-                ("AGENT_C", "1"),
-            ],
+            "AGENT_KEY = { file = \"/token\" }\nAGENT_A = false",
+            &[("AGENT_KEY", "host"), ("AGENT_A", "1"), ("AGENT_C", "1")],
         )
         .unwrap();
         let expected: [(OsString, OsString); 2] = [
@@ -417,6 +447,10 @@ mod tests {
             ("\"A B\" = \"1\"", "unusual name"),
             ("\"A=B\" = \"1\"", "unusual name"),
             ("\"A?*\" = { forward = true }", "unusual name"),
+            ("\"*A\" = { forward = true }", "only be at the end"),
+            ("\"A*B\" = false", "only be at the end"),
+            ("\"A**\" = { forward = true }", "only be at the end"),
+            ("TERM = false", "the session depends on it"),
             ("1A = \"1\"", "unusual name"),
             ("\"\" = \"1\"", "unusual name"),
         ] {
@@ -443,26 +477,11 @@ mod tests {
     }
 
     #[test]
-    fn stars_match_anything() {
-        for (pattern, name) in [
-            ("*", "A"),
-            ("A*", "A"),
-            ("A*", "AB"),
-            ("*B", "AB"),
-            ("A*C", "ABC"),
-            ("A*B*C", "A_B_B_C"),
-            ("A", "A"),
-        ] {
+    fn a_star_matches_any_end() {
+        for (pattern, name) in [("*", "A"), ("A*", "A"), ("A*", "AB"), ("A", "A")] {
             assert!(matches(pattern, name), "{pattern} {name}");
         }
-        for (pattern, name) in [
-            ("A", "AB"),
-            ("A*", "BA"),
-            ("*A", "AB"),
-            ("A*A", "A"),
-            ("A*B*C", "ACB"),
-            ("A*", "a"),
-        ] {
+        for (pattern, name) in [("A", "AB"), ("A*", "BA"), ("A*", "a")] {
             assert!(!matches(pattern, name), "{pattern} {name}");
         }
     }

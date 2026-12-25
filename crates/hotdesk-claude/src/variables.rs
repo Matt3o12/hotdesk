@@ -88,6 +88,14 @@ const CLOUD: &[&str] = &[
     "CLAUDE_CODE_USE_VERTEX",
 ];
 
+/// What the variables with the credentials of these providers start with.
+const CLOUD_LOGINS: &[&str] = &["AWS_", "AZURE_", "GOOGLE_"];
+
+/// Whether somebody who names this variable has thought of the login at a cloud provider.
+pub fn is_cloud_login(name: &str) -> bool {
+    CLOUD.contains(&name) || CLOUD_LOGINS.iter().any(|start| name.starts_with(start))
+}
+
 /// Whether the variable turns on a cloud provider.
 pub fn is_cloud(name: &str, value: &OsStr) -> bool {
     CLOUD.contains(&name)

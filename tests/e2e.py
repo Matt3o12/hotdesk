@@ -3105,7 +3105,7 @@ class ConfigurationLimits(ConfigurationTest):
         self.main = self.repository()
 
     def refuse(self, message, *options, cwd=None, **variables):
-        env = self.variables(**variables)
+        env = {**self.variables(), **variables}
         self.assert_refused(message, *options, cwd=cwd or self.main, env=env)
 
     def test_config_shows_sources_and_no_secrets(self):
@@ -3169,13 +3169,29 @@ class ConfigurationLimits(ConfigurationTest):
         self.refuse("an agent could change it", "--add-dir", str(folder))
         self.file.write_text('[mounts]\nitself = "."\n')
         self.refuse("whole home folder")
+        # macOS shows every file here as well.
+        file = self.main / "hotdesk.toml"
+        file.write_text("")
+        for start in "/System/Volumes/Data", "/.nofollow":
+            with self.subTest(start):
+                self.refuse(
+                    "Use the usual path", HOTDESK_PROJECT_CONFIG=f"{start}{file}"
+                )
+
+    def test_an_option_wins_over_a_wrong_variable(self):
+        env = self.variables(HOTDESK_MEMORY=4, HOTDESK_CPUS="x")
+        options = ("--memory", "5G", "--cpus", "2")
+        result = run(*options, "config", cwd=self.main, env=env)
+        self.assertEqual((result.returncode, result.stderr), (0, b""))
 
     def test_an_agent_cannot_choose_a_file_of_the_host(self):
         (self.home / "private").write_text("secret")
         (self.main / "link").symlink_to(self.home / "private")
+        (self.main / "folder").symlink_to(self.folder("notes"))
         for text in (
             '[files]\na = { source = "main/link", target = "~/a" }',
             '[env]\nA = { file = "main/link" }',
+            '[mounts]\na = "main/folder"',
         ):
             with self.subTest(text):
                 self.file.write_text(text)
@@ -3183,7 +3199,7 @@ class ConfigurationLimits(ConfigurationTest):
 
 
 class ConfiguredDevShell(DevShellTest):
-    def test_the_preparation_gets_nothing(self):
+    def test_only_the_session_gets_what_the_file_says(self):
         look = "grep virtiofs /proc/mounts; ls /srv"
         (self.project / "build.sh").write_text(
             f"{self.BUILD}\n({look}) > $out/seen 2>&1 || true\n"
@@ -3198,7 +3214,15 @@ class ConfiguredDevShell(DevShellTest):
             copy = { source = "token", target = "/srv/copy" }
             [env]
             TOKEN = { file = "token" }
+            EDITOR = "nano"
+            HOOK = false
+            "NAM*" = { forward = true }
         """)
+        # The shell also has these variables.
+        flake = self.project / "flake.nix"
+        flake.write_text(
+            flake.read_text().replace("NAME = name;", 'NAME = name; EDITOR = "x";')
+        )
         process = start(
             *(
                 "shell",
@@ -3208,10 +3232,13 @@ class ConfiguredDevShell(DevShellTest):
                     echo ---
                     {look}
                     printenv TOKEN
+                    echo "$EDITOR ${{HOOK-off}} $NAME $NAMED"
                 """,
             ),
             cwd=self.project,
-            env=self.environment(HOTDESK_PROJECT_CONFIG=config),
+            env=self.environment(
+                HOTDESK_PROJECT_CONFIG=config, NAME="host", NAMED="host"
+            ),
         )
         # The names of the variables that ssh passes on, for each VM
         passed_on = set()
@@ -3232,7 +3259,7 @@ class ConfiguredDevShell(DevShellTest):
         self.assertEqual(before.count("virtiofs"), 1, before)
         self.assertNotIn("copy", before)
         self.assertGreater(after.count("virtiofs"), 1, after)
-        self.assertTrue(after.endswith("copy\nsecret\n"), after)
+        self.assertTrue(after.endswith("copy\nsecret\nnano off default host\n"), after)
 
 
 class StartTime(DevShellTest):
