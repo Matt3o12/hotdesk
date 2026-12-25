@@ -61,6 +61,10 @@ _Milestone "Mounts"._ Before it, a VM sees nothing of the host.
 - **Some folders are refused:** those that contain the whole home folder, hotdesk's own data, or
   belong to the system of the VM or the host. The latter includes everything in Linux's `/tmp`. Folders on volumes that the platform cannot share
   safely are refused too.
+- **Clones that share files with another repository can cause trouble on a Mac.** A plain `git clone` of a local
+  repository uses hard links. In an experiment, Git in the VM sometimes failed with "Permission denied" in such a
+  clone, apparently while a program on the Mac read the other repository. The cause is not proven.
+  `git clone --no-hardlinks` avoids it.
 - **What the agent has written is on the host when the session ends**, also after a signal.
   hotdesk waits for this, but not forever, and a second signal ends the wait. It says so if it
   cannot be sure, also when the VM is lost.
