@@ -138,7 +138,7 @@ fn script(plan: &Plan) -> (OsString, Vec<u8>) {
         // The host decides about the access. This only makes the VM say so in advance.
         let access = match mount.access {
             Access::Writable => "rw",
-            Access::ReadOnly | Access::Readable | Access::Optional { .. } => "ro",
+            Access::ReadOnly | Access::Readable | Access::Optional => "ro",
         };
         let tag = tag(position);
         script

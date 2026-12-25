@@ -29,15 +29,20 @@ const FORCED: &[(&str, &str)] = &[
 /// A folder that belongs to no repository.
 const NOWHERE: &str = "/";
 
-pub fn rules(git: &Git, repositories: &[Repository]) -> Result<Vec<Rule>> {
+/// `copy_ignore` is whether the VM gets a copy of the user's global ignore file.
+pub fn rules(git: &Git, repositories: &[Repository], copy_ignore: bool) -> Result<Vec<Rule>> {
     // Starting Git takes most of the time, so let all of them run at once.
     let ask = |folder: &Path| git.config_in(folder, &["--get-regexp", r"^user\.(name|email)$"]);
     let default = ask(Path::new(NOWHERE))?;
     // Not the project's setting. An agent could have changed it, and get a copy of any file.
-    let ignore = git.config_in(
-        Path::new(NOWHERE),
-        &["--type=path", "--get", "core.excludesFile"],
-    )?;
+    let ignore = copy_ignore
+        .then(|| {
+            git.config_in(
+                Path::new(NOWHERE),
+                &["--type=path", "--get", "core.excludesFile"],
+            )
+        })
+        .transpose()?;
     let answers = repositories
         .iter()
         .map(|repository| Ok((repository, ask(&repository.folder)?)))
@@ -51,7 +56,9 @@ pub fn rules(git: &Git, repositories: &[Repository]) -> Result<Vec<Rule>> {
     config.extend(b"[safe]\n\tdirectory = *\n");
     // Worktrees that the host creates in the meantime look deleted.
     config.extend(b"[gc]\n\tworktreePruneExpire = never\n");
-    if let Some(content) = ignore_file(ignore)? {
+    if let Some(ignore) = ignore
+        && let Some(content) = ignore_file(ignore)?
+    {
         config.extend(format!("[core]\n\texcludesFile = {IGNORE}\n").bytes());
         rules.push(file(IGNORE, content));
     }

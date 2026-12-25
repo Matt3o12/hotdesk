@@ -100,6 +100,15 @@ pub struct Config {
     /// As the user has written it. Otherwise that of the project.
     pub dev_shell: Setting<Option<String>>,
     pub caches: Entries<Cache>,
+    pub git: Git,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Git {
+    /// Whether the VM gets a copy of the user's global ignore file.
+    pub copy_ignore: Setting<bool>,
+    /// Whether the VM can read the other worktrees of the project.
+    pub other_worktrees: Setting<bool>,
 }
 
 impl Default for Config {
@@ -109,6 +118,10 @@ impl Default for Config {
             cpus: Setting::default(default_cpus()),
             dev_shell: Setting::default(None),
             caches: Entries::default(),
+            git: Git {
+                copy_ignore: Setting::default(true),
+                other_worktrees: Setting::default(true),
+            },
         }
     }
 }
@@ -121,11 +134,16 @@ impl Config {
             cpus,
             dev_shell,
             caches,
+            git,
         } = layer;
         self.memory.replace(memory, source);
         self.cpus.replace(cpus, source);
         self.dev_shell.replace(dev_shell.map(Some), source);
         self.caches.replace(caches, source);
+        self.git.copy_ignore.replace(git.copy_ignore, source);
+        self.git
+            .other_worktrees
+            .replace(git.other_worktrees, source);
     }
 }
 
@@ -170,6 +188,15 @@ mod tests {
         assert_eq!(config.cpus.value.get(), 2);
         assert_eq!(config.cpus.source.to_string(), "CPUS");
         assert_eq!(config.dev_shell.value.as_deref(), Some("ci"));
+
+        config.apply(layer("[git]\ncopy-ignore = false"), &global);
+        config.apply(layer("[git]\nother-worktrees = false"), &project);
+        let git = &config.git;
+        assert_eq!(
+            (git.copy_ignore.value, &git.copy_ignore.source),
+            (false, &global)
+        );
+        assert_eq!(git.other_worktrees.source, project);
     }
 
     #[test]

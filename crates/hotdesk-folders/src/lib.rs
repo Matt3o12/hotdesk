@@ -45,6 +45,8 @@ pub struct Request<'a> {
     /// The folder in which the user has started hotdesk.
     pub current: &'a Path,
     pub added: &'a [Added],
+    /// Whether the VM can read the other worktrees of the project.
+    pub other_worktrees: bool,
     pub home: &'a Path,
     /// hotdesk's own folders. A VM that could write to them could change the next one.
     pub own: &'a [&'a Path],
@@ -156,11 +158,15 @@ fn find_outside(system: &'static [&str], request: &Request, git: &Git) -> Result
         .chain(worktrees.folders.iter().cloned())
         .collect();
         for folder in worktrees.folders {
-            if limits.check(&folder).is_ok() {
-                // The main one contains the shared Git folder.
-                let placeholder =
-                    (!repository.common_dir.starts_with(&folder)).then(|| ".git".into());
-                found.mount(&folder, Access::Optional { placeholder });
+            if limits.check(&folder).is_err() {
+                continue;
+            }
+            if request.other_worktrees {
+                found.mount(&folder, Access::Optional);
+            }
+            // Enough for Git to know that it still exists. The main one contains the shared Git folder.
+            if !repository.common_dir.starts_with(&folder) {
+                found.rules.push(Rule::Placeholder(folder.join(".git")));
             }
         }
         found.repositories.push(repository);
@@ -469,6 +475,16 @@ mod tests {
 
         /// The folders that are mounted, relative to the home folder. Writable ones are marked.
         fn mounts(&self, current: &str, added: &[&str]) -> Result<Vec<String>> {
+            let plan = Plan::new(self.find(current, added, true)?.rules)?;
+            let text = |mount: &Mount| {
+                let path = mount.source.strip_prefix(self.path("")).unwrap().display();
+                let writable = mount.access == Access::Writable;
+                format!("{path}{}", if writable { " w" } else { "" })
+            };
+            Ok(plan.mounts.iter().map(text).collect())
+        }
+
+        fn find(&self, current: &str, added: &[&str], other_worktrees: bool) -> Result<Folders> {
             let added: Vec<_> = added
                 .iter()
                 .map(|text| Added {
@@ -479,6 +495,7 @@ mod tests {
             let request = Request {
                 current: &self.path(current),
                 added: &added,
+                other_worktrees,
                 home: &self.path(""),
                 own: &[
                     &self.path(".cache/hotdesk"),
@@ -486,14 +503,7 @@ mod tests {
                 ],
             };
             // Nix runs these tests in a folder that belongs to the system.
-            let folders = find_outside(&[], &request, &Git::new("false".into()))?;
-            let plan = Plan::new(folders.rules)?;
-            let text = |mount: &Mount| {
-                let path = mount.source.strip_prefix(self.path("")).unwrap().display();
-                let writable = mount.access == Access::Writable;
-                format!("{path}{}", if writable { " w" } else { "" })
-            };
-            Ok(plan.mounts.iter().map(text).collect())
+            find_outside(&[], &request, &Git::new("false".into()))
         }
 
         fn error(&self, current: &str, added: &[&str]) -> String {
@@ -586,6 +596,38 @@ mod tests {
                 expected,
                 "{current} {added:?}"
             );
+        }
+    }
+
+    #[test]
+    fn other_worktrees_can_be_hidden() {
+        let host = Host::new();
+        for (current, mounts, files) in [
+            ("main", &["main"] as &[&str], &["tree/.git"] as &[&str]),
+            ("tree", &["main/.git", "tree"], &[]),
+        ] {
+            let folders = host.find(current, &[], false).unwrap();
+            // Another session can still write to them.
+            for file in ["main/file", "tree/file"] {
+                let state = host.path("state");
+                assert!(
+                    folders
+                        .check_out_of_reach(&host.path(file), &state)
+                        .is_err()
+                );
+            }
+            let plan = Plan::new(folders.rules).unwrap();
+            let sources: Vec<_> = plan.mounts.iter().map(|m| m.source.clone()).collect();
+            assert_eq!(
+                sources,
+                mounts.iter().map(|m| host.path(m)).collect::<Vec<_>>()
+            );
+            let targets: Vec<_> = plan.files.iter().map(|f| f.target.clone()).collect();
+            assert_eq!(
+                targets,
+                files.iter().map(|f| host.path(f)).collect::<Vec<_>>()
+            );
+            assert_eq!(plan.left_out, Vec::<PathBuf>::new());
         }
     }
 
@@ -723,6 +765,7 @@ mod tests {
             let request = Request {
                 current: &host.path(current),
                 added: &added,
+                other_worktrees: true,
                 home: &host.path(""),
                 own: &[&host.path(".cache/hotdesk")],
             };

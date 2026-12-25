@@ -64,12 +64,16 @@ fn start(cli: &Cli) -> Result<Outcome> {
 fn run(cli: &Cli, command: &[OsString], settings: &Settings) -> Result<Outcome> {
     let configuration = Configuration::load(cli, &settings.home)?;
     let config = &configuration.config;
-    let folders = folders(cli, settings)?;
+    let folders = folders(cli, config, settings)?;
     // A dev shell can take minutes. Find out before that whether the rest is possible.
     let state = claude_state(cli, settings, &folders)?;
     configuration.check_out_of_reach(&folders, &state.folder)?;
-    let git = hotdesk_git::rules(&settings.git, &folders.repositories)
-        .context("cannot find out who you are for Git")?;
+    let git = hotdesk_git::rules(
+        &settings.git,
+        &folders.repositories,
+        config.git.copy_ignore.value,
+    )
+    .context("cannot find out who you are for Git")?;
     let caches = caches::rules(config, &folders, &git)?;
     let cache_disk = caches::Disk::new(settings, &folders);
 
@@ -160,11 +164,12 @@ fn run(cli: &Cli, command: &[OsString], settings: &Settings) -> Result<Outcome> 
 }
 
 /// Everything of the host that the session sees, except for what belongs to the agent.
-fn folders(cli: &Cli, settings: &Settings) -> Result<Folders> {
+fn folders(cli: &Cli, config: &Config, settings: &Settings) -> Result<Folders> {
     let folders = hotdesk_folders::find(
         &Request {
             current: &env::current_dir().context("cannot use the current folder")?,
             added: &cli.added(),
+            other_worktrees: config.git.other_worktrees.value,
             home: &settings.home,
             own: &settings.own(),
         },

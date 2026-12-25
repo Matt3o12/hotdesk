@@ -16,6 +16,14 @@ pub struct Layer {
     pub cpus: Option<NonZeroU32>,
     pub dev_shell: Option<String>,
     pub caches: BTreeMap<String, Switch<crate::Cache>>,
+    pub git: Git,
+}
+
+#[derive(Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Git {
+    pub copy_ignore: Option<bool>,
+    pub other_worktrees: Option<bool>,
 }
 
 impl Layer {
@@ -109,6 +117,8 @@ mod tests {
             ),
             ("[caches]\na = \"a\"\na = \"b\"", "duplicate key"),
             ("caches = 1", "invalid type"),
+            ("[git]\nignore = true", "unknown field `ignore`"),
+            ("[git]\ncopy-ignore = 1", "expected a boolean"),
             ("[caches", "TOML parse error"),
         ] {
             let error = format!("{:#}", read(content).unwrap_err());

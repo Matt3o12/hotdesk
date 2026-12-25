@@ -25,6 +25,8 @@ pub enum Rule {
     File(File),
     /// The VM sees this instead of a file in a mounted folder. The host's file stays as it is.
     Cover(File),
+    /// An empty file at this place, if the VM does not see the folder around it.
+    Placeholder(PathBuf),
     Link(Link),
     Cache(Cache),
     /// An environment variable. ssh passes it on, so it cannot be one that means something to ssh
@@ -51,10 +53,7 @@ pub enum Access {
     Readable,
     /// Also read-only, but nobody has asked for this folder. It gives way if a writable folder
     /// contains it, or if there are too many.
-    Optional {
-        /// Created in an otherwise empty folder if the VM does not see the real one.
-        placeholder: Option<PathBuf>,
-    },
+    Optional,
 }
 
 /// Written into the VM at the start. Below the home folder, it belongs to the user.
@@ -149,6 +148,7 @@ impl Plan {
         let mut mounts = Vec::new();
         let mut files = Vec::new();
         let mut covers = Vec::new();
+        let mut placeholders = Vec::new();
         let mut links = Vec::new();
         let mut caches = Vec::new();
         for rule in rules {
@@ -156,6 +156,7 @@ impl Plan {
                 Rule::Mount(mount) => mounts.push(mount),
                 Rule::File(file) => files.push(file),
                 Rule::Cover(file) => covers.push(file),
+                Rule::Placeholder(path) => placeholders.push(path),
                 Rule::Link(link) => links.push(link),
                 Rule::Cache(cache) => caches.push(cache),
                 Rule::Variable(name, value) => {
@@ -167,7 +168,9 @@ impl Plan {
 
         // Also those that are not mounted on their own, because another one shows them.
         let folders: Vec<_> = mounts.iter().map(|mount| mount.target.clone()).collect();
-        plan.add_mounts(mounts, &mut files)?;
+        plan.add_mounts(mounts)?;
+        placeholders.retain(|path| plan.enclosing(path).is_none());
+        files.extend(placeholders.into_iter().map(|path| File::new(path, [])));
         // There can be thousands, so do not compare all with each other.
         let mut targets = HashSet::new();
         files.reverse();
@@ -262,11 +265,11 @@ impl Plan {
         }
     }
 
-    fn add_mounts(&mut self, mounts: Vec<Mount>, files: &mut Vec<File>) -> Result<()> {
+    fn add_mounts(&mut self, mounts: Vec<Mount>) -> Result<()> {
         let (writable, others): (Vec<_>, Vec<_>) = mounts.into_iter().partition(Mount::is_writable);
         let (optional, required): (Vec<_>, Vec<_>) = others
             .into_iter()
-            .partition(|mount| matches!(mount.access, Access::Optional { .. }));
+            .partition(|mount| mount.access == Access::Optional);
 
         let mut wanted = writable.clone();
         for mount in required {
@@ -302,7 +305,6 @@ impl Plan {
         }
 
         let mut count = 0_usize;
-        let mut left_out = Vec::new();
         for mount in optional {
             if self.is_visible(&mount) || self.mounts.iter().any(|m| m.target == mount.target) {
                 continue;
@@ -315,20 +317,9 @@ impl Plan {
                 self.mounts.push(mount);
                 continue;
             }
-            left_out.push(mount);
-        }
-        self.mounts.sort_by(|a, b| a.target.cmp(&b.target));
-
-        for mount in left_out {
-            if let Access::Optional {
-                placeholder: Some(name),
-            } = &mount.access
-                && self.enclosing(&mount.target).is_none()
-            {
-                files.push(File::new(mount.target.join(name), []));
-            }
             self.left_out.push(mount.source);
         }
+        self.mounts.sort_by(|a, b| a.target.cmp(&b.target));
         Ok(())
     }
 
@@ -370,8 +361,11 @@ mod tests {
     }
 
     fn optional(path: &str) -> Rule {
-        let placeholder = Some("marker".into());
-        mount(path, Access::Optional { placeholder })
+        mount(path, Access::Optional)
+    }
+
+    fn marker(path: &str) -> Rule {
+        Rule::Placeholder(Path::new(path).join("marker"))
     }
 
     fn at(source: &str, target: &str, access: Access) -> Rule {
@@ -459,10 +453,12 @@ mod tests {
     }
 
     #[test]
-    fn too_many_optional_folders_leave_a_placeholder() {
+    fn a_placeholder_is_only_created_for_folders_that_are_left_out() {
         let mut rules: Vec<_> = (0..12).map(|i| optional(&format!("/o/{i}"))).collect();
         rules.extend((0..20).map(|i| writable(&format!("/w/{i}"))));
         rules.extend((0..20).map(|i| optional(&format!("/w/0/{i}"))));
+        rules.extend((0..12).map(|i| marker(&format!("/o/{i}"))));
+        rules.extend((0..20).map(|i| marker(&format!("/w/0/{i}"))));
         let plan = Plan::new(rules).unwrap();
         assert_eq!(plan.mounts.len(), MAX_OPTIONAL + 20);
         assert_eq!(plan.left_out, [Path::new("/o/10"), Path::new("/o/11")]);
@@ -478,6 +474,7 @@ mod tests {
         let plan = Plan::new(vec![
             at("/state", "/home/state", Access::Writable),
             optional("/state/tree"),
+            marker("/state/tree"),
         ])
         .unwrap();
         assert_eq!(plan.mounts.len(), 1);
