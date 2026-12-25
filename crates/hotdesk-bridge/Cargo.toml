@@ -1,0 +1,17 @@
+[package]
+name = "hotdesk-bridge"
+description = "Runs in the VM and passes on connections to the proxy on the host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+hotdesk-chunks.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+socket2 = { version = "0.6", features = ["all"] }
+
+[lints]
+workspace = true

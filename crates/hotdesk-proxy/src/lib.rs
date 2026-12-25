@@ -1,8 +1,8 @@
 //! Gives a VM TCP connections to everything that the host can reach.
 //!
-//! The VM asks for them in the form of HTTP CONNECT or SOCKS5, on one Unix socket. Nothing is
-//! filtered, but there is also nothing else than connections: no files, no Unix sockets, and no
-//! plain HTTP requests on behalf of the VM.
+//! The VM asks for them in the form of HTTP CONNECT or SOCKS5, on one Unix socket, and sends everything
+//! in chunks, see [`hotdesk_chunks`]. Nothing is filtered, but there is also nothing else than
+//! connections: no files, no Unix sockets, and no plain HTTP requests on behalf of the VM.
 //!
 //! What arrives is not trusted. Every connection has threads of its own, so one that is slow, broken
 //! or even panics does not affect the others. There is a limit for their number, and further ones
@@ -14,7 +14,8 @@ mod relay;
 mod request;
 
 use std::{
-    io::{self, BufReader, Write},
+    io::{self, BufRead, BufReader},
+    net::TcpStream,
     os::unix::net::{UnixListener, UnixStream},
     path::Path,
     sync::{Arc, Condvar, Mutex, PoisonError},
@@ -23,6 +24,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
+use hotdesk_chunks::Reader;
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 
 pub use crate::check::{Unreachable, check};
@@ -94,17 +96,27 @@ fn serve(listener: &UnixListener, slots: &Arc<Slots>) {
 
 fn handle(client: &UnixStream) -> io::Result<()> {
     client.set_read_timeout(Some(relay::TICK))?;
-    let mut input = BufReader::new(client);
-    let mut output = client;
-    let request = request::read(&mut input, &mut output)?;
-    let mut server = match connect::connect(&request.host, request.port) {
-        Ok(server) => server,
-        Err(error) => return request.refuse(&mut output, &error),
-    };
-    request.accept(&mut output)?;
-    // Some do not wait for the answer.
-    server.write_all(input.buffer())?;
-    relay::relay(client, &server)
+    let mut input = BufReader::new(Reader::new(client));
+    match open(client, &mut input) {
+        // Some do not wait for the answer, so the buffer may already have more.
+        Ok(server) => relay::relay(client, input, &server),
+        Err(_) => relay::finish(client, input),
+    }
+}
+
+/// Connects to what the client asks for. If this fails, the client knows why.
+fn open(mut client: &UnixStream, input: &mut impl BufRead) -> io::Result<TcpStream> {
+    let request = request::read(input, &mut client)?;
+    match connect::connect(&request.host, request.port) {
+        Ok(server) => {
+            request.accept(&mut client)?;
+            Ok(server)
+        }
+        Err(error) => {
+            request.refuse(&mut client, &error)?;
+            Err(error)
+        }
+    }
 }
 
 /// Limits how many connections there are at once.
@@ -147,11 +159,38 @@ impl Drop for Slot {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hotdesk_chunks::Writer;
     use std::{
-        io::{ErrorKind, Read},
-        net::{Shutdown, TcpListener, TcpStream},
+        io::{ErrorKind, Read, Write},
+        net::{Shutdown, TcpListener},
         thread,
     };
+
+    /// A program in the VM. What it sends arrives in chunks.
+    struct Client(UnixStream);
+
+    impl Client {
+        /// The connection itself stays open, as in a VM on macOS.
+        fn finish(&self) {
+            Writer::new(&self.0).finish().unwrap();
+        }
+    }
+
+    impl Write for &Client {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            Writer::new(&self.0).write(data)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Read for &Client {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            (&self.0).read(buffer)
+        }
+    }
 
     /// A proxy, and a server that is about to accept a connection.
     struct Network {
@@ -173,28 +212,28 @@ mod tests {
             self.server.local_addr().unwrap().port()
         }
 
-        fn client(&self) -> UnixStream {
+        fn client(&self) -> Client {
             loop {
                 match UnixStream::connect(self.folder.path().join("sock")) {
                     // Too many at once, until the proxy has accepted some.
                     Err(error) if error.kind() == ErrorKind::ConnectionRefused => {
                         sleep(Duration::from_millis(1));
                     }
-                    result => return result.unwrap(),
+                    result => return Client(result.unwrap()),
                 }
             }
         }
 
         /// Sends a request, and returns the connection after an answer of this length.
-        fn ask(&self, request: &[u8], answer: usize) -> (UnixStream, Vec<u8>) {
-            let mut client = self.client();
-            client.write_all(request).unwrap();
+        fn ask(&self, request: &[u8], answer: usize) -> (Client, Vec<u8>) {
+            let client = self.client();
+            (&client).write_all(request).unwrap();
             let mut received = vec![0; answer];
-            client.read_exact(&mut received).unwrap();
+            (&client).read_exact(&mut received).unwrap();
             (client, received)
         }
 
-        fn connect(&self) -> (UnixStream, TcpStream) {
+        fn connect(&self) -> (Client, TcpStream) {
             let request = format!("CONNECT 127.0.0.1:{} HTTP/1.1\r\n\r\n", self.port());
             let (client, answer) = self.ask(request.as_bytes(), CONNECTED.len());
             assert_eq!(answer, CONNECTED);
@@ -203,11 +242,15 @@ mod tests {
 
         /// The whole answer to a request that is refused.
         fn refused(&self, request: &[u8]) -> Vec<u8> {
-            let mut client = self.client();
-            client.write_all(request).unwrap();
-            let mut answer = Vec::new();
-            client.read_to_end(&mut answer).unwrap();
-            answer
+            let client = self.client();
+            // At once, so that the end is there before the answer. It must not get in its way.
+            let mut data = Vec::new();
+            let mut writer = Writer::new(&mut data);
+            writer.write_all(request).unwrap();
+            writer.finish().unwrap();
+            (&client.0).write_all(&data).unwrap();
+            sleep(Duration::from_millis(50));
+            read_all(&client)
         }
     }
 
@@ -257,12 +300,44 @@ mod tests {
         let network = Network::new();
         let (client, server) = network.connect();
         check_half_close(&client, &server, || {
-            client.shutdown(Shutdown::Write).unwrap();
+            client.finish();
         });
         drop(server);
         assert_eq!(read_all(&client), b"");
 
         let (client, server) = network.connect();
+        check_half_close(&server, &client, || {
+            server.shutdown(Shutdown::Write).unwrap();
+        });
+        drop(client);
+        assert_eq!(read_all(&server), b"");
+    }
+
+    /// With the program that runs in the VM in between
+    #[test]
+    fn it_works_through_the_bridge() {
+        let network = Network::new();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let bridge = listener.local_addr().unwrap();
+        let socket = network.folder.path().join("sock");
+        thread::spawn(move || hotdesk_bridge::serve(&listener, || UnixStream::connect(&socket)));
+        let connect = || {
+            let mut client = TcpStream::connect(bridge).unwrap();
+            client
+                .write_all(&socks(1, &[127, 0, 0, 1], network.port()))
+                .unwrap();
+            client.read_exact(&mut [0; 12]).unwrap();
+            (client, network.server.accept().unwrap().0)
+        };
+
+        let (client, server) = connect();
+        check_half_close(&client, &server, || {
+            client.shutdown(Shutdown::Write).unwrap();
+        });
+        drop(server);
+        assert_eq!(read_all(&client), b"");
+
+        let (client, server) = connect();
         check_half_close(&server, &client, || {
             server.shutdown(Shutdown::Write).unwrap();
         });
@@ -314,6 +389,7 @@ mod tests {
         let network = Network::new();
         let (client, server) = network.connect();
         client
+            .0
             .set_write_timeout(Some(Duration::from_secs(30)))
             .unwrap();
         thread::scope(|scope| {
@@ -374,8 +450,14 @@ mod tests {
             &[5, 255],
             &long,
         ] {
-            let mut client = network.client();
+            let client = network.client();
             // It may be closed before everything is sent.
+            let _ = (&client).write_all(request);
+            let _ = client.0.shutdown(Shutdown::Write);
+            let _ = (&client).read_to_end(&mut Vec::new());
+
+            // Not in chunks
+            let mut client = network.client().0;
             let _ = client.write_all(request);
             let _ = client.shutdown(Shutdown::Write);
             let _ = client.read_to_end(&mut Vec::new());

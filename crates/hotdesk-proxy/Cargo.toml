@@ -9,9 +9,11 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+hotdesk-chunks.workspace = true
 rustix.workspace = true
 
 [dev-dependencies]
+hotdesk-bridge.workspace = true
 tempfile.workspace = true
 
 [lints]

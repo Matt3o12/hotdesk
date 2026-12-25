@@ -39,6 +39,7 @@ echo "nixbld:x:30000:$members" >> etc/group
 ### Our own files
 
 cp -r --no-preserve=mode,ownership "$files"/. .
+cp "$bridge/bin/hotdesk-bridge" usr/lib/hotdesk/bridge
 chmod 755 usr/lib/hotdesk/*
 chmod 440 etc/sudoers.d/agent
 cp --no-preserve=mode,ownership "$registry" etc/nix/registry.json

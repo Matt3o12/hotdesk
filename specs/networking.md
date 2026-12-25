@@ -22,7 +22,8 @@ _Milestone "Network"._ Before it, VMs have no network at all.
   server, only that nothing more arrives. Those that know how much to expect notice that something is
   missing. A program that is still sending may learn of it only some seconds later. In return, it
   still gets a short answer that the server gave before it closed the connection. A long one can be cut
-  off, as on the host.
+  off, as on the host. On macOS, a program that leaves megabytes of an answer unread while it sends does
+  not learn of it before it reads them or closes the connection.
 - **Programs that use the proxy learn why a connection fails.** For others, every name seems to exist,
   and a connection that fails is closed right after it was opened.
 - **The VM's DNS only knows addresses.** Other questions, for example for mail servers, have no answer.

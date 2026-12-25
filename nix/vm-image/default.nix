@@ -14,7 +14,8 @@
 #     milliseconds later. If the line appears again, the VM was restarted.
 #   - vsock port 22 is an SSH server. The users root and agent need no password or key.
 #   - The VM connects to vsock port 1080 of the host, where a proxy has to accept HTTP CONNECT and
-#     SOCKS5. Programs have a network once the file /run/hotdesk/network exists.
+#     SOCKS5. What the VM sends is in chunks, see crates/hotdesk-chunks. Programs have a
+#     network once the file /run/hotdesk/network exists.
 #   - vsock port 1024 is a QEMU guest agent that can only set the clock. It starts after the
 #     marker, and earlier connections are closed.
 #   - Docker does not run. Starting docker.socket is enough: the first program that connects to it starts the
@@ -39,6 +40,7 @@
 }:
 
 let
+  bridge = callPackage ./bridge.nix { };
   debian = callPackage ./debian.nix { };
 
   # Everything else is a Debian package.
@@ -121,10 +123,13 @@ runCommand "hotdesk-vm-image"
     # The programs are inside the image, so it does not need them in the store.
     unsafeDiscardReferences.out = true;
 
-    passthru = { inherit (debian) packageList; };
+    passthru = {
+      inherit bridge;
+      inherit (debian) packageList;
+    };
   }
   ''
-    export debian=${debian} files=${./files} tools=${tools} registry=${registry}
+    export bridge=${bridge} debian=${debian} files=${./files} tools=${tools} registry=${registry}
     export closure=${closureInfo { rootPaths = [ tools ]; }}
     export archive=${debian.archive} date=${debian.date}
     export terminfo="${ghostty.terminfo} ${kitty.terminfo}"

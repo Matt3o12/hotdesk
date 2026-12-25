@@ -34,18 +34,23 @@ struct State {
     downloaded: AtomicUsize,
 }
 
-/// Returns when both sides have finished. As long as none has, they can be silent forever.
-pub fn relay(client: &UnixStream, server: &TcpStream) -> io::Result<()> {
+/// Returns when both sides have finished. As long as none has, they can be silent forever. What the
+/// client sends is read from `input`.
+pub fn relay(
+    client: &UnixStream,
+    mut input: impl Read + Send,
+    server: &TcpStream,
+) -> io::Result<()> {
     client.set_read_timeout(Some(TICK))?;
     server.set_read_timeout(Some(TICK))?;
     let state = State::default();
     let upload = || {
         let end = || server.shutdown(Shutdown::Write);
-        if copy(client, server, end, &state, || {}).is_ok() {
+        if copy(&mut input, server, end, &state, || {}).is_ok() {
             return;
         }
         state.is_half_closed.store(true, Ordering::Relaxed);
-        if !discard(client, &state) {
+        if !discard(client, input, &state) {
             let _ = client.shutdown(Shutdown::Both);
             let _ = server.shutdown(Shutdown::Both);
         }
@@ -71,13 +76,21 @@ pub fn relay(client: &UnixStream, server: &TcpStream) -> io::Result<()> {
     })
 }
 
+/// Ends a connection after the last answer. If something from the client were still unread, Linux would
+/// drop the answer.
+pub fn finish(client: &UnixStream, input: impl Read) -> io::Result<()> {
+    client.shutdown(Shutdown::Write)?;
+    discard(client, input, &State::default());
+    Ok(())
+}
+
 /// Reads what the server does not want any more, and returns whether the client has finished.
 ///
 /// A server can answer and close the connection before it has received everything. The client gets
 /// this answer even if it first sends the rest. With an error instead, the programs between the client
 /// and this one would drop what is still on its way. But a client that only sends has to learn at some
 /// point that nobody listens.
-fn discard(mut client: &UnixStream, state: &State) -> bool {
+fn discard(client: &UnixStream, mut input: impl Read, state: &State) -> bool {
     if client.set_read_timeout(Some(GRACE / 10)).is_err() {
         return false;
     }
@@ -85,7 +98,7 @@ fn discard(mut client: &UnixStream, state: &State) -> bool {
     let mut downloaded = state.downloaded.load(Ordering::Relaxed);
     let mut since = Instant::now();
     while since.elapsed() < GRACE {
-        match client.read(&mut buffer) {
+        match input.read(&mut buffer) {
             Ok(0) => return true,
             Ok(_) => {}
             Err(error) if is_temporary(&error) => {}

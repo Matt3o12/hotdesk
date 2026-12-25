@@ -955,26 +955,109 @@ class Network(Test):
         )
         self.assertEqual(output, "hello to you\n" * 2)
 
+    # Connects like HALF_CLOSE. Sends its input and stops sending. At the same time, it prints what comes
+    # back until the other side has finished too. It never gives up.
+    PIPE = r"""
+        use IO::Socket::INET;
+        my ($address, $port) = @ARGV;
+        my $s = IO::Socket::INET->new($address) or die "connect: $@";
+        if ($port) {
+            syswrite $s, "CONNECT localhost:$port HTTP/1.1\r\n\r\n";
+            my $header = "";
+            until ($header =~ /\r\n\r\n/) { sysread $s, $header, 1, length $header or die }
+        }
+        sub copy {
+            my ($from, $to) = @_;
+            while (sysread $from, my $data, 65536) { print $to $data or die "write: $!" }
+            $to->flush;
+        }
+        if (my $child = fork) { copy(*STDIN, $s); $s->shutdown(1); waitpid $child, 0; exit $? >> 8 }
+        copy($s, *STDOUT);
+    """
+
     def test_much_data_in_both_directions(self):
+        delays = []
+
         def echo(connection):
+            last = time.monotonic()
             while part := connection.recv(1 << 16):
                 connection.sendall(part)
+                last = time.monotonic()
+            delays.append(time.monotonic() - last)
             connection.close()
 
         data = os.urandom(50_000_000)
-        script = f'{self.TUNNEL} socat -t 30 - "TCP4:$ip:$1"'
-        result = run("shell", "-ec", script, "sh", str(self.server(echo)), stdin=data)
-        self.assertEqual(result.stderr, b"")
-        self.assertTrue(result.stdout == data)
+        port = self.server(echo)
+        for command in (
+            f'{self.TUNNEL} perl -e "$1" "$ip:$2"',
+            'perl -e "$1" 127.0.0.1:1080 "$2"',
+        ):
+            with self.subTest(command):
+                arguments = ["-ec", command, "sh", self.PIPE, str(port)]
+                result = run("shell", *arguments, stdin=data)
+                self.assertEqual(result.stderr, b"")
+                self.assertTrue(result.stdout == data)
+        # The end must not wait for a timeout anywhere.
+        self.assertEqual([delay for delay in delays if delay > 2], [])
+
+    def test_the_end_of_an_upload_arrives(self):
+        """macOS can forget it if data is still on the way. The answer depends on it."""
+
+        def count(connection):
+            size = 0
+            while part := connection.recv(1 << 16):
+                size += len(part)
+            connection.sendall(b"%d\n" % size)
+            connection.close()
+
+        sizes = [1, 20_000, 100_000, 1_000_000, 20_000_000]
+        output = self.script(
+            f"""{self.TUNNEL}
+            for size in {" ".join(map(str, sizes))}; do
+                head -c "$size" /dev/zero | timeout 5 perl -e "$1" "$ip:$2"
+                head -c "$size" /dev/zero | timeout 5 perl -e "$1" 127.0.0.1:1080 "$2"
+            done
+            """,
+            self.PIPE,
+            self.server(count),
+        )
+        self.assertEqual(output, "".join(f"{size}\n" * 2 for size in sizes))
+
+    def test_a_server_that_is_gone_ends_an_upload(self):
+        def reset(connection):
+            connection.recv(100_000)
+            linger = struct.pack("ii", 1, 0)
+            connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, linger)
+            connection.close()
+
+        output = self.script(
+            f"""{self.TUNNEL}
+            for address in "$ip:$2" 127.0.0.1:1080; do
+                perl -e "$1" "$address" "$2" < /dev/zero 2> /dev/null || echo failed &
+            done
+            wait
+            """,
+            self.PIPE,
+            self.server(reset),
+        )
+        self.assertEqual(output, "failed\nfailed\n")
 
     def test_too_many_connections_and_nonsense(self):
         # The second group goes around the limit in the VM. The session itself goes on, and once they
         # are gone, everything works again.
         output = self.script(
             f"""
-            perl -e 'use IO::Socket::INET;
-                my @s = map {{ IO::Socket::INET->new("127.0.0.1:1080") or die "$_: $@" }} 1 .. 950;
-                print "open\\n"; sleep 2'
+            perl -e 'use IO::Socket::INET; use IO::Select;
+                my @later = map {{ IO::Socket::INET->new("127.0.0.1:1080") or die "$_: $@" }} 1 .. 950;
+                print $_ "GET / HTTP/1.1\\r\\n\\r\\n" for @later;
+                sub answers {{ for (@_) {{ sysread $_, my $answer, 1 or die "no answer" }} }}
+                # The host waits for the end of those that it has refused, so they still count.
+                my @first = splice @later, 0, 900;
+                answers(@first);
+                print "open\\n";
+                print "too many\\n" if IO::Select->new(@later)->can_read(0.5);
+                @first = ();
+                answers(@later)'
             {self.PROXY} "http://127.0.0.1:$1/file"
             for i in $(seq 1300); do
                 socat -u VSOCK-CONNECT:2:1080 /dev/null 2> /dev/null &
