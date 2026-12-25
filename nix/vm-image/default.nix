@@ -31,6 +31,9 @@
   runCommand,
   sing-box,
   sqlite,
+  writeText,
+  # The flake that the packages come from
+  nixpkgs,
 }:
 
 let
@@ -49,6 +52,30 @@ let
       "/lib/systemd/system"
     ];
   };
+
+  # What "nixpkgs" means in the VM. The same packages everywhere are found and downloaded faster.
+  registry = writeText "registry.json" (
+    builtins.toJSON {
+      version = 2;
+      flakes = [
+        {
+          from = {
+            type = "indirect";
+            id = "nixpkgs";
+          };
+          to = {
+            type = "github";
+            owner = "NixOS";
+            repo = "nixpkgs";
+          }
+          # Missing if someone uses hotdesk with a nixpkgs from a folder.
+          // lib.optionalAttrs (nixpkgs ? rev) {
+            inherit (nixpkgs) lastModified narHash rev;
+          };
+        }
+      ];
+    }
+  );
 
   cmdline = [
     "console=hvc0"
@@ -95,7 +122,7 @@ runCommand "hotdesk-vm-image"
     passthru = { inherit (debian) packageList; };
   }
   ''
-    export debian=${debian} files=${./files} tools=${tools}
+    export debian=${debian} files=${./files} tools=${tools} registry=${registry}
     export closure=${closureInfo { rootPaths = [ tools ]; }}
     export archive=${debian.archive} date=${debian.date}
     export terminfo="${ghostty.terminfo} ${kitty.terminfo}"

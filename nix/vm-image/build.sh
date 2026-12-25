@@ -41,6 +41,7 @@ echo "nixbld:x:30000:$members" >> etc/group
 cp -r --no-preserve=mode,ownership "$files"/. .
 chmod 755 usr/lib/hotdesk/*
 chmod 440 etc/sudoers.d/agent
+cp --no-preserve=mode,ownership "$registry" etc/nix/registry.json
 
 # Terminals that Debian only knows by other names.
 for package in $terminfo; do

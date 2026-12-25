@@ -31,7 +31,7 @@
         in
         {
           vm-kernel = pkgs.callPackage ./nix/vm-kernel { };
-          vm-image = pkgs.callPackage ./nix/vm-image { };
+          vm-image = pkgs.callPackage ./nix/vm-image { inherit nixpkgs; };
         };
 
       # The command alone. It can be built and tested without the VM's kernel and image.
