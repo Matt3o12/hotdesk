@@ -20,12 +20,15 @@ rustix = { version = "1", features = [
   "process",
   "termios",
 ] }
+serde_json = "1"
 signal-hook = "0.3"
 tempfile = "3"
 
+hotdesk-claude.path = "crates/hotdesk-claude"
 hotdesk-disk.path = "crates/hotdesk-disk"
 hotdesk-folders.path = "crates/hotdesk-folders"
 hotdesk-git.path = "crates/hotdesk-git"
+hotdesk-notice.path = "crates/hotdesk-notice"
 hotdesk-repository.path = "crates/hotdesk-repository"
 hotdesk-rules.path = "crates/hotdesk-rules"
 hotdesk-run.path = "crates/hotdesk-run"

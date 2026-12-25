@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 anyhow.workspace = true
 hotdesk-disk.workspace = true
+hotdesk-notice.workspace = true
 hotdesk-rules.workspace = true
 hotdesk-run.workspace = true
 hotdesk-setup.workspace = true

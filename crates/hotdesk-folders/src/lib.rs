@@ -4,7 +4,7 @@ use std::{
     ffi::OsString,
     fs,
     os::unix::ffi::OsStrExt,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 use anyhow::{Context, Result, bail, ensure};
@@ -70,9 +70,45 @@ pub struct Folders {
     pub warnings: Vec<String>,
 }
 
+/// Fails if the path leads through a link that the VM could have changed. Then an agent would decide
+/// which folder the next VM gets.
+pub fn check_links(path: &Path, rules: &[Rule]) -> Result<()> {
+    let is_writable = |link: &Path| {
+        rules.iter().any(|rule| {
+            matches!(
+                rule,
+                Rule::Mount(Mount { source, access: Access::Writable, .. })
+                    if link.starts_with(source)
+            )
+        })
+    };
+    if let Some(link) = links(path).into_iter().find(|link| is_writable(link)) {
+        bail!(
+            "{} leads through the link {}, which an agent can change, because the VM can write to \
+             that folder. Use the path of the real folder instead",
+            path.display(),
+            link.display()
+        );
+    }
+    Ok(())
+}
+
 /// Finds everything that has to be mounted so that the project and the added folders work.
 pub fn find(request: &Request, git: &Git) -> Result<Folders> {
     find_outside(SYSTEM, request, git)
+}
+
+/// Whether a VM may see a folder that neither is the project nor was added by the user, such as an
+/// agent's state. Returns it without links. It does not have to exist.
+pub fn check(folder: &Path, home: &Path, cache: &Path) -> Result<PathBuf> {
+    let folder = real(folder);
+    let limits = Limits {
+        system: SYSTEM,
+        home: real(home),
+        cache: real(cache),
+    };
+    limits.check(&folder)?;
+    Ok(folder)
 }
 
 fn find_outside(system: &'static [&str], request: &Request, git: &Git) -> Result<Folders> {
@@ -308,10 +344,43 @@ fn real(path: &Path) -> PathBuf {
     path.to_owned()
 }
 
+/// Every link on the way to an absolute path, also those that other links lead to. Each is where it
+/// really is.
+fn links(path: &Path) -> Vec<PathBuf> {
+    // As in the system. More only happen in a circle.
+    const MAX: usize = 40;
+    let mut links = Vec::new();
+    let mut real = PathBuf::new();
+    let mut rest = path.to_owned();
+    while links.len() < MAX {
+        let mut parts = rest.components();
+        let Some(part) = parts.next() else {
+            break;
+        };
+        let after = parts.as_path().to_owned();
+        if part == Component::ParentDir {
+            real.pop();
+        } else {
+            // An absolute path replaces the one before.
+            real.push(part);
+        }
+        rest = match fs::read_link(&real) {
+            Ok(destination) => {
+                links.push(real.clone());
+                real.pop();
+                destination.join(after)
+            }
+            Err(_) => after,
+        };
+    }
+    links
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use hotdesk_rules::Plan;
+    use std::os::unix::fs::symlink;
     use tempfile::TempDir;
 
     struct Host {
@@ -380,6 +449,72 @@ mod tests {
 
         fn error(&self, current: &str, added: &[&str]) -> String {
             self.mounts(current, added).unwrap_err().to_string()
+        }
+    }
+
+    #[test]
+    fn a_folder_that_does_not_exist_can_be_checked() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(folder.path()).unwrap();
+        fs::create_dir(root.join("home")).unwrap();
+        symlink("home", root.join("link")).unwrap();
+        let home = root.join("home");
+        let limits = Limits {
+            system: &[],
+            home: home.clone(),
+            cache: root.join("cache"),
+        };
+        let missing = real(&root.join("link/a/b"));
+        assert_eq!(missing, home.join("a/b"));
+        assert!(limits.check(&missing).is_ok());
+        assert!(limits.check(&real(&root.join("link"))).is_err());
+    }
+
+    #[test]
+    fn links_that_an_agent_can_change_are_refused() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(folder.path()).unwrap();
+        for path in ["project", "read-only", "real/state"] {
+            fs::create_dir_all(root.join(path)).unwrap();
+        }
+        for (link, destination) in [
+            ("direct", "real/state"),
+            ("read-only/link", "../real/state"),
+            ("project/link", "../real/state"),
+            ("project/parent", "../real"),
+            ("chain", "project/link"),
+            ("to-project", "project"),
+            ("circle", "circle"),
+        ] {
+            symlink(destination, root.join(link)).unwrap();
+        }
+        symlink(root.join("project/link"), root.join("absolute")).unwrap();
+        let rules = [
+            Rule::Mount(Mount::same_path(&root.join("project"), Access::Writable)),
+            Rule::Mount(Mount::same_path(&root.join("read-only"), Access::ReadOnly)),
+        ];
+        let check = |path: &str| check_links(&root.join(path), &rules);
+        for path in [
+            "real/state",
+            "direct",
+            "read-only/link",
+            "to-project",
+            "to-project/state",
+            "missing/state",
+            "circle",
+        ] {
+            assert!(check(path).is_ok(), "{path}");
+        }
+        for path in [
+            "project/link",
+            "project/parent/state",
+            "chain",
+            "absolute",
+            "to-project/link",
+            "real/../project/link",
+        ] {
+            let error = check(path).unwrap_err().to_string();
+            assert!(error.contains("project/"), "{path}: {error}");
         }
     }
 

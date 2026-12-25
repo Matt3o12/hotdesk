@@ -58,6 +58,12 @@ impl Cli {
         self.add_dir.iter().map(added).collect()
     }
 
+    /// Whether an agent runs in the VM, and not only a shell.
+    pub fn starts_agent(&self) -> bool {
+        let Start::Name(words) = &self.start;
+        words.first().is_some_and(|name| name != "shell")
+    }
+
     /// The command to run in the VM.
     pub fn program(&self) -> Result<Vec<OsString>> {
         let Start::Name(words) = &self.start;

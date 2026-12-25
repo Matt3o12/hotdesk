@@ -1,15 +1,12 @@
 mod cli;
 mod settings;
 
-use std::{
-    env,
-    io::{Write, stderr},
-    process::ExitCode,
-};
+use std::{env, ffi::OsString, fs, os::unix::ffi::OsStrExt, path::PathBuf, process::ExitCode};
 
 use anyhow::{Context, Result, ensure};
 use clap::Parser;
-use hotdesk_folders::Request;
+use hotdesk_folders::{Folders, Request};
+use hotdesk_notice::notice;
 use hotdesk_rules::{Plan, Rule};
 use hotdesk_session::{Outcome, Setup};
 use hotdesk_vfkit::Vfkit;
@@ -27,7 +24,7 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
         Err(error) => {
-            let _ = writeln!(stderr(), "hotdesk: {error:#}");
+            hotdesk_notice::error(format!("{error:#}"));
             ExitCode::FAILURE
         }
     }
@@ -53,16 +50,17 @@ fn start(cli: &Cli) -> Result<Outcome> {
     if folders.project != folders.current
         || env::var_os("PWD").is_some_and(|path| path != *folders.current)
     {
-        notice(&format!("the project is {}", folders.project.display()));
+        notice(format!("the project is {}", folders.project.display()));
     }
     for warning in &folders.warnings {
         notice(warning);
     }
     let git = hotdesk_git::rules(&settings.git, &folders.repositories)
         .context("cannot find out who you are for Git")?;
-    let plan = Plan::new([folders.rules, git, terminal()].concat())?;
+    let claude = claude(cli, &settings, &folders)?;
+    let plan = Plan::new([folders.rules, git, claude, terminal()].concat())?;
     if !plan.left_out.is_empty() {
-        notice(&format!(
+        notice(format!(
             "{} other worktrees cannot be read in the VM, because there are too many",
             plan.left_out.len()
         ));
@@ -82,17 +80,76 @@ fn start(cli: &Cli) -> Result<Outcome> {
     })
 }
 
-/// Tells the user something while the start goes on.
-fn notice(message: &str) {
-    let _ = writeln!(stderr(), "hotdesk: {message}");
+/// Also for a shell, which has the same environment as an agent.
+fn claude(cli: &Cli, settings: &Settings, folders: &Folders) -> Result<Vec<Rule>> {
+    let state = hotdesk_claude::State::locate(&settings.home)?;
+    hotdesk_folders::check_links(&state.folder, &folders.rules)
+        .context("cannot use the folder with Claude's state")?;
+    let folder = hotdesk_folders::check(&state.folder, &settings.home, &settings.cache)
+        .context("cannot use the folder with Claude's state")?;
+    if folder != state.folder {
+        notice(format!(
+            "Claude's state in {} is {} in reality",
+            state.folder.display(),
+            folder.display()
+        ));
+    }
+    if cli.starts_agent() && hotdesk_claude::create(&folder)? {
+        notice(format!("created {} for Claude's state", folder.display()));
+    }
+    let mut visible: Vec<_> = folders
+        .rules
+        .iter()
+        .filter_map(|rule| match rule {
+            Rule::Mount(mount) => Some(mount.source.clone()),
+            _ => None,
+        })
+        .collect();
+    visible.push(folder.clone());
+    let home = fs::canonicalize(&settings.home).unwrap_or_else(|_| settings.home.clone());
+    // An image from somewhere else may not have this list.
+    let programs = fs::read_to_string(settings.image.join("programs")).unwrap_or_default();
+    let section = hotdesk_claude::rules(
+        &state,
+        &hotdesk_claude::Host {
+            home: &home,
+            project: &folders.project,
+            state: &folder,
+            visible: &visible,
+            programs: &hotdesk_claude::Programs::new(&programs),
+        },
+        env::vars_os(),
+    )?;
+    for warning in &section.warnings {
+        notice(warning);
+    }
+    Ok(section.rules)
 }
 
 /// Only what a terminal needs. ssh passes on `TERM` itself.
 fn terminal() -> Vec<Rule> {
     // The host's language is probably not installed in the VM.
-    let mut rules = vec![Rule::Variable("LANG".to_owned(), "C.UTF-8".into())];
+    let mut rules = vec![
+        Rule::Variable("LANG".to_owned(), "C.UTF-8".into()),
+        Rule::Variable("EDITOR".to_owned(), "vim".into()),
+    ];
+    if let Some(zone) = time_zone() {
+        rules.push(Rule::Variable("TZ".to_owned(), zone));
+    }
     if let Some(value) = env::var_os("COLORTERM") {
         rules.push(Rule::Variable("COLORTERM".to_owned(), value));
     }
     rules
+}
+
+/// The name of the host's time zone, such as `Europe/Vienna`. The VM has its own data for it.
+fn time_zone() -> Option<OsString> {
+    if let Some(zone) = env::var_os("TZ").filter(|zone| !zone.is_empty()) {
+        return (!zone.as_bytes().contains(&b':') && !zone.as_bytes().starts_with(b"/"))
+            .then_some(zone);
+    }
+    let file = fs::read_link("/etc/localtime").ok()?;
+    let mut parts = file.iter().skip_while(|part| *part != "zoneinfo");
+    parts.next()?;
+    Some(parts.collect::<PathBuf>().into()).filter(|zone: &OsString| !zone.is_empty())
 }

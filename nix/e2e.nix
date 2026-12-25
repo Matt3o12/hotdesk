@@ -5,11 +5,39 @@
   writeShellApplication,
   gitMinimal,
   python3,
+  runCommand,
   vfkit,
   hotdesk,
   vm-image,
 }:
 
+let
+  # Files for Claude as people have them who manage them with Nix: links from one package to another
+  files = runCommand "hotdesk-e2e-claude" { } ''
+    mkdir -p $out/skills
+    echo 'memory from the store' > $out/CLAUDE.md
+    ln -s ${skill} $out/skills/from-the-store
+    printf '#!%s\necho "status line from the store"\n' "$SHELL" > $out/status
+    chmod +x $out/status
+    cat > $out/settings.json <<EOF
+    {
+      "statusLine": { "type": "command", "command": "$out/status --short" },
+      "hooks": {
+        "UserPromptSubmit": [
+          { "hooks": [{ "type": "command", "command": "$out/status" }] },
+          { "hooks": [{ "type": "command", "command": "osascript -e beep" }] }
+        ]
+      }
+    }
+    EOF
+  '';
+  skill = runCommand "hotdesk-e2e-skill" { } ''
+    mkdir -p $out/scripts
+    printf -- '---\nname: from-the-store\ndescription: a skill from the store\n---\n' > $out/SKILL.md
+    printf '#!%s\necho "skill runs"\n' "$SHELL" > $out/scripts/run
+    chmod +x $out/scripts/run
+  '';
+in
 writeShellApplication {
   name = "hotdesk-e2e";
   runtimeInputs = [
@@ -20,6 +48,7 @@ writeShellApplication {
     export HOTDESK=${lib.getExe hotdesk} HOTDESK_E2E_IMAGE=${vm-image}
     # The vfkit without hotdesk's patches
     export HOTDESK_E2E_TOOLS=${hotdesk.tools} HOTDESK_E2E_PLAIN_VFKIT=${lib.getExe vfkit}
-    exec python3 ${../tests/e2e.py} "$@"
+    export HOTDESK_E2E_CLAUDE=${files}
+    exec python3 ${../tests}/e2e.py "$@"
   '';
 }

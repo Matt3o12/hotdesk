@@ -12,10 +12,15 @@ Everything that reaches a VM is described by a few generic rules:
 | ------------ | ------------------------------------------------------------------- |
 | **Mount**    | A folder that both sides see live                                   |
 | **File**     | Written into the VM at the start, copied from the host or generated |
+| **Cover**    | Shown in the VM instead of a file in a mounted folder               |
 | **Variable** | An environment variable, passed on or set                           |
 
-Copied files are independent of the original. Links are resolved first, and changes in the
-VM are lost. The host's file is never modified.
+Copied files and covers are independent of the original. Changes in the VM are lost, and the host's
+file is never modified. If the host replaces a covered file during a session, the VM may see the
+original from then on.
+
+The terminal's colours and the time zone are passed on. The language is not, because the VM only has
+a neutral one.
 
 Users can write such rules themselves for tools that hotdesk does not know.
 
@@ -54,8 +59,13 @@ configuration for the VM, which is applied on top.
 
 ## Secrets
 
-Anything that reaches the VM can be read by the agent. hotdesk does not copy credentials on
-its own. A rule for a file that contains a token hands that token to the agent.
+Anything that reaches the VM can be read by the agent. A rule for a file that contains a token
+hands that token to the agent.
+
+Claude cannot work without a login, so the VM gets what belongs to Claude: its state with a stored
+login, also `~/.claude.json`, which may contain keys, and API keys and tokens for Claude in the
+environment. hotdesk does not hand over other credentials on its own. See
+[agent-runtimes](agent-runtimes.md#claude-code).
 
 ## Personal layer
 

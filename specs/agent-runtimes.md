@@ -18,11 +18,30 @@ not depend on a particular agent. Claude Code is the first and the default.
 ## Claude Code
 
 - **The host's configuration folder** appears at Claude's usual place in the VM. The
-  environment decides which one it is, and later the profile.
+  environment decides which one it is, and later the profile. Paths of the host that lead into it
+  work too. It has to pass the same checks as other [mounted folders](vm-runtime.md#mounts), and
+  must not be reached through a link that the VM could change. If it does not exist, starting Claude
+  creates it, and a plain shell does not.
+- **Claude's own state next to the folder** is only copied, if the environment does not name a
+  folder. What Claude changes there is lost.
 - **The user's settings apply in the VM too**, because most of them describe how Claude
   should behave. hotdesk only changes what does not fit: Claude's own command sandbox is off,
-  since the VM replaces it, and commands that only exist on the host are left out. The host's
-  file is not modified.
+  since the VM replaces it, and commands that only exist on the host are left out. Rules for files in
+  the home folder also apply to the paths of the host. The host's file is not modified. If something
+  had to be adapted, changes to the settings in the VM are lost.
+- **Limits are never dropped silently.** hotdesk says which settings it leaves out, which hooks
+  it cannot check, and whether limits of the sandbox or of an organization do not apply. A hook that must not fail stays, even if it then
+  blocks Claude. The settings of a project are left to Claude in the VM.
+- **Files that are managed with Nix work.** Links into the host's Nix store lead to copies in the VM,
+  and scripts among them use the VM's interpreters. Programs from the store do not work.
+- **No other links are followed.** An agent can write to the folder, and could otherwise get a copy
+  of any file into the next VM. The Nix store is the exception, so an agent can read everything in
+  it. Every user of the host can as well, but it may hold private things. The number of copies is
+  limited. hotdesk names the links that do not work. For the same reason, a script that the settings name is only copied from the store, and
+  nothing that they name is run on the host.
+- **Variables for Claude are passed on**, except for those that contain paths of the host or describe
+  a session of Claude in which hotdesk was started. Credentials of cloud providers are not passed
+  on either, and hotdesk says so if Claude is set up to use one.
 - **Logging in:** logins stored in the configuration folder and tokens in the environment
   work directly. A login stored in the macOS Keychain is not visible in the VM, so the
   user logs in there once.

@@ -1,0 +1,613 @@
+//! Rules that give Claude Code its state and settings in a VM.
+//!
+//! The folder with Claude's state is mounted, and Claude finds everything in it at the usual
+//! places. What does not fit is replaced only in the VM, so no arguments for Claude are needed and
+//! those of the user keep their meaning.
+//!
+//! An agent can write to the state, so nothing in it decides which files the next VM gets a copy
+//! of. The only exception is the Nix store, see [`store`]. Nothing that the settings name is run on
+//! the host.
+
+mod command;
+mod links;
+mod script;
+mod settings;
+mod store;
+mod variables;
+
+use std::{
+    env,
+    ffi::OsString,
+    fs::{self, DirBuilder, OpenOptions},
+    io::{ErrorKind, Read},
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    path::{Path, PathBuf},
+};
+
+use anyhow::{Context, Result, ensure};
+use hotdesk_rules::{Access, File, HOME, Link, Mount, Rule};
+use rustix::fs::OFlags;
+use serde_json::json;
+
+pub use crate::command::Programs;
+use crate::store::Copies;
+
+const VARIABLE: &str = "CLAUDE_CONFIG_DIR";
+const SETTINGS: &str = "settings.json";
+
+/// Has priority over everything that the user, the project or an argument says. Only settings from
+/// the servers of an organization come before it.
+const MANAGED_SETTINGS: &str = "/etc/claude-code/managed-settings.json";
+const MANAGED_MEMORY: &str = "/etc/claude-code/CLAUDE.md";
+
+/// What Claude should know about the VM. Has to change together with what the VM can do.
+const SURROUNDINGS: &str = include_str!("surroundings.md");
+
+/// Where an administrator of the host limits what Claude may do. In `/Library`.
+const ORGANIZATION: &[&str] = &[
+    "Application Support/ClaudeCode/CLAUDE.md",
+    "Application Support/ClaudeCode/managed-mcp.json",
+    "Application Support/ClaudeCode/managed-settings.d",
+    "Application Support/ClaudeCode/managed-settings.json",
+    "Managed Preferences/com.anthropic.claudecode.plist",
+];
+
+/// Without a file, Claude complains if an earlier VM has left a backup of its own in the folder.
+const EMPTY: &[u8] = b"{}";
+
+/// More than anybody writes by hand.
+const MAX_SETTINGS: u64 = 2 << 20;
+
+/// Where Claude Code keeps its state on the host.
+#[derive(Debug)]
+pub struct State {
+    pub folder: PathBuf,
+    /// The user has set the variable. Then `.claude.json` is inside the folder instead of next to
+    /// it.
+    is_named: bool,
+}
+
+impl State {
+    /// Finds the folder like Claude Code does. It does not have to exist.
+    pub fn locate(home: &Path) -> Result<Self> {
+        let named = env::var_os(VARIABLE).filter(|value| !value.is_empty());
+        Ok(Self {
+            is_named: named.is_some(),
+            folder: match named {
+                Some(folder) => std::path::absolute(folder)
+                    .with_context(|| format!("{VARIABLE} is not a usable path"))?,
+                None => home.join(".claude"),
+            },
+        })
+    }
+}
+
+/// What the rules depend on. All paths are those of the host and without links.
+#[derive(Debug)]
+pub struct Host<'a> {
+    pub home: &'a Path,
+    pub project: &'a Path,
+    /// The folder with Claude's state.
+    pub state: &'a Path,
+    /// Folders that have the same path in the VM, including the state.
+    pub visible: &'a [PathBuf],
+    pub programs: &'a Programs,
+}
+
+#[derive(Debug, Default)]
+pub struct Section {
+    pub rules: Vec<Rule>,
+    /// What does not work as the user may expect.
+    pub warnings: Vec<String>,
+}
+
+/// Creates an empty folder for the state, as Claude Code itself would do. Returns whether it was
+/// missing.
+pub fn create(folder: &Path) -> Result<bool> {
+    if folder.exists() {
+        return Ok(false);
+    }
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(folder)
+        .with_context(|| format!("cannot create {}", folder.display()))?;
+    Ok(true)
+}
+
+/// Nothing on the host is changed. Without a state folder, the VM only has an empty one of its own.
+pub fn rules(
+    state: &State,
+    host: &Host,
+    environment: impl Iterator<Item = (OsString, OsString)>,
+) -> Result<Section> {
+    let mut section = Section::default();
+    let managed = json!({ "sandbox": { "enabled": false } });
+    section.rules.extend([
+        Rule::File(File::new(MANAGED_SETTINGS, managed.to_string())),
+        Rule::File(File::new(MANAGED_MEMORY, SURROUNDINGS)),
+        // Nobody can scroll in a pager for Claude.
+        Rule::Variable("GIT_PAGER".to_owned(), "cat".into()),
+    ]);
+    let environment: Vec<_> = environment.collect();
+    for (name, value) in &environment {
+        let name = name.to_string_lossy();
+        if name == variables::SHELL_PREFIX && !value.is_empty() {
+            section.warnings.push(format!(
+                "{name} is not passed on, because the VM may not have the program"
+            ));
+        } else if variables::is_cloud(&name, value) {
+            section.warn_about_cloud(&name);
+        }
+    }
+    section.rules.extend(
+        variables::forwarded(environment.into_iter())
+            .map(|(name, value)| Rule::Variable(name, value)),
+    );
+    if has_organization(Path::new("/Library"), host.home) {
+        section.warnings.push(
+            "the settings of your organization for Claude Code do not apply in the VM".to_owned(),
+        );
+    }
+
+    if !state.is_named {
+        // The VM only gets a copy, because a single file cannot be shared.
+        let path = host.home.join(".claude.json");
+        let content = match read(&path, u64::MAX)? {
+            Content::File(content) => content,
+            Content::Missing | Content::TooLarge => EMPTY.to_owned(),
+            Content::Link => {
+                section.warnings.push(format!(
+                    "Claude does not get {}, because it is a link",
+                    path.display()
+                ));
+                EMPTY.to_owned()
+            }
+        };
+        let target = Path::new(HOME).join(".claude.json");
+        section.rules.push(Rule::File(File::new(target, content)));
+    }
+
+    match fs::metadata(host.state) {
+        Ok(metadata) => ensure!(
+            metadata.is_dir(),
+            "{} is not a folder, but should contain Claude's state",
+            host.state.display()
+        ),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(section),
+        Err(error) => {
+            return Err(error).with_context(|| format!("cannot use {}", host.state.display()));
+        }
+    }
+    let usual = Path::new(HOME).join(".claude");
+    // Claude stores paths of files in the folder, for example those of plugins. Use the ones that
+    // are right on both sides.
+    let target = if state.is_named {
+        section.set(VARIABLE, host.state);
+        section.link(&usual, host.state);
+        host.state.to_owned()
+    } else {
+        section.set("CLAUDE_CODE_PLUGIN_CACHE_DIR", &host.state.join("plugins"));
+        section.link(host.state, &usual);
+        usual
+    };
+    // For commands with "~" or "$HOME"
+    if let Ok(path) = host.state.strip_prefix(host.home) {
+        section.link(&Path::new(HOME).join(path), &target);
+    }
+    section.rules.push(Rule::Mount(Mount {
+        source: host.state.to_owned(),
+        target: target.clone(),
+        access: Access::Writable,
+    }));
+
+    let mut copies = Copies::new(host.programs);
+    section.add_settings(host, &target, &mut copies)?;
+    let broken = links::copy(host, &mut copies);
+    section.warn_about_links(&broken);
+    section.rules.extend(copies.into_files().map(Rule::File));
+    Ok(section)
+}
+
+fn has_organization(library: &Path, home: &Path) -> bool {
+    // There is also a file for each user.
+    let own = home.file_name().map(|user| {
+        library
+            .join("Managed Preferences")
+            .join(user)
+            .join("com.anthropic.claudecode.plist")
+    });
+    ORGANIZATION
+        .iter()
+        .map(|path| library.join(path))
+        .chain(own)
+        .any(|path| path.exists())
+}
+
+impl Section {
+    fn set(&mut self, name: &str, value: &Path) {
+        self.rules
+            .push(Rule::Variable(name.to_owned(), value.into()));
+    }
+
+    fn link(&mut self, path: &Path, destination: &Path) {
+        if path != destination {
+            self.rules.push(Rule::Link(Link {
+                path: path.to_owned(),
+                destination: destination.to_owned(),
+            }));
+        }
+    }
+
+    /// Replaces the user's settings with adjusted ones, if there is something to adjust.
+    fn add_settings(&mut self, host: &Host, target: &Path, copies: &mut Copies) -> Result<()> {
+        let path = host.state.join(SETTINGS);
+        let (content, stored) = match read(&path, MAX_SETTINGS)? {
+            Content::Missing => return Ok(()),
+            Content::File(content) => (content, None),
+            Content::TooLarge => {
+                self.warnings.push(format!(
+                    "your settings in {} are too large, so {NOT_ADAPTED}",
+                    path.display()
+                ));
+                return Ok(());
+            }
+            Content::Link => {
+                let destination = fs::read_link(&path).unwrap_or_default();
+                match copies.read(&destination) {
+                    Some(content) if copies.contains(&destination) => (content, Some(destination)),
+                    // Broken on the host as well
+                    _ if !path.exists() => return Ok(()),
+                    _ => {
+                        self.warnings.push(linked_settings(host, &path));
+                        return Ok(());
+                    }
+                }
+            }
+        };
+        let adjusted = settings::adjust(&content, host, copies);
+        let is_changed = adjusted.as_ref().is_some_and(|(value, _)| {
+            serde_json::from_slice(&content).ok().as_ref() != Some(value)
+        });
+        let content = match &adjusted {
+            Some((value, _)) if is_changed => serde_json::to_vec_pretty(value)?,
+            _ => content,
+        };
+        if let Some((_, changes)) = adjusted {
+            self.warn_about_settings(&changes);
+        }
+        match stored {
+            Some(path) => copies.insert(&path, content),
+            None if is_changed => {
+                let file = File::new(target.join(SETTINGS), content);
+                self.rules.push(Rule::Cover(file));
+            }
+            None => {}
+        }
+        Ok(())
+    }
+
+    fn warn_about_settings(&mut self, changes: &settings::Changes) {
+        for name in &changes.cloud {
+            self.warn_about_cloud(name);
+        }
+        if !changes.left_out.is_empty() {
+            self.warnings.push(format!(
+                "some of your settings for Claude do not work in the VM and are left out: {}",
+                changes.left_out.join(", ")
+            ));
+        }
+        if !changes.blocking.is_empty() {
+            self.warnings.push(format!(
+                "the VM lacks a program for a hook that must not fail, so Claude will be blocked: {}",
+                changes.blocking.join(", ")
+            ));
+        }
+        if !changes.unchecked.is_empty() {
+            self.warnings.push(format!(
+                "cannot tell whether all of your hooks work in the VM. Not checked: {}",
+                changes.unchecked.join(", ")
+            ));
+        }
+        if changes.has_sandbox {
+            self.warnings.push(
+                "Claude's command sandbox is off in the VM, so your limits for files and hosts do \
+                 not hold for every command that Claude runs"
+                    .to_owned(),
+            );
+        }
+    }
+
+    fn warn_about_cloud(&mut self, name: &str) {
+        let warning = format!(
+            "{name} is set, but the credentials of cloud providers are not passed on. Claude may not \
+             be able to log in"
+        );
+        // It can be in the environment and in the settings.
+        if !self.warnings.contains(&warning) {
+            self.warnings.push(warning);
+        }
+    }
+
+    fn warn_about_links(&mut self, broken: &[PathBuf]) {
+        const SHOWN: usize = 3;
+        if broken.is_empty() {
+            return;
+        }
+        let mut names: Vec<_> = broken
+            .iter()
+            .take(SHOWN)
+            .map(|path| path.display().to_string())
+            .collect();
+        if broken.len() > SHOWN {
+            names.push(format!("and {} more", broken.len() - SHOWN));
+        }
+        self.warnings.push(format!(
+            "Claude cannot use these links in its folder, because they lead to something that the VM \
+             does not get: {}",
+            names.join(", ")
+        ));
+    }
+}
+
+const NOT_ADAPTED: &str =
+    "hotdesk cannot adapt them to the VM. Hooks may fail, and rules for files in ~/ do not apply";
+
+/// Rules for permissions could be among the settings, so the user has to know.
+fn linked_settings(host: &Host, path: &Path) -> String {
+    let effect = if host.sees(path) {
+        NOT_ADAPTED
+    } else {
+        "Claude runs without them, and without the limits in them"
+    };
+    format!(
+        "your settings in {} are a link to another folder, so {effect}. A file, or a link into the \
+         Nix store, works",
+        path.display()
+    )
+}
+
+enum Content {
+    Missing,
+    File(Vec<u8>),
+    Link,
+    TooLarge,
+}
+
+/// Reads a file, but does not follow a link. An agent could have created it.
+fn read(path: &Path, limit: u64) -> Result<Content> {
+    // Without waiting for the other side of a named pipe
+    let flags = OFlags::NOFOLLOW | OFlags::NONBLOCK;
+    let opened = OpenOptions::new()
+        .read(true)
+        .custom_flags(flags.bits().cast_signed())
+        .open(path);
+    let file = match opened {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Content::Missing),
+        Err(_) if path.is_symlink() => return Ok(Content::Link),
+        Err(error) => return Err(error).with_context(|| format!("cannot read {}", path.display())),
+    };
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        // Claude cannot read it either.
+        return Ok(Content::Missing);
+    }
+    if metadata.len() > limit {
+        return Ok(Content::TooLarge);
+    }
+    let mut content = Vec::new();
+    file.take(limit)
+        .read_to_end(&mut content)
+        .with_context(|| format!("cannot read {}", path.display()))?;
+    Ok(Content::File(content))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+    use tempfile::TempDir;
+
+    /// A home folder with a project, a secret, and a state folder.
+    struct Fixture {
+        _folder: TempDir,
+        home: PathBuf,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let folder = tempfile::tempdir().unwrap();
+            let home = fs::canonicalize(folder.path()).unwrap();
+            for path in [".claude/skills", "project", "secrets"] {
+                fs::create_dir_all(home.join(path)).unwrap();
+            }
+            fs::write(home.join("secrets/key"), "top-secret").unwrap();
+            Self {
+                _folder: folder,
+                home,
+            }
+        }
+
+        fn write(&self, path: &str, content: &str) {
+            fs::write(self.home.join(path), content).unwrap();
+        }
+
+        fn section(&self, is_named: bool) -> Section {
+            self.section_with(is_named, &[])
+        }
+
+        fn section_with(&self, is_named: bool, environment: &[(&str, &str)]) -> Section {
+            let folder = self.home.join(".claude");
+            let project = self.home.join("project");
+            let programs = Programs::new("/usr/bin/bash\n/usr/bin/cat\n/usr/bin/sh\n");
+            let host = Host {
+                home: &self.home,
+                project: &project,
+                state: &folder,
+                visible: &[project.clone(), folder.clone()],
+                programs: &programs,
+            };
+            let state = State {
+                folder: folder.clone(),
+                is_named,
+            };
+            let environment = environment.iter();
+            let environment = environment.map(|(name, value)| (name.into(), value.into()));
+            rules(&state, &host, environment).unwrap()
+        }
+    }
+
+    impl Section {
+        fn content(&self, target: &Path) -> Option<&[u8]> {
+            self.rules.iter().find_map(|rule| match rule {
+                Rule::File(file) | Rule::Cover(file) if file.target == target => {
+                    Some(file.content.as_slice())
+                }
+                _ => None,
+            })
+        }
+
+        fn mount(&self) -> Option<&Mount> {
+            self.rules.iter().find_map(|rule| match rule {
+                Rule::Mount(mount) => Some(mount),
+                _ => None,
+            })
+        }
+
+        fn has_warning(&self, text: &str) -> bool {
+            self.warnings.iter().any(|warning| warning.contains(text))
+        }
+    }
+
+    #[test]
+    fn the_place_of_the_state_depends_on_the_variable() {
+        let fixture = Fixture::new();
+        fixture.write(".claude.json", "{\"a\": 1}");
+        fixture.write(".claude/settings.json", "{\"apiKeyHelper\": \"missing\"}");
+        let source = fixture.home.join(".claude");
+        let usual = Path::new("/home/agent/.claude");
+        let copy = Path::new("/home/agent/.claude.json");
+
+        let section = fixture.section(false);
+        assert_eq!(section.mount().unwrap().target, usual);
+        assert_eq!(section.content(copy).unwrap(), b"{\"a\": 1}");
+        assert_eq!(section.content(&usual.join(SETTINGS)).unwrap(), b"{}");
+        assert!(section.has_warning("left out: apiKeyHelper"));
+
+        let section = fixture.section(true);
+        assert_eq!(section.mount().unwrap().target, source);
+        assert_eq!(section.content(copy), None);
+        assert_eq!(section.content(&source.join(SETTINGS)).unwrap(), b"{}");
+        let variable = Rule::Variable(VARIABLE.to_owned(), source.into());
+        assert!(section.rules.contains(&variable));
+    }
+
+    #[test]
+    fn links_do_not_lead_to_other_files() {
+        let fixture = Fixture::new();
+        let state = fixture.home.join(".claude");
+        let secret = fixture.home.join("secrets/key");
+        for link in [
+            state.join("CLAUDE.md"),
+            state.join("skills/a"),
+            state.join(SETTINGS),
+            fixture.home.join(".claude.json"),
+        ] {
+            symlink(&secret, link).unwrap();
+        }
+        // By way of the store
+        let detour = Path::new("/nix/store/../..").join(secret.strip_prefix("/").unwrap());
+        symlink(detour, state.join("skills/b")).unwrap();
+        symlink("/nix/store", state.join("skills/all")).unwrap();
+
+        let section = fixture.section(false);
+        for rule in &section.rules {
+            if let Rule::File(file) | Rule::Cover(file) = rule {
+                assert!(!file.content.starts_with(b"top-secret"), "{file:?}");
+                assert!(!file.target.starts_with("/nix"), "{file:?}");
+            }
+        }
+        assert!(section.has_warning("CLAUDE.md, skills/a, skills/all, and 1 more"));
+        assert!(section.has_warning("Claude runs without them"));
+        assert!(section.has_warning("because it is a link"));
+    }
+
+    #[test]
+    fn settings_cannot_name_other_files() {
+        let fixture = Fixture::new();
+        let settings = json!({
+            "statusLine": { "type": "command", "command": "~/secrets/key" },
+            "apiKeyHelper": format!("cat {}/secrets/key", fixture.home.display()),
+        });
+        fixture.write(".claude/settings.json", &settings.to_string());
+        let section = fixture.section(false);
+        assert!(section.has_warning("left out: apiKeyHelper, statusLine"));
+        assert!(!section.rules.iter().any(|rule| matches!(
+            rule,
+            Rule::File(file) if file.content.starts_with(b"top-secret")
+        )));
+    }
+
+    #[test]
+    fn settings_that_are_too_large_are_noticed() {
+        let fixture = Fixture::new();
+        let size = usize::try_from(MAX_SETTINGS).unwrap();
+        fixture.write(".claude/settings.json", &" ".repeat(size + 1));
+        assert!(fixture.section(false).has_warning("are too large"));
+    }
+
+    #[test]
+    fn limits_of_an_organization_are_noticed() {
+        let library = tempfile::tempdir().unwrap();
+        let library = library.path();
+        let home = Path::new("/Users/me");
+        let preferences = library.join("Managed Preferences");
+        for user in ["me", "other"] {
+            fs::create_dir_all(preferences.join(user)).unwrap();
+        }
+        let name = "com.anthropic.claudecode.plist";
+        fs::write(preferences.join("other").join(name), "").unwrap();
+        assert!(!has_organization(library, home));
+        fs::write(preferences.join("me").join(name), "").unwrap();
+        assert!(has_organization(library, home));
+        assert!(!has_organization(library, Path::new("/Users/you")));
+        let folder = library.join("Application Support/ClaudeCode");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("managed-mcp.json"), "").unwrap();
+        assert!(has_organization(library, Path::new("/Users/you")));
+    }
+
+    #[test]
+    fn missing_variables_are_noticed() {
+        let fixture = Fixture::new();
+        fixture.write(
+            ".claude/settings.json",
+            r#"{"env": {"CLAUDE_CODE_USE_BEDROCK": "1"}}"#,
+        );
+        let section = fixture.section_with(
+            false,
+            &[
+                ("AWS_SECRET_ACCESS_KEY", "top-secret"),
+                ("CLAUDE_CODE_USE_BEDROCK", "1"),
+                ("CLAUDE_CODE_SHELL_PREFIX", "top-secret"),
+            ],
+        );
+        assert_eq!(section.warnings.len(), 2, "{:?}", section.warnings);
+        assert!(section.has_warning("CLAUDE_CODE_USE_BEDROCK is set"));
+        assert!(section.has_warning("CLAUDE_CODE_SHELL_PREFIX is not passed on"));
+        assert!(!format!("{section:?}").contains("top-secret"));
+    }
+
+    #[test]
+    fn a_missing_folder_is_only_created_on_request() {
+        let fixture = Fixture::new();
+        let state = fixture.home.join(".claude");
+        fs::remove_dir_all(&state).unwrap();
+        assert_eq!(fixture.section(false).mount(), None);
+        assert!(!state.exists());
+        assert!(create(&state).unwrap());
+        assert!(!create(&state).unwrap());
+        assert!(fixture.section(false).mount().is_some());
+    }
+}

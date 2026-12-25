@@ -6,6 +6,7 @@ the command to test. All files go to a temporary folder, which also serves as th
 
 import base64
 import fcntl
+import json
 import os
 import pty
 import select
@@ -38,6 +39,11 @@ PROJECT = ROOT / "project"
 # Git's global configuration, for the tests and for hotdesk
 GIT_CONFIG = ROOT / "gitconfig"
 
+# The user may run the tests from inside Claude Code, and has a state folder of their own. Neither
+# must reach hotdesk or the VMs.
+PRIVATE = ("ANTHROPIC", "CLAUDE", "HOTDESK")
+OTHERS = ("AI_AGENT", "PWD", "TZ")
+
 # Stands in for the user's SSH agent. The tests check that nobody connects to it.
 AGENT = socket.socket(socket.AF_UNIX)
 
@@ -47,7 +53,7 @@ def environment(cache=CACHE, **variables):
     kept = {
         k: v
         for k, v in os.environ.items()
-        if not k.startswith("HOTDESK") and k != "PWD"
+        if not k.startswith(PRIVATE) and k not in OTHERS
     }
     return kept | {
         "HOME": str(HOME),
@@ -132,7 +138,7 @@ class Terminal:
         echo "[exit $status, settings $result]"
     """
 
-    def __init__(self, *arguments, rows=24, columns=80, cache=CACHE):
+    def __init__(self, *arguments, rows=24, columns=80, cache=CACHE, **variables):
         self.raw = b""
         self.screen = Screen(columns, rows)
         self.stream = pyte.ByteStream(self.screen)
@@ -144,7 +150,7 @@ class Terminal:
                 )
                 command = ["/bin/sh", "-c", self.SHELL, "sh", HOTDESK, *arguments]
                 os.chdir(PROJECT)
-                os.execve("/bin/sh", command, environment(cache))
+                os.execve("/bin/sh", command, environment(cache, **variables))
             finally:
                 os._exit(127)
 
@@ -206,6 +212,8 @@ class Terminal:
 
 
 class Test(unittest.TestCase):
+    maxDiff = None
+
     def assert_nothing_left(self, cache=CACHE):
         self.assertEqual(runs(cache), [])
         self.assertEqual(processes(cache), [])
@@ -353,7 +361,9 @@ class InTerminal(Test):
 
     def test_claude_shows_its_screen(self):
         # Without a network, it ends after that.
-        with Terminal("claude", rows=40, columns=120) as terminal:
+        home = Path(tempfile.mkdtemp(prefix="home", dir=ROOT))
+        self.addCleanup(shutil.rmtree, home)
+        with Terminal("claude", rows=40, columns=120, HOME=home) as terminal:
             terminal.expect("Welcome to Claude Code")
             terminal.expect("Unable to connect")
             terminal.expect_end(1)
@@ -1204,6 +1214,502 @@ class GitTest(ProjectTest):
             cwd=folder,
             options=["--add-dir", str(git_dir)],
         )
+
+
+class ClaudeTest(ProjectTest):
+    """Each test has a home folder of its own, with a state folder for Claude."""
+
+    STORE = Path(os.environ["HOTDESK_E2E_CLAUDE"])
+    API = Path(__file__).with_name("claude-api.pl")
+
+    # Starts the stand-in for the API and prints what Claude sends to it, one request per line.
+    # Claude's own output goes to stderr.
+    ASK = """
+        perl -e "$1" 8080 /tmp/requests & trap "kill $!" EXIT
+        shift
+        until [ -e /tmp/requests ]; do sleep 0.01; done
+        claude "$@" < /dev/null >&2
+        for request in /tmp/requests/message-*; do
+            sed '1,/^\r*$/d' "$request"
+            echo
+        done
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.home = self.folder("home")
+        self.state = self.home / ".claude"
+        self.project = self.folder("project")
+
+    def environment(self, **variables):
+        return environment(
+            HOME=self.home,
+            ANTHROPIC_BASE_URL="http://127.0.0.1:8080",
+            ANTHROPIC_API_KEY="sk-the-secret",
+            CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
+            **variables,
+        )
+
+    def named(self):
+        """Uses CLAUDE_CONFIG_DIR."""
+        self.state = self.home / "states/named one"
+        return {"CLAUDE_CONFIG_DIR": self.state}
+
+    def ask(self, *arguments, stderr="pong\n", options=(), **variables):
+        """Asks Claude something in a VM. Returns the bodies of its requests."""
+        result = run(
+            *options,
+            *("shell", "-ec", self.ASK, "sh", self.API.read_text(), "-p", *arguments),
+            cwd=self.project,
+            env=self.environment(**variables),
+        )
+        self.assertEqual((result.returncode, result.stderr.decode()), (0, stderr))
+        return [json.loads(line) for line in result.stdout.splitlines()]
+
+    def result(self, requests):
+        """What the command that Claude has run said."""
+        (block,) = [
+            block
+            for message in requests[-1]["messages"]
+            if isinstance(message["content"], list)
+            for block in message["content"]
+            if block["type"] == "tool_result"
+        ]
+        return block["content"]
+
+    def vm(self, script, **variables):
+        env = self.environment(**variables)
+        return self.script(script, cwd=self.project, env=env)
+
+    def vm_with_notices(self, script, **variables):
+        result = run(
+            *("shell", "-ec", script),
+            cwd=self.project,
+            env=self.environment(**variables),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout.decode(), result.stderr.decode()
+
+    def snapshot(self):
+        return {
+            str(path.relative_to(self.root)): (
+                path.lstat().st_mode,
+                path.lstat().st_mtime_ns,
+                os.readlink(path)
+                if path.is_symlink()
+                else path.read_bytes()
+                if path.is_file()
+                else sorted(os.listdir(path)),
+            )
+            for path in [self.root, *self.root.rglob("*")]
+        }
+
+    def write(self, name, content):
+        path = self.state / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content if isinstance(content, str) else json.dumps(content))
+
+
+class ClaudeState(ClaudeTest):
+    def test_state_is_shared_and_sessions_can_be_resumed(self):
+        for named in False, True:
+            with self.subTest(named=named):
+                variables = self.named() if named else {}
+                self.write("CLAUDE.md", "memory of the user")
+                self.write(
+                    "skills/own/SKILL.md",
+                    "---\nname: own\ndescription: a skill of the user\n---\n",
+                )
+                # Claude keeps it inside the folder only if the variable is set.
+                config = (self.state if named else self.home) / ".claude.json"
+                config.write_text(json.dumps({"mark": "kept"}))
+                before = config.read_bytes()
+
+                first = json.dumps(self.ask("first question", **variables))
+                self.assertIn("memory of the user", first)
+                self.assertIn("a skill of the user", first)
+                self.assertIn("hotdesk has started you", first)
+                second = json.dumps(self.ask("second one", "--continue", **variables))
+                self.assertIn("first question", second)
+
+                (log,) = (self.state / "projects").glob("*/*.jsonl")
+                self.assertIn("second one", log.read_text())
+                after = json.loads(config.read_text())
+                self.assertEqual(after["mark"], "kept")
+                if named:
+                    # Claude has added something.
+                    self.assertGreater(len(after), 1)
+                else:
+                    self.assertEqual(config.read_bytes(), before)
+                    # The VM had a copy.
+                    output = self.vm("cat ~/.claude.json")
+                    self.assertEqual(json.loads(output)["mark"], "kept")
+
+    def test_a_start_changes_nothing(self):
+        for named in False, True:
+            with self.subTest(named=named):
+                variables = self.named() if named else {}
+                self.write("settings.json", {"apiKeyHelper": "security x"})
+                (self.state / "CLAUDE.md").symlink_to(self.STORE / "CLAUDE.md")
+                (self.home / ".claude.json").write_text("{}")
+                before = self.snapshot()
+                result = run(
+                    *("shell", "-c", "cat ~/.claude/settings.json"),
+                    cwd=self.project,
+                    env=self.environment(**variables),
+                )
+                self.assertEqual(result.stdout.strip(), b"{}")
+                self.assertIn(b"left out: apiKeyHelper", result.stderr)
+                self.assertEqual(self.snapshot(), before)
+
+    def test_paths_of_the_host_work(self):
+        self.write(
+            "market/.claude-plugin/marketplace.json",
+            {
+                "name": "market",
+                "owner": {"name": "x"},
+                "plugins": [{"name": "plugin", "source": "./plugin"}],
+            },
+        )
+        self.write("market/plugin/.claude-plugin/plugin.json", {"name": "plugin"})
+        self.vm(f"""
+            claude plugin marketplace add '{self.quoted(self.state)}/market' > /dev/null
+            claude plugin install plugin@market > /dev/null
+        """)
+        installed = json.loads(
+            (self.state / "plugins/installed_plugins.json").read_text()
+        )
+        (plugin,) = installed["plugins"]["plugin@market"]
+        self.assertTrue(Path(plugin["installPath"]).is_dir(), plugin)
+
+    @staticmethod
+    def quoted(path):
+        return str(path).replace("'", "'\\''")
+
+    def test_a_missing_folder(self):
+        # Only a shell. Nobody has asked for Claude.
+        self.vm("true")
+        self.assertEqual(list(self.home.iterdir()), [])
+        for named in False, True:
+            with self.subTest(named=named):
+                variables = self.named() if named else {}
+                result = run(
+                    *("claude", "--version"),
+                    cwd=self.project,
+                    env=self.environment(**variables),
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f"created {self.state}", result.stderr.decode())
+                self.assertEqual(self.state.stat().st_mode & 0o777, 0o700)
+
+    def test_unsuitable_folders_are_refused(self):
+        (self.root / "link").symlink_to(self.home)
+        (self.root / "file").touch()
+        (self.project / "link").symlink_to(self.folder("elsewhere"))
+        for message, folder in (
+            ("whole home folder", self.home),
+            ("whole home folder", self.root / "link"),
+            ("whole home folder", "/"),
+            ("keeps its own data", CACHE),
+            ("belongs to the system", "/usr/share"),
+            ("belongs to the system", "/usr/missing"),
+            ("is not a folder", self.root / "file"),
+            ("which an agent can change", self.project / "link"),
+        ):
+            with self.subTest(folder):
+                env = self.environment(CLAUDE_CONFIG_DIR=folder)
+                self.assert_refused(message, cwd=self.project, env=env)
+
+
+class ClaudeSettings(ClaudeTest):
+    def hook(self, command, **options):
+        return {"hooks": [{"type": "command", "command": command, **options}]}
+
+    def test_settings_are_adjusted(self):
+        (self.project / ".env").write_text("the password")
+        self.git("init", "-q", cwd=self.project)
+        settings = {
+            "permissions": {
+                "allow": ["Bash"],
+                "deny": [f"Read(~/{self.project.name}/.env)"],
+            },
+            "hooks": {
+                "UserPromptSubmit": [
+                    self.hook("~/.claude/hook.sh"),
+                    self.hook("osascript -e beep"),
+                ],
+            },
+            "statusLine": {"type": "command", "command": "/opt/homebrew/bin/x"},
+            "sandbox": {"enabled": True, "network": {"allowedDomains": ["a.example"]}},
+        }
+        self.write("hook.sh", "#!/bin/sh\necho the hook has run\n")
+        (self.state / "hook.sh").chmod(0o755)
+        # The project keeps its path, which is in the home folder on the host.
+        self.project = self.project.rename(self.home / "project")
+        self.write("settings.json", settings)
+        # An agent could have changed those of the project. They are not read on the host.
+        folder = self.project / ".claude"
+        folder.mkdir()
+        (folder / "settings.json").write_text(
+            json.dumps({"sandbox": {"enabled": True}})
+        )
+        notices = (
+            "hotdesk: some of your settings for Claude do not work in the VM and are left out: "
+            "statusLine, hooks.UserPromptSubmit\n"
+            "hotdesk: Claude's command sandbox is off in the VM, so your limits for files and "
+            "hosts do not hold for every command that Claude runs\n"
+        )
+        # The sandbox would not allow this.
+        requests = self.ask("run: touch ~/new && ls ~/new", stderr=f"{notices}pong\n")
+        self.assertEqual(self.result(requests), "/home/agent/new")
+        text = json.dumps(requests)
+        self.assertIn("the hook has run", text)
+        self.assertNotIn("osascript", text)
+        requests = self.ask("run: cat .env", stderr=f"{notices}pong\n")
+        self.assertIn("has been denied", self.result(requests))
+        self.assertEqual(
+            json.loads((self.state / "settings.json").read_text()), settings
+        )
+
+    def test_rules_for_a_home_folder_with_special_characters(self):
+        self.home = self.folder("a [b] c")
+        self.state = self.home / ".claude"
+        self.project = self.folder("a [b] c/project")
+        (self.project / ".env").write_text("the password")
+        (self.project / "file").write_text("no secret")
+        self.write(
+            "settings.json",
+            {"permissions": {"allow": ["Bash"], "deny": ["Read(~/project/.env)"]}},
+        )
+        for request in "run: cat .env", f"read: {self.project}/.env":
+            with self.subTest(request):
+                requests = self.ask(request)
+                self.assertNotIn("the password", json.dumps(requests))
+                self.assertIn("denied", self.result(requests))
+        requests = self.ask(f"read: {self.project}/file")
+        self.assertIn("no secret", json.dumps(requests))
+
+    def test_adapted_settings_never_replace_those_of_the_host(self):
+        self.write("settings.json", {"apiKeyHelper": "security x", "model": "opus"})
+        self.write(
+            "market/.claude-plugin/marketplace.json",
+            {
+                "name": "market",
+                "owner": {"name": "x"},
+                "plugins": [{"name": "plugin", "source": "./plugin"}],
+            },
+        )
+        self.write("market/plugin/.claude-plugin/plugin.json", {"name": "plugin"})
+        before = (self.state / "settings.json").read_bytes()
+        output, _ = self.vm_with_notices("""
+            cd ~/.claude
+            for new in ~/new ~/.claude/new; do
+                echo '{}' > "$new"
+                mv -f "$new" settings.json 2> /dev/null || rm -f "$new"
+            done
+            # Claude stores in its settings which plugins are on.
+            claude plugin marketplace add ~/.claude/market > /dev/null
+            claude plugin install plugin@market > /dev/null
+            cat settings.json
+        """)
+        self.assertIn("plugin@market", output)
+        self.assertEqual((self.state / "settings.json").read_bytes(), before)
+
+    def test_the_state_folder_can_be_the_project(self):
+        self.write("CLAUDE.md", "memory of the user")
+        self.write(
+            "settings.json", {"apiKeyHelper": "x", "permissions": {"allow": ["Bash"]}}
+        )
+        before = (self.state / "settings.json").read_bytes()
+        self.project = self.state
+        notice = (
+            "hotdesk: some of your settings for Claude do not work in the VM and are left out: "
+            "apiKeyHelper\n"
+        )
+        # Only reads, because Claude itself protects the files in its state folder.
+        self.write("notes", "from the state")
+        requests = self.ask("run: cat notes ~/.claude/notes", stderr=f"{notice}pong\n")
+        self.assertEqual(self.result(requests), "from the state" * 2)
+        self.assertIn("memory of the user", json.dumps(requests))
+        self.assertEqual((self.state / "settings.json").read_bytes(), before)
+
+    def test_a_hook_that_must_not_fail_still_blocks(self):
+        self.write(
+            "settings.json",
+            {
+                "permissions": {"allow": ["Bash"]},
+                "hooks": {"PreToolUse": [self.hook("guard", onFailure="block")]},
+            },
+        )
+        notice = (
+            "hotdesk: the VM lacks a program for a hook that must not fail, so Claude will be "
+            "blocked: PreToolUse\n"
+        )
+        requests = self.ask("run: echo hi", stderr=f"{notice}pong\n")
+        self.assertIn("blocking because", self.result(requests))
+
+    def test_settings_that_fit_can_be_changed_in_the_vm(self):
+        self.write("settings.json", {"model": "opus"})
+        self.vm("echo '{}' > ~/.claude/settings.json")
+        self.assertEqual((self.state / "settings.json").read_text(), "{}\n")
+
+    def test_links_into_the_nix_store(self):
+        for named in False, True:
+            with self.subTest(named=named):
+                variables = self.named() if named else {}
+                (self.state / "skills").mkdir(parents=True)
+                for name in "CLAUDE.md", "settings.json", "skills/from-the-store":
+                    (self.state / name).symlink_to(self.STORE / name)
+                notice = (
+                    "hotdesk: some of your settings for Claude do not work in the VM and are left "
+                    "out: hooks.UserPromptSubmit\n"
+                )
+                text = json.dumps(self.ask("hi", stderr=f"{notice}pong\n", **variables))
+                self.assertIn("memory from the store", text)
+                self.assertIn("a skill from the store", text)
+                # From a hook
+                self.assertIn("status line from the store", text)
+                result = run(
+                    *(
+                        "shell",
+                        "-c",
+                        """
+                        ~/.claude/skills/from-the-store/scripts/run
+                        sh -c "$(jq -r .statusLine.command ~/.claude/settings.json)"
+                    """,
+                    ),
+                    cwd=self.project,
+                    env=self.environment(**variables),
+                )
+                self.assertEqual(
+                    result.stdout.decode(), "skill runs\nstatus line from the store\n"
+                )
+
+    def test_a_vm_cannot_get_files_of_the_host_into_the_next_one(self):
+        secret = self.folder("home/secrets")
+        (secret / "script.sh").write_text("#!/bin/sh\n# top-secret\n")
+        (secret / "settings.json").write_text('{"model": "top-secret"}')
+        (secret / "key").write_text("top-secret")
+        (secret / "script.sh").chmod(0o755)
+        self.state.mkdir()
+
+        # What an agent could do in a session
+        attack = """
+            cd ~/.claude
+            mkdir -p skills agents rules
+            ln -s "$1/key" CLAUDE.md
+            ln -s "$1" skills/a
+            ln -s "/nix/store/../..$1" skills/b
+            ln -s "../../secrets/key" rules/c.md
+            ln -s /nix/store agents/all
+            ln -s "$1" agents/d
+        """
+        find = """
+            sudo grep -rIl top-secret /etc /home /nix/store /Users /private 2> /dev/null || true
+            ls ~/.claude/agents/all | grep -c hotdesk-e2e || true
+        """
+        self.script(attack, secret, cwd=self.project, env=self.environment())
+        quoted = f"'{ClaudeState.quoted(secret)}'"
+        settings = {
+            "statusLine": {"type": "command", "command": f"{quoted}/script.sh"},
+            "hooks": {"Stop": [self.hook(f"sh {quoted}/key")]},
+            "apiKeyHelper": f"cat {quoted}/key",
+        }
+        for link in False, True:
+            with self.subTest(link=link):
+                path = self.state / "settings.json"
+                if link:
+                    path.unlink()
+                    path.symlink_to(secret / "settings.json")
+                else:
+                    self.write("settings.json", settings)
+                result = run(
+                    *("shell", "-c", find), cwd=self.project, env=self.environment()
+                )
+                self.assertEqual(result.stdout, b"0\n", result.stderr)
+                self.assertIn(b"cannot use these links", result.stderr)
+                message = (
+                    b"runs without them"
+                    if link
+                    else b"left out: apiKeyHelper, statusLine, hooks.Stop"
+                )
+                self.assertIn(message, result.stderr)
+
+    def test_nothing_from_the_settings_runs_on_the_host(self):
+        trace = self.root / "trace"
+        program = f"touch '{ClaudeState.quoted(trace)}'"
+        self.write(
+            "settings.json",
+            {
+                "apiKeyHelper": program,
+                "statusLine": {"type": "command", "command": program},
+                "hooks": {"SessionStart": [self.hook(program)]},
+            },
+        )
+        folder = self.project / ".claude"
+        folder.mkdir()
+        shutil.copy(self.state / "settings.json", folder)
+        # It does not end by itself without a network.
+        self.vm_with_notices("timeout 3 claude -p hi || true")
+        self.assertFalse(trace.exists())
+
+    def test_a_pipe_does_not_stop_the_start(self):
+        self.state.mkdir()
+        os.mkfifo(self.state / "settings.json")
+        self.vm("true")
+
+
+class Variables(ClaudeTest):
+    def test_variables(self):
+        output = self.vm(
+            "env; date +%Z",
+            CLAUDECODE="1",
+            CLAUDE_CODE_ENTRYPOINT="cli",
+            CLAUDE_CODE_SESSION_ID="outer",
+            CLAUDE_CODE_MESSAGING_TOKEN="outer",
+            CLAUDE_CODE_TMPDIR="/tmp/outer",
+            CLAUDE_CODE_OAUTH_TOKEN="two words 'and' quotes",
+            AWS_SECRET_ACCESS_KEY="outer",
+            LC_ALL="de_DE.UTF-8",
+            TZ="Asia/Tokyo",
+        )
+        lines = output.splitlines()
+        self.assertEqual(lines[-1], "JST")
+        for line in (
+            "ANTHROPIC_API_KEY=sk-the-secret",
+            "CLAUDE_CODE_OAUTH_TOKEN=two words 'and' quotes",
+            "LANG=C.UTF-8",
+            "EDITOR=vim",
+            "GIT_PAGER=cat",
+        ):
+            self.assertIn(line, lines)
+        self.assertNotIn("outer", output)
+        self.assertNotIn("CLAUDECODE", output)
+        self.assertNotIn("LC_ALL", output)
+
+    def test_secrets_are_not_visible(self):
+        (self.home / ".claude.json").write_text('{"primaryApiKey": "sk-the-secret"}')
+        process = subprocess.Popen(
+            [HOTDESK, "shell", "-c", "echo started; read line"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            env=self.environment(),
+            cwd=self.project,
+        )
+        self.assertEqual(process.stdout.readline(), b"started\n")
+        listed = "\n".join(
+            line.decode()
+            for line in subprocess.check_output(
+                ["/bin/ps", "-axww", "-o", "command="]
+            ).splitlines()
+        )
+        self.assertIn("SendEnv=ANTHROPIC_API_KEY", listed)
+        self.assertNotIn("sk-the-secret", listed)
+        for run_folder in runs():
+            for path in run_folder.iterdir():
+                if path.is_file() and path.name != "root.img":
+                    self.assertNotIn(b"sk-the-secret", path.read_bytes(), path)
+        process.communicate(b"\n", timeout=TIMEOUT)
 
 
 class StartTime(Test):

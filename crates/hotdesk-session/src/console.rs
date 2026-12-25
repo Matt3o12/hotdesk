@@ -3,6 +3,8 @@ use std::{
     io::{PipeReader, Read},
 };
 
+use hotdesk_notice::is_visible;
+
 /// A line that the image writes once at each start.
 const READY: &[u8] = b"@@HOTDESK-READY";
 const PANIC: &[u8] = b"Kernel panic";
@@ -100,7 +102,7 @@ impl Console {
         let log: Vec<u8> = self.log.iter().copied().collect();
         String::from_utf8_lossy(&log)
             .chars()
-            .filter(|c| *c == '\n' || is_visible(*c))
+            .filter(|c| matches!(c, '\n' | '\t') || is_visible(*c))
             .collect::<String>()
             .trim_matches('\n')
             .lines()
@@ -110,12 +112,6 @@ impl Console {
             .trim_end()
             .to_owned()
     }
-}
-
-/// Not for characters that control the terminal, change the direction of text or are invisible.
-fn is_visible(c: char) -> bool {
-    // The standard library only escapes these, and characters that are special in Rust.
-    matches!(c, '\t' | '\'' | '"' | '\\') || c.escape_debug().len() == 1
 }
 
 #[cfg(test)]

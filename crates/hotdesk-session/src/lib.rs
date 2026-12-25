@@ -6,7 +6,6 @@ mod signals;
 use std::{
     ffi::OsString,
     fs::{self, File},
-    io::{Write, stderr},
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{Child, ExitStatus, Stdio},
@@ -16,6 +15,7 @@ use std::{
 
 use anyhow::{Context, Error, Result, anyhow, ensure};
 use hotdesk_disk::{Progress, Template};
+use hotdesk_notice::notice;
 use hotdesk_rules::{Access, Mount, Plan, USER};
 use hotdesk_run::{Run, remove_dead};
 use hotdesk_ssh::{Connection, Program};
@@ -158,7 +158,7 @@ fn run_in_vm(
         && !stopped()
     {
         // This does not affect a new VM.
-        notice(&format!("{error:#}"));
+        notice(format!("{error:#}"));
     }
     let mut run = Run::create(&runs, &stopped)?;
     let folder = run.path().to_owned();
@@ -484,9 +484,4 @@ fn read_cmdline(image: &Path) -> Result<String> {
     let text =
         fs::read_to_string(&path).with_context(|| format!("cannot read {}", path.display()))?;
     Ok(text.trim().to_owned())
-}
-
-/// Tells the user something while the session goes on.
-fn notice(message: &str) {
-    let _ = writeln!(stderr(), "hotdesk: {message}");
 }
