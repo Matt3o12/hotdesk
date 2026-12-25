@@ -25,8 +25,14 @@ serde_json = "1"
 sha2 = "0.10"
 signal-hook = "0.3"
 tempfile = "3"
+toml = { version = "1", default-features = false, features = [
+  "parse",
+  "serde",
+  "std",
+] }
 
 hotdesk-claude.path = "crates/hotdesk-claude"
+hotdesk-config.path = "crates/hotdesk-config"
 hotdesk-dev-shell.path = "crates/hotdesk-dev-shell"
 hotdesk-disk.path = "crates/hotdesk-disk"
 hotdesk-folders.path = "crates/hotdesk-folders"
