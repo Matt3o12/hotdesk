@@ -84,10 +84,10 @@ A cache has a name and a path in the VM at which it appears. The configuration l
 - **The agent is told which folders are caches**, because they are kept but the host does not see what is in them.
 - It grows until the user deletes it. It is not part of the host's backups, as far as the platform allows that.
 
-**A cache belongs to one project**, and all worktrees of a repository are one project, as with dev shells. A
-new worktree therefore starts with the downloads and build output of the others. Projects do not share
-caches: an agent can put a changed program into a cache, and the next session may run it. This must not
-reach other projects.
+**A cache belongs to one project** unless the user chooses [something else](#better-caches), and all worktrees of a
+repository are one project, as with dev shells. A new worktree therefore starts with the downloads and build output of
+the others. An agent can put a changed program into a cache, and the next session may run it. This does not reach other
+projects.
 
 **The path** is in the home folder or in the project:
 
@@ -105,37 +105,37 @@ reach other projects.
   downloads have a folder of their own.
 
 What Nix has built or downloaded into its store is not covered by this. The store is part of the
-system, and its database has to match it. Keeping it needs more than a path.
+system, and its database has to match it. Keeping it needs more than a path, see [below](#nix-builds).
 
 ## Better caches
 
-_Milestone "Better caches"._
+_Milestone "Better caches"._ A cache can have a [key](configuration.md#who-shares-a-cache) that says who shares it: a
+repository, a worktree, all projects, or some projects that the user chooses. Before it, every cache belongs to
+a repository.
 
-A project can choose the type for each cache:
+- **Everything else stays the same for each key.** A session gets its own copy, and the one that ends last wins.
+- **All caches with the same key are saved together.** A session also replaces those that it does not use itself with
+  the state from its start. This matters if projects with different caches share a key and run at the same time.
+- **A cache per worktree suits build output.** Sessions in different worktrees then do not replace each other's
+  work. It needs more space.
+- **A new worktree starts with a copy** of what was saved last for any worktree of the repository, so it does not have
+  to build everything again.
+- **When a worktree is gone, its caches are deleted** at the end of the next session in the same repository, so that no
+  start has to wait for it. The folder has to be missing, and Git must not know the worktree any more. One on a disk
+  that is not connected is kept.
+- **Caches of a project that is gone stay**, because no session looks after them any more. The user can delete them all
+  with [one command](cli.md#commands).
+- **Shared caches suit downloads**, which are the same for all projects.
+- **Deleting the caches of a project includes those of its worktrees**, but not those that other projects can use. These
+  are deleted by naming their key, see [cli](cli.md#commands).
 
-| Type     | Suits                                              | Example          |
-| -------- | -------------------------------------------------- | ---------------- |
-| **copy** | Downloads: quick to replace and the same for all   | Cargo's registry |
-| **pool** | Results that took long and differ between branches | Cargo's `target` |
+## Nix builds
 
-### Pool
+_Milestone "Nix builds"._ What Nix builds in a session is gone at its end, and the next one builds it again. hotdesk will
+keep the results outside of the store, where Nix looks before it builds something. Nix is a part of every VM, so this
+needs no setting to switch it on. The design is open.
 
-A session borrows one of several disks, changes it directly and gives it back at the end.
-
-- **Nothing is lost if sessions run at the same time**, because each has a disk to itself. If all are in use,
-  hotdesk adds one.
-- **A disk is kept after a crash.** For the files on it, a crash is like a power failure: the file system repairs
-  itself, but files written in the last moments can be incomplete. Tools usually cope with that, and
-  otherwise the user deletes the cache. hotdesk only deletes a disk that it can no longer mount.
-- **A worktree gets the disk that it used last**, if that is free. Otherwise it gets the one that was used most
-  recently.
-- As with copies, one disk holds all caches of this type.
-- hotdesk deletes disks that have not been used for a while. It needs more space than copies.
-
-Open: whether a new disk starts empty or as a copy of another one. A simpler design with the same result
-could also be possible: copies that are saved per worktree and kept after a crash.
-
-### Ideas
+## Ideas for caches
 
 These are not designed yet.
 
@@ -146,4 +146,4 @@ These are not designed yet.
   cache or a package mirror. See [extensions](extensions.md). It is probably better than a shared folder
   wherever a tool supports it.
 
-Also size limits, automatic cleanup, and saving a cache during a long session.
+Also size limits, deleting caches that were not used for a long time, and saving a cache during a long session.

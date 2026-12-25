@@ -41,7 +41,16 @@ single command.
 of the current project, or of the one in a given folder, which does not have to exist any more. Prepared dev
 shells are not included.
 
-`hotdesk projects` lists folders with their [group](configuration.md#project-groups) and where it comes from: the
+_Milestone "Better caches"_ adds the [keys](configuration.md#who-shares-a-cache):
+
+- `hotdesk cache list` shows all caches with the space they take: those with a common key, those of projects, and
+  those of single worktrees. It says which projects and worktrees no longer exist. `hotdesk cache` alone does the same.
+- `hotdesk cache delete` includes the caches of the project's worktrees, but never those with a common key.
+  `hotdesk cache delete --key KEY` deletes these, for example with `:global`.
+- `hotdesk cache cleanup` deletes the caches of projects and worktrees that no longer exist, and shows them. That
+  includes those on a disk that is not connected. It needs either `--dry`, which only shows them, or `--force`.
+
+`hotdesk projects list`, or `hotdesk projects` alone, lists folders with their [group](configuration.md#project-groups) and where it comes from: the
 configuration, or an answer of the user. It also shows which folders of the configuration are missing, and which answers
 have no effect because the configuration assigns the folder.
 
@@ -64,6 +73,8 @@ with the first problem.
 - **A profile that is not allowed in the current folder is no problem**, because the user wants it that way. Neither is
   a setting of that profile that only conflicts with this folder. The same goes for a computer without
   [KVM in the VM](extensions.md#kvm), unless the configuration requires it.
+- **It says if something can be cleaned up**, how much space that would free, and with which command: caches of projects and
+  worktrees that no longer exist, and answers about such projects. This is only a hint, neither a problem nor a warning.
 - **It changes nothing and asks nothing**, and shows no secrets.
 - **It cannot find everything.** What only shows up while the VM or the dev shell is prepared is still found at a start.
 - **It is also useful outside of a project**, for example in the home folder, where no session starts. It says so, which

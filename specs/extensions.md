@@ -88,7 +88,7 @@ target-dir = "target"   # for example "rust/target" if a repository contains mor
   Whoever knows the project's tools does not have to know their folders.
 - **Sections are named after the tool, not after what they do.** `[cargo]` can therefore also contain settings
   that have nothing to do with caches, and `[caches]` stays free of tools.
-- Tools that need more than a path, such as Nix or a compiler cache, get a section in the same way. They can
+- Tools that need more than a path, such as a compiler cache, get a section in the same way. They can
   start services or prepare the VM, and it looks no different to the user.
 
 ## Ideas

@@ -261,7 +261,7 @@ cargo-git = "~/.cargo/git"
 build = "target"
 ```
 
-- **The name** identifies the cache within the project, also if its path changes later. It consists of
+- **The name** identifies the cache, also if its path changes later. It consists of
   letters, digits, hyphens and underscores.
 - **The value is a path in the VM.** There is no path on the host, because hotdesk decides where a cache is
   kept. For a folder of the host, use a mount.
@@ -269,21 +269,33 @@ build = "target"
   because the path does not refer to a file next to the configuration.
 - There is no variable or option for caches, because they describe a project and not a single run.
 
-**Each cache can choose its type.** The short form means `copy`, which is the only type at first. Others are an
-error until they exist:
+### Who shares a cache
+
+_Milestone "Better caches"._ A cache can have a key. Sessions with the same key share it:
 
 ```toml
 [caches]
-cargo-registry = "~/.cargo/registry"
-cargo-git = "~/.cargo/git"
-build = { path = "target", type = "pool" }
+cargo-registry = "~/.cargo/registry"                  # the short form means ":repo"
+build = { path = "target", key = ":worktree" }
+npm = { path = "~/.npm", key = ":global" }
+models = { path = "~/.cache/models", key = "work" }   # a key of one's own
 ```
 
-The type is a setting of the cache and not a section of its own, such as `[caches.pool]`. A name then exists
-only once, a more specific file can replace the whole entry, and there is room for further
-settings.
+| Key         | Who shares the cache                                                               |
+| ----------- | ---------------------------------------------------------------------------------- |
+| `:repo`     | All worktrees of a repository. A project without Git has it to itself. The default |
+| `:worktree` | Only sessions in the same worktree. Without Git, it is the same as `:repo`         |
+| `:global`   | All projects of the user that set this key                                         |
+| any other   | All projects that set the same key. It consists of the same characters as a name   |
 
-What each type does is described in [storage](storage.md#simple-cache).
+- **The built-in keys start with a colon.** A mistake in one of them is therefore an error, and not a new key.
+- **The key and the name together identify a cache.** Two projects that share one need the same name for it, but can
+  have it at different paths.
+- **Projects with a common key can influence each other** through what is in the cache. Without a key, they cannot.
+- With another key, a cache starts empty. What was saved under the old one stays until it is deleted.
+
+There is also `type`, which says what happens if several sessions use a cache at the same time. `copy` is the default and
+the only type so far. How it works is described in [storage](storage.md#simple-cache).
 
 ## Nix modules
 
