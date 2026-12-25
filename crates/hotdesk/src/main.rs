@@ -1,3 +1,4 @@
+mod backend;
 mod caches;
 mod cli;
 mod configuration;
@@ -15,7 +16,7 @@ use std::{
     thread,
 };
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use clap::Parser;
 use hotdesk_config::Config;
 use hotdesk_folders::{Folders, Request};
@@ -23,7 +24,6 @@ use hotdesk_kvm::Kvm;
 use hotdesk_notice::notice;
 use hotdesk_rules::Plan;
 use hotdesk_session::{DiskGone, Outcome, Question, Setup, Signals};
-use hotdesk_vfkit::Vfkit;
 use hotdesk_vm::Backend;
 use signal_hook::low_level::emulate_default_handler;
 
@@ -53,26 +53,18 @@ fn main() -> ExitCode {
 
 fn start(cli: &Cli) -> Result<Outcome> {
     match cli.task()? {
-        Task::Run(command) => return run(cli, &command, &settings()?),
+        Task::Run(command) => return run(cli, &command, &Settings::from_environment()?),
         // This works everywhere, and without anything that a VM needs.
         Task::Config => {
             let configuration = Configuration::load(cli, &settings::home()?)?;
             stdout().write_all(configuration.show().as_bytes())?;
         }
-        Task::Cache(None) => caches::list(&settings()?)?,
+        Task::Cache(None) => caches::list(&Settings::from_environment()?)?,
         Task::Cache(Some(CacheAction::Delete { folder })) => {
-            caches::delete(&settings()?, folder.as_deref())?;
+            caches::delete(&Settings::from_environment()?, folder.as_deref())?;
         }
     }
     Ok(Outcome::Exited(0))
-}
-
-fn settings() -> Result<Settings> {
-    ensure!(
-        cfg!(target_os = "macos"),
-        "hotdesk cannot start VMs on this system yet, only on macOS"
-    );
-    Settings::from_environment()
 }
 
 /// Runs a command in a VM.
@@ -83,13 +75,12 @@ fn run(cli: &Cli, command: &[OsString], settings: &Settings) -> Result<Outcome> 
     // A dev shell can take minutes. Find out before that whether the rest is possible.
     let state = claude_state(settings, &folders, cli.starts_agent())?;
     configuration.check_out_of_reach(&folders, &state.folder)?;
-    let backend = Vfkit::new(settings.vfkit.clone());
     let Kvm {
         nested,
         rules: extensions,
         warning,
     } = hotdesk_kvm::kvm(config.kvm.enable.value, config.kvm.require.value, || {
-        backend.check_nesting()
+        settings.backend.check_nesting()
     })?;
     if let Some(warning) = warning {
         notice(warning);
@@ -99,7 +90,7 @@ fn run(cli: &Cli, command: &[OsString], settings: &Settings) -> Result<Outcome> 
 
     let signals = Signals::register()?;
     let nothing = Plan::new(Vec::new())?;
-    let setup = setup(config, settings, &folders, &backend, &nothing);
+    let setup = setup(config, settings, &folders, &nothing);
     let remember = |answer: &[u8]| inputs.trust.remember(answer);
     let mut wish = Wish {
         choice: &configuration.dev_shell,
@@ -188,13 +179,12 @@ fn folders(configuration: &Configuration, settings: &Settings) -> Result<Folders
 /// What all VMs have in common.
 fn setup<'a>(
     config: &Config,
-    settings: &Settings,
+    settings: &'a Settings,
     folders: &Folders,
-    backend: &'a Vfkit,
     nothing: &'a Plan,
 ) -> Setup<'a> {
     Setup {
-        backend,
+        backend: &settings.backend,
         tools: settings.tools.clone(),
         cache: settings.cache.clone(),
         kernel: settings.kernel.clone(),

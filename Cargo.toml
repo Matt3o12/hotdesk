@@ -33,6 +33,7 @@ toml = { version = "1", default-features = false, features = [
 
 hotdesk-cache.path = "crates/hotdesk-cache"
 hotdesk-claude.path = "crates/hotdesk-claude"
+hotdesk-cloud-hypervisor.path = "crates/hotdesk-cloud-hypervisor"
 hotdesk-config.path = "crates/hotdesk-config"
 hotdesk-dev-shell.path = "crates/hotdesk-dev-shell"
 hotdesk-disk.path = "crates/hotdesk-disk"

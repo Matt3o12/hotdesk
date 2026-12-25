@@ -1,0 +1,26 @@
+[package]
+name = "hotdesk-cloud-hypervisor"
+description = "Describes VMs to Cloud Hypervisor, which runs them with KVM"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "hotdesk-start-vm"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+hotdesk-vm.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+landlock = "0.4"
+rustix.workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

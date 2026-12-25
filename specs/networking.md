@@ -37,7 +37,8 @@ reach the internet has no internet in the VM.
 `localhost` always is the VM, also for programs that only ask the DNS. A setting that means the host with it, such as the address of a local
 server for Claude's API, does not work, and hotdesk warns about the most likely one.
 
-The number of connections at the same time is limited. Further ones wait.
+The number of connections at the same time is limited. Further ones wait. On Linux, some of them fail instead if
+a VM opens very many at once.
 
 If the network of a VM cannot start, hotdesk ends the VM and says why. No program runs without it.
 

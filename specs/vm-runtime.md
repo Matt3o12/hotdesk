@@ -59,7 +59,7 @@ _Milestone "Mounts"._ Before it, a VM sees nothing of the host.
     if a link takes it elsewhere. For a mount in the configuration, such a link is an error, because the file
     stays the same while an agent can change the link at any time.
 - **Some folders are refused:** those that contain the whole home folder, hotdesk's own data, or
-  belong to the system of the VM or the host. Folders on volumes that the platform cannot share
+  belong to the system of the VM or the host. The latter includes everything in Linux's `/tmp`. Folders on volumes that the platform cannot share
   safely are refused too.
 - **What the agent has written is on the host when the session ends**, also after a signal.
   hotdesk waits for this, but not forever, and a second signal ends the wait. It says so if it
@@ -92,10 +92,29 @@ a particular platform.
 
 ### Linux
 
-Rough idea, not designed yet:
-
-- KVM with an established hypervisor. It must support shared folders, which rules out
-  those built only for disks and network cards.
-- Clones come from the file system where it supports them, otherwise from disk images
-  with a backing file.
-- The same image and the same behaviour as on macOS, for both ARM and x86.
+- Uses KVM through Cloud Hypervisor, and virtiofsd for the shared folders. hotdesk brings both. There is no
+  choice of another hypervisor. It must support shared folders, which rules out those built only for disks
+  and network cards. It must also keep each VM's connections to the host apart from those of others, which
+  rules out the usual way of QEMU: a VM could reach servers of the host that only trust the host itself.
+- The same image and the same behaviour as on macOS, except for what is listed here.
+- **No administrator is needed**, only access to KVM. If that is missing, hotdesk says why no VM can start.
+- **The disk of a VM only contains its changes.** Everything else comes from the template, which works on
+  every file system. When a disk is kept, such as a prepared dev shell or a cache, it becomes a complete one.
+  This takes no time where the file system can clone files, and otherwise as long as copying it.
+- **Nothing survives hotdesk.** If it is killed, its VM ends at once, and not only with the next start.
+- **Files that a VM creates belong to the user**, whoever has created them in the VM. There, all files in shared
+  folders seem to belong to the agent, also those of other users of the host.
+- **The program that shares a folder cannot read or change the user's other files.** Root in the VM can send it requests
+  that no normal system would, for example to rename a file outside of the folder. Linux itself refuses these,
+  through Landlock: the program can only read and write in this folder, or only read if the folder is read-only,
+  apart from the programs of the system. Only if an agent took over this program itself, it could still see that
+  other files exist and change their permissions. The limit needs Linux 6.2 or newer.
+  Without it, hotdesk refuses to start.
+- **If this program fails, the session ends** with a message. Otherwise, programs in the VM would wait for their
+  files forever.
+- **hotdesk works inside a hotdesk VM** if that has KVM. The start is only fast if the outer VM can give out
+  its memory in large pieces, for which its system has to be set up.
+- **Programs with the set-uid bit** can be created in a writable folder, unlike on a Mac. They belong to the user,
+  so another user of the host who can reach and start one would get the user's rights.
+- If the host sleeps while a VM runs, nobody corrects the VM's clock afterwards.
+- Only ARM so far. Nothing in the design depends on it, but the package for x86 is missing.

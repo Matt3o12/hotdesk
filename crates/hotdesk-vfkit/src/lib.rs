@@ -5,7 +5,6 @@ mod shared;
 use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    thread::available_parallelism,
 };
 
 use anyhow::{Context, Result, bail, ensure};
@@ -41,7 +40,11 @@ impl Backend for Vfkit {
             !machine.cmdline.contains('"'),
             "vfkit cannot pass on a kernel command line with quotes"
         );
-        check_resources(machine)?;
+        // vfkit would refuse these as well, but bury the reason under its usage text.
+        let memory_mib = (machine.memory_mib > SMALLEST_MAC_MIB)
+            .then(host_memory_mib)
+            .flatten();
+        machine.check_resources("this Mac", memory_mib)?;
 
         let mut command = Command::new(&self.program);
         command
@@ -125,27 +128,6 @@ impl Backend for Vfkit {
         );
         bail!("vfkit cannot tell whether this Mac runs VMs inside of a VM: {reason}")
     }
-}
-
-/// vfkit would refuse these as well, but bury the reason under its usage text.
-fn check_resources(machine: &Machine) -> Result<()> {
-    if let Ok(cpus) = available_parallelism() {
-        ensure!(
-            usize::try_from(machine.cpus)? <= cpus.get(),
-            "a VM with {} CPUs is not possible, this Mac has {cpus}",
-            machine.cpus
-        );
-    }
-    if machine.memory_mib > SMALLEST_MAC_MIB
-        && let Some(memory_mib) = host_memory_mib()
-    {
-        ensure!(
-            machine.memory_mib <= memory_mib,
-            "a VM with {} MB of memory is not possible, this Mac has {memory_mib} MB",
-            machine.memory_mib
-        );
-    }
-    Ok(())
 }
 
 /// Nothing if it cannot be found out. vfkit has the last word then.

@@ -1,5 +1,6 @@
 {
   lib,
+  stdenv,
   rustPlatform,
   e2fsprogs,
   jq,
@@ -30,7 +31,8 @@ rustPlatform.buildRustPackage {
   cargoBuildFlags = [
     "--package=hotdesk"
     "--package=hotdesk-connect"
-  ];
+  ]
+  ++ lib.optional stdenv.hostPlatform.isLinux "--package=hotdesk-cloud-hypervisor";
   cargoTestFlags = [ "--workspace" ];
   nativeCheckInputs = [
     # Creates disks. The finished command gets it with the other tools.

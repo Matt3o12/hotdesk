@@ -68,7 +68,8 @@ hands that token to the agent.
 
 Claude cannot work without a login, so the VM gets what belongs to Claude: its state with a stored
 login, also `~/.claude.json`, which may contain keys, and API keys and tokens for Claude in the
-environment. hotdesk does not hand over other credentials on its own. See
+environment. On Linux, the logins of Claude's MCP servers are stored together with its own, so the VM gets them as
+well. hotdesk does not hand over other credentials on its own. See
 [agent-runtimes](agent-runtimes.md#claude-code).
 
 ## Personal layer

@@ -26,10 +26,15 @@ hotdesk-session.workspace = true
 hotdesk-ssh.workspace = true
 hotdesk-trust.workspace = true
 hotdesk-variables.workspace = true
-hotdesk-vfkit.workspace = true
 hotdesk-vm.workspace = true
 rustix.workspace = true
 signal-hook.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+hotdesk-cloud-hypervisor.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+hotdesk-vfkit.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

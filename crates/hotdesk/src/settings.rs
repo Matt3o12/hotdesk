@@ -7,6 +7,8 @@ use anyhow::{Context, Result, ensure};
 use hotdesk_repository::Git;
 use hotdesk_session::Tools;
 
+use crate::backend::{self, Platform};
+
 /// Where to find what hotdesk needs. The Nix package sets defaults for everything except
 /// hotdesk's own folders.
 #[derive(Debug)]
@@ -18,7 +20,7 @@ pub struct Settings {
     pub state: PathBuf,
     pub kernel: PathBuf,
     pub image: PathBuf,
-    pub vfkit: PathBuf,
+    pub backend: Platform,
     pub git: Git,
     pub mke2fs: PathBuf,
     pub tools: Tools,
@@ -41,7 +43,7 @@ impl Settings {
             state,
             kernel: required("HOTDESK_KERNEL")?,
             image: required("HOTDESK_IMAGE")?,
-            vfkit: tool("vfkit"),
+            backend: backend::new(tool),
             git: Git::new(tool("git")),
             mke2fs: tool("mke2fs"),
             tools: Tools {

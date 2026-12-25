@@ -2,12 +2,16 @@
 # users can replace each part.
 {
   lib,
+  stdenv,
   runCommand,
   makeBinaryWrapper,
   linkFarm,
   e2fsprogs,
   gitMinimal,
   openssh,
+  cloud-hypervisor,
+  virtiofsd,
+  # Only used on macOS
   vfkit,
   hotdesk,
   vm-image,
@@ -16,15 +20,26 @@
 
 let
   # Not added to PATH, so that programs which hotdesk starts for the user do not see them.
-  tools = linkFarm "hotdesk-tools" {
-    # Reads the user's configuration.
-    git = lib.getExe gitMinimal;
-    hotdesk-connect = lib.getExe' hotdesk "hotdesk-connect";
-    mke2fs = lib.getExe' e2fsprogs "mke2fs";
-    resize2fs = lib.getExe' e2fsprogs "resize2fs";
-    ssh = lib.getExe' openssh "ssh";
-    vfkit = lib.getExe vfkit;
-  };
+  tools = linkFarm "hotdesk-tools" (
+    {
+      # Reads the user's configuration.
+      git = lib.getExe gitMinimal;
+      hotdesk-connect = lib.getExe' hotdesk "hotdesk-connect";
+      mke2fs = lib.getExe' e2fsprogs "mke2fs";
+      resize2fs = lib.getExe' e2fsprogs "resize2fs";
+      ssh = lib.getExe' openssh "ssh";
+    }
+    // (
+      if stdenv.hostPlatform.isDarwin then
+        { vfkit = lib.getExe vfkit; }
+      else
+        {
+          cloud-hypervisor = lib.getExe' cloud-hypervisor "cloud-hypervisor";
+          hotdesk-start-vm = lib.getExe' hotdesk "hotdesk-start-vm";
+          virtiofsd = lib.getExe' virtiofsd "virtiofsd";
+        }
+    )
+  );
 in
 runCommand hotdesk.name
   {

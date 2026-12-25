@@ -36,8 +36,9 @@ require = true  # default. With false, a session without KVM is possible
   before and has no KVM.
 - **It exposes more of the host.** The agent can reach the host's code for nested virtualization, which is out
   of reach otherwise.
-- **Not every computer can do this.** A Mac needs an M3 chip or a newer one, and macOS 15 or newer. hotdesk finds
-  this out before it prepares anything, and says what is missing. By default, it refuses to start then. With
+- **Not every computer can do this.** A Mac needs an M3 chip or a newer one, and macOS 15 or newer. On Linux, the
+  processor and the kernel have to support it, which few ARM computers do. A hotdesk VM cannot pass it on to VMs
+  in it. hotdesk finds this out before it prepares anything, and says what is missing. By default, it refuses to start then. With
   `require = false`, it warns and goes on without KVM.
 - **hotdesk installs no hypervisor**, and has no setting for one. Projects differ in which one they need, and
   in which version. It comes from the project's [dev shell](dev-shells.md), like all other tools.

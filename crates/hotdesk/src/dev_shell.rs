@@ -257,7 +257,6 @@ mod tests {
     use super::*;
     use hotdesk_rules::Rule;
     use hotdesk_session::{Caches, Tools};
-    use hotdesk_vfkit::Vfkit;
 
     #[test]
     fn the_vm_that_prepares_a_shell_has_no_caches() {
@@ -267,7 +266,7 @@ mod tests {
             within: "/home/agent".into(),
         })])
         .unwrap();
-        let backend = Vfkit::new("vfkit".into());
+        let backend = crate::backend::new(|name| name.into());
         let session = Setup {
             backend: &backend,
             tools: Tools {

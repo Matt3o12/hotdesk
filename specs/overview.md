@@ -62,8 +62,8 @@ malicious agent:
 **Milestones 1 to 5 are the MVP.** After them, hotdesk is useful for daily work in a real
 project. The steps before that prove one part each and may be of little use alone.
 
-**Linux hosts** are independent of this order and come some time after the profiles, see
-[vm-runtime](vm-runtime.md).
+**Linux hosts** are independent of this order. ARM works, also inside a hotdesk VM, and x86 comes later. See
+[vm-runtime](vm-runtime.md#linux).
 
 Every milestone brings its own first tests. Milestone 9 completes them.
 

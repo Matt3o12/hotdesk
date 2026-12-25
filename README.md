@@ -23,7 +23,8 @@ can be kept in caches. Settings come from a file for the user and one for the pr
   project needs nothing that is specific to hotdesk.
 - **Easy to extend.** Caches and integrations are switched on per project.
 
-macOS comes first and Linux later. Claude Code is the first supported agent.
+It runs on Macs with Apple silicon, and on ARM computers with Linux and KVM. Claude Code is the first supported
+agent.
 
 ## Specs
 
@@ -53,11 +54,11 @@ made.
 Everything needed comes from the flake:
 
 ```sh
-nix develop      # Rust toolchain, formatters and VM tools
+nix develop      # Rust toolchain and formatters, on a Mac also vfkit
 nix fmt          # format all files
 nix flake check  # formatting, lints, unit tests and the specs
 nix run . -- --help
-nix run .#e2e    # end-to-end tests, which start real VMs on this Mac
+nix run .#e2e    # end-to-end tests, which start real VMs on this computer
 ```
 
 The VM's kernel and image need an aarch64-linux builder:

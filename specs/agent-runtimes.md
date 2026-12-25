@@ -58,6 +58,11 @@ not depend on a particular agent. Claude Code is the first and the default.
 - **Logging in:** logins stored in the configuration folder and tokens in the environment
   work directly. A login stored in the macOS Keychain is not visible in the VM, so the
   user logs in there once. This login is stored in the configuration folder.
+- **On Linux, the VM and the host share one login**, because Claude always keeps it in the configuration folder. An
+  agent can read it, and also replace or delete it, so that Claude on the host uses another account or asks for the
+  login again. Claude stores the logins of MCP servers in the same file, so an agent gets them too. If
+  `CLAUDE_CONFIG_DIR` names another folder when hotdesk starts, VMs have a login of their own there, and settings
+  and sessions of their own as well.
 - **Sessions can be resumed** from another VM or on the host, because project paths match.
 
 Several sessions at once share this folder. If file locks do not work between VMs, they

@@ -9,7 +9,9 @@ Most of hotdesk only shows its worth with a real VM, so tests exist on three lev
 | **End to end** | The real command starts real VMs                          | A supported host | On request, and before a release |
 
 - **End-to-end tests are a separate command** and not part of `nix flake check`. Starting a VM
-  needs a real Mac. Hosted CI runners are VMs themselves and cannot do it.
+  needs a real Mac, or Linux with KVM. Hosted CI runners are VMs themselves, and usually cannot do it.
+- **Both platforms have the same tests.** Only what does not exist on one of them is skipped there. They also run
+  inside a hotdesk VM with KVM.
 - **They grow with each milestone.** The first ones come with the first VM. A milestone is
   complete when its behaviour has a test.
 - **They use hotdesk like a person does:** through its command line and, where it matters,

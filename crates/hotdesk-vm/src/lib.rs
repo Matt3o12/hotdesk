@@ -1,6 +1,8 @@
 //! What hotdesk wants from a VM, without saying how a platform provides it.
 
-use std::{os::fd::OwnedFd, path::PathBuf, process::Command};
+use std::{os::fd::OwnedFd, path::PathBuf, process::Command, thread::available_parallelism};
+
+use anyhow::ensure;
 
 /// A VM as the rest of hotdesk sees it.
 #[derive(Debug, Clone)]
@@ -17,6 +19,28 @@ pub struct Machine {
     pub clock_port: Option<u32>,
     /// The VM can run VMs of its own. Only if [`Backend::check_nesting`] succeeds.
     pub nested: bool,
+}
+
+impl Machine {
+    /// Fails if the host has less than the VM should get. `host` is what messages call it. Its memory is not
+    /// compared if it is not known.
+    pub fn check_resources(&self, host: &str, memory_mib: Option<u64>) -> anyhow::Result<()> {
+        if let Ok(cpus) = available_parallelism() {
+            ensure!(
+                usize::try_from(self.cpus)? <= cpus.get(),
+                "a VM with {} CPUs is not possible, {host} has {cpus}",
+                self.cpus
+            );
+        }
+        if let Some(memory_mib) = memory_mib {
+            ensure!(
+                self.memory_mib <= memory_mib,
+                "a VM with {} MB of memory is not possible, {host} has {memory_mib} MB",
+                self.memory_mib
+            );
+        }
+        Ok(())
+    }
 }
 
 /// A file that the VM sees as a disk, in the format that `hotdesk-disk` uses for VMs on this platform. It does
@@ -86,5 +110,41 @@ pub trait Backend {
     /// then the connection belongs to the server in the VM.
     fn greeting(&self, _port: u32) -> Option<String> {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refuses_more_than_the_host_has() {
+        let check = |cpus, memory_mib, host| {
+            let machine = Machine {
+                kernel: PathBuf::new(),
+                cmdline: String::new(),
+                cpus,
+                memory_mib,
+                disks: Vec::new(),
+                channels: Vec::new(),
+                shares: Vec::new(),
+                clock_port: None,
+                nested: false,
+            };
+            let result = machine.check_resources("this computer", host);
+            result.map_err(|error| error.to_string())
+        };
+        let error = check(100_000, 1, None).unwrap_err();
+        assert!(
+            error.contains("100000 CPUs is not possible, this computer has"),
+            "{error}"
+        );
+        let error = check(1, 200, Some(100)).unwrap_err();
+        assert!(
+            error.contains("200 MB of memory is not possible, this computer has 100 MB"),
+            "{error}"
+        );
+        assert_eq!(check(1, 100, Some(100)), Ok(()));
+        assert_eq!(check(1, 200, None), Ok(()));
     }
 }

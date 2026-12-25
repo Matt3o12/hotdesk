@@ -9,13 +9,13 @@
       inherit (nixpkgs) lib;
 
       # Hosts that can run the command, and the system of their VMs.
-      guests.aarch64-darwin = "aarch64-linux";
+      guests = {
+        aarch64-darwin = "aarch64-linux";
+        aarch64-linux = "aarch64-linux";
+      };
       hosts = lib.attrNames guests;
       # Systems with checks and a development shell. This includes those of CI runners.
-      systems = hosts ++ [
-        "aarch64-linux"
-        "x86_64-linux"
-      ];
+      systems = hosts ++ [ "x86_64-linux" ];
 
       forSystems = names: f: lib.genAttrs names (system: f nixpkgs.legacyPackages.${system});
 
@@ -42,26 +42,24 @@
       vfkit = pkgs: pkgs.callPackage ./nix/vfkit { };
     in
     {
-      packages =
-        forSystems hosts (
-          pkgs:
-          let
-            inherit (pkgs.stdenv.hostPlatform) system;
-            inherit (self.packages.${guests.${system}}) vm-image vm-kernel;
-          in
-          {
-            default = pkgs.callPackage ./nix/with-vm.nix {
-              hotdesk = hotdesk pkgs;
-              vfkit = vfkit pkgs;
-              inherit vm-image vm-kernel;
-            };
-            e2e = pkgs.callPackage ./nix/e2e.nix {
-              hotdesk = self.packages.${system}.default;
-              inherit vm-image;
-            };
-          }
-        )
-        // lib.genAttrs (lib.attrValues guests) vmPackages;
+      packages = lib.recursiveUpdate (forSystems hosts (
+        pkgs:
+        let
+          inherit (pkgs.stdenv.hostPlatform) system;
+          inherit (self.packages.${guests.${system}}) vm-image vm-kernel;
+        in
+        {
+          default = pkgs.callPackage ./nix/with-vm.nix {
+            hotdesk = hotdesk pkgs;
+            vfkit = vfkit pkgs;
+            inherit vm-image vm-kernel;
+          };
+          e2e = pkgs.callPackage ./nix/e2e.nix {
+            hotdesk = self.packages.${system}.default;
+            inherit vm-image;
+          };
+        }
+      )) (lib.genAttrs (lib.attrValues guests) vmPackages);
 
       formatter = forSystems systems formatter;
 

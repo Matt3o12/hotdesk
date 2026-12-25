@@ -94,8 +94,8 @@ impl Vm<'_> {
     /// Waits until something happens or the deadline has passed. Fails if the session cannot go
     /// on.
     ///
-    /// A crash or a reboot does not stop the VM: it starts again in the same process, and
-    /// connections to it hang.
+    /// A crash or a reboot may not stop the VM: with some backends, it starts again in the same
+    /// process, and connections to it hang.
     fn wait(&mut self, deadline: Option<Instant>) -> Result<(), End> {
         if self.signals.wait(self.console.reader(), deadline)? {
             self.console.read();
@@ -108,7 +108,9 @@ impl Vm<'_> {
             while self.console.reader().is_some() {
                 self.console.read();
             }
-            return Err(self.lost(&format!("the VM has stopped ({status})")));
+            if !self.console.is_crashed() {
+                return Err(self.lost(&format!("the VM has stopped ({status})")));
+            }
         }
         if self.console.is_crashed() {
             return Err(self.lost("the VM has crashed"));
