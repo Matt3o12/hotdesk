@@ -279,16 +279,15 @@ impl Vm<'_> {
             (_, reason) => bail!("the VM could not finish them ({reason})"),
         }
         self.run.stop_vm();
+        patience.next_step();
+        store_disk(disk, self.signals, || {
+            slow.check();
+            patience.check()
+        })?;
         ensure!(
             hotdesk_disk::is_clean(disk)?,
             "the VM has left their disk in a bad state"
         );
-        // After a power failure, there must not be a finished name with half the content. The thread only has the
-        // open file. If nobody waits for it, it can do no harm later, because the disk only gets its new name
-        // below.
-        let file = File::open(disk)?;
-        wait_for(move || file.sync_all(), self.signals, patience, &mut slow)?
-            .context("cannot store the disk")?;
         keep(disk)
     }
 
@@ -451,23 +450,36 @@ impl Slow {
     }
 }
 
-/// Runs something in the background until it is done. If the user does not want to wait, this fails at once, and
-/// the work goes on by itself.
-fn wait_for<T: Send + 'static>(
+/// Makes the disk of a stopped VM ready to be kept. `check` fails if the user does not want to wait. The work
+/// goes on by itself then, but can do no harm, because the disk has no other name yet.
+pub fn store_disk<E: From<Error>>(
+    disk: &Path,
+    signals: &Signals,
+    check: impl FnMut() -> Result<(), E>,
+) -> Result<(), E> {
+    let disk = disk.to_owned();
+    let store = move || -> Result<()> {
+        hotdesk_disk::finish(&disk)?;
+        // After a power failure, there must not be a finished name with half the content.
+        File::open(disk)?.sync_all()?;
+        Ok(())
+    };
+    Ok(wait_for(store, signals, check)?.context("cannot store the disk")?)
+}
+
+/// Runs something in the background until it is done, or `check` fails.
+fn wait_for<T: Send + 'static, E: From<Error>>(
     work: impl FnOnce() -> T + Send + 'static,
     signals: &Signals,
-    patience: &mut Patience,
-    slow: &mut Slow,
-) -> Result<T> {
-    patience.next_step();
+    mut check: impl FnMut() -> Result<(), E>,
+) -> Result<T, E> {
     let work = spawn(work);
     while !work.is_finished() {
-        patience.check()?;
-        slow.check();
+        check()?;
         signals.wait(None::<&File>, Some(Instant::now() + STORING_INTERVAL))?;
     }
-    patience.check()?;
-    work.join().map_err(|_| anyhow!("the work has failed"))
+    check()?;
+    Ok(work.join().map_err(|_| anyhow!("the work has failed"))?)
 }
 
 /// The local end of the connection. Dropping it stops the process.
@@ -524,21 +536,19 @@ mod tests {
     fn a_further_signal_ends_the_wait() {
         let signals = Signals::for_tests();
         let mut patience = Patience::new(&signals);
-        let mut slow = Slow::new();
-        let result = wait_for(|| 5, &signals, &mut patience, &mut slow);
-        assert_eq!(result.unwrap(), 5);
+        assert_eq!(wait_for(|| 5, &signals, || patience.check()).unwrap(), 5);
 
         signals.send(signal_hook::consts::SIGINT);
+        patience.next_step();
         // The first one does not end anything.
-        let result = wait_for(|| 6, &signals, &mut patience, &mut slow);
-        assert_eq!(result.unwrap(), 6);
+        assert_eq!(wait_for(|| 6, &signals, || patience.check()).unwrap(), 6);
         // This work never ends by itself.
         let (sender, receiver) = channel::<()>();
         signals.send(signal_hook::consts::SIGINT);
         let work = move || receiver.recv();
-        assert!(wait_for(work, &signals, &mut patience, &mut slow).is_err());
+        assert!(wait_for(work, &signals, || patience.check()).is_err());
         drop(sender);
         // From now on, nothing waits any more.
-        assert!(wait_for(|| 7, &signals, &mut patience, &mut slow).is_err());
+        assert!(wait_for(|| 7, &signals, || patience.check()).is_err());
     }
 }

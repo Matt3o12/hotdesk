@@ -94,8 +94,8 @@ impl Caches {
         Ok(Ticket { folder, generation })
     }
 
-    /// Replaces what was saved with this disk, and moves it for that. It has to be complete, also after a power
-    /// failure. Returns false if the caches were deleted since the ticket was given out.
+    /// Replaces what was saved with this disk, and moves it for that. It has to be a plain image, and complete,
+    /// also after a power failure. Returns false if the caches were deleted since the ticket was given out.
     pub fn save(&self, ticket: &Ticket, disk: &Path) -> Result<bool> {
         let _lock = self.lock()?;
         if read_generation(&ticket.folder).as_ref() != Some(&ticket.generation) {
@@ -288,6 +288,7 @@ mod tests {
         fn content(&self, project: &str) -> String {
             let path = self.path("next");
             self.open(project, "next");
+            hotdesk_disk::finish(&path).unwrap();
             let is_new = path.metadata().unwrap().len() == SIZE;
             let content = if is_new {
                 "new".to_owned()
@@ -309,6 +310,7 @@ mod tests {
         let host = host();
         assert_eq!(host.projects(), [] as [PathBuf; 0]);
         let one = host.open(PROJECT_A, "1");
+        hotdesk_disk::finish(&host.path("1")).unwrap();
         assert!(hotdesk_disk::is_clean(&host.path("1")).unwrap());
         let two = host.open(PROJECT_A, "2");
         // Nothing was saved yet.
@@ -391,8 +393,8 @@ mod tests {
             for number in 0..4 {
                 let host = &host;
                 scope.spawn(move || {
-                    for _ in 0..10 {
-                        let name = number.to_string();
+                    for round in 0..10 {
+                        let name = format!("{number}-{round}");
                         let ticket = host.open(PROJECT_A, &name);
                         assert!(host.path(&name).exists());
                         host.save(&ticket, &name, "content");

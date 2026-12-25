@@ -4,6 +4,12 @@
 //! it cannot be cloned from there. It is copied to the cache folder once and enlarged. This
 //! template is never written to again. Its clones do not depend on it, so it can be deleted
 //! while VMs are running.
+//!
+//! On macOS, the file system clones files. On Linux, the disk of a VM is a file with only the changes, see
+//! `overlay.rs`. Only the VM's process understands it, until [`finish`] has made a plain image of it.
+
+#[cfg(target_os = "linux")]
+mod overlay;
 
 use std::{
     fs::{self, File, FileTimes, TryLockError},
@@ -215,17 +221,22 @@ impl Template<'_> {
     }
 }
 
-/// Creates an empty disk for data. It only uses space for what is written, and cannot grow later.
+/// Creates an empty disk for data, for a VM. It only uses space for what is written, and cannot grow later.
 ///
 /// Its file system has no journal, because a disk that was in use during a crash is thrown away. That is also
 /// what [`is_clean`] relies on.
 pub fn create(target: &Path, size: u64, mke2fs: &Path) -> Result<()> {
+    // The part that never changes
+    #[cfg(target_os = "linux")]
+    let image = &overlay::base(target);
+    #[cfg(not(target_os = "linux"))]
+    let image = target;
     let create = || {
         File::options()
             .create_new(true)
             .write(true)
             .mode(0o600)
-            .open(target)?
+            .open(image)?
             .set_len(size)?;
         let output = Command::new(mke2fs)
             // The user may have a configuration of their own.
@@ -236,7 +247,7 @@ pub fn create(target: &Path, size: u64, mke2fs: &Path) -> Result<()> {
             .args(["-O", "^has_journal,^resize_inode"])
             // Otherwise it writes gigabytes of zeros.
             .args(["-E", "lazy_itable_init=1,nodiscard,root_owner=0:0"])
-            .arg(target)
+            .arg(image)
             .output()
             .with_context(|| format!("cannot run {}", mke2fs.display()))?;
         ensure!(
@@ -244,19 +255,40 @@ pub fn create(target: &Path, size: u64, mke2fs: &Path) -> Result<()> {
             "mke2fs failed: {}",
             String::from_utf8_lossy(&output.stderr).trim()
         );
+        #[cfg(target_os = "linux")]
+        overlay::create(target)?;
         Ok(())
     };
     create().with_context(|| format!("cannot create {}", target.display()))
 }
 
-/// Creates a copy that does not use space until one of the two changes, where the file system can do
-/// that. Nobody may write to the disk at the same time.
+/// Creates a copy for a VM that does not use space until the VM changes something. The original has to be a
+/// plain image, and nobody may write to it.
 pub fn clone(disk: &Path, target: &Path) -> Result<()> {
-    fs::copy(disk, target).with_context(|| format!("cannot create {}", target.display()))?;
+    #[cfg(target_os = "linux")]
+    let result = overlay::clone(disk, target);
+    // Clones the file on APFS.
+    #[cfg(not(target_os = "linux"))]
+    let result = fs::copy(disk, target);
+    result.with_context(|| format!("cannot create {}", target.display()))?;
     Ok(())
 }
 
-/// Whether the file system on a disk was unmounted properly and without errors. Without a journal, it
+/// Turns the disk of a VM that has stopped into a plain image, which can be kept and read. On Linux, this
+/// copies the content if the file system cannot clone it.
+#[cfg_attr(
+    not(target_os = "linux"),
+    allow(clippy::unnecessary_wraps, reason = "it can fail on Linux")
+)]
+pub fn finish(disk: &Path) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    overlay::finish(disk).with_context(|| format!("cannot finish {}", disk.display()))?;
+    #[cfg(not(target_os = "linux"))]
+    let _ = disk;
+    Ok(())
+}
+
+/// Whether the file system on a plain image was unmounted properly and without errors. Without a journal, it
 /// could be damaged otherwise.
 pub fn is_clean(disk: &Path) -> Result<bool> {
     // In the superblock of ext4: a fixed number, followed by the state
@@ -336,6 +368,7 @@ mod tests {
                     };
                     let target = setup.root.path().join(format!("disk{i}"));
                     setup.template().clone_to(&target, &progress).unwrap();
+                    finish(&target).unwrap();
                     let disk = fs::read(target).unwrap();
                     assert_eq!(disk.len(), 1 << 20);
                     assert!(disk.starts_with(b"content\0"));
@@ -375,6 +408,9 @@ mod tests {
         let disk = folder.path().join("disk");
         let mke2fs = Path::new("mke2fs");
         create(&disk, 64 << 30, mke2fs).unwrap();
+        // It never replaces another one.
+        assert!(create(&disk, 64 << 30, mke2fs).is_err());
+        finish(&disk).unwrap();
         assert!(is_clean(&disk).unwrap());
         let metadata = disk.metadata().unwrap();
         assert_eq!(metadata.len(), 64 << 30);
@@ -385,8 +421,6 @@ mod tests {
         let file = File::open(&disk).unwrap();
         file.read_exact_at(&mut features, 1024 + 0x5c).unwrap();
         assert_eq!(u32::from_le_bytes(features) & 4, 0);
-        // It never replaces another one.
-        assert!(create(&disk, 64 << 30, mke2fs).is_err());
 
         let error = create(&folder.path().join("small"), 1, mke2fs).unwrap_err();
         assert!(format!("{error:#}").contains("mke2fs failed"), "{error:#}");

@@ -58,7 +58,8 @@ A cache has a name and a path in the VM at which it appears. The configuration l
 [configuration](configuration.md#caches). There is only one type at first, called **copy**:
 
 - **Each session starts with its own copy** of what was saved last. Like the copy of a dev shell, it takes
-  no time and no space until something changes. Any number of VMs can use a cache at the same time, and
+  no time and no space until something changes. On Linux, saving it can take as long as copying all caches of
+  the project, see [vm-runtime](vm-runtime.md#linux). Any number of VMs can use a cache at the same time, and
   none has to wait.
 - **When a session ends, its copy replaces the saved one.** The session that ends last wins. Copies are not
   merged: if two sessions run at the same time and each downloads something, only the downloads of the one

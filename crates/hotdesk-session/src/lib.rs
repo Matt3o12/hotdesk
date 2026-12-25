@@ -29,7 +29,7 @@ use crate::signals::Patience;
 pub use crate::signals::Signals;
 use crate::{
     console::Console,
-    vm::{Client, End, Vm},
+    vm::{Client, End, Vm, store_disk},
 };
 
 // What the image promises, see nix/vm-image/default.nix.
@@ -506,6 +506,13 @@ fn prepare_in_vm(setup: &Setup, preparation: &Preparation, signals: &Signals) ->
         Ok(result) => result,
         Err(end) => return Ok(end),
     };
+    let check = || match signals.stop() {
+        Some(_) => Err(End::Stopped),
+        None => Ok(()),
+    };
+    if let Err(end) = store_disk(&disk, signals, check) {
+        return Ok(end);
+    }
     ensure!(
         hotdesk_disk::is_clean(&disk)?,
         "the VM has left its disk in a bad state"
