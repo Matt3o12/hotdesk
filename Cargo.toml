@@ -18,6 +18,7 @@ signal-hook = "0.3"
 tempfile = "3"
 
 hotdesk-disk.path = "crates/hotdesk-disk"
+hotdesk-rules.path = "crates/hotdesk-rules"
 hotdesk-run.path = "crates/hotdesk-run"
 hotdesk-session.path = "crates/hotdesk-session"
 hotdesk-ssh.path = "crates/hotdesk-ssh"

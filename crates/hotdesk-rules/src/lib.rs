@@ -1,0 +1,366 @@
+//! What a VM receives from the host, as a few generic rules.
+//!
+//! Parts of hotdesk that know a certain tool only produce rules. [`Plan::new`] combines the rules
+//! of all of them and refuses what cannot work or would not be safe.
+
+use std::{
+    ffi::OsString,
+    path::{Path, PathBuf},
+};
+
+use anyhow::{Result, bail, ensure};
+
+/// The user in the VM, and their home folder.
+pub const USER: &str = "agent";
+pub const HOME: &str = "/home/agent";
+
+/// Every shared folder makes the start slower, and platforms have a limit. This leaves enough for
+/// folders that somebody has asked for.
+const MAX_OPTIONAL: usize = 10;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Rule {
+    Mount(Mount),
+    File(File),
+    /// An environment variable. ssh passes it on, so it cannot be one that means something to ssh
+    /// itself, such as `HOME`.
+    Variable(String, OsString),
+}
+
+/// A folder that both sides see live.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mount {
+    /// The folder on the host. It must not contain links, or it cannot be compared with others.
+    pub source: PathBuf,
+    /// Where it appears in the VM.
+    pub target: PathBuf,
+    pub access: Access,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Access {
+    Writable,
+    /// The host refuses writes, whatever the VM does. If this is not possible, the plan fails.
+    ReadOnly,
+    /// Also read-only, but nobody has asked for this folder. It gives way if a writable folder
+    /// contains it, or if there are too many.
+    Optional {
+        /// Created in an otherwise empty folder if the VM does not see the real one.
+        placeholder: Option<PathBuf>,
+    },
+}
+
+/// Written into the VM at the start. Below the home folder, it belongs to the user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct File {
+    pub target: PathBuf,
+    pub content: Vec<u8>,
+}
+
+impl Mount {
+    /// A folder that has the same path on both sides.
+    pub fn same_path(folder: &Path, access: Access) -> Self {
+        Self {
+            source: folder.to_owned(),
+            target: folder.to_owned(),
+            access,
+        }
+    }
+
+    fn is_writable(&self) -> bool {
+        self.access == Access::Writable
+    }
+
+    /// Whether everything in `inner` can be seen through this mount, at the same place.
+    fn shows(&self, inner: &Self) -> bool {
+        match (
+            inner.source.strip_prefix(&self.source),
+            inner.target.strip_prefix(&self.target),
+        ) {
+            (Ok(source), Ok(target)) => source == target,
+            _ => false,
+        }
+    }
+}
+
+/// Rules that fit together.
+#[derive(Debug, Default)]
+pub struct Plan {
+    /// In the order in which they have to be mounted: outer folders come first. All targets are
+    /// different.
+    pub mounts: Vec<Mount>,
+    /// None of them is inside a mounted folder.
+    pub files: Vec<File>,
+    pub variables: Vec<(String, OsString)>,
+    /// Optional folders that the VM does not see, usually because there are too many.
+    pub left_out: Vec<PathBuf>,
+}
+
+impl Plan {
+    /// Of several files or variables with the same name, the last one counts.
+    ///
+    /// Fails if a folder should be read-only, but another rule makes it writable. The order of the
+    /// rules does not matter.
+    pub fn new(rules: Vec<Rule>) -> Result<Self> {
+        let mut plan = Self::default();
+        let mut mounts = Vec::new();
+        let mut files = Vec::new();
+        for rule in rules {
+            match rule {
+                Rule::Mount(mount) => mounts.push(mount),
+                Rule::File(file) => files.push(file),
+                Rule::Variable(name, value) => {
+                    plan.variables.retain(|(other, _)| *other != name);
+                    plan.variables.push((name, value));
+                }
+            }
+        }
+
+        plan.add_mounts(mounts, &mut files)?;
+        for file in files {
+            if let Some(mount) = plan.enclosing(&file.target) {
+                // It would change the host's folder.
+                bail!(
+                    "{} cannot be written, because {} is a folder of the host",
+                    file.target.display(),
+                    mount.target.display()
+                );
+            }
+            plan.files.retain(|other| other.target != file.target);
+            plan.files.push(file);
+        }
+        Ok(plan)
+    }
+
+    fn add_mounts(&mut self, mounts: Vec<Mount>, files: &mut Vec<File>) -> Result<()> {
+        let (writable, others): (Vec<_>, Vec<_>) = mounts.into_iter().partition(Mount::is_writable);
+        let (read_only, optional): (Vec<_>, Vec<_>) = others
+            .into_iter()
+            .partition(|mount| mount.access == Access::ReadOnly);
+
+        let mut wanted = writable.clone();
+        for mount in read_only {
+            if let Some(outer) = writable
+                .iter()
+                .find(|outer| mount.source.starts_with(&outer.source))
+            {
+                // Root in the VM could write to it through the outer folder.
+                bail!(
+                    "{} cannot be read-only, because {} has to be writable",
+                    mount.source.display(),
+                    outer.source.display()
+                );
+            }
+            wanted.push(mount);
+        }
+        // Outer folders first. What they already show does not have to be mounted again.
+        wanted.sort_by(|a, b| a.target.cmp(&b.target));
+        for mount in wanted {
+            if let Some(other) = self.mounts.iter().find(|m| m.target == mount.target) {
+                ensure!(
+                    other.source == mount.source,
+                    "{} and {} cannot both be mounted at {}",
+                    other.source.display(),
+                    mount.source.display(),
+                    mount.target.display()
+                );
+            } else if !self.is_visible(&mount) {
+                self.mounts.push(mount);
+            }
+        }
+
+        let mut count = 0_usize;
+        let mut left_out = Vec::new();
+        for mount in optional {
+            if self.is_visible(&mount) || self.mounts.iter().any(|m| m.target == mount.target) {
+                continue;
+            }
+            let is_writable = writable
+                .iter()
+                .any(|outer| mount.source.starts_with(&outer.source));
+            if !is_writable && count < MAX_OPTIONAL {
+                count += 1;
+                self.mounts.push(mount);
+                continue;
+            }
+            left_out.push(mount);
+        }
+        self.mounts.sort_by(|a, b| a.target.cmp(&b.target));
+
+        for mount in left_out {
+            if let Access::Optional {
+                placeholder: Some(name),
+            } = &mount.access
+                && self.enclosing(&mount.target).is_none()
+            {
+                files.push(File {
+                    target: mount.target.join(name),
+                    content: Vec::new(),
+                });
+            }
+            self.left_out.push(mount.source);
+        }
+        Ok(())
+    }
+
+    /// Whether the VM already sees the folder at the right place and with the right access.
+    fn is_visible(&self, mount: &Mount) -> bool {
+        self.enclosing(&mount.target).is_some_and(|outer| {
+            outer.shows(mount) && (outer.is_writable() || !mount.is_writable())
+        })
+    }
+
+    /// The innermost mounted folder that contains this path in the VM.
+    pub fn enclosing(&self, target: &Path) -> Option<&Mount> {
+        self.mounts
+            .iter()
+            .filter(|mount| target.starts_with(&mount.target))
+            .max_by_key(|mount| mount.target.components().count())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mount(path: &str, access: Access) -> Rule {
+        Rule::Mount(Mount::same_path(Path::new(path), access))
+    }
+
+    fn writable(path: &str) -> Rule {
+        mount(path, Access::Writable)
+    }
+
+    fn read_only(path: &str) -> Rule {
+        mount(path, Access::ReadOnly)
+    }
+
+    fn optional(path: &str) -> Rule {
+        let placeholder = Some("marker".into());
+        mount(path, Access::Optional { placeholder })
+    }
+
+    fn at(source: &str, target: &str, access: Access) -> Rule {
+        Rule::Mount(Mount {
+            source: source.into(),
+            target: target.into(),
+            access,
+        })
+    }
+
+    fn file(target: &str, content: &str) -> Rule {
+        Rule::File(File {
+            target: target.into(),
+            content: content.into(),
+        })
+    }
+
+    /// The targets in their order, with a mark for writable ones.
+    fn mounts(rules: Vec<Rule>) -> Vec<String> {
+        let plan = Plan::new(rules).unwrap();
+        let text = |m: &Mount| {
+            let mark = if m.is_writable() { " w" } else { "" };
+            format!("{}{mark}", m.target.display())
+        };
+        plan.mounts.iter().map(text).collect()
+    }
+
+    fn error(rules: Vec<Rule>) -> String {
+        Plan::new(rules).unwrap_err().to_string()
+    }
+
+    #[test]
+    fn a_writable_folder_inside_a_read_only_one_stays_writable() {
+        for outer in [read_only("/a"), optional("/a")] {
+            let rules = vec![writable("/a/b/c"), outer, writable("/ab")];
+            assert_eq!(mounts(rules), ["/a", "/a/b/c w", "/ab w"]);
+        }
+    }
+
+    #[test]
+    fn read_only_is_refused_where_it_cannot_be_enforced() {
+        let message = error(vec![writable("/a"), read_only("/a/b")]);
+        assert!(message.contains("/a/b cannot be read-only"), "{message}");
+        // Neither the order nor the place in the VM makes a difference.
+        error(vec![writable("/a"), read_only("/a")]);
+        error(vec![read_only("/a"), writable("/a")]);
+        error(vec![
+            at("/a", "/x", Access::Writable),
+            at("/a", "/y", Access::ReadOnly),
+        ]);
+    }
+
+    #[test]
+    fn what_is_visible_is_not_mounted_again() {
+        assert_eq!(mounts(vec![writable("/a/b"), writable("/a")]), ["/a w"]);
+        assert_eq!(mounts(vec![read_only("/a/b"), read_only("/a")]), ["/a"]);
+        assert_eq!(mounts(vec![optional("/a/b"), writable("/a")]), ["/a w"]);
+        assert_eq!(mounts(vec![optional("/a"), optional("/a/b")]), ["/a"]);
+        // Not the same folder
+        assert_eq!(
+            mounts(vec![
+                at("/x", "/a", Access::ReadOnly),
+                at("/y", "/a/b", Access::ReadOnly)
+            ]),
+            ["/a", "/a/b"]
+        );
+    }
+
+    #[test]
+    fn duplicates_are_merged() {
+        let rules = vec![optional("/a"), writable("/a"), writable("/a")];
+        assert_eq!(mounts(rules), ["/a w"]);
+        assert_eq!(mounts(vec![optional("/a"), read_only("/a")]), ["/a"]);
+        error(vec![
+            at("/a", "/x", Access::Writable),
+            at("/b", "/x", Access::Writable),
+        ]);
+    }
+
+    #[test]
+    fn too_many_optional_folders_leave_a_placeholder() {
+        let mut rules: Vec<_> = (0..12).map(|i| optional(&format!("/o/{i}"))).collect();
+        rules.extend((0..20).map(|i| writable(&format!("/w/{i}"))));
+        rules.extend((0..20).map(|i| optional(&format!("/w/0/{i}"))));
+        let plan = Plan::new(rules).unwrap();
+        assert_eq!(plan.mounts.len(), MAX_OPTIONAL + 20);
+        assert_eq!(plan.left_out, [Path::new("/o/10"), Path::new("/o/11")]);
+        let targets: Vec<_> = plan.files.iter().map(|file| &file.target).collect();
+        assert_eq!(
+            targets,
+            [Path::new("/o/10/marker"), Path::new("/o/11/marker")]
+        );
+    }
+
+    #[test]
+    fn an_optional_folder_that_is_writable_elsewhere_is_left_out() {
+        let plan = Plan::new(vec![
+            at("/state", "/home/state", Access::Writable),
+            optional("/state/tree"),
+        ])
+        .unwrap();
+        assert_eq!(plan.mounts.len(), 1);
+        assert_eq!(plan.files[0].target, Path::new("/state/tree/marker"));
+    }
+
+    #[test]
+    fn files_never_change_a_folder_of_the_host() {
+        let message = error(vec![file("/a/b", ""), read_only("/a")]);
+        assert!(message.contains("/a/b cannot be written"), "{message}");
+    }
+
+    #[test]
+    fn the_last_file_and_variable_count() {
+        let variable = |value: &str| Rule::Variable("A".into(), value.into());
+        let plan = Plan::new(vec![
+            file("/f", "1"),
+            variable("1"),
+            file("/f", "2"),
+            variable("2"),
+        ])
+        .unwrap();
+        assert_eq!(plan.files.len(), 1);
+        assert_eq!(plan.files[0].content, b"2");
+        assert_eq!(plan.variables, [("A".to_owned(), "2".into())]);
+    }
+}
