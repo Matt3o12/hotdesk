@@ -7,5 +7,6 @@ vfkit.overrideAttrs (old: {
   postConfigure = (old.postConfigure or "") + ''
     chmod -R u+w vendor/github.com/Code-Hex
     patch -p1 < ${./half-closed-connections.patch}
+    patch -p1 < ${./closed-connections.patch}
   '';
 })
