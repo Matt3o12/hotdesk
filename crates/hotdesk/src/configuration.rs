@@ -11,7 +11,7 @@ use std::{
     str::FromStr,
 };
 
-use anyhow::{Context, Result, anyhow, bail, ensure};
+use anyhow::{Context, Error, Result, anyhow, bail, ensure};
 use hotdesk_config::{
     Chosen, Config, Global, Layer, Limits, Profiles, Source, Switch, Variable, resolve,
 };
@@ -26,6 +26,11 @@ use crate::{
 
 const GLOBAL: &str = "HOTDESK_CONFIG";
 const PROJECT: &str = "HOTDESK_PROJECT_CONFIG";
+
+/// The folder of the global file, relative to the home folder
+const USUAL_FOLDER: &str = ".config/hotdesk";
+/// Stands for the home folder of somebody who is not known. Paths look as the user has written them.
+pub const ANY_HOME: &str = "~";
 
 const MEMORY: &str = "HOTDESK_MEMORY";
 const CPUS: &str = "HOTDESK_CPUS";
@@ -80,6 +85,8 @@ impl GroupFolders {
 /// The files with settings.
 struct Files {
     global: PathBuf,
+    /// Where relative paths in the global file start
+    folder: PathBuf,
     /// The usual one can be missing.
     has_global: bool,
     project: Option<PathBuf>,
@@ -87,15 +94,52 @@ struct Files {
 
 impl Configuration {
     pub fn load(cli: &Cli, home: &Path) -> Result<Self> {
-        let mut configuration = Self::from_files(cli, Files::find(home)?, home)?;
+        let profile = cli.profile();
+        let profile = profile
+            .as_ref()
+            .map(|(name, is_agent)| (&**name, *is_agent));
+        Self::load_profile(cli, profile, home, &mut Err)
+    }
+
+    /// The same for any profile, given by its name and whether an agent was started by it. `wrong` decides whether a
+    /// variable that is not usable is an error or counts as missing.
+    pub fn load_profile(
+        cli: &Cli,
+        profile: Option<(&str, bool)>,
+        home: &Path,
+        wrong: &mut dyn FnMut(Error) -> Result<()>,
+    ) -> Result<Self> {
+        let mut configuration = Self::from_files(cli, profile, Files::find(home)?, home)?;
         let current = env::current_dir().context("cannot use the current folder")?;
-        configuration.add_variables(cli, &|name| env::var_os(name), &current, home)?;
+        for name in [MEMORY, CPUS, DEV_SHELL] {
+            configuration
+                .add_variable(name, cli, &|name| env::var_os(name), &current, home)
+                .or_else(&mut *wrong)?;
+        }
         configuration.add_options(cli, &current, home);
         configuration.add_mounts();
         Ok(configuration)
     }
 
-    fn from_files(cli: &Cli, files: Files, home: &Path) -> Result<Self> {
+    /// Only what this file says as a global one, independent of this computer: relative paths and `~` stay as they
+    /// are at the usual place.
+    pub fn from_global(cli: &Cli, profile: Option<&str>, file: &Path) -> Result<Self> {
+        let files = Files {
+            global: file.to_owned(),
+            folder: Path::new(ANY_HOME).join(USUAL_FOLDER),
+            has_global: true,
+            project: None,
+        };
+        let profile = profile.map(|name| (name, false));
+        Self::from_files(cli, profile, files, Path::new(ANY_HOME))
+    }
+
+    fn from_files(
+        cli: &Cli,
+        profile: Option<(&str, bool)>,
+        files: Files,
+        home: &Path,
+    ) -> Result<Self> {
         let mut configuration = Self {
             config: Config::default(),
             dev_shell: Choice::default(),
@@ -110,19 +154,20 @@ impl Configuration {
         };
         // From general to specific
         let profiles = configuration.add_global(home)?;
-        if let Some((name, is_agent)) = cli.profile() {
-            let chosen = profiles.choose(&name).map_err(|error| {
+        if let Some((name, is_agent)) = profile {
+            let chosen = profiles.choose(name).map_err(|error| {
                 if is_agent {
                     anyhow!("{error}. Commands are: {}", COMMANDS.join(", "))
                 } else {
                     error
                 }
             })?;
-            configuration.add_profile(&name, chosen, home)?;
+            configuration.add_profile(name, chosen, home)?;
         }
         if let Some(project) = configuration.files.project.clone() {
             let layer = Layer::read(&project, home)?;
-            configuration.add_layer(layer, &project, &Source::File(project.clone()), home)?;
+            let folder = project.parent().unwrap_or(&project);
+            configuration.add_layer(layer, folder, &Source::File(project.clone()), home)?;
         }
         if configuration.profile.is_none() {
             configuration.leave_out_agent();
@@ -135,19 +180,18 @@ impl Configuration {
         if !self.files.has_global {
             return Ok(Profiles::default());
         }
-        let path = self.files.global.clone();
+        let Files {
+            global: path,
+            folder,
+            ..
+        } = &self.files;
+        let (path, folder) = (path.clone(), folder.clone());
         let Global {
             layer,
             profiles,
             groups,
-        } = Global::read(&path, home)?;
-        if let Some(name) = profiles.names().find(|name| is_command(name)) {
-            bail!(
-                "a profile in {} cannot be named '{name}', because that is a command",
-                path.display()
-            );
-        }
-        self.add_layer(layer, &path, &Source::File(path.clone()), home)?;
+        } = check_names(Global::read(&path, &folder, home)?, &path)?;
+        self.add_layer(layer, &folder, &Source::File(path.clone()), home)?;
         self.groups = GroupFolders {
             file: path,
             folders: groups,
@@ -162,13 +206,13 @@ impl Configuration {
             limits,
             is_own,
         } = chosen;
-        let file = self.files.global.clone();
+        let folder = self.files.folder.clone();
         for (name, layer) in layers {
             let source = Source::Profile {
                 name,
-                file: file.clone(),
+                file: self.files.global.clone(),
             };
-            self.add_layer(layer, &file, &source, home)?;
+            self.add_layer(layer, &folder, &source, home)?;
         }
         self.profile = Some(name.to_owned());
         self.state = state;
@@ -244,43 +288,49 @@ impl Configuration {
         })
     }
 
-    /// Adds settings from this file.
-    fn add_layer(&mut self, layer: Layer, file: &Path, source: &Source, home: &Path) -> Result<()> {
+    /// Adds settings from a file. Relative paths start at `folder`.
+    fn add_layer(
+        &mut self,
+        layer: Layer,
+        folder: &Path,
+        source: &Source,
+        home: &Path,
+    ) -> Result<()> {
         let choice = layer
             .dev_shell
             .as_deref()
             .map(Choice::from_str)
             .transpose()
             .map_err(|error| anyhow!("dev-shell in {source} is not usable: {error}"))?;
-        let folder = file.parent().unwrap_or(file);
         let choice = choice.map(|choice| starting_at(choice, folder, home));
         self.add(layer, choice, source);
         Ok(())
     }
 
     /// An option also wins over a variable that is not usable.
-    fn add_variables(
+    fn add_variable(
         &mut self,
+        name: &str,
         cli: &Cli,
         read: &dyn Fn(&str) -> Option<OsString>,
         current: &Path,
         home: &Path,
     ) -> Result<()> {
-        if cli.memory.is_none() {
+        if name == MEMORY && cli.memory.is_none() {
             let layer = Layer {
                 memory: variable(MEMORY, read)?,
                 ..Layer::default()
             };
             self.add(layer, None, &Source::Variable(MEMORY));
         }
-        if cli.cpus.is_none() {
+        if name == CPUS && cli.cpus.is_none() {
             let layer = Layer {
                 cpus: variable(CPUS, read)?,
                 ..Layer::default()
             };
             self.add(layer, None, &Source::Variable(CPUS));
         }
-        if cli.dev_shell.is_none() {
+        if name == DEV_SHELL && cli.dev_shell.is_none() {
             let choice = variable(DEV_SHELL, read)?;
             let choice = choice.map(|choice| starting_at(choice, current, home));
             self.add(Layer::default(), choice, &Source::Variable(DEV_SHELL));
@@ -358,17 +408,11 @@ impl Configuration {
             global,
             has_global,
             project,
+            ..
         } = &self.files;
         let mut lines = vec![
-            if *has_global {
-                format!("# Global file: {}", global.display())
-            } else {
-                format!("# Global file: none, there is no {}", global.display())
-            },
-            match project {
-                Some(file) => format!("# Project file: {}", file.display()),
-                None => format!("# Project file: none, {PROJECT} is not set"),
-            },
+            format!("# Global file: {}", describe_global(global, *has_global)),
+            format!("# Project file: {}", describe_project(project.as_deref())),
             match &self.profile {
                 Some(name) => format!("# Profile: {name}"),
                 None => "# Profile: none, as for 'hotdesk shell'. --profile chooses one".to_owned(),
@@ -421,46 +465,72 @@ impl Configuration {
     /// of the project.
     pub fn check_out_of_reach(&self, folders: &Folders, state: Option<&Path>) -> Result<()> {
         folders.check_added(&self.added, state)?;
+        self.check_files(folders, state).collect::<Result<()>>()?;
+        if self.limits.is_some() {
+            self.check_groups(folders, state).collect::<Result<()>>()?;
+        }
+        Ok(())
+    }
+
+    /// The part of this that is about the files with settings, one result for each.
+    pub fn check_files(
+        &self,
+        folders: &Folders,
+        state: Option<&Path>,
+    ) -> impl Iterator<Item = Result<()>> {
         let Files {
             global,
             has_global,
             project,
+            ..
         } = &self.files;
-        if !has_global {
-            folders.check_out_of_reach(global, state).with_context(|| {
+        [Some(global), project.as_ref()]
+            .into_iter()
+            .flatten()
+            .map(move |file| {
+                let result = folders.check_out_of_reach(file, state);
+                result.with_context(|| {
+                    if file == global && !has_global {
+                        format!(
+                            "there is no configuration in {} yet, but an agent could write one. Name another file \
+                             with {GLOBAL}, which can be empty",
+                            file.display()
+                        )
+                    } else {
+                        format!("cannot use the configuration in {}", file.display())
+                    }
+                })
+            })
+    }
+
+    /// The same for the folders of the project groups. They only matter if a profile is limited.
+    pub fn check_groups(
+        &self,
+        folders: &Folders,
+        state: Option<&Path>,
+    ) -> impl Iterator<Item = Result<()>> {
+        let all = self.groups.folders.iter().flat_map(|(group, paths)| {
+            let group = move |path| (group, path);
+            paths.iter().map(group)
+        });
+        all.map(move |(group, path)| {
+            let check = || {
+                folders.follow(path, state)?;
+                // The name may be wrong, or the folder may have a new one. Its projects would look unknown then.
+                ensure!(
+                    path.is_dir(),
+                    "the folder {} of the project group '{group}' does not exist",
+                    path.display()
+                );
+                Ok(())
+            };
+            check().with_context(|| {
                 format!(
-                    "there is no configuration in {} yet, but an agent could write one. Name another file with \
-                         {GLOBAL}, which can be empty",
-                    global.display()
+                    "cannot use the project groups in {}",
+                    self.groups.file.display()
                 )
-            })?;
-        }
-        for file in has_global.then_some(global).into_iter().chain(project) {
-            folders
-                .check_out_of_reach(file, state)
-                .with_context(|| format!("cannot use the configuration in {}", file.display()))?;
-        }
-        if self.limits.is_some() {
-            for (group, path) in self.groups.folders.iter().flat_map(|(group, paths)| {
-                let group = move |path| (group, path);
-                paths.iter().map(group)
-            }) {
-                let check = || {
-                    folders.follow(path, state)?;
-                    // The name may be wrong, or the folder may have a new one. Its projects would look unknown then.
-                    ensure!(
-                        path.is_dir(),
-                        "the folder {} of the project group '{group}' does not exist",
-                        path.display()
-                    );
-                    Ok(())
-                };
-                check().with_context(|| {
-                    format!("cannot use the project groups in {}", global.display())
-                })?;
-            }
-        }
-        Ok(())
+            })
+        })
     }
 }
 
@@ -469,11 +539,61 @@ impl Files {
         let project = named(PROJECT)?;
         let (global, has_global) = find_global(home)?;
         Ok(Self {
+            folder: global.parent().unwrap_or(&global).to_owned(),
             global,
             has_global,
             project,
         })
     }
+}
+
+/// Reads the global file. Fails if no profile could be used with it. Also says which file it is.
+pub fn check_global(home: &Path) -> Result<(String, Global)> {
+    let (file, exists) = find_global(home)?;
+    let global = check_names(read_global(home)?, &file)?;
+    Ok((describe_global(&file, exists), global))
+}
+
+/// Reads a global file for somebody who is not known, see [`Configuration::from_global`].
+pub fn read_any_global(file: &Path) -> Result<Global> {
+    let folder = Path::new(ANY_HOME).join(USUAL_FOLDER);
+    check_names(Global::read(file, &folder, Path::new(ANY_HOME))?, file)
+}
+
+/// Reads the project file, if there is one, and says which one it is.
+pub fn check_project(home: &Path) -> Result<String> {
+    let file = named(PROJECT)?;
+    if let Some(file) = &file {
+        Layer::read(file, home)?;
+    }
+    Ok(describe_project(file.as_deref()))
+}
+
+fn describe_global(file: &Path, exists: bool) -> String {
+    let file = file.display();
+    if exists {
+        file.to_string()
+    } else {
+        format!("none, there is no {file}")
+    }
+}
+
+fn describe_project(file: Option<&Path>) -> String {
+    file.map_or_else(
+        || format!("none, {PROJECT} is not set"),
+        |file| file.display().to_string(),
+    )
+}
+
+/// Fails if a profile has the name of a command.
+fn check_names(global: Global, file: &Path) -> Result<Global> {
+    if let Some(name) = global.profiles.names().find(|name| is_command(name)) {
+        bail!(
+            "a profile in {} cannot be named '{name}', because that is a command",
+            file.display()
+        );
+    }
+    Ok(global)
 }
 
 /// The file that a variable names. It must not be missing.
@@ -486,7 +606,7 @@ fn named(variable: &str) -> Result<Option<PathBuf>> {
 /// What the global file says. Without one, there are only the defaults.
 pub fn read_global(home: &Path) -> Result<Global> {
     match find_global(home)? {
-        (file, true) => Global::read(&file, home),
+        (file, true) => Global::read(&file, file.parent().unwrap_or(&file), home),
         (_, false) => Ok(Global::default()),
     }
 }
@@ -496,7 +616,7 @@ fn find_global(home: &Path) -> Result<(PathBuf, bool)> {
     if let Some(global) = named(GLOBAL)? {
         return Ok((global, true));
     }
-    let global = home.join(".config/hotdesk/config.toml");
+    let global = home.join(USUAL_FOLDER).join("config.toml");
     // A link that leads nowhere is a mistake, and not a missing file.
     match fs::symlink_metadata(&global) {
         Ok(_) => Ok((global, true)),
@@ -538,11 +658,12 @@ mod tests {
         let cli = Cli::parse_from([&["hotdesk"], options, &["shell"]].concat());
         let files = Files {
             global: folder.join("missing"),
+            folder: folder.to_owned(),
             has_global: false,
             project: Some(file),
         };
         let home = Path::new("/home/me");
-        let mut configuration = Configuration::from_files(&cli, files, home).unwrap();
+        let mut configuration = Configuration::from_files(&cli, None, files, home).unwrap();
         configuration.add_options(&cli, folder, home);
         configuration.add_mounts();
         configuration
@@ -560,7 +681,7 @@ mod tests {
             let read = |name: &str| (name == variable).then(|| "not valid".into());
             let mut add = |options: &[&str]| {
                 let cli = Cli::parse_from([&["hotdesk"], options, &["shell"]].concat());
-                configuration.add_variables(&cli, &read, folder.path(), folder.path())
+                configuration.add_variable(variable, &cli, &read, folder.path(), folder.path())
             };
             add(&[option, value]).unwrap();
             let error = add(&[]).unwrap_err().to_string();
@@ -607,10 +728,16 @@ mod tests {
             let cli = Cli::parse_from([&["hotdesk"], args].concat());
             let files = Files {
                 global: global.clone(),
+                folder: folder.path().to_owned(),
                 has_global: true,
                 project: Some(project.clone()),
             };
-            let mut configuration = Configuration::from_files(&cli, files, Path::new("/home/me"))?;
+            let profile = cli.profile();
+            let profile = profile
+                .as_ref()
+                .map(|(name, is_agent)| (&**name, *is_agent));
+            let home = Path::new("/home/me");
+            let mut configuration = Configuration::from_files(&cli, profile, files, home)?;
             configuration.add_mounts();
             Ok::<_, anyhow::Error>(configuration)
         };
@@ -666,7 +793,7 @@ mod tests {
         let error = |args: &[&str]| load(args).err().unwrap().to_string();
         assert_eq!(
             error(&["claude"]),
-            "the profile 'claude' is disabled. Available are: work. Commands are: shell, config, cache, projects"
+            "the profile 'claude' is disabled. Available are: work. Commands are: shell, config, cache, projects, doctor"
         );
         assert!(error(&["--profile", "a", "shell"]).ends_with("Available are: work"));
         fs::write(&global, "[profiles.list]\ninherits = \"claude\"").unwrap();
@@ -692,11 +819,14 @@ mod tests {
             let notices = |profile| {
                 let files = Files {
                     global: global.clone(),
+                    folder: folder.path().to_owned(),
                     has_global: true,
                     project: None,
                 };
                 let cli = Cli::parse_from(["hotdesk", profile]);
-                let configuration = Configuration::from_files(&cli, files, Path::new("/home/me"));
+                let home = Path::new("/home/me");
+                let configuration =
+                    Configuration::from_files(&cli, Some((profile, true)), files, home);
                 configuration.unwrap().notices(&|_| None)
             };
             let expected = format!(

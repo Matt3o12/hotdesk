@@ -4,8 +4,12 @@ use std::path::PathBuf;
 
 #[cfg(target_os = "linux")]
 pub type Platform = hotdesk_cloud_hypervisor::CloudHypervisor;
+#[cfg(target_os = "linux")]
+pub const NAME: &str = "Cloud Hypervisor";
 #[cfg(target_os = "macos")]
 pub type Platform = hotdesk_vfkit::Vfkit;
+#[cfg(target_os = "macos")]
+pub const NAME: &str = "vfkit";
 
 /// Gets a function that finds a program by its name.
 #[cfg(target_os = "linux")]

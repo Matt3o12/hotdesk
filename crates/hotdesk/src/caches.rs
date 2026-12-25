@@ -9,10 +9,10 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use hotdesk_cache::{Caches, Places, Saved, Ticket};
-use hotdesk_config::{Cache, Config, Kind};
-use hotdesk_folders::Folders;
+use hotdesk_config::{Cache, Config, Kind, Section, Source};
+use hotdesk_folders::{Folders, NOWHERE};
 use hotdesk_notice::{notice, printable};
-use hotdesk_rules::{Plan, Rule};
+use hotdesk_rules::{HOME, Plan, Rule};
 
 use crate::{projects::identity, settings::Settings};
 
@@ -28,18 +28,59 @@ pub fn rules(config: &Config, folders: &Folders, others: &[Rule]) -> Result<Vec<
         current: &folders.current,
         git_dirs: &git_dirs,
     };
-    let rules = config
-        .caches
-        .active()
-        .map(|(name, Cache { path, kind }, source)| match kind {
-            Kind::Copy => hotdesk_cache::rule(name, path, &places)
-                .with_context(|| format!("in the configuration in {source}")),
+    let rules = config.caches.active();
+    let rules = rules
+        .map(|(name, cache, source)| {
+            rule(name, cache, source, &|name, path| {
+                hotdesk_cache::rule(name, path, &places)
+            })
         })
         .collect::<Result<Vec<_>>>()?;
     // The session does this again with everything that it gets, but only after preparing a dev shell. Most
     // mistakes show here already.
     Plan::new([&folders.rules, others, &rules].concat())?;
     Ok(rules)
+}
+
+fn rule(
+    name: &str,
+    cache: &Cache,
+    source: &Source,
+    copy: &dyn Fn(&str, &str) -> Result<Rule>,
+) -> Result<Rule> {
+    let Cache { path, kind } = cache;
+    let rule = match kind {
+        Kind::Copy => copy(name, path),
+    };
+    let rule = rule.with_context(|| format!("in the configuration in {source}"));
+    Section::Caches.explain(name, rule)
+}
+
+/// Whether the cache is only possible in a certain project. Nothing can be said about its place without that.
+pub fn needs_project(cache: &Cache) -> bool {
+    cache.path.starts_with('/') && !Path::new(&cache.path).starts_with(HOME)
+}
+
+/// Where the caches will be in any project, as far as this is known. Does not look at this computer.
+pub fn places(config: &Config) -> Result<Vec<Rule>> {
+    let caches = config.caches.active();
+    let rules = caches.map(|(name, cache, source)| {
+        let project = if needs_project(cache) {
+            // The largest one that can contain it
+            Path::new(&cache.path).parent().unwrap_or(Path::new("/"))
+        } else {
+            Path::new(NOWHERE)
+        };
+        let places = Places {
+            project,
+            current: project,
+            git_dirs: &[],
+        };
+        rule(name, cache, source, &|name, path| {
+            hotdesk_cache::rule_anywhere(name, path, &places)
+        })
+    });
+    rules.collect()
 }
 
 fn all(settings: &Settings) -> Caches {

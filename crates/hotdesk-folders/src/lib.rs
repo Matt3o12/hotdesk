@@ -2,12 +2,12 @@
 
 use std::{
     ffi::OsString,
-    fs,
+    fmt, fs,
     os::unix::{ffi::OsStrExt, fs::MetadataExt},
     path::{Component, Path, PathBuf},
 };
 
-use anyhow::{Context, Result, anyhow, bail, ensure};
+use anyhow::{Context, Error, Result, anyhow, bail, ensure};
 use hotdesk_files::open_plain;
 use hotdesk_repository::{Alias, Git, Lost, Repository, project};
 use hotdesk_rules::{Access, HOME, Link, Mount, Rule};
@@ -39,6 +39,9 @@ const SYSTEM: &[&str] = &[
 /// Exceptions, where macOS keeps temporary files.
 const TEMPORARY: &[&str] = &["/private/var/folders", "/private/var/tmp"];
 
+/// Stands for the project if there is none. By convention, nobody creates it.
+pub const NOWHERE: &str = "/nonexistent";
+
 /// What the user wants.
 #[derive(Debug)]
 pub struct Request<'a> {
@@ -64,10 +67,36 @@ pub struct Added {
 
 impl Added {
     fn explain<T>(&self, result: Result<T>) -> Result<T> {
-        match &self.origin {
+        let result = match &self.origin {
             Some(origin) => result.with_context(|| format!("cannot use {origin}")),
             None => result,
-        }
+        };
+        result.map_err(|error| {
+            Error::msg(AddedError {
+                path: self.path.clone(),
+                message: format!("{error:#}"),
+            })
+        })
+    }
+}
+
+/// Says which added folder is wrong, for those who want to find all mistakes.
+#[derive(Debug)]
+pub struct AddedError {
+    path: PathBuf,
+    message: String,
+}
+
+impl AddedError {
+    /// Whether this is about the folder, which can also be named by another path.
+    pub fn is_about(&self, added: &Added) -> bool {
+        real(&added.path) == real(&self.path)
+    }
+}
+
+impl fmt::Display for AddedError {
+    fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        formatter.write_str(&self.message)
     }
 }
 
@@ -138,12 +167,36 @@ fn follow_in(path: &Path, writable: &[&Path]) -> Result<PathBuf> {
 /// are resolved, so the same file has two real paths.
 fn is_second_path(path: &Path) -> bool {
     let is_hidden = |name: &std::ffi::OsStr| name.as_bytes().starts_with(b".");
-    path.starts_with("/System/Volumes") || path.iter().nth(1).is_some_and(is_hidden)
+    // `~` can stand for the home folder.
+    path.is_absolute()
+        && (path.starts_with("/System/Volumes") || path.iter().nth(1).is_some_and(is_hidden))
 }
 
 /// Finds everything that has to be mounted so that the project and the added folders work.
 pub fn find(request: &Request, git: &Git) -> Result<Folders> {
     find_outside(SYSTEM, request, git)
+}
+
+/// The same as if the project was an empty folder at [`NOWHERE`], wherever the user is. This is only good for checking
+/// everything else, and never for a session.
+pub fn find_without_project(request: &Request, git: &Git) -> Result<Folders> {
+    let limits = Limits::new(SYSTEM, request.home, request.own);
+    find_for(
+        Path::new(NOWHERE),
+        Path::new(NOWHERE),
+        &limits,
+        request,
+        git,
+    )
+}
+
+/// Fails if no session can ever start in this folder, because it contains the home folder or belongs to the system.
+pub fn check_current(current: &Path, home: &Path) -> Result<()> {
+    let limits = Limits::new(SYSTEM, home, &[]);
+    // If it cannot be used at all, that is another problem.
+    fs::canonicalize(current).map_or(Ok(()), |current| {
+        limits.check(project(&current, &limits.home))
+    })
 }
 
 /// Whether a VM may see a folder that neither is the project nor was added by the user, such as an
@@ -155,16 +208,42 @@ pub fn check(folder: &Path, home: &Path, own: &[&Path]) -> Result<PathBuf> {
     Ok(folder)
 }
 
+/// Fails if no VM on any computer may see this folder. Looks at nothing, so this is only certain for some folders.
+/// `home` stands for the home folder.
+pub fn check_anywhere(folder: &Path, home: &Path) -> Result<()> {
+    // Could be a link to a folder that is possible. On macOS, /tmp itself is one.
+    let may_be_link = |system: &&str| folder != Path::new(system) && folder.starts_with(system);
+    if folder == Path::new("/tmp") || SYSTEM.iter().any(may_be_link) {
+        return Ok(());
+    }
+    let limits = Limits {
+        system: SYSTEM,
+        home: home.to_owned(),
+        own: Vec::new(),
+    };
+    limits.check(folder)
+}
+
 fn find_outside(system: &'static [&str], request: &Request, git: &Git) -> Result<Folders> {
     let limits = Limits::new(system, request.home, request.own);
     let current = fs::canonicalize(request.current).context("cannot use the current folder")?;
     let project = project(&current, &limits.home);
     limits.check(project)?;
+    find_for(&current, project, &limits, request, git)
+}
 
+/// Both folders are free of links, and a VM may see them.
+fn find_for(
+    current: &Path,
+    project: &Path,
+    limits: &Limits,
+    request: &Request,
+    git: &Git,
+) -> Result<Folders> {
     let mut warnings = Vec::new();
-    let added = resolve(request.added, &limits, &mut warnings)?;
+    let added = resolve(request.added, limits, &mut warnings)?;
     let mut found = Folders {
-        current: current.clone(),
+        current: current.to_owned(),
         project: project.to_owned(),
         added: added.iter().map(|added| added.path.clone()).collect(),
         repositories: Vec::new(),
@@ -176,8 +255,8 @@ fn find_outside(system: &'static [&str], request: &Request, git: &Git) -> Result
     let mut writable = vec![(project.to_owned(), project.to_owned())];
     found.mount(project, Access::Writable);
     if let Some(repository) = Repository::open(project)? {
-        check_lost(&repository, &current, git)?;
-        if needs_git_dir(&repository, &added, &limits, git)? {
+        check_lost(&repository, current, git)?;
+        if needs_git_dir(&repository, &added, limits, git)? {
             found.mount(&repository.common_dir, Access::Writable);
             writable.push((repository.common_dir.clone(), project.to_owned()));
         }
@@ -213,7 +292,7 @@ fn find_outside(system: &'static [&str], request: &Request, git: &Git) -> Result
         found.mount(path, Access::Writable);
         writable.push((path.clone(), path.clone()));
         if let Some(repository) = folder.explain(Repository::open(path))? {
-            if folder.explain(needs_git_dir(&repository, &added, &limits, git))? {
+            if folder.explain(needs_git_dir(&repository, &added, limits, git))? {
                 found.mount(&repository.common_dir, Access::Writable);
                 writable.push((repository.common_dir.clone(), path.clone()));
             }
@@ -241,7 +320,7 @@ fn find_outside(system: &'static [&str], request: &Request, git: &Git) -> Result
         // Reading files is still possible without Git.
         let repository = Repository::open(path).and_then(|repository| match repository {
             Some(repository) => {
-                Ok(needs_git_dir(&repository, &added, &limits, git)?.then_some(repository))
+                Ok(needs_git_dir(&repository, &added, limits, git)?.then_some(repository))
             }
             None => Ok(None),
         });

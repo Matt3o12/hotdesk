@@ -22,7 +22,7 @@ const MEMORY_MIB: u64 = 4096;
 /// With less, an error is probably a consequence of that.
 const LOW_SPACE: u64 = 1 << 30;
 
-const WITHOUT: &str = "'--dev-shell none' starts without the dev shell";
+pub const WITHOUT: &str = "'--dev-shell none' starts without the dev shell";
 
 pub enum DevShell {
     /// Only the system

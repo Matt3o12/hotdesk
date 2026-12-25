@@ -3,7 +3,7 @@ use std::{
     ffi::{OsStr, OsString},
     num::NonZeroU32,
     os::unix::ffi::OsStrExt,
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 use anyhow::{Result, ensure};
@@ -15,7 +15,7 @@ use hotdesk_folders::Added;
 pub const SHELL: &str = "shell";
 
 /// All commands. A profile cannot have the same name.
-pub const COMMANDS: &[&str] = &[SHELL, "config", "cache", "projects"];
+pub const COMMANDS: &[&str] = &[SHELL, "config", "cache", "projects", "doctor"];
 /// They do not exist yet, but profiles should not be in their way later.
 const LATER: &[&str] = &["forward", "list"];
 
@@ -34,7 +34,8 @@ pub fn is_command(name: &str) -> bool {
                   Commands:\n  shell     Open a shell instead of an agent. Its arguments go to Bash\n  \
                   config    Print the settings for a session here, and where each one comes from\n  \
                   cache     Show the caches of all projects, or delete those of one\n  \
-                  projects  Show or change which project group a project belongs to",
+                  projects  Show or change which project group a project belongs to\n  \
+                  doctor    Check this computer and the configuration without starting a VM",
     disable_help_subcommand = true
 )]
 pub struct Cli {
@@ -89,6 +90,13 @@ enum Start {
     Projects {
         #[command(subcommand)]
         action: Option<ProjectsAction>,
+    },
+    /// Check this computer, the configuration and what it names, without starting a VM
+    #[command(hide = true)]
+    Doctor {
+        /// Only check the contents of this file, as a global one, and nothing on this computer
+        #[arg(long, value_name = "FILE", value_hint = ValueHint::FilePath)]
+        config: Option<PathBuf>,
     },
     #[command(external_subcommand)]
     Name(Vec<OsString>),
@@ -148,6 +156,8 @@ pub enum Task<'a> {
     Cache(Option<&'a CacheAction>),
     /// Look after the groups of projects. Without an action, show them.
     Projects(Option<&'a ProjectsAction>),
+    /// Check everything, or only the contents of a file.
+    Doctor(Option<&'a Path>),
 }
 
 impl Cli {
@@ -189,6 +199,10 @@ impl Cli {
             Start::Projects { action } => {
                 self.refuse_profile("projects")?;
                 return Ok(Task::Projects(action.as_ref()));
+            }
+            Start::Doctor { config } => {
+                self.refuse_profile("doctor")?;
+                return Ok(Task::Doctor(config.as_deref()));
             }
             Start::Name(words) => words,
         };
@@ -305,6 +319,18 @@ mod tests {
     }
 
     #[test]
+    fn a_single_file_can_be_checked() {
+        let file = |args: &[&str]| match parse(args).unwrap().task().unwrap() {
+            Task::Doctor(file) => file.map(Path::to_owned),
+            _ => panic!("not the doctor"),
+        };
+        assert_eq!(file(&["--memory", "8G", "doctor"]), None);
+        assert_eq!(file(&["doctor", "--config", "a"]), Some("a".into()));
+        assert!(parse(&["doctor", "a"]).is_err());
+        assert!(parse(&["doctor", "--config"]).is_err());
+    }
+
+    #[test]
     fn folders_can_be_added() {
         let cli = parse(&["--add-dir", "a", "--add-dir", "/b:ro", "shell"]).unwrap();
         let added = |path: &str, read_only| Added {
@@ -356,7 +382,7 @@ mod tests {
             assert_eq!(profile(&args), Some(("work".into(), false)));
             assert!(parse(&args).unwrap().task().is_ok());
         }
-        for command in ["cache", "projects", "claude", "work"] {
+        for command in ["cache", "projects", "doctor", "claude", "work"] {
             let cli = parse(&["--profile", "work", command]).unwrap();
             let error = cli.task().err().unwrap().to_string();
             assert!(error.contains(&format!("not for '{command}'")), "{error}");

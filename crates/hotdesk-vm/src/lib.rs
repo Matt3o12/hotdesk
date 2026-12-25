@@ -132,6 +132,9 @@ pub trait Backend {
     /// Fails if this computer has less than a VM should get. [`Backend::command`] does the same.
     fn check_resources(&self, cpus: u32, memory_mib: u64) -> anyhow::Result<()>;
 
+    /// Fails if a VM cannot get that many folders of the host. [`Backend::command`] does the same.
+    fn check_shares(&self, count: usize) -> anyhow::Result<()>;
+
     /// Fails with the reason if VMs of this platform cannot run VMs of their own. This is quick, but not free.
     fn check_nesting(&self) -> anyhow::Result<()>;
 

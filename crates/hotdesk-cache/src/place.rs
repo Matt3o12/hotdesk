@@ -21,8 +21,29 @@ pub struct Places<'a> {
 /// Turns a name and a path from the configuration into a rule. `~` is the home folder in the VM, and a
 /// relative path starts at the project. [`hotdesk_rules::Plan`] checks whether it fits to the other rules.
 pub fn rule(name: &str, path: &str, places: &Places) -> Result<Rule> {
+    checked_rule(name, path, places, &check_folders)
+}
+
+/// The same without looking at the folders of this computer.
+pub fn rule_anywhere(name: &str, path: &str, places: &Places) -> Result<Rule> {
+    checked_rule(name, path, places, &|_, _| Ok(()))
+}
+
+/// `check` gets the place and the project if one contains the other.
+fn checked_rule(
+    name: &str,
+    path: &str,
+    places: &Places,
+    check: &dyn Fn(&Path, &Path) -> Result<()>,
+) -> Result<Rule> {
     check_name(name)?;
     place(path, places)
+        .and_then(|(target, within)| {
+            if within == places.project {
+                check(&target, &within)?;
+            }
+            Ok((target, within))
+        })
         .map(|(target, within)| {
             Rule::Cache(Cache {
                 name: name.to_owned(),
@@ -97,11 +118,13 @@ fn check_project(target: &Path, places: &Places) -> Result<()> {
         !places.current.starts_with(target),
         "hotdesk was started in this folder, which would be covered"
     );
+    Ok(())
+}
+
+/// Fails if the VM would find something else than a folder at this place of the project.
+fn check_folders(target: &Path, project: &Path) -> Result<()> {
     // The VM checks this again, because an agent can change it at any time.
-    for folder in target
-        .ancestors()
-        .take_while(|path| *path != places.project)
-    {
+    for folder in target.ancestors().take_while(|path| *path != project) {
         let Ok(metadata) = fs::symlink_metadata(folder) else {
             continue;
         };

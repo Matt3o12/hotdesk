@@ -34,8 +34,9 @@ pub struct Global {
 }
 
 impl Global {
-    pub fn read(path: &Path, home: &Path) -> Result<Self> {
-        read(path, |table: Table, folder| {
+    /// Relative paths start at `folder`, usually the one that contains the file.
+    pub fn read(path: &Path, folder: &Path, home: &Path) -> Result<Self> {
+        read(path, |table: Table| {
             let (layer, profiles, groups) = table.split(folder, home);
             let mut resolved = BTreeMap::new();
             for (name, folders) in groups.unwrap_or_default() {
@@ -60,7 +61,8 @@ impl Global {
 impl Layer {
     /// Reads the file of a project.
     pub fn read(path: &Path, home: &Path) -> Result<Self> {
-        read(path, |table: Table, folder| {
+        read(path, |table: Table| {
+            let folder = path.parent().unwrap_or(path);
             let (layer, profiles, groups) = table.split(folder, home);
             ensure!(
                 profiles.is_none() && groups.is_none(),
@@ -71,18 +73,15 @@ impl Layer {
     }
 }
 
-/// `finish` gets what is in the file, and the folder that contains it.
-fn read<T: DeserializeOwned, R>(
-    path: &Path,
-    finish: impl FnOnce(T, &Path) -> Result<R>,
-) -> Result<R> {
+/// `finish` gets what is in the file.
+fn read<T: DeserializeOwned, R>(path: &Path, finish: impl FnOnce(T) -> Result<R>) -> Result<R> {
     let read = || {
         let metadata = fs::metadata(path)?;
         // Reading something else could take forever.
         ensure!(metadata.is_file(), "this is not a file");
         ensure!(metadata.len() <= MAX_SIZE, "the file is too large");
         let table = toml::from_str(&fs::read_to_string(path)?)?;
-        finish(table, path.parent().unwrap_or(path))
+        finish(table)
     };
     read().with_context(|| format!("cannot use the configuration in {}", path.display()))
 }
@@ -104,8 +103,8 @@ mod tests {
     }
 
     fn read_global(content: &str) -> Result<Global> {
-        let (_folder, path) = write(content);
-        Global::read(&path, Path::new("/home/me"))
+        let (folder, path) = write(content);
+        Global::read(&path, folder.path(), Path::new("/home/me"))
     }
 
     #[test]

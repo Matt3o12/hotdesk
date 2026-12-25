@@ -76,11 +76,7 @@ impl Backend for Vfkit {
                 socket_path(&channel.socket)?
             ));
         }
-        ensure!(
-            machine.shares.len() <= MAX_SHARES,
-            "a VM can use at most {MAX_SHARES} folders of this Mac, and this one needs {}",
-            machine.shares.len()
-        );
+        self.check_shares(machine.shares.len())?;
         let mut open = Vec::new();
         for share in &machine.shares {
             let (path, file) = shared::open(&share.folder)?;
@@ -111,6 +107,14 @@ impl Backend for Vfkit {
             .then(host_memory_mib)
             .flatten();
         compare_resources(cpus, memory_mib, "this Mac", available)
+    }
+
+    fn check_shares(&self, count: usize) -> Result<()> {
+        ensure!(
+            count <= MAX_SHARES,
+            "a VM can use at most {MAX_SHARES} folders of this Mac, and this one needs {count}"
+        );
+        Ok(())
     }
 
     /// Only vfkit can ask Apple's framework. It does so before it looks at the option for the clock, which is wrong

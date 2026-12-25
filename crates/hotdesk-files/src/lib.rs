@@ -24,8 +24,9 @@ pub fn place(source: &Path, target: Option<&str>, home: &Path) -> Result<PathBuf
     let place = if let Some(target) = target {
         named(target)?
     } else {
-        let real_home = fs::canonicalize(home);
-        [Some(home), real_home.as_deref().ok()]
+        // `~` can stand for the home folder.
+        let real_home = home.is_absolute().then(|| fs::canonicalize(home).ok());
+        [Some(home), real_home.flatten().as_deref()]
             .into_iter()
             .flatten()
             .find_map(|home| source.strip_prefix(home).ok())

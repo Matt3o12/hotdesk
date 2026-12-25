@@ -38,11 +38,7 @@ pub struct CloudHypervisor {
 impl CloudHypervisor {
     fn describe(&self, machine: &Machine) -> Result<Launch> {
         let socket = connect_channels(machine)?;
-        ensure!(
-            machine.shares.len() <= MAX_SHARES,
-            "a VM can use at most {MAX_SHARES} folders of this computer, and this one needs {}",
-            machine.shares.len()
-        );
+        self.check_shares(machine.shares.len())?;
 
         // Everything ends with this process.
         let own = std::process::id();
@@ -118,6 +114,14 @@ impl Backend for CloudHypervisor {
 
     fn check_resources(&self, cpus: u32, memory_mib: u64) -> Result<()> {
         compare_resources(cpus, memory_mib, "this computer", host_memory_mib())
+    }
+
+    fn check_shares(&self, count: usize) -> Result<()> {
+        ensure!(
+            count <= MAX_SHARES,
+            "a VM can use at most {MAX_SHARES} folders of this computer, and this one needs {count}"
+        );
+        Ok(())
     }
 
     /// The hypervisor creates a VM before it looks at the kernel, which is empty here, so nothing ever runs.

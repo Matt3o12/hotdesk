@@ -38,6 +38,16 @@ pub const CLAIMS: Claims = Claims {
     decided: &[hotdesk_claude::DECIDED],
 };
 
+/// What Git in the VM needs. Has to run Git on the host.
+pub fn git(config: &Config, settings: &Settings, folders: &Folders) -> Result<Vec<Rule>> {
+    hotdesk_git::rules(
+        &settings.git,
+        &folders.repositories,
+        config.git.copy_ignore.value,
+    )
+    .context("cannot find out who you are for Git")
+}
+
 pub struct Inputs<'a> {
     settings: &'a Settings,
     folders: &'a Folders,
@@ -53,29 +63,20 @@ pub struct Inputs<'a> {
 }
 
 impl<'a> Inputs<'a> {
-    /// Preparing a dev shell can take minutes. This finds out before that whether the rest is possible.
+    /// `git` are the rules from [`git`]. Preparing a dev shell can take minutes. This finds out before that whether the rest is possible.
     pub fn new(
         config: &'a Config,
         settings: &'a Settings,
         folders: &'a Folders,
         state: Option<&'a ClaudeState>,
+        git: Vec<Rule>,
         extensions: Vec<Rule>,
     ) -> Result<Self> {
-        let git = hotdesk_git::rules(
-            &settings.git,
-            &folders.repositories,
-            config.git.copy_ignore.value,
-        )
-        .context("cannot find out who you are for Git")?;
         let trust = Trust::new(settings, folders);
         let mut others = [folders.rules.clone(), git.clone()].concat();
         let reader = Reader::new(folders, state.map(|state| state.folder.as_path()));
         let variables = Wanted::new(&config.env, CLAIMS)?;
-        for (file, max, origin) in variables.files() {
-            reader
-                .open(file, max)
-                .with_context(|| format!("cannot set {origin}"))?;
-        }
+        variables.check_files(&|file, max| reader.open(file, max).map(drop))?;
         if !variables.is_empty() || config.files.active().next().is_some() {
             // The programs of the dev shell are missing, but they make no difference for places and names. The
             // secrets are not read yet.
@@ -134,10 +135,18 @@ impl<'a> Inputs<'a> {
             matching,
         } = variables.combine(rules);
         rules.extend(hotdesk_dev_shell::priorities(&exact, &off, &matching));
+        let plan = Plan::new(rules)?;
+        let mut warnings = claude.warnings;
+        if !plan.left_out.is_empty() {
+            warnings.push(format!(
+                "{} other worktrees cannot be read in the VM, because there are too many",
+                plan.left_out.len()
+            ));
+        }
         Ok(Planned {
-            plan: Plan::new(rules)?,
+            plan,
             trust_question: claude.trust_question,
-            warnings: claude.warnings,
+            warnings,
             uncertain_warnings: claude.uncertain_warnings,
         })
     }

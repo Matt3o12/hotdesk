@@ -99,6 +99,8 @@ def main():
             ("hotdesk projects set c", "client"),
             ("hotdesk --mem", "--memory"),
             ("hotdesk --kv", "--kvm"),
+            ("hotdesk do", "doctor"),
+            ("hotdesk doctor --c", "--config"),
         ):
             for shell in bash, fish:
                 found = shell(environment, line)

@@ -32,6 +32,7 @@ configuration. Someone with one account may only have `claude`, while someone el
 | `forward`  | Make a port of a running VM available on the host            | Port forwarding |
 | `cache`    | Show and delete caches                                       | Simple cache    |
 | `projects` | Show and change which group a project belongs to             | Profiles        |
+| `doctor`   | Check the computer and the configuration, without a VM       | Configuration   |
 
 Everything after `shell` goes to the shell unchanged, so `hotdesk shell -c 'make test'` runs a
 single command.
@@ -49,6 +50,35 @@ have no effect because the configuration assigns the folder.
   can be forgotten.
 - `hotdesk projects cleanup` removes the answers for folders that no longer exist, and shows them. That includes folders on
   a disk that is not connected. It needs either `--dry`, which only shows them, or `--force`.
+
+### Doctor
+
+`hotdesk doctor` does the checks of a start without starting anything, and shows all results together. A start ends
+with the first problem.
+
+- **It covers a session in the current folder**, with every profile that is enabled: whether the computer can run VMs,
+  the files with settings, everything that they name, and whether an agent could change them. Options and variables
+  have the same effect as for a session.
+- **What would stop a session is a problem**, and what a session only mentions or ignores is a warning. Only problems
+  make the command fail.
+- **A profile that is not allowed in the current folder is no problem**, because the user wants it that way. Neither is
+  a setting of that profile that only conflicts with this folder. The same goes for a computer without
+  [KVM in the VM](extensions.md#kvm), unless the configuration requires it.
+- **It changes nothing and asks nothing**, and shows no secrets.
+- **It cannot find everything.** What only shows up while the VM or the dev shell is prepared is still found at a start.
+- **It is also useful outside of a project**, for example in the home folder, where no session starts. It says so, which
+  is no problem, and still checks everything that does not depend on a project.
+- **Some mistakes hide others.** Only the first one in each file is shown if the file cannot be understood, and what
+  depends on the files is not checked then. A mistake that belongs to no single entry, such as too many variables, can
+  also hide some. What is shown is right, even if it is not everything.
+
+`hotdesk doctor --config FILE` only checks what is in this file, as a [global file](configuration.md#global-file). A
+project's file can be checked in the same way. The result does not depend on the computer, the environment or the
+current folder, and it does not matter whether something that the file names exists. A configuration can therefore be
+checked where it is built, also for another computer. It finds what is wrong on every computer, and nothing that is only
+wrong on some.
+
+### Names
 
 Profiles and commands share one namespace. A profile cannot have the name of a command.
 

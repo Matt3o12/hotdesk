@@ -4,6 +4,7 @@ mod cli;
 mod completion;
 mod configuration;
 mod dev_shell;
+mod doctor;
 mod files;
 mod inputs;
 mod projects;
@@ -35,7 +36,7 @@ use crate::{
     cli::{CacheAction, Cli, Program, Task},
     configuration::Configuration,
     dev_shell::{DevShell, Wish},
-    inputs::{Inputs, Planned, claude_state},
+    inputs::{Inputs, Planned, claude_state, git},
     settings::Settings,
 };
 
@@ -76,6 +77,13 @@ fn start(cli: &Cli) -> Result<Outcome> {
         Task::Cache(Some(CacheAction::Delete { folder })) => {
             caches::delete(&Settings::from_environment()?, folder.as_deref())?;
         }
+        Task::Doctor(file) => {
+            let is_healthy = match file {
+                Some(file) => doctor::contents(cli, file)?,
+                None => doctor::everything(cli)?,
+            };
+            return Ok(Outcome::Exited(u8::from(!is_healthy)));
+        }
         Task::Projects(action) => projects::command(action, &Settings::from_environment()?)?,
     }
     Ok(Outcome::Exited(0))
@@ -86,7 +94,7 @@ fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
     let Program { is_agent, command } = program;
     let configuration = Configuration::load(cli, &settings.home)?;
     let config = &configuration.config;
-    let folders = folders(&configuration, &configuration.added, settings)?;
+    let folders = folders(&configuration, &configuration.added, true, settings)?;
     mention(&folders);
     for message in configuration.notices(&|name| env::var_os(name)) {
         notice(message);
@@ -121,7 +129,8 @@ fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
     if let Some(warning) = warning {
         notice(warning);
     }
-    let inputs = Inputs::new(config, settings, &folders, state, extensions)?;
+    let git = git(config, settings, &folders)?;
+    let inputs = Inputs::new(config, settings, &folders, state, git, extensions)?;
     let cache_disk = caches::Disk::new(settings, &folders);
 
     let signals = Signals::register()?;
@@ -148,12 +157,6 @@ fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
         let Planned { plan, .. } = planned;
         // In a shell, nobody knows whether Claude has asked the user.
         let question = planned.trust_question.filter(|_| *is_agent);
-        if !plan.left_out.is_empty() {
-            notice(format!(
-                "{} other worktrees cannot be read in the VM, because there are too many",
-                plan.left_out.len()
-            ));
-        }
 
         // The start does not wait for this.
         let cache = settings.cache.clone();
@@ -194,18 +197,25 @@ fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
 }
 
 /// Everything of the host that the session sees, except for what belongs to the agent. `added` are the folders besides
-/// the project.
-fn folders(configuration: &Configuration, added: &[Added], settings: &Settings) -> Result<Folders> {
-    let folders = hotdesk_folders::find(
-        &Request {
-            current: &env::current_dir().context("cannot use the current folder")?,
-            added,
-            other_worktrees: configuration.config.git.other_worktrees.value,
-            home: &settings.home,
-            own: &settings.own(),
-        },
-        &settings.git,
-    )?;
+/// the project. If `has_project` is false, the current folder does not matter, and the result is only good for checks.
+fn folders(
+    configuration: &Configuration,
+    added: &[Added],
+    has_project: bool,
+    settings: &Settings,
+) -> Result<Folders> {
+    let request = Request {
+        current: &env::current_dir().context("cannot use the current folder")?,
+        added,
+        other_worktrees: configuration.config.git.other_worktrees.value,
+        home: &settings.home,
+        own: &settings.own(),
+    };
+    let folders = if has_project {
+        hotdesk_folders::find(&request, &settings.git)?
+    } else {
+        hotdesk_folders::find_without_project(&request, &settings.git)?
+    };
     for own in settings.own() {
         hotdesk_folders::check_links(own, &folders.rules)
             .context("cannot use the folder for hotdesk's own data")?;

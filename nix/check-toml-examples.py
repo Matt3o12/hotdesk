@@ -1,23 +1,38 @@
-"""Check that every ```toml block in the given Markdown files is valid TOML."""
+"""Check that hotdesk accepts every ```toml block in the given Markdown files, on any computer."""
 
 import re
+import subprocess
 import sys
-import tomllib
+import tempfile
 from pathlib import Path
 
 BLOCK = re.compile(r"^```toml\n(.*?)^```$", re.MULTILINE | re.DOTALL)
+# What hotdesk says about parts of examples that are only ideas for later.
+EXPECTED = {
+    'type = "pool"': "unknown variant `pool`",
+    "[cargo]": "unknown field `cargo`",
+}
 
+hotdesk, *names = sys.argv[1:]
 count = 0
 failed = False
-for name in sys.argv[1:]:
+for name in names:
     text = Path(name).read_text()
     for block in BLOCK.finditer(text):
         count += 1
-        try:
-            tomllib.loads(block[1])
-        except tomllib.TOMLDecodeError as error:
+        with tempfile.NamedTemporaryFile(suffix=".toml") as file:
+            file.write(block[1].encode())
+            file.flush()
+            command = [hotdesk, "doctor", "--config", file.name]
+            result = subprocess.run(
+                command, capture_output=True, text=True, env={}, check=False
+            )
+        output = result.stdout + result.stderr
+        expected = [text for part, text in EXPECTED.items() if part in block[1]]
+        is_right = result.returncode == bool(expected)
+        if not is_right or any(text not in output for text in expected):
             line = text.count("\n", 0, block.start()) + 1
-            print(f"{name}: example at line {line}: {error}", file=sys.stderr)
+            print(f"{name}: example at line {line}:\n{output}", file=sys.stderr)
             failed = True
 
 # Finding nothing more likely means that this check is broken.

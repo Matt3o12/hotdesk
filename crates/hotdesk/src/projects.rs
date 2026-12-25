@@ -83,15 +83,83 @@ fn answers(settings: &Settings) -> Answers {
     Answers::new(settings.state.join("projects"))
 }
 
-fn groups(groups: &GroupFolders, settings: &Settings) -> Result<Groups> {
+/// Fails if the groups or the answers contradict each other or cannot be read.
+pub fn groups(groups: &GroupFolders, settings: &Settings) -> Result<Groups> {
     Groups::new(&groups.folders, answers(settings).read()?, real)
         .with_context(|| format!("cannot use the configuration in {}", groups.file.display()))
 }
 
 /// Fails if the profile must not start with these folders. Asks the user if that is not known.
 pub fn check(configuration: &Configuration, settings: &Settings, folders: &Folders) -> Result<()> {
-    let (Some(profile), Some(limits)) = (&configuration.profile, &configuration.limits) else {
+    let Some((mut check, projects)) = prepare(configuration, settings, folders)? else {
         return Ok(());
+    };
+    loop {
+        // Nobody has to answer a question if the profile is refused anyway.
+        for project in &projects {
+            check.refuse(project)?;
+        }
+        match check.first_unknown(&projects) {
+            Some(project) => check.find_out(project)?,
+            None => break,
+        }
+    }
+    for reason in check.to_confirm(&projects) {
+        check.confirm(&reason)?;
+    }
+    Ok(())
+}
+
+/// What a start with a profile would do, and why.
+pub enum Preview {
+    Starts,
+    Refused(String),
+    Asks(String),
+}
+
+/// Asks nothing. Only fails if this cannot be found out.
+pub fn preview(
+    configuration: &Configuration,
+    settings: &Settings,
+    folders: &Folders,
+) -> Result<Preview> {
+    let Some((check, projects)) = prepare(configuration, settings, folders)? else {
+        return Ok(Preview::Starts);
+    };
+    for project in &projects {
+        if let Err(refused) = check.refuse(project) {
+            return Ok(Preview::Refused(refused.to_string()));
+        }
+    }
+    if let Some(project) = check.first_unknown(&projects) {
+        let folder = check
+            .groups
+            .unknown(project)
+            .first()
+            .map(|f| f.display().to_string());
+        return Ok(Preview::Asks(format!(
+            "hotdesk asks at the start to which project group {} belongs",
+            folder.unwrap_or_default()
+        )));
+    }
+    let to_confirm = check.to_confirm(&projects);
+    Ok(match to_confirm.first() {
+        Some(Reason { group, folder, .. }) => Preview::Asks(format!(
+            "you have to confirm each start, because {} belongs to the project group '{group}'",
+            folder.display()
+        )),
+        None => Preview::Starts,
+    })
+}
+
+/// Everything that decides whether a profile starts here. Nothing if it starts everywhere.
+fn prepare<'a>(
+    configuration: &'a Configuration,
+    settings: &Settings,
+    folders: &Folders,
+) -> Result<Option<(Check<'a>, Vec<Project>)>> {
+    let (Some(profile), Some(limits)) = (&configuration.profile, &configuration.limits) else {
+        return Ok(None);
     };
     let find = |folder: &Path, used| {
         project(folder, &settings.home, &settings.git, used).with_context(|| {
@@ -115,7 +183,7 @@ pub fn check(configuration: &Configuration, settings: &Settings, folders: &Folde
             .with_context(|| format!("cannot use the dev shell in {}", folder.display()))?;
         projects.push(find(&folder, Use::DevShell)?);
     }
-    let mut check = Check {
+    let check = Check {
         profile,
         limits,
         file: &configuration.groups.file,
@@ -123,35 +191,7 @@ pub fn check(configuration: &Configuration, settings: &Settings, folders: &Folde
         groups: groups(&configuration.groups, settings)?,
         answers: answers(settings),
     };
-    loop {
-        // Nobody has to answer a question if the profile is refused anyway.
-        for project in &projects {
-            check.refuse(project)?;
-        }
-        let is_unknown = |project: &&Project| !check.groups.unknown(project).is_empty();
-        match projects.iter().find(is_unknown) {
-            Some(project) => check.find_out(project)?,
-            None => break,
-        }
-    }
-    // Only the project itself. An added folder from a group in `ask-in` is accepted without a question. That is fine
-    // for work with a public project as a reference, but a private profile should not have a client's group there.
-    projects.truncate(1);
-    let mut to_confirm = Vec::<Reason>::new();
-    for reason in projects
-        .iter()
-        .flat_map(|project| check.groups.reasons(project))
-    {
-        if verdict(limits, &reason.group) == Verdict::Ask
-            && !to_confirm.iter().any(|other| other.group == reason.group)
-        {
-            to_confirm.push(reason);
-        }
-    }
-    for reason in to_confirm {
-        check.confirm(&reason)?;
-    }
-    Ok(())
+    Ok(Some((check, projects)))
 }
 
 struct Check<'a> {
@@ -165,6 +205,31 @@ struct Check<'a> {
 }
 
 impl Check<'_> {
+    fn first_unknown<'b>(&self, projects: &'b [Project]) -> Option<&'b Project> {
+        let is_unknown = |project: &&Project| !self.groups.unknown(project).is_empty();
+        projects.iter().find(is_unknown)
+    }
+
+    /// The groups for which the user has to agree each time, each with one reason.
+    fn to_confirm(&self, projects: &[Project]) -> Vec<Reason> {
+        let mut to_confirm = Vec::<Reason>::new();
+        // Only the project itself. An added folder from a group in `ask-in` is accepted without a question. That is
+        // fine for work with a public project as a reference, but a private profile should not have a client's group
+        // there.
+        let project = projects.first();
+        for reason in project
+            .into_iter()
+            .flat_map(|project| self.groups.reasons(project))
+        {
+            if verdict(self.limits, &reason.group) == Verdict::Ask
+                && !to_confirm.iter().any(|other| other.group == reason.group)
+            {
+                to_confirm.push(reason);
+            }
+        }
+        to_confirm
+    }
+
     /// Fails if a group is known in which the profile does not start.
     fn refuse(&self, project: &Project) -> Result<()> {
         let reasons = self.groups.reasons(project);

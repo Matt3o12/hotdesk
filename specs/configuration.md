@@ -316,4 +316,4 @@ Other flakes can import hotdesk and configure it for a user or a whole machine.
 - `hotdesk config` prints the final configuration and where each value came from. It names files with secrets but
   does not read them, and does not show the values of variables that are passed on. Options before it have the
   same effect as for a session. It does not check what the settings name: whether folders and other files exist, and
-  whether everything fits together, is found out at the start of a session.
+  whether everything fits together, is found out at the start of a session, or by [`hotdesk doctor`](cli.md#doctor).

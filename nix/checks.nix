@@ -63,6 +63,6 @@ in
   '';
 
   toml-examples = check "toml-examples" [ pkgs.python3 ] ''
-    python3 ${./check-toml-examples.py} specs/*.md
+    python3 ${./check-toml-examples.py} ${hotdesk}/bin/hotdesk specs/*.md
   '';
 }

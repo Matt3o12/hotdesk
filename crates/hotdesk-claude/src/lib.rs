@@ -192,9 +192,24 @@ fn managed(caches: &[PathBuf]) -> Vec<Rule> {
     ]
 }
 
+/// The places in the VM that Claude always needs, wherever its state is on the host. `is_usual` is whether the state is
+/// certain to be at the usual place there.
+pub fn places(is_usual: bool) -> Vec<Rule> {
+    let home = Path::new(HOME);
+    let folder = home.join(".claude");
+    let mut rules = vec![Rule::Link(Link {
+        destination: folder.clone(),
+        path: folder,
+    })];
+    if is_usual {
+        rules.push(Rule::File(File::new(home.join(".claude.json"), EMPTY)));
+    }
+    rules
+}
+
 /// `named` are the variables that the user passes on or sets on purpose. They reach the VM anyway.
 ///
-/// Nothing on the host is changed. Without a state folder, the VM only has an empty one of its own.
+/// Nothing on the host is changed. The state folder has to exist before the VM starts, see [`create`].
 pub fn rules(
     state: &State,
     host: &Host,
@@ -261,7 +276,8 @@ pub fn rules(
             "{} is not a folder, but should contain Claude's state",
             host.state.display()
         ),
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(section),
+        // It will be created, and is empty then.
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
         Err(error) => {
             return Err(error).with_context(|| format!("cannot use {}", host.state.display()));
         }
@@ -805,11 +821,13 @@ mod tests {
         let fixture = Fixture::new();
         let state = fixture.home.join(".claude");
         fs::remove_dir_all(&state).unwrap();
-        assert_eq!(fixture.section(false).mount(), None);
+        // The rules are already those for the new folder.
+        let rules = fixture.section(false).rules;
         assert!(!state.exists());
         assert!(create(&state).unwrap());
         assert!(!create(&state).unwrap());
         assert!(fixture.section(false).mount().is_some());
+        assert_eq!(fixture.section(false).rules, rules);
     }
 
     #[test]

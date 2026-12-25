@@ -243,6 +243,16 @@ struct Extra<'a> {
     create: &'a dyn Fn(&Path) -> Result<()>,
 }
 
+/// Fails if this is too little for any VM. The computer can also have less than a VM should get, which its backend finds
+/// out.
+pub fn check_memory(mib: u64) -> Result<()> {
+    ensure!(
+        mib >= MIN_MEMORY_MIB,
+        "the VM needs at least {MIN_MEMORY_MIB} MB of memory"
+    );
+    Ok(())
+}
+
 /// A VM that is about to start, with everything that can fail before that.
 struct Prestart {
     run: Run,
@@ -253,10 +263,7 @@ struct Prestart {
 
 impl Prestart {
     fn new(setup: &Setup, extra: Option<&Extra>, signals: &Signals) -> Result<Self> {
-        ensure!(
-            setup.memory_mib >= MIN_MEMORY_MIB,
-            "the VM needs at least {MIN_MEMORY_MIB} MB of memory"
-        );
+        check_memory(setup.memory_mib)?;
         let stopped = || signals.stop().is_some();
         let runs = setup.cache.join("runs");
         if let Err(error) = remove_dead(&runs, &stopped)

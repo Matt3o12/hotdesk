@@ -68,7 +68,8 @@ fn command(global: &Global, words: &[OsString]) -> Command {
         // It is only for these.
         command = command
             .mut_subcommand("cache", |cache| cache.hide(true))
-            .mut_subcommand("projects", |projects| projects.hide(true));
+            .mut_subcommand("projects", |projects| projects.hide(true))
+            .mut_subcommand("doctor", |doctor| doctor.hide(true));
     } else {
         let profiles = profiles.into_iter().map(|name| {
             let about = format!("Start the profile {name}");
@@ -108,7 +109,7 @@ mod tests {
         .unwrap();
         fs::write(folder.path().join("a-file"), "").unwrap();
         fs::create_dir(folder.path().join("a-folder")).unwrap();
-        let global = Global::read(&file, Path::new("/")).unwrap();
+        let global = Global::read(&file, folder.path(), Path::new("/")).unwrap();
         let words: Vec<_> = ["hotdesk"]
             .iter()
             .chain(words)
@@ -135,7 +136,9 @@ mod tests {
 
     #[test]
     fn profiles_and_commands_come_first() {
-        let commands = ["cache", "config", "private", "projects", "shell", "work"];
+        let commands = [
+            "cache", "config", "doctor", "private", "projects", "shell", "work",
+        ];
         assert_eq!(completed(&[""]), commands);
         assert_eq!(completed(&["--memory", "2G", ""]), commands);
         assert_eq!(completed(&["wo"]), ["work"]);
@@ -155,6 +158,10 @@ mod tests {
         assert_eq!(completed(&["projects", "set", ""]), ["client", "own"]);
         assert_eq!(completed(&["projects", "f"]), ["forget"]);
         assert_eq!(completed(&["cache", "d"]), ["delete"]);
+        assert_eq!(
+            completed(&["doctor", "--config", "a"]),
+            ["a-file", "a-folder/"]
+        );
         for folder in [
             &["cache", "delete", "a"] as &[&str],
             &["projects", "set", "own", "a"],

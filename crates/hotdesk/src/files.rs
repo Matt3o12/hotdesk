@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use hotdesk_config::Config;
+use hotdesk_config::{Config, Section, Source};
 use hotdesk_files::{Opened, check_place, open, place};
 use hotdesk_folders::Folders;
 use hotdesk_rules::{File, Rule};
@@ -33,6 +33,28 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// How messages call a file.
+fn origin(name: &str, source: &Source) -> String {
+    format!("the file '{name}' in the configuration in {source}")
+}
+
+/// Where the files will be, as far as this is known without looking at them.
+pub fn places(config: &Config, home: &Path, mut places: Vec<Rule>) -> Result<Vec<Rule>> {
+    for (name, file, source) in config.files.active() {
+        // Users of the system have their home folders there, and a file in it can have the same place in the VM.
+        let is_home = |folder| file.source.starts_with(folder);
+        if file.target.is_none() && ["/root", "/var"].into_iter().any(is_home) {
+            continue;
+        }
+        let target = place(&file.source, file.target.as_deref(), home)
+            .and_then(|target| check_place(&target, &places).map(|()| target))
+            .with_context(|| format!("cannot copy {}", origin(name, source)));
+        let target = Section::Files.explain(name, target)?;
+        places.push(Rule::File(File::new(target, [])));
+    }
+    Ok(places)
+}
+
 /// Copies for the VM.
 pub struct Files<'a> {
     reader: Reader<'a>,
@@ -40,6 +62,7 @@ pub struct Files<'a> {
 }
 
 struct Wanted {
+    name: String,
     source: PathBuf,
     target: PathBuf,
     /// For messages
@@ -56,16 +79,18 @@ impl<'a> Files<'a> {
     ) -> Result<Self> {
         let mut files = Vec::new();
         for (name, file, source) in config.files.active() {
-            let origin = format!("the file '{name}' in the configuration in {source}");
+            let origin = origin(name, source);
             let find = || {
                 reader.open(&file.source, MAX_SIZE)?;
                 let target = place(&file.source, file.target.as_deref(), home)?;
                 check_place(&target, &others)?;
                 Ok::<_, anyhow::Error>(target)
             };
-            let target = find().with_context(|| format!("cannot copy {origin}"))?;
+            let target = find().with_context(|| format!("cannot copy {origin}"));
+            let target = Section::Files.explain(name, target)?;
             others.push(Rule::File(File::new(&target, [])));
             files.push(Wanted {
+                name: name.to_owned(),
                 source: file.source.clone(),
                 target,
                 origin,
@@ -85,8 +110,9 @@ impl<'a> Files<'a> {
         self.files
             .iter()
             .map(|file| {
-                self.read(file)
-                    .with_context(|| format!("cannot copy {}", file.origin))
+                let rule = self.read(file);
+                let rule = rule.with_context(|| format!("cannot copy {}", file.origin));
+                Section::Files.explain(&file.name, rule)
             })
             .collect()
     }

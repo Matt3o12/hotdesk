@@ -11,7 +11,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use hotdesk_config::{Entries, Switch, Variable};
+use hotdesk_config::{Entries, Section, Setting, Switch, Variable};
 use hotdesk_rules::Rule;
 
 /// Cannot be changed, because the session depends on them. ssh receives variables in its own environment on the
@@ -110,50 +110,55 @@ impl<'a> Wanted<'a> {
             patterns: Vec::new(),
         };
         for (name, setting) in &entries.0 {
-            let origin = format!(
-                "the variable '{name}' in the configuration in {}",
-                setting.source
-            );
-            if name.contains('*') {
-                let start = name.strip_suffix('*').unwrap_or_default();
-                ensure!(
-                    name == "*" || is_plain(start),
-                    "{origin} has an unusual name. A '*' can only be at the end"
-                );
-                match &setting.value {
-                    // This was only about the entry in a more general file.
-                    Switch(None) => {}
-                    Switch(Some(Variable::Forward)) => wanted.patterns.push(name),
-                    Switch(Some(_)) => {
-                        bail!("{origin} has no single name, so it can only be passed on")
-                    }
-                }
-            } else {
-                ensure!(is_plain(name), "{origin} has an unusual name");
-                ensure!(
-                    !wanted.is_reserved(name),
-                    "{origin} cannot be changed, because the session depends on it"
-                );
-                wanted.exact.insert(name, (&setting.value, origin));
-            }
+            Section::Env.explain(name, wanted.add(name, setting))?;
         }
         Ok(wanted)
+    }
+
+    fn add(&mut self, name: &'a str, setting: &'a Setting<Switch<Variable>>) -> Result<()> {
+        let origin = format!(
+            "the variable '{name}' in the configuration in {}",
+            setting.source
+        );
+        if name.contains('*') {
+            let start = name.strip_suffix('*').unwrap_or_default();
+            ensure!(
+                name == "*" || is_plain(start),
+                "{origin} has an unusual name. A '*' can only be at the end"
+            );
+            match &setting.value {
+                // This was only about the entry in a more general file.
+                Switch(None) => {}
+                Switch(Some(Variable::Forward)) => self.patterns.push(name),
+                Switch(Some(_)) => {
+                    bail!("{origin} has no single name, so it can only be passed on")
+                }
+            }
+        } else {
+            ensure!(is_plain(name), "{origin} has an unusual name");
+            ensure!(
+                !self.is_reserved(name),
+                "{origin} cannot be changed, because the session depends on it"
+            );
+            self.exact.insert(name, (&setting.value, origin));
+        }
+        Ok(())
     }
 
     fn is_reserved(&self, name: &str) -> bool {
         matches_any(&[RESERVED], name) || matches_any(self.claims.reserved, name)
     }
 
-    /// The files with values, each with the length that is possible and a description for messages.
-    pub fn files(&self) -> impl Iterator<Item = (&Path, u64, &str)> {
-        self.exact
-            .iter()
-            .filter_map(|(name, (value, origin))| match value {
-                Switch(Some(Variable::File(path))) => {
-                    Some((path.as_path(), max_size(name), origin.as_str()))
-                }
-                _ => None,
-            })
+    /// Calls `check` with each file that has a value, and with the length that is possible.
+    pub fn check_files(&self, check: &dyn Fn(&Path, u64) -> Result<()>) -> Result<()> {
+        for (name, (value, origin)) in &self.exact {
+            if let Switch(Some(Variable::File(path))) = value {
+                let result = check(path, max_size(name));
+                let result = result.with_context(|| format!("cannot set {origin}"));
+                Section::Env.explain(name, result)?;
+            }
+        }
+        Ok(())
     }
 
     pub fn is_empty(&self) -> bool {
@@ -176,9 +181,11 @@ impl<'a> Wanted<'a> {
                     continue;
                 }
                 Switch(Some(Variable::Value(value))) => value.into(),
-                Switch(Some(Variable::File(path))) => read(path, max_size(name))
-                    .and_then(from_file)
-                    .with_context(|| format!("cannot set {origin}"))?,
+                Switch(Some(Variable::File(path))) => {
+                    let value = read(path, max_size(name)).and_then(from_file);
+                    let value = value.with_context(|| format!("cannot set {origin}"));
+                    Section::Env.explain(name, value)?
+                }
                 Switch(Some(Variable::Forward)) => {
                     match host.iter().find(|(other, _)| other == name) {
                         Some((_, value)) => value.clone(),

@@ -25,7 +25,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 
-pub use crate::place::{Places, rule};
+pub use crate::place::{Places, rule, rule_anywhere};
 
 /// It cannot grow later. This only limits what a project can have at once, because space is only used for
 /// what is written.

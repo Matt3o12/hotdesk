@@ -4,6 +4,7 @@
 
 mod document;
 mod entry;
+mod entry_error;
 mod host_path;
 mod layer;
 mod memory;
@@ -21,6 +22,7 @@ use std::{
 pub use crate::{
     document::Global,
     entry::{Cache, File, Kind, Mount, Switch, Variable},
+    entry_error::{EntryError, Section},
     host_path::resolve,
     layer::Layer,
     memory::Memory,
