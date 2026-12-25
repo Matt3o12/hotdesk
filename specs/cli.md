@@ -95,8 +95,9 @@ with the first problem.
 - **A profile that is not allowed in the current folder is no problem**, because the user wants it that way. Neither is
   a setting of that profile that only conflicts with this folder. The same goes for a computer without
   [KVM in the VM](extensions.md#kvm) or [Rosetta](extensions.md#rosetta), unless the configuration requires it.
-- **It says if something can be cleaned up**, how much space that would free, and with which command: caches of projects and
-  worktrees that no longer exist, and answers about such projects. This is only a hint, neither a problem nor a warning.
+- **It says if something can be cleaned up**, how much space that would free at most, and with which command: caches of
+  projects and worktrees that no longer exist, and answers about such projects. Caches can share space with each other.
+  This is only a hint, neither a problem nor a warning.
 - **It changes nothing and asks nothing**, and shows no secrets.
 - **It cannot find everything.** What only shows up while the VM or the dev shell is prepared is still found at a start.
 - **It is also useful outside of a project**, for example in the home folder, where no session starts. It says so, which

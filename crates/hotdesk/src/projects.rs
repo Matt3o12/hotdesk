@@ -463,6 +463,11 @@ fn gone(answers: &Answers) -> Result<BTreeMap<PathBuf, String>> {
     Ok(answers.filter(|(folder, _)| is_gone(folder)).collect())
 }
 
+/// How many answers the command for cleaning up would remove.
+pub fn count_gone(settings: &Settings) -> Result<usize> {
+    Ok(gone(&answers(settings))?.len())
+}
+
 /// Removes the answers for folders that are gone, or only shows them.
 fn cleanup(answers: &Answers, is_dry: bool) -> Result<()> {
     let gone = gone(answers)?;

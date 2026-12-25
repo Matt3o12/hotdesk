@@ -222,7 +222,33 @@ pub fn everything(cli: &Cli) -> Result<bool> {
             "folders, files and profiles can only be checked without the problems above",
         ),
     }
+    if let Some(settings) = &settings {
+        look_for_leftovers(settings, &mut report);
+    }
     report.finish()
+}
+
+/// Mentions what the user could clean up. If something cannot be read, this is not the place to say so.
+fn look_for_leftovers(settings: &Settings, report: &mut Report) {
+    if let Ok(space @ 1..) = caches::space_of_gone(settings) {
+        let text = format!(
+            "those of projects and worktrees that no longer exist take up to {}. 'hotdesk cache cleanup --dry' shows \
+             them, and '--force' deletes them",
+            caches::size(space)
+        );
+        report.add(Status::Info, "caches", text);
+    }
+    if let Ok(count @ 1..) = projects::count_gone(settings) {
+        let text = format!(
+            "{}. 'hotdesk projects cleanup --dry' shows what would be removed, and '--force' removes it",
+            if count == 1 {
+                "1 answer is about a folder that no longer exists".to_owned()
+            } else {
+                format!("{count} answers are about folders that no longer exist")
+            }
+        );
+        report.add(Status::Info, GROUPS, text);
+    }
 }
 
 const KVM: &str = "KVM in the VM";

@@ -3319,6 +3319,14 @@ class CacheCommand(CacheTest):
         _, stderr = self.cache("cleanup", "--dry")
         self.assertIn("there are no caches of projects or worktrees that", stderr)
 
+        def doctor():
+            """The status, and what it says about caches that can be cleaned up."""
+            result = run("doctor", env=environment())
+            text = re.sub(r"\n +", " ", result.stdout.decode())
+            lines = [line for line in text.splitlines() if "cache cleanup" in line]
+            return result.returncode, lines
+
+        self.assertEqual(doctor(), (0, []))
         shutil.rmtree(tree)
         shutil.rmtree(other)
         before = self.cache()[0]
@@ -3328,11 +3336,15 @@ class CacheCommand(CacheTest):
         gone, project = output.splitlines()
         self.assertIn(f"worktree {tree}  (the worktree no longer exists, but", gone)
         self.assertRegex(project, r"\[2J  \(the project no longer exists\)$")
+        status, lines = doctor()
+        self.assertEqual((status, len(lines)), (0, 1), lines)
+        self.assertRegex(lines[0], "^info +caches +those of projects and worktrees")
         self.assertEqual(self.cache("list")[0], before)
 
         output, stderr = self.cache("cleanup", "--force")
         self.assertEqual(output.splitlines(), [gone, project])
         self.assertIn("these caches were deleted", stderr)
+        self.assertEqual(doctor(), (0, []))
         # What still exists stays.
         lines = [
             line for line in self.cache()[0].splitlines() if str(self.main) in line
@@ -4533,7 +4545,10 @@ class ProjectGroups(ConfigurationTest):
         ]
         self.assertEqual(sorted(listed()), sorted([*configured, *answers]))
 
+        hint = b"1 answer is about a folder that no longer exists"
+        self.assertNotIn(hint, run("doctor", env=self.variables()).stdout)
         gone.rmdir()
+        self.assertIn(hint, run("doctor", env=self.variables()).stdout)
         self.assertIn(b"--dry", run("projects", "cleanup", env=self.variables()).stderr)
         for option, left in ("--dry", 4), ("--force", 3):
             output, _ = self.projects("cleanup", option)

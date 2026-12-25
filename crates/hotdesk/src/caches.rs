@@ -422,6 +422,11 @@ fn gone(caches: &Caches) -> Result<Vec<Saved>> {
     Ok(saved)
 }
 
+/// The space that the command for cleaning up would free at most. Disks can share some of it.
+pub fn space_of_gone(settings: &Settings) -> Result<u64> {
+    Ok(space(&gone(&all(settings))?))
+}
+
 fn space(saved: &[Saved]) -> u64 {
     saved.iter().map(|saved| saved.space).sum()
 }
