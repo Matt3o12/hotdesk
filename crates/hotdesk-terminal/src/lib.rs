@@ -10,6 +10,8 @@ use rustix::{
 /// Undoes what a program with a full-screen interface leaves behind if it cannot clean up
 /// itself.
 const RESET: &str = concat!(
+    // The program may have stopped in the middle of a title or a link. This ends it.
+    "\x1b\\",
     "\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l", // mouse
     "\x1b[?1004l",                                  // focus events
     "\x1b[?2004l",                                  // bracketed paste
