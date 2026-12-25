@@ -4,7 +4,6 @@ use std::path::PathBuf;
 
 use hotdesk_folders::Folders;
 use hotdesk_notice::notice;
-use hotdesk_repository::Repository;
 use hotdesk_trust::Trusted;
 
 use crate::settings::Settings;
@@ -18,7 +17,7 @@ impl Trust {
     pub fn new(settings: &Settings, folders: &Folders) -> Self {
         Self {
             trusted: Trusted::new(settings.cache.join("trusted")),
-            repository: main_worktree(folders),
+            repository: folders.identity().to_owned(),
         }
     }
 
@@ -40,14 +39,4 @@ impl Trust {
             ));
         }
     }
-}
-
-/// Stands for all worktrees of the project's repository. Outside of Git, it is the project.
-fn main_worktree(folders: &Folders) -> PathBuf {
-    folders
-        .repositories
-        .iter()
-        .find(|repository| repository.folder == folders.project)
-        .map_or(folders.project.as_path(), Repository::main_worktree)
-        .to_owned()
 }

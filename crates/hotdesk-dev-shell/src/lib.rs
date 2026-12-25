@@ -62,9 +62,9 @@ pub enum Found {
 /// A flake with a dev shell, or maybe without one.
 #[derive(Debug)]
 pub struct Flake {
-    /// Only sessions of the same project can use what was prepared for it. For all worktrees of a
-    /// repository, this is the Git folder that they share. An agent in one of them can already change
-    /// what happens in the others through that folder.
+    /// Only sessions of the same project can use what was prepared for it. This is the same folder for all
+    /// worktrees of a repository. An agent in one of them can already change what happens in the others
+    /// through the Git folder that they share.
     pub project: PathBuf,
     /// The folder with `flake.nix`
     pub folder: PathBuf,
@@ -143,12 +143,9 @@ pub fn find(
         return Ok(Found::Nothing);
     }
 
-    let mut root = project(&folder);
+    // If the whole home folder is in Git, nothing outside of this folder may get into a VM.
     let home = fs::canonicalize(home).unwrap_or_else(|_| home.to_owned());
-    if home.starts_with(root) {
-        // The whole home folder is in Git. Nothing outside of this folder may get into a VM.
-        root = &folder;
-    }
+    let root = project(&folder, &home);
     // This can be a folder above the one that the user has named.
     let checked = check(root).context("cannot use the repository of the dev shell")?;
     ensure!(
@@ -161,10 +158,10 @@ pub fn find(
         Some(_) => Some(git.files_in(root)?.values()?),
         None => None,
     };
-    let project = match repository {
-        Some(repository) if repository.is_confirmed(git)? => repository.common_dir,
-        _ => root.to_owned(),
-    };
+    let project = repository
+        .as_ref()
+        .map_or(root, Repository::main_worktree)
+        .to_owned();
     let source = Source::new(root.to_owned(), files)
         .with_context(|| format!("cannot use the files in {}", root.display()))?;
     let inside = folder.strip_prefix(root)?;

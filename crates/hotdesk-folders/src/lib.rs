@@ -118,11 +118,7 @@ fn find_outside(system: &'static [&str], request: &Request, git: &Git) -> Result
         cache: real(request.cache),
     };
     let current = fs::canonicalize(request.current).context("cannot use the current folder")?;
-    let mut project = project(&current);
-    if limits.home.starts_with(project) {
-        // Some people keep their home folder in Git. Its other folders are no part of that.
-        project = &current;
-    }
+    let project = project(&current, &limits.home);
     limits.check(project)?;
 
     let mut warnings = Vec::new();
@@ -232,6 +228,15 @@ fn resolve(folders: &[Added], limits: &Limits, warnings: &mut Vec<String>) -> Re
 }
 
 impl Folders {
+    /// Stands for the project in everything that hotdesk keeps for it. All worktrees of a repository are
+    /// one project here.
+    pub fn identity(&self) -> &Path {
+        self.repositories
+            .iter()
+            .find(|repository| repository.folder == self.project)
+            .map_or(&self.project, |repository| repository.main_worktree())
+    }
+
     fn mount(&mut self, folder: &Path, access: Access) {
         self.rules
             .push(Rule::Mount(Mount::same_path(folder, access)));

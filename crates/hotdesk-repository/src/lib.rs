@@ -67,10 +67,14 @@ pub enum Lost {
 ///
 /// Whether that `.git` works does not matter here. Otherwise, a broken one would make the
 /// project larger.
-pub fn project(folder: &Path) -> &Path {
+///
+/// Some people keep their home folder in Git. Its other folders are no part of that. Both paths must be
+/// free of links.
+pub fn project<'a>(folder: &'a Path, home: &Path) -> &'a Path {
     folder
         .ancestors()
         .find(|parent| fs::symlink_metadata(parent.join(DOT_GIT)).is_ok() || is_git_dir(parent))
+        .filter(|project| !home.starts_with(project))
         .unwrap_or(folder)
 }
 
@@ -139,6 +143,8 @@ impl Repository {
     /// Stands for all worktrees of a repository: the main one, or the shared Git folder if that is not
     /// called `.git`. This is the folder itself if it is no linked worktree, or if only the folder says so.
     /// Otherwise, an agent could make a project pass for another one.
+    ///
+    /// Whatever hotdesk keeps for a project belongs to this folder, and not to a single worktree.
     pub fn main_worktree(&self) -> &Path {
         if !self.is_linked().unwrap_or(false) {
             return &self.folder;
@@ -613,6 +619,7 @@ mod tests {
         fs::create_dir_all(host.path("main/a/sub")).unwrap();
         fs::create_dir_all(host.path("main/sub")).unwrap();
         host.git_dir("bare");
+        let home = host.path("home");
         for (folder, expected) in [
             ("main/sub", "main"),
             ("main/a/sub", "main/a"),
@@ -621,11 +628,17 @@ mod tests {
             // Outside of Git
             ("", ""),
         ] {
-            assert_eq!(project(&host.path(folder)), host.path(expected), "{folder}");
+            let folder = host.path(folder);
+            assert_eq!(project(&folder, &home), host.path(expected));
         }
         // A broken one does not make the project larger.
         host.write("main/a/.git", "");
-        assert_eq!(project(&host.path("main/a/sub")), host.path("main/a"));
+        let folder = host.path("main/a/sub");
+        assert_eq!(project(&folder, &home), host.path("main/a"));
+        // Unless it contains the whole home folder
+        for home in ["main/a", "main/a/home"] {
+            assert_eq!(project(&folder, &host.path(home)), folder);
+        }
     }
 
     #[test]
