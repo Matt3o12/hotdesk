@@ -10,7 +10,7 @@ use std::{
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use hotdesk_files::open_plain;
 use hotdesk_repository::{Alias, Git, Lost, Repository, project};
-use hotdesk_rules::{Access, Link, Mount, Rule};
+use hotdesk_rules::{Access, HOME, Link, Mount, Rule};
 
 /// Folders that belong to the system in the VM, or to that of the host. On macOS, `/System` also
 /// contains a second path to every file.
@@ -22,7 +22,6 @@ const SYSTEM: &[&str] = &[
     "/boot",
     "/dev",
     "/etc",
-    "/home/agent",
     "/lib",
     "/nix",
     "/private/etc",
@@ -457,6 +456,12 @@ impl Limits {
         ensure!(
             !is_second_path(folder),
             "{name} cannot be used in a VM. Use the usual path of this folder"
+        );
+        // A folder in it does not get in the way, and the user of a Linux host can have the same home folder.
+        // That is so if the host itself is one of hotdesk's VMs.
+        ensure!(
+            !Path::new(HOME).starts_with(folder),
+            "{name} cannot be used in a VM, because {HOME} belongs to the system"
         );
         let is_temporary = TEMPORARY
             .iter()
@@ -1026,6 +1031,8 @@ mod tests {
             "/",
             "/Users",
             "/usr/share",
+            "/home",
+            "/home/agent",
             "/private",
             "/private/etc/ssh",
             "/private/var/db",
@@ -1046,6 +1053,8 @@ mod tests {
             "/Users/me/Library/a",
             "/Volumes/a",
             "/opt/a",
+            "/home/agent/a",
+            "/home/me/a",
         ] {
             assert!(limits.check(Path::new(folder)).is_ok(), "{folder}");
         }
