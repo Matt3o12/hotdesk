@@ -22,9 +22,9 @@ changed later.
 - **All Debian packages are pinned** to a dated archive. Updating them is a deliberate
   change.
 - **apt in the VM uses the same archive**, so further packages fit those of the image. The archive with
-  Debian's security updates is a part of it, from the same day. The packages in the image itself are
-  those of the last stable release and do not have these updates yet. apt checks all signatures, but
+  Debian's security updates is a part of it, from the same day. apt checks all signatures, but
   accepts that the lists are old.
+- **The image has the security updates of that day.** Later ones arrive when the date is changed.
 - **The kernel, Nix and the agent come from Nix**, not from Debian.
 - **hotdesk has no binary cache of its own.** Macs cannot build the image themselves, so they
   need either a Linux builder or a cache. A flake that uses hotdesk can build the image in

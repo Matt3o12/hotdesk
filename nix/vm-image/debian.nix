@@ -5,26 +5,42 @@
 #   nix build .#packages.aarch64-linux.vm-image.packageList
 #   install -m 644 result nix/vm-image/packages.nix
 #
-# A new date also needs the new hash of the package index.
+# A new date also needs the new hashes of the package indexes.
 {
   lib,
   dpkg,
   fakeroot,
   fetchurl,
+  perl,
   runCommand,
   util-linux,
   vmTools,
 }:
 
 let
-  date = "20261006T082722Z";
+  date = "20261225T143819Z";
   archive = "https://snapshot.debian.org/archive";
-  main = "${archive}/debian/${date}";
 
-  index = fetchurl {
-    url = "${main}/dists/trixie/main/binary-arm64/Packages.xz";
-    hash = "sha256-vhazey90DwZuqT011W8E+U1jaT5aPrQhsFK/hvrnW80=";
+  release = fetchurl {
+    url = "${archive}/debian/${date}/dists/trixie/main/binary-arm64/Packages.xz";
+    hash = "sha256-W5oBDmcw5AGekPy4HJKtWfBhlViQ1pG30RFjfT+NPas=";
   };
+  security = fetchurl {
+    url = "${archive}/debian-security/${date}/dists/trixie-security/main/binary-arm64/Packages.xz";
+    hash = "sha256-BpDur/GZYNxqXiGx6Dqrv3zNXkNIO64o5S/dmWODjGk=";
+  };
+  index =
+    runCommand "Packages.gz"
+      {
+        nativeBuildInputs = [
+          dpkg
+          perl
+        ];
+      }
+      ''
+        perl ${./newest-packages.pl} debian/${date} ${release} \
+          debian-security/${date} ${security} | gzip -n > $out
+      '';
 
   # Dependencies are added automatically, recommended packages are not.
   names = [
@@ -94,7 +110,7 @@ let
   packageList = vmTools.debClosureGenerator {
     name = "debian-packages";
     packagesLists = [ index ];
-    urlPrefix = main;
+    urlPrefix = archive;
     packages = names;
   };
 
