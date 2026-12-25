@@ -27,6 +27,7 @@ hotdesk-proxy.workspace = true
 hotdesk-repository.workspace = true
 hotdesk-rosetta.workspace = true
 hotdesk-rules.workspace = true
+hotdesk-running.workspace = true
 hotdesk-session.workspace = true
 hotdesk-ssh.workspace = true
 hotdesk-trust.workspace = true

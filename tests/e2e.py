@@ -3579,6 +3579,22 @@ class DevShellTest(ClaudeTest):
 
 
 class DevShells(DevShellTest):
+    def test_the_vm_that_prepares_a_shell_is_no_session(self):
+        (self.project / "build.sh").write_text(f"sleep 5\n{self.BUILD}")
+        env = self.environment()
+        process = start(
+            *("shell", "-c", "echo ready; read -r _"), cwd=self.project, env=env
+        )
+        self.assertIn(self.PREPARING, process.stderr.readline().decode())
+        cache = Path(env["HOTDESK_CACHE_DIR"])
+        wait_until(lambda: runs(cache), "no VM")
+        result = run("list", env=env)
+        self.assertEqual((result.returncode, result.stdout), (0, b""))
+        self.assertEqual(process.stdout.readline(), b"ready\n")
+        self.assertIn(b"project  ", run("list", env=env).stdout)
+        process.communicate(b"\n", timeout=TIMEOUT)
+        self.assertEqual(process.returncode, 0)
+
     def test_tools_variables_and_functions_are_there(self):
         script = """
             tool; greet; type -P tool
@@ -4115,7 +4131,7 @@ class ConfigurationLimits(ConfigurationTest):
             message += ". Available are: work"
             with self.subTest(name):
                 refuse(
-                    f"{message}. Commands are: shell, config, cache, projects, doctor",
+                    f"{message}. Commands are: shell, list, config, cache, projects, doctor",
                     name,
                 )
                 refuse(message, "--profile", name, "shell")
@@ -5799,6 +5815,173 @@ class ConfiguredDevShell(DevShellTest):
         self.assertEqual("rosetta" in after.splitlines(), has_rosetta())
         self.assertGreater(after.count("virtiofs"), 1, after)
         self.assertTrue(after.endswith("copy\nsecret\nnano off default host\n"), after)
+
+
+class Sessions(ConfigurationTest):
+    """The list of the running sessions, and their names. Each test has a cache folder of its own."""
+
+    def setUp(self):
+        super().setUp()
+        # Short, because sockets are in it.
+        self.cache = Path(tempfile.mkdtemp(prefix="s", dir=ROOT))
+        (self.cache / "templates").symlink_to(CACHE / "templates")
+        self.addCleanup(shutil.rmtree, self.cache)
+        self.addCleanup(self.assert_nothing_left, self.cache)
+        self.addCleanup(stop_started)
+        self.main = self.folder("dev/main")
+
+    def variables(self):
+        return {**super().variables(), "HOTDESK_CACHE_DIR": str(self.cache)}
+
+    def begin(self, *options, cwd=None, command=("shell",)):
+        """Returns a session whose program runs, and that waits for a line."""
+        script = "echo ready; read -r _"
+        process = start(
+            *options, *command, "-c", script, cwd=cwd or self.main, env=self.variables()
+        )
+        self.assertEqual(process.stdout.readline(), b"ready\n", process.stderr)
+        return process
+
+    def end(self, process):
+        process.communicate(b"\n", timeout=TIMEOUT)
+        self.assertEqual(process.returncode, 0)
+
+    def list(self):
+        """The columns of each session, without the times."""
+        result = run("list", cwd=ROOT, env=self.variables())
+        self.assertEqual((result.returncode, result.stderr), (0, b""))
+        title, *rows = result.stdout.decode().splitlines()
+        self.assertEqual(title.split(), ["NAME", "PROJECT", "RUNS", "SINCE"])
+        rows = [re.split("  +", row) for row in rows]
+        for row in rows:
+            self.assertRegex(row.pop(), r"^\d+ (second|minute)s?$")
+        return rows
+
+    def assert_no_session(self):
+        result = run("list", cwd=ROOT, env=self.variables())
+        self.assertEqual(
+            (result.returncode, result.stdout, result.stderr),
+            (0, b"", b"hotdesk: there are no running sessions\n"),
+        )
+
+    def test_two_sessions_in_one_folder(self):
+        self.assert_no_session()
+        # Showing nothing creates nothing either.
+        self.assertFalse((self.cache / "runs").exists())
+        first, second = self.begin(), self.begin()
+        path = str(self.main)
+        self.assertEqual(
+            self.list(), [["main", path, "shell"], ["main-2", path, "shell"]]
+        )
+        self.end(first)
+        self.assertEqual(self.list(), [["main-2", path, "shell"]])
+        third = self.begin()
+        self.assertEqual({row[0] for row in self.list()}, {"main", "main-2"})
+        self.end(second)
+        self.end(third)
+        self.assert_no_session()
+
+    def test_the_same_name_in_another_folder(self):
+        other = self.folder("Other/Main")
+        sessions = self.begin(), self.begin(cwd=other)
+        names = {row[0]: row[1] for row in self.list()}
+        self.assertEqual(names, {"main": str(self.main), "main-2": str(other)})
+        for session in sessions:
+            self.end(session)
+
+    def test_sessions_that_start_at_once(self):
+        sessions = [
+            start(
+                *("shell", "-c", "echo ready; read -r _"),
+                cwd=self.main,
+                env=self.variables(),
+            )
+            for _ in range(3)
+        ]
+        for session in sessions:
+            self.assertEqual(session.stdout.readline(), b"ready\n")
+        self.assertEqual({row[0] for row in self.list()}, {"main", "main-2", "main-3"})
+        for session in sessions:
+            self.end(session)
+
+    def test_a_chosen_name(self):
+        session = self.begin("--name", "fix-login")
+        self.assertEqual(self.list()[0][0], "fix-login")
+        other = self.folder("other")
+        options = ("--name", "fix-login", "shell", "-c", "echo started")
+        result = run(*options, cwd=other, env=self.variables())
+        self.assertEqual((result.returncode, result.stdout), (1, b""))
+        self.assertEqual(
+            result.stderr.decode(),
+            f"hotdesk: the name 'fix-login' is in use by a session in {self.main}\n",
+        )
+        self.end(session)
+        # It is free again.
+        result = run(*options, cwd=other, env=self.variables())
+        self.assertEqual((result.returncode, result.stdout), (0, b"started\n"))
+        result = run("--name", "Fix", "shell", cwd=other, env=self.variables())
+        self.assertEqual((result.returncode, result.stdout), (2, b""))
+        self.assertIn(b"lowercase letters", result.stderr)
+
+    def test_a_killed_hotdesk_is_no_session(self):
+        killed = self.begin()
+        killed.kill()
+        killed.wait()
+        before = sorted(self.cache.rglob("*"))
+        self.assert_no_session()
+        self.assertEqual(sorted(self.cache.rglob("*")), before)
+        self.end(session := self.begin("--name", "main"))
+        self.assertEqual(session.returncode, 0)
+        killed.communicate(timeout=TIMEOUT)
+
+    def test_a_session_of_an_older_version(self):
+        session = self.begin()
+        (run_folder,) = runs(self.cache)
+        (run_folder / "session.json").unlink()
+        self.assert_no_session()
+        self.end(session)
+
+    def test_a_run_that_cannot_be_read(self):
+        runs_folder = self.cache / "runs"
+        runs_folder.mkdir()
+        (runs_folder / "1").write_text("")
+        closed = runs_folder / "2"
+        closed.mkdir(mode=0)
+        self.addCleanup(closed.rmdir)
+        self.addCleanup((runs_folder / "1").unlink)
+        session = self.begin()
+        result = run("list", cwd=ROOT, env=self.variables())
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout.decode().splitlines()[1].split()[0], "main")
+        message = result.stderr.decode()
+        self.assertTrue(
+            message.startswith(f"hotdesk: cannot read {closed}: "), message
+        )
+        self.assertEqual(message.count("\n"), 1)
+        self.end(session)
+
+    def test_the_list_does_not_wait(self):
+        session = self.begin()
+        with open(self.cache / "runs/lock") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.assertEqual(self.list()[0][0], "main")
+        self.end(session)
+
+    def test_arguments_are_never_shown(self):
+        script = "echo ready; read -r _"
+        process = start(
+            *("shell", "-c", script, "the-secret"), cwd=self.main, env=self.variables()
+        )
+        self.assertEqual(process.stdout.readline(), b"ready\n")
+        self.assertNotIn("the-secret", str(self.list()))
+        for file in runs(self.cache)[0].glob("*.json"):
+            self.assertNotIn("the-secret", file.read_text())
+        self.end(process)
+
+    def test_the_vm_cannot_see_the_list(self):
+        script = "sudo find / -xdev -name session.json; sudo grep -c runs /proc/mounts"
+        result = run("shell", "-c", script, cwd=self.main, env=self.variables())
+        self.assertEqual(result.stdout, b"0\n")
 
 
 class StartTime(DevShellTest):

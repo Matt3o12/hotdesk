@@ -16,11 +16,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, Result, anyhow, ensure};
+use anyhow::{Context, Error, Result, anyhow, ensure};
 use hotdesk_disk::{Progress, Template};
 use hotdesk_notice::notice;
 use hotdesk_rules::{Access, Mount, Plan, USER};
-use hotdesk_run::{Run, remove_dead};
+use hotdesk_run::{Run, descriptions, remove_dead};
+use hotdesk_running::{Newcomer, PREPARING, Session};
 use hotdesk_ssh::{Connection, Program};
 use hotdesk_terminal::Terminal;
 use hotdesk_vm::{Backend, Channel, Direction, Disk, Launch, Machine, Share, check_devices};
@@ -51,6 +52,8 @@ const DISK_SIZE: u64 = 64 << 30;
 /// Everything a session needs to know.
 #[derive(Clone)]
 pub struct Setup<'a> {
+    /// How the session introduces itself to others. Missing for a VM that only prepares its disk.
+    pub newcomer: Option<Newcomer>,
     pub backend: &'a dyn Backend,
     pub tools: Tools,
     /// Folder for everything that hotdesk stores.
@@ -261,6 +264,27 @@ fn outcome(result: Result<End>, signals: &Signals) -> Result<Outcome> {
     }
 }
 
+fn runs(cache: &Path) -> PathBuf {
+    cache.join("runs")
+}
+
+/// All sessions that run now
+#[derive(Debug)]
+pub struct Running {
+    pub sessions: Vec<Session>,
+    /// Folders of runs that cannot be read. There could be more sessions.
+    pub errors: Vec<Error>,
+}
+
+/// `cache` is the folder for everything that hotdesk stores. No other hotdesk has to wait for this.
+pub fn running(cache: &Path) -> Running {
+    let seen = descriptions(&runs(cache));
+    Running {
+        sessions: hotdesk_running::sessions(&seen.runs),
+        errors: seen.errors,
+    }
+}
+
 type Create<'a> = Box<dyn Fn(&Path) -> Result<()> + 'a>;
 
 /// A disk besides that of the system.
@@ -294,14 +318,18 @@ impl Prestart {
         check_memory(setup.memory_mib)?;
         check_devices(setup.plan.mounts.len(), extra.len())?;
         let stopped = || signals.stop().is_some();
-        let runs = setup.cache.join("runs");
+        let runs = runs(&setup.cache);
         if let Err(error) = remove_dead(&runs, &stopped)
             && !stopped()
         {
             // This does not affect a new VM.
             notice(format!("{error:#}"));
         }
-        let run = Run::create(&runs, &stopped)?;
+        let describe = |others: &[Vec<u8>]| match &setup.newcomer {
+            Some(newcomer) => newcomer.describe(others),
+            None => Ok(PREPARING.to_vec()),
+        };
+        let run = Run::create(&runs, &stopped, &describe)?;
         let folder = run.path();
 
         let mut disks = vec![Disk {

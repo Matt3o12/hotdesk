@@ -119,6 +119,8 @@ def main():
             ("hotdesk --ro", "--rosetta"),
             ("hotdesk --do", "--docker"),
             ("hotdesk do", "doctor"),
+            ("hotdesk li", "list"),
+            ("hotdesk --na", "--name"),
             ("hotdesk doctor --c", "--config"),
             ("hotdesk cache cl", "cleanup"),
             ("hotdesk cache delete --key t", "team"),

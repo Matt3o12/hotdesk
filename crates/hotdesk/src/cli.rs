@@ -11,13 +11,14 @@ use clap::{Parser, ValueHint};
 use hotdesk_config::{Key, Memory};
 use hotdesk_dev_shell::Choice;
 use hotdesk_folders::Added;
+use hotdesk_running::Name;
 
 pub const SHELL: &str = "shell";
 
 /// All commands. A profile cannot have the same name.
-pub const COMMANDS: &[&str] = &[SHELL, "config", "cache", "projects", "doctor"];
+pub const COMMANDS: &[&str] = &[SHELL, "list", "config", "cache", "projects", "doctor"];
 /// They do not exist yet, but profiles should not be in their way later.
-const LATER: &[&str] = &["forward", "list"];
+const LATER: &[&str] = &["forward"];
 
 /// Whether a profile could not be started, because the name means something else.
 pub fn is_command(name: &str) -> bool {
@@ -32,6 +33,7 @@ pub fn is_command(name: &str) -> bool {
     override_usage = "hotdesk [OPTIONS] PROFILE [AGENT ARGUMENTS...]\n       hotdesk [OPTIONS] COMMAND",
     after_help = "Profiles:\n  claude  Claude Code. The global file can change or disable it, and add others\n\n\
                   Commands:\n  shell     Open a shell instead of an agent. Its arguments go to Bash\n  \
+                  list      Show the running sessions\n  \
                   config    Print the settings for a session here, and where each one comes from\n  \
                   cache     Show all caches, or delete some of them\n  \
                   projects  Show or change which project group a project belongs to\n  \
@@ -43,6 +45,10 @@ pub struct Cli {
     /// Open the shell with the settings and the login of this profile. Also for 'config'
     #[arg(long, value_name = "NAME")]
     profile: Option<String>,
+
+    /// Name of the session, as 'hotdesk list' shows it [default: that of the project's folder]
+    #[arg(long, value_name = "NAME", value_hint = ValueHint::Other)]
+    pub name: Option<Name>,
 
     /// Memory of the VM, for example 512M or 8G [default: 2G]
     #[arg(long, value_name = "SIZE")]
@@ -85,6 +91,9 @@ pub struct Cli {
 
 #[derive(Debug, clap::Subcommand)]
 enum Start {
+    /// Show the running sessions
+    #[command(hide = true)]
+    List,
     /// Print the settings for a session here, and where each one comes from
     #[command(hide = true)]
     Config,
@@ -184,6 +193,8 @@ pub struct Program {
 /// What to do.
 pub enum Task<'a> {
     Run(Program),
+    /// Show the running sessions.
+    List,
     /// Show the settings.
     Config,
     /// Look after the caches. Without an action, show them.
@@ -224,7 +235,15 @@ impl Cli {
     }
 
     pub fn task(&self) -> Result<Task<'_>> {
+        ensure!(
+            self.name.is_none() || matches!(self.start, Start::Name(_)),
+            "--name is only for a session that starts"
+        );
         let words = match &self.start {
+            Start::List => {
+                self.refuse_profile("list")?;
+                return Ok(Task::List);
+            }
             Start::Config => return Ok(Task::Config),
             Start::Cache { action } => {
                 self.refuse_profile("cache")?;
@@ -425,6 +444,23 @@ mod tests {
     }
 
     #[test]
+    fn sessions_can_be_shown_and_named() {
+        let cli = parse(&["list"]).unwrap();
+        assert!(matches!(cli.task().unwrap(), Task::List));
+        assert!(parse(&["list", "a"]).is_err());
+        for start in ["shell", "claude"] {
+            let cli = parse(&["--name", "a-1", start, "--name", "B"]).unwrap();
+            assert_eq!(cli.name, Some("a-1".parse().unwrap()));
+            assert!(cli.task().is_ok());
+        }
+        assert!(parse(&["--name", "A", "shell"]).is_err());
+        for command in ["list", "config", "cache", "projects", "doctor"] {
+            let cli = parse(&["--name", "a", command]).unwrap();
+            assert!(cli.task().is_err(), "{command}");
+        }
+    }
+
+    #[test]
     fn a_name_is_missing() {
         assert!(parse(&["--memory", "2G"]).is_err());
     }
@@ -447,7 +483,7 @@ mod tests {
             assert_eq!(profile(&args), Some(("work".into(), false)));
             assert!(parse(&args).unwrap().task().is_ok());
         }
-        for command in ["cache", "projects", "doctor", "claude", "work"] {
+        for command in ["list", "cache", "projects", "doctor", "claude", "work"] {
             let cli = parse(&["--profile", "work", command]).unwrap();
             let error = cli.task().err().unwrap().to_string();
             assert!(error.contains(&format!("not for '{command}'")), "{error}");

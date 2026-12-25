@@ -8,6 +8,7 @@ mod doctor;
 mod extensions;
 mod files;
 mod inputs;
+mod list;
 mod projects;
 mod question;
 mod settings;
@@ -28,11 +29,12 @@ use hotdesk_config::Config;
 use hotdesk_folders::{Added, Folders, Request};
 use hotdesk_notice::notice;
 use hotdesk_rules::Plan;
+use hotdesk_running::Newcomer;
 use hotdesk_session::{DiskGone, Outcome, Question, Setup, Signals};
 use signal_hook::low_level::emulate_default_handler;
 
 use crate::{
-    cli::{Cli, Program, Task},
+    cli::{Cli, Program, SHELL, Task},
     configuration::Configuration,
     dev_shell::{DevShell, Wish},
     extensions::{Extensions, extensions},
@@ -74,6 +76,10 @@ fn start(cli: &Cli) -> Result<Outcome> {
             stdout().write_all(configuration.show(&home)?.as_bytes())?;
         }
         Task::Cache(action) => caches::command(action, &Settings::from_environment()?)?,
+        Task::List => {
+            let home = settings::home()?;
+            list::command(&settings::cache(&home)?, &home)?;
+        }
         Task::Doctor(file) => {
             let is_healthy = match file {
                 Some(file) => doctor::contents(cli, file)?,
@@ -125,6 +131,7 @@ fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
     let inputs = Inputs::new(config, settings, &folders, state, git, extensions)?;
     let cache_disks = caches::Disks::new(settings, &folders);
 
+    let newcomer = newcomer(cli, &folders, settings)?;
     let signals = Signals::register()?;
     let nothing = Plan::new(Vec::new())?;
     let setup = setup(config, settings, &folders, &nothing);
@@ -160,6 +167,7 @@ fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
         };
         let result = hotdesk_session::run(
             &Setup {
+                newcomer: Some(newcomer.clone()),
                 prepared: disk,
                 nested,
                 translator,
@@ -195,6 +203,24 @@ fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
         // Another hotdesk has cleaned up at the wrong moment.
         wish.refresh = false;
     }
+}
+
+/// How the session introduces itself to others. Fails if the user has chosen a name that is in use. The VM's start
+/// checks that again, but a dev shell can take minutes before that.
+fn newcomer(cli: &Cli, folders: &Folders, settings: &Settings) -> Result<Newcomer> {
+    let runs = match cli.profile() {
+        Some((name, true)) => name.into_owned(),
+        _ => SHELL.to_owned(),
+    };
+    let newcomer = Newcomer {
+        name: cli.name.clone(),
+        project: folders.project.clone(),
+        runs,
+    };
+    if newcomer.name.is_some() {
+        newcomer.choose_name(&hotdesk_session::running(&settings.cache).sessions)?;
+    }
+    Ok(newcomer)
 }
 
 /// Everything of the host that the session sees, except for what belongs to the agent. `added` are the folders besides
@@ -247,6 +273,7 @@ fn setup<'a>(
         cpus: config.cpus.value.get(),
         memory_mib: config.memory.value.mib(),
         // Only the session needs these.
+        newcomer: None,
         nested: false,
         translator: None,
         command: Vec::new(),

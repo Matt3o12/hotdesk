@@ -82,6 +82,7 @@ fn command(global: &Global, keys: &[String], words: &[OsString]) -> Command {
     if has_profile {
         // It is only for these.
         command = command
+            .mut_subcommand("list", |list| list.hide(true))
             .mut_subcommand("cache", |cache| cache.hide(true))
             .mut_subcommand("projects", |projects| projects.hide(true))
             .mut_subcommand("doctor", |doctor| doctor.hide(true));
@@ -153,7 +154,7 @@ mod tests {
     #[test]
     fn profiles_and_commands_come_first() {
         let commands = [
-            "cache", "config", "doctor", "private", "projects", "shell", "work",
+            "cache", "config", "doctor", "list", "private", "projects", "shell", "work",
         ];
         assert_eq!(completed(&[""]), commands);
         assert_eq!(completed(&["--memory", "2G", ""]), commands);
@@ -167,6 +168,14 @@ mod tests {
         assert_eq!(completed(&["--profile", "w"]), ["work"]);
         assert_eq!(completed(&["--profile", "work", ""]), ["config", "shell"]);
         assert_eq!(completed(&["--profile=work", "s"]), ["shell"]);
+    }
+
+    #[test]
+    fn a_new_name_cannot_be_completed() {
+        for start in ["", "a", "w"] {
+            assert_eq!(completed(&["--name", start]), [""; 0]);
+        }
+        assert_eq!(completed(&["--name", "a", "w"]), ["work"]);
     }
 
     #[test]

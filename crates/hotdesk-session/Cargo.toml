@@ -14,6 +14,7 @@ hotdesk-notice.workspace = true
 hotdesk-proxy.workspace = true
 hotdesk-rules.workspace = true
 hotdesk-run.workspace = true
+hotdesk-running.workspace = true
 hotdesk-setup.workspace = true
 hotdesk-ssh.workspace = true
 hotdesk-terminal.workspace = true

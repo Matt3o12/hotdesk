@@ -265,6 +265,7 @@ dependencies = [
  "hotdesk-repository",
  "hotdesk-rosetta",
  "hotdesk-rules",
+ "hotdesk-running",
  "hotdesk-session",
  "hotdesk-ssh",
  "hotdesk-trust",
@@ -464,6 +465,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "hotdesk-running"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "hotdesk-notice",
+ "serde",
+ "serde_json",
+ "unicode-normalization",
+]
+
+[[package]]
 name = "hotdesk-session"
 version = "0.1.0"
 dependencies = [
@@ -473,6 +485,7 @@ dependencies = [
  "hotdesk-proxy",
  "hotdesk-rules",
  "hotdesk-run",
+ "hotdesk-running",
  "hotdesk-setup",
  "hotdesk-ssh",
  "hotdesk-terminal",

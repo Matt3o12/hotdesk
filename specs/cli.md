@@ -80,6 +80,8 @@ their [ports](networking.md#ports-on-the-host).
   browser](networking.md#names-in-the-browser). The name of a folder is converted.
 - **It never shows the arguments of a command.** They can contain prompts or secrets.
 - **It changes nothing**, and shows no sessions that have crashed.
+- **What cannot be read is no obstacle**, neither for the list, which mentions it, nor for a start.
+- **A session appears when its VM starts.** The VM that prepares a dev shell is no session.
 
 `hotdesk forward` is described in [networking](networking.md#ports-on-the-host).
 

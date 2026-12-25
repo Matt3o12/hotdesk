@@ -162,6 +162,7 @@ fn fitting(
 /// A VM like that of the session, which gets nothing that belongs to the session.
 fn preparing<'a>(session: &Setup<'a>, command: Vec<OsString>, plan: &'a Plan) -> Setup<'a> {
     Setup {
+        newcomer: None,
         prepared: None,
         memory_mib: session.memory_mib.max(MEMORY_MIB),
         command,
@@ -274,6 +275,11 @@ mod tests {
         .unwrap();
         let backend = crate::backend::new(|name| name.into());
         let session = Setup {
+            newcomer: Some(hotdesk_running::Newcomer {
+                name: None,
+                project: "/project".into(),
+                runs: "claude".to_owned(),
+            }),
             backend: &backend,
             tools: Tools {
                 ssh: "ssh".into(),
@@ -299,6 +305,7 @@ mod tests {
         };
         let plan = Plan::default();
         let setup = preparing(&session, vec!["prepare".into()], &plan);
+        assert!(setup.newcomer.is_none());
         assert!(setup.caches.is_none());
         assert_eq!(setup.plan.caches, []);
         assert_eq!(setup.prepared, None);
