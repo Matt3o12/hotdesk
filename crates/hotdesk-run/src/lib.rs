@@ -11,7 +11,10 @@
 use std::{
     fs::{self, DirBuilder, File, TryLockError},
     io::{self, ErrorKind, PipeReader},
-    os::unix::{fs::DirBuilderExt, process::CommandExt},
+    os::unix::{
+        fs::{DirBuilderExt, FileExt},
+        process::CommandExt,
+    },
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus},
     thread::sleep,
@@ -90,12 +93,50 @@ impl Run {
         }
     }
 
+    /// For somebody who has to stop the VM without this run, if it has been started.
+    pub fn vm_process(&self) -> Result<VmProcess> {
+        Ok(VmProcess(File::open(self.path.join(VM_LOCK))?))
+    }
+
     /// Stops the VM and waits until its process is gone. The folder stays, with what the VM has written.
     pub fn stop_vm(&mut self) {
         if let Some(vm) = &mut self.vm {
             // Fails if it has already ended.
             let _ = vm.kill();
             let _ = vm.wait();
+        }
+    }
+}
+
+/// The process of a VM. Its lock stays the same, also if another run uses the name of the folder again.
+#[derive(Debug)]
+pub struct VmProcess(File);
+
+impl VmProcess {
+    /// Kills the process if it still runs, and waits until it is gone.
+    pub fn kill(&self) -> Result<()> {
+        let start = Instant::now();
+        loop {
+            match self.0.try_lock() {
+                Ok(()) => return Ok(()),
+                Err(TryLockError::WouldBlock) => {}
+                Err(TryLockError::Error(error)) => return Err(error.into()),
+            }
+            // Empty for a moment after the process has started. The newline shows that the number is
+            // complete.
+            let mut content = [0; 32];
+            let length = self.0.read_at(&mut content, 0)?;
+            if let Some(pid) = content
+                .get(..length)
+                .and_then(|content| str::from_utf8(content).ok()?.strip_suffix('\n'))
+                .and_then(|text| text.parse().ok())
+                .and_then(Pid::from_raw)
+            {
+                // Fails if it has just ended, and then the lock is free.
+                let _ = kill_process(pid, Signal::KILL);
+            }
+            ensure!(start.elapsed() < KILL_TIMEOUT, "its VM does not stop");
+            sleep(Duration::from_millis(5));
         }
     }
 }
@@ -202,30 +243,10 @@ fn remove_if_dead(run: &Path) -> Result<()> {
 
 /// Kills the process that holds the lock on this file, if there is one.
 fn stop_vm(path: &Path) -> Result<()> {
-    let file = match File::open(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error.into()),
-    };
-    let start = Instant::now();
-    loop {
-        match file.try_lock() {
-            Ok(()) => return Ok(()),
-            Err(TryLockError::WouldBlock) => {}
-            Err(TryLockError::Error(error)) => return Err(error.into()),
-        }
-        // Empty for a moment after the process has started. The newline shows that the number is
-        // complete.
-        if let Some(pid) = fs::read_to_string(path)?
-            .strip_suffix('\n')
-            .and_then(|text| text.parse().ok())
-            .and_then(Pid::from_raw)
-        {
-            // Fails if it has just ended, and then the lock is free.
-            let _ = kill_process(pid, Signal::KILL);
-        }
-        ensure!(start.elapsed() < KILL_TIMEOUT, "its VM does not stop");
-        sleep(Duration::from_millis(5));
+    match File::open(path) {
+        Ok(file) => VmProcess(file).kill(),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
     }
 }
 

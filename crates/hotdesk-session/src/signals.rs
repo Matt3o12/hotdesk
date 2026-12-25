@@ -2,13 +2,14 @@ use std::{
     io::Read,
     os::{fd::AsFd, unix::net::UnixStream},
     sync::{
-        Arc,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicUsize, Ordering},
     },
     time::Instant,
 };
 
 use anyhow::{Result, ensure};
+use hotdesk_run::VmProcess;
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     io::Errno,
@@ -19,6 +20,8 @@ use signal_hook::{
     low_level::pipe,
 };
 
+use crate::ending::{Ending, Step};
+
 /// Collects signals, so that nothing ends hotdesk before it has cleaned up.
 ///
 /// Signals that were ignored when hotdesk started stay ignored, for example with `nohup`.
@@ -28,8 +31,9 @@ pub struct Signals {
     wake: UnixStream,
     /// The last signal that asked hotdesk to end, or 0.
     stop: Arc<AtomicUsize>,
-    /// Somebody has asked since this was last read.
-    impatient: Arc<AtomicBool>,
+    ending: Arc<Ending>,
+    /// What the thread for the end of a session needs, until it starts
+    for_ending: Mutex<Option<(UnixStream, UnixStream)>>,
 }
 
 impl Signals {
@@ -37,7 +41,7 @@ impl Signals {
         let (wake, sender) = UnixStream::pair()?;
         wake.set_nonblocking(true)?;
         let stop = Arc::new(AtomicUsize::new(0));
-        let impatient = Arc::new(AtomicBool::new(false));
+        let (requests, request) = UnixStream::pair()?;
         for signal in [SIGHUP, SIGINT, SIGQUIT, SIGTERM] {
             if is_ignored(signal) {
                 continue;
@@ -45,16 +49,17 @@ impl Signals {
             flag::register_usize(signal, Arc::clone(&stop), signal.try_into()?)?;
             // Closing a window can send several of this one, and nobody waits then.
             if signal != SIGHUP {
-                flag::register(signal, Arc::clone(&impatient))?;
+                pipe::register(signal, request.try_clone()?)?;
             }
             pipe::register(signal, sender.try_clone()?)?;
         }
         // The end of a child process
-        pipe::register(SIGCHLD, sender)?;
+        pipe::register(SIGCHLD, sender.try_clone()?)?;
         Ok(Self {
             wake,
             stop,
-            impatient,
+            ending: Arc::new(Ending::new()),
+            for_ending: Mutex::new(Some((requests, sender))),
         })
     }
 
@@ -66,9 +71,33 @@ impl Signals {
         }
     }
 
-    /// Whether somebody has asked hotdesk to end since the last call.
-    pub fn is_impatient(&self) -> bool {
-        self.impatient.swap(false, Ordering::SeqCst)
+    /// Tells what hotdesk does at the end of a session. From the first time on, a signal only shows a message, and
+    /// another one forces the exit.
+    pub fn begin_step(&self, step: Step) {
+        let is_first = self.ending.set_step(step);
+        let mut for_ending = self
+            .for_ending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if is_first && let Some((requests, wake)) = for_ending.take() {
+            Arc::clone(&self.ending).watch(requests, wake, Arc::clone(&self.stop));
+        }
+    }
+
+    /// The VM that must not go on after a forced exit.
+    pub fn set_vm(&self, vm: VmProcess) {
+        self.ending.set_vm(vm);
+    }
+
+    /// Whether the user has forced the exit. Then there is only a moment left.
+    pub fn is_over(&self) -> bool {
+        self.ending.is_over()
+    }
+
+    /// Fails if the user has forced the exit.
+    pub fn check_over(&self) -> Result<()> {
+        ensure!(!self.is_over(), "a further signal has ended the wait");
+        Ok(())
     }
 
     /// Waits until there is a signal, something to read, or the deadline has passed. Returns
@@ -89,49 +118,6 @@ impl Signals {
         // The caller looks at everything after each signal, so their number does not matter.
         let _ = (&self.wake).read(&mut [0; 64]);
         Ok(readable)
-    }
-}
-
-/// Whether the user still waits at the end of a session. The first signal only asks hotdesk to end, which it
-/// does anyway. Another one means that this takes too long. They count for everything at the end together.
-pub struct Patience<'a> {
-    signals: &'a Signals,
-    is_stopping: bool,
-    is_over: bool,
-}
-
-impl<'a> Patience<'a> {
-    pub fn new(signals: &'a Signals) -> Self {
-        let is_stopping = signals.stop().is_some();
-        // Those from before do not count.
-        signals.is_impatient();
-        Self {
-            signals,
-            is_stopping,
-            is_over: false,
-        }
-    }
-
-    /// From the next step on, one more signal is enough if there was any before, also from closing a window.
-    pub fn next_step(&mut self) {
-        // In this order, a signal that arrives right now does not count twice.
-        let is_stopping = self.signals.stop().is_some();
-        self.update();
-        self.is_stopping |= is_stopping;
-    }
-
-    /// Fails if the user does not want to wait any longer.
-    pub fn check(&mut self) -> Result<()> {
-        self.update();
-        ensure!(!self.is_over, "a further signal has ended the wait");
-        Ok(())
-    }
-
-    fn update(&mut self) {
-        if self.signals.is_impatient() {
-            self.is_over |= self.is_stopping;
-            self.is_stopping = true;
-        }
     }
 }
 
@@ -159,56 +145,13 @@ mod tests {
             Self {
                 wake: UnixStream::pair().unwrap().0,
                 stop: Arc::default(),
-                impatient: Arc::default(),
+                ending: Arc::new(Ending::new()),
+                for_ending: Mutex::default(),
             }
         }
 
-        pub fn send(&self, signal: i32) {
-            self.stop
-                .store(signal.try_into().unwrap(), Ordering::SeqCst);
-            if signal != SIGHUP {
-                self.impatient.store(true, Ordering::SeqCst);
-            }
+        pub fn force_exit(&self) {
+            self.ending.force();
         }
-    }
-
-    #[test]
-    fn signals_count_over_all_steps() {
-        // Each entry is a step with its signals. The last one is where the wait ends.
-        let ends_in = |before: &[i32], steps: &[&[i32]]| {
-            let signals = Signals::for_tests();
-            for signal in before {
-                signals.send(*signal);
-            }
-            let mut patience = Patience::new(&signals);
-            steps.iter().position(|step| {
-                patience.next_step();
-                step.iter().any(|signal| {
-                    signals.send(*signal);
-                    patience.check().is_err()
-                })
-            })
-        };
-        assert_eq!(ends_in(&[], &[&[SIGINT], &[]]), None);
-        assert_eq!(ends_in(&[], &[&[SIGINT, SIGINT]]), Some(0));
-        assert_eq!(ends_in(&[], &[&[SIGINT], &[], &[SIGTERM]]), Some(2));
-        // What has ended the session is the first one.
-        assert_eq!(ends_in(&[SIGTERM], &[&[], &[SIGINT]]), Some(1));
-        assert_eq!(ends_in(&[SIGHUP], &[&[SIGHUP], &[SIGHUP]]), None);
-        assert_eq!(ends_in(&[], &[&[SIGHUP], &[SIGINT]]), Some(1));
-        assert_eq!(ends_in(&[], &[&[SIGINT, SIGHUP], &[]]), None);
-    }
-
-    #[test]
-    fn a_signal_between_two_steps_counts_once() {
-        let signals = Signals::for_tests();
-        let mut patience = Patience::new(&signals);
-        patience.next_step();
-        signals.send(SIGINT);
-        patience.next_step();
-        assert!(patience.check().is_ok());
-        signals.send(SIGINT);
-        assert!(patience.check().is_err());
-        assert!(patience.check().is_err());
     }
 }

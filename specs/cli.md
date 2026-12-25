@@ -19,7 +19,8 @@ configuration. Someone with one account may only have `claude`, while someone el
 - **The project is the Git worktree** that contains the current folder, or the current
   folder outside of Git. A repository that contains the user's whole home folder does not count.
 - The exit status is the agent's. If hotdesk itself fails, it says so and returns 1. If a signal
-  such as Ctrl-C during the start ends it, it cleans up first.
+  such as Ctrl-C during the start ends it, it cleans up first. How to leave the end of a session early is described in
+  [vm-runtime](vm-runtime.md#the-end-of-a-session).
 - An unknown or disabled name is an error that lists the available profiles.
 
 ## Commands

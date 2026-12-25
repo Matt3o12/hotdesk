@@ -67,7 +67,7 @@ A cache has a name and a path in the VM at which it appears. The configuration l
   that ends last are kept.
 - **At the end, everything that still runs in the VM is stopped**, such as a server in the background. Only then
   can the copy be saved completely. This also happens if the user closes the terminal or hotdesk receives a
-  signal. A further signal ends the wait, and the copy is lost.
+  signal. The user can [force hotdesk to quit](vm-runtime.md#the-end-of-a-session), and what is not saved yet is lost.
 - **It is replaced completely or not at all.** If a VM crashes or is killed, or the copy cannot be saved, the next
   session starts with what was saved before. hotdesk says so if it can.
 - **A session that has not changed anything does not save.** A short look around next to a long session
@@ -151,8 +151,8 @@ _Milestone "Nix builds"._ What Nix builds in a session is kept for others of the
 - **Only what Nix has built is kept**, including sources that it has fetched for a build. What comes from another binary
   cache is not, because Nix can get it there again.
 - **Saving happens in the background**, right after each build, and builds do not wait for it. At the end of a session,
-  hotdesk waits for the rest. A further signal ends the wait. Then, or if the VM crashes, only what was not saved yet is
-  lost.
+  hotdesk waits for the rest. The user can [force it to quit](vm-runtime.md#the-end-of-a-session). Then, or if the VM
+  crashes, only what was not saved yet is lost.
 - **It only ever costs time.** If something in it is missing or damaged, Nix builds it again.
 - **Its size is limited** to about 10 GB per repository. What was not used for the longest time is deleted first, at the
   end of a session. During one, it can become larger.

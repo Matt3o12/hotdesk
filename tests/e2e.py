@@ -1484,6 +1484,7 @@ class Folders(ProjectTest):
         begin = time.monotonic()
         _, stderr = process.communicate(timeout=TIMEOUT)
         self.assertLess(time.monotonic() - begin, 3)
+        self.assertIn(b"still making sure that your folders contain", stderr)
         self.assertIn(b"did not confirm", stderr)
 
 
@@ -2651,8 +2652,8 @@ class CacheTest(ProjectTest):
 
     # A busy host can take longer than usual, and hotdesk says so then.
     SAVING = (
-        "hotdesk: saving the caches. Pressing Ctrl-C twice ends this and keeps those from "
-        "before\n"
+        "hotdesk: saving the caches takes a moment. Ctrl-C shows what is lost by "
+        "quitting\n"
     )
 
     def messages(self, stderr):
@@ -2852,27 +2853,132 @@ class CacheSaving(CacheTest):
         self.assertIn("still uses them", stderr)
         self.assertEqual(self.use("cat rust/target/file"), "old\n")
 
-    def test_a_further_signal_gives_up(self):
+
+class ForcedExit(CacheTest):
+    """Whoever does not want to wait at the end of a session is told what is lost, and can quit then."""
+
+    # The first script at the end works, and the one for the caches takes forever.
+    HANG = """
+        echo new > rust/target/file
+        printf '#!/bin/sh\\nsleep 100\\n' | sudo tee /usr/local/bin/fstrim > /dev/null
+        sudo chmod +x /usr/local/bin/fstrim
+        echo ready; read -r _
+    """
+
+    def setUp(self):
+        super().setUp()
         self.use("echo old > rust/target/file")
-        # The first script at the end works, and the one for the caches takes forever.
-        process = self.start("""
-            echo new > rust/target/file
-            printf '#!/bin/sh\\nsleep 100\\n' | sudo tee /usr/local/bin/fstrim > /dev/null
-            sudo chmod +x /usr/local/bin/fstrim
-            echo ready; read -r _
-        """)
-        process.stdin.write(b"\n")
-        process.stdin.flush()
-        self.assertIn(b"saving the caches", process.stderr.readline())
+
+    def interrupt(self, process, doing, loss):
+        """The first signal shows a message. A key that is held after that does not count."""
         process.send_signal(signal.SIGINT)
+        time.sleep(0.05)
+        process.send_signal(signal.SIGTERM)
+        message = process.stderr.readline().decode()
+        self.assertIn(f"hotdesk: still {doing}. Pressing Ctrl-C again quits", message)
+        self.assertIn(loss, message)
+        for _ in range(20):
+            process.send_signal(signal.SIGINT)
+            time.sleep(0.1)
         time.sleep(0.5)
         self.assertIsNone(process.poll())
+
+    def force(self, process):
+        """Quits soon, and leaves no VM behind. Returns the messages."""
         begin = time.monotonic()
         process.send_signal(signal.SIGINT)
         _, stderr = process.communicate(timeout=TIMEOUT)
         self.assertLess(time.monotonic() - begin, 3)
-        self.assertIn(b"are not saved", stderr)
+        self.assertEqual(process.returncode, -signal.SIGINT)
+        wait_until(lambda: not processes(), "something still runs")
+        return (stderr or b"").decode()
+
+    def test_while_caches_are_saved(self):
+        for has_ended in True, False:
+            with self.subTest(has_ended=has_ended):
+                process = self.start(self.HANG)
+                if has_ended:
+                    process.stdin.write(b"\n")
+                    process.stdin.flush()
+                else:
+                    # This ends the session, and does not count.
+                    process.send_signal(signal.SIGTERM)
+                self.assertIn(b"saving the caches", process.stderr.readline())
+                self.interrupt(process, "saving the caches", "stay as they were")
+                self.assertIn("are not saved: a further signal", self.force(process))
+                self.assertEqual(self.use("cat rust/target/file"), "old\n")
+
+    def test_with_the_keyboard(self):
+        variables = {"HOTDESK_PROJECT_CONFIG": self.file}
+        command = ("shell", "-ec", self.HANG)
+        with Terminal(*command, cwd=self.main, **variables) as terminal:
+            terminal.expect("ready")
+            terminal.send("\r")
+            terminal.expect("saving the caches")
+            terminal.send("\x03")
+            terminal.expect("again quits at once")
+            # Long enough for the message
+            time.sleep(1.2)
+            terminal.send("\x03")
+            terminal.expect_end(130)
         self.assertEqual(self.use("cat rust/target/file"), "old\n")
+
+    def test_when_hotdesk_itself_hangs(self):
+        """It cannot write its messages here, while the VM still runs."""
+        reader, writer = os.pipe()
+        self.addCleanup(os.close, reader)
+        os.set_blocking(writer, False)
+        with suppress(BlockingIOError):
+            while True:
+                os.write(writer, b"x")
+        os.set_blocking(writer, True)
+        process = subprocess.Popen(
+            [*HOTDESK, "shell", "-ec", self.HANG],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=writer,
+            env=self.variables(),
+            cwd=self.main,
+        )
+        os.close(writer)
+        STARTED.append(process)
+        self.assertEqual(process.stdout.readline(), b"ready\n")
+        process.stdin.write(b"\n")
+        process.stdin.flush()
+        # Until it wants to say that saving takes long
+        time.sleep(2)
+        process.send_signal(signal.SIGINT)
+        time.sleep(1.5)
+        self.assertIsNone(process.poll())
+        self.assertTrue(processes())
+        self.force(process)
+        self.assertEqual(self.use("cat rust/target/file"), "old\n")
+
+    def test_during_the_cleanup(self):
+        self.configure('[caches]\nbuild = { path = "build", key = ":worktree" }')
+        for is_forced in True, False:
+            with self.subTest(is_forced=is_forced):
+                tree = self.worktree(self.main, f"tree-{is_forced}")
+                self.use("date > build/file", tree)
+                self.git("worktree", "remove", "--force", tree, cwd=self.main)
+                process = self.start("echo ready; read -r _")
+                # Another hotdesk could be busy with the caches.
+                with (CACHE / "caches/lock").open("w") as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX)
+                    process.stdin.write(b"\n")
+                    process.stdin.flush()
+                    wait_until(lambda: not runs(), "the session has not ended")
+                    self.interrupt(process, "cleaning up", "at once\n")
+                    if is_forced:
+                        self.assertEqual(
+                            self.force(process),
+                            "hotdesk: quitting while still cleaning up\n",
+                        )
+                if not is_forced:
+                    # What hotdesk was doing still comes to its end.
+                    _, stderr = process.communicate(timeout=TIMEOUT)
+                    self.assertEqual(stderr, b"")
+                self.assertEqual(str(tree) in self.cache()[0], is_forced)
 
 
 class CacheLimits(CacheTest):

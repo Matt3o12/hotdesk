@@ -66,8 +66,28 @@ _Milestone "Mounts"._ Before it, a VM sees nothing of the host.
   clone, apparently while a program on the Mac read the other repository. The cause is not proven.
   `git clone --no-hardlinks` avoids it.
 - **What the agent has written is on the host when the session ends**, also after a signal.
-  hotdesk waits for this, but not forever, and a second signal ends the wait. It says so if it
+  hotdesk waits for this, but not forever, and the user can [quit earlier](#the-end-of-a-session). It says so if it
   cannot be sure, also when the VM is lost.
+
+## The end of a session
+
+When the program in the VM has ended, hotdesk makes sure that the project's files are stored, saves caches and cleans up.
+Usually, nobody notices that. If it takes longer, the same rule applies to all of it:
+
+- **The first Ctrl-C only shows a message:** what hotdesk is doing, and what is lost by quitting now.
+- **The next one forces the exit**, whatever hotdesk is doing, even if it hangs. It gets a short moment to stop in an
+  orderly way, and is ended after that.
+- **A forced exit leaves no VM behind**, does not damage what was saved before, and says what was lost. The next start
+  removes files that are left.
+- **Repeated signals right after the message do not count**, because one press can cause several. A key that is held counts
+  again only after it was released, or after a few seconds, so that a forced exit always stays possible.
+- **A signal that has ended the session does not count either.** It is not about the end.
+- **Other requests to stop count like Ctrl-C.** Closing the window ends the session, but forces nothing.
+- The exit status tells that there was a signal, also if everything was finished after the message.
+- **Every new step follows the same rule.** It says what it does and what is lost by quitting, and can be stopped at any
+  moment without damaging what was saved before.
+
+During the session, Ctrl-C belongs to the program in the VM. While a VM starts, one is enough.
 
 ## Terminal
 

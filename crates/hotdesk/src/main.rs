@@ -177,13 +177,20 @@ fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
             },
             &signals,
         );
+        if signals.is_over() {
+            return result;
+        }
         if let Ok(Err(error)) = cleaning.join() {
             // This does not affect the session.
             notice(format!("cannot delete old dev shells: {error:#}"));
         }
         if !matches!(&result, Err(error) if error.is::<DiskGone>()) {
             caches::remove_old_worktrees(settings, &folders);
-            return result;
+            // A signal during the last steps counts like one before them.
+            return match (result, signals.stop()) {
+                (Ok(_), Some(signal)) => Ok(Outcome::Stopped(signal)),
+                (result, _) => result,
+            };
         }
         // Another hotdesk has cleaned up at the wrong moment.
         wish.refresh = false;

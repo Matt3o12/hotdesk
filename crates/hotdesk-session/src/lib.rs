@@ -2,6 +2,7 @@
 //! prepares its own disk for later sessions.
 
 mod console;
+mod ending;
 mod signals;
 mod vm;
 
@@ -25,7 +26,7 @@ use hotdesk_terminal::Terminal;
 use hotdesk_vm::{Backend, Channel, Direction, Disk, Launch, Machine, Share, check_devices};
 use rustix::termios::tcgetwinsize;
 
-use crate::signals::Patience;
+use crate::ending::Step;
 pub use crate::signals::Signals;
 use crate::{
     console::Console,
@@ -134,7 +135,8 @@ struct State {
     /// The VM did not confirm that everything is stored in the folders of the host.
     unsaved: bool,
     /// What the VM says to the question at the end.
-    answer: Option<Vec<u8>>,
+    /// It is an error if the user did not want to wait.
+    answer: Option<Result<Vec<u8>>>,
     /// The keys of caches that are lost, and why
     lost_caches: Vec<(String, String)>,
     /// The terminal belongs to hotdesk again.
@@ -204,13 +206,20 @@ pub fn run(setup: &Setup, signals: &Signals) -> Result<Outcome> {
              may be missing in your folders",
         );
     }
+    if let Some(Err(_)) = state.answer {
+        notice("what the next session should remember is lost, because you did not want to wait");
+    }
     for (caches, reason) in summarize(&state.lost_caches, setup.plan.cache_keys().len()) {
         notice(format!(
             "{caches} are not saved: {reason}. The next one starts with those from before"
         ));
     }
-    if let (Some(question), Some(answer)) = (&setup.question, &state.answer) {
-        (question.answer)(answer);
+    // Otherwise, there is another start.
+    if !matches!(&result, Err(error) if error.is::<DiskGone>()) {
+        signals.begin_step(Step::CLEANING_UP);
+    }
+    if let (Some(question), Some(Ok(answer))) = (&setup.question, state.answer) {
+        (question.answer)(&answer);
     }
     outcome(result, signals)
 }
@@ -456,30 +465,43 @@ fn run_in_vm(
         .wait_for_program(&mut client, &connection, &login, deadline)
         .unwrap_or_else(|end| end);
     state.connected = login.exists();
+    signals.set_vm(vm.run.vm_process()?);
+    signals.begin_step(match (state.connected, caches) {
+        (false, _) => Step::CLEANING_UP,
+        (true, None) => Step::STORING,
+        (true, Some(_)) => Step::STORING_BEFORE_CACHES,
+    });
     // The program can write until its connection ends.
     drop(client);
     if !state.connected {
         return Ok(end);
     }
-    let mut patience = Patience::new(signals);
+    // From now on, there can be messages, and Ctrl-C belongs to hotdesk.
+    let ended_by_itself = matches!(end, End::Program(_)) && signals.stop().is_none();
+    state.leave(terminal, ended_by_itself);
     let flushed = match end {
-        End::Program(_) | End::Stopped => vm.flush(setup.plan, &root, &mut patience),
+        End::Program(_) | End::Stopped => vm.flush(setup.plan, &root),
         End::VmLost(_) => Err(anyhow!("the VM was lost")),
     };
     state.unsaved = flushed.is_err();
-    if let Some(question) = &setup.question
-        // Otherwise, the VM does not answer.
-        && !state.unsaved
-    {
-        state.answer = vm.answer(question.script, &root, &mut patience).ok();
+    // Otherwise, the VM does not answer.
+    if !state.unsaved {
+        if let Some(question) = &setup.question {
+            signals.begin_step(match caches {
+                Some(_) => Step::ASKING_BEFORE_CACHES,
+                None => Step::ASKING,
+            });
+            state.answer = vm.answer(question.script, &root);
+        }
+        signals.begin_step(match caches {
+            Some(_) => Step::SAVING_CACHES,
+            None => Step::CLEANING_UP,
+        });
     }
     // This stops everything in the VM, so it comes last.
     if let Some(caches) = caches {
-        // It can take long enough for messages.
-        let ended_by_itself = matches!(end, End::Program(_)) && signals.stop().is_none();
-        state.leave(terminal, ended_by_itself);
         let keep = |disk: &CacheDisk| (caches.keep)(&disk.key, &disk.path);
-        let lost = flushed.and_then(|()| vm.save_caches(&root, &cache_disks, &mut patience, &keep));
+        let lost = flushed.and_then(|()| vm.save_caches(&root, &cache_disks, &keep));
         state.lost_caches = match lost {
             Ok(lost) => lost
                 .into_iter()
@@ -490,6 +512,10 @@ fn run_in_vm(
                 .map(|disk| (disk.key, format!("{reason:#}")))
                 .collect(),
         };
+        // Otherwise, nobody has said yet what is lost.
+        if !state.unsaved && state.lost_caches.is_empty() {
+            signals.begin_step(Step::CLEANING_UP);
+        }
     }
     Ok(end)
 }
