@@ -18,6 +18,7 @@ use std::{
 
 pub use crate::{
     entry::{Cache, File, Kind, Mount, Switch, Variable},
+    host_path::resolve,
     layer::Layer,
     memory::Memory,
 };

@@ -52,8 +52,9 @@ _Milestone "Mounts"._ Before it, a VM sees nothing of the host.
     other are not noticed.
   - A shared Git folder can claim to have a main worktree. The next VM can then read the folder
     around it, but not write to it.
-  - A path that the user adds may lead through a folder that an agent can write to. hotdesk says so
-    if a link takes it elsewhere.
+  - A path that the user adds with an option may lead through a link that an agent can change. hotdesk says so
+    if a link takes it elsewhere. For a mount in the configuration, such a link is an error, because the file
+    stays the same while an agent can change the link at any time.
 - **Some folders are refused:** those that contain the whole home folder, hotdesk's own data, or
   belong to the system of the VM or the host. Folders on volumes that the platform cannot share
   safely are refused too.

@@ -42,7 +42,8 @@ to it.
 repository. Otherwise an agent could give the next VM access to more of the host.
 
 - **Everything that the VM can write to counts**: the project, added folders, mounts from the files themselves,
-  and the agent's state. A link on the way to a file counts as well.
+  and the agent's state. A link on the way to a file counts as well. Second paths to the same file that the
+  system of the host offers are refused, because they cannot be compared.
 - **This also holds for a global file that does not exist**, because an agent could create it. Somebody who
   works on `~/.config` itself has to name a file elsewhere with `HOTDESK_CONFIG`, which can be empty.
 - **hotdesk only knows the folders of this session.** A file in the folder of another project can be changed by
@@ -171,7 +172,8 @@ a certain tool, see [host-configuration](host-configuration.md).
 - **`false` switches an entry off** that comes from a more general file, for example `notes = false`.
 - **Mounts** appear at the same path as on the host and are writable, like added folders on the command line,
   unless they are `read-only`. The same rules apply to them, see [vm-runtime](vm-runtime.md#mounts). If an
-  option names the same folder, the option decides. If two entries do, the folder is writable.
+  option names the same folder, the option decides. If two entries do, the folder is writable. A link that an
+  agent can change is an error, like for [files](#files-of-the-host).
 - **Files** are copied at the start. Without a `target`, a file appears at the same place, relative to the home
   folder if it is in there. See [below](#files-of-the-host).
 - **Variables** have a fixed value, are read from a file when the VM starts, or are passed on from the host. A
@@ -278,5 +280,5 @@ Other flakes can import hotdesk and configure it for a user or a whole machine.
 - Unknown settings are errors, and so is a variable that points to a missing file.
 - `hotdesk config` prints the final configuration and where each value came from. It names files with secrets but
   does not read them, and does not show the values of variables that are passed on. Options before it have the
-  same effect as for a session. It only reads the files with settings: whether folders and other files exist, and
+  same effect as for a session. It does not check what the settings name: whether folders and other files exist, and
   whether everything fits together, is found out at the start of a session.

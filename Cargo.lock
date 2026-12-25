@@ -315,6 +315,7 @@ name = "hotdesk-folders"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "hotdesk-files",
  "hotdesk-repository",
  "hotdesk-rules",
  "tempfile",

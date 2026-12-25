@@ -112,7 +112,7 @@ struct Info {
     report: Report,
 }
 
-/// Finds the flake that the user has chosen, or that of the project. For the latter, it is fine if there
+/// Finds the flake that the user has chosen, or that of the project. A chosen folder has to be absolute. For the latter, it is fine if there
 /// is none. `check` fails if a VM must not see a folder, and otherwise returns it without links.
 pub fn find(
     choice: &Choice,
@@ -127,10 +127,7 @@ pub fn find(
         Choice::Named { folder, name } => (folder.as_deref(), name.clone()),
     };
     let folder = match folder {
-        Some(folder) => {
-            let folder = std::path::absolute(choice::expand(folder, home))?;
-            check(&folder).context("cannot use the folder of the dev shell")?
-        }
+        Some(folder) => check(folder).context("cannot use the folder of the dev shell")?,
         None => current_project.to_owned(),
     };
     let flake = folder.join(FLAKE);
@@ -354,8 +351,12 @@ mod tests {
             let choice = if choice.is_empty() {
                 Choice::Project
             } else {
-                choice.parse().unwrap()
+                choice.parse::<Choice>().unwrap()
             };
+            let choice = choice.with_folder(|folder| match folder.strip_prefix("~") {
+                Ok(rest) => home.join(rest),
+                Err(_) => self.project.join(folder),
+            });
             // Like hotdesk, except for the links
             let check = |folder: &Path| {
                 ensure!(!home.starts_with(folder), "contains the home folder");

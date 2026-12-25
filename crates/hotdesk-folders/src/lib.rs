@@ -3,11 +3,12 @@
 use std::{
     ffi::OsString,
     fs,
-    os::unix::ffi::OsStrExt,
+    os::unix::{ffi::OsStrExt, fs::MetadataExt},
     path::{Component, Path, PathBuf},
 };
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
+use hotdesk_files::open_plain;
 use hotdesk_repository::{Alias, Git, Lost, Repository, project};
 use hotdesk_rules::{Access, Link, Mount, Rule};
 
@@ -106,11 +107,20 @@ fn writable(rules: &[Rule]) -> Vec<&Path> {
 }
 
 fn check_links_in(path: &Path, writable: &[&Path]) -> Result<()> {
-    let (links, _) = links(path);
-    refuse_links(path, links, writable)
+    follow_in(path, writable).map(|_| ())
 }
 
-fn refuse_links(path: &Path, links: Vec<PathBuf>, writable: &[&Path]) -> Result<()> {
+/// Resolves the links. Fails if one of them is in a folder that a VM can write to, or if this cannot be found
+/// out.
+fn follow_in(path: &Path, writable: &[&Path]) -> Result<PathBuf> {
+    let (links, end) = links(path);
+    for place in links.iter().chain([&real(&end)]) {
+        ensure!(
+            !is_second_path(place),
+            "{} cannot be compared with the folders that an agent can change. Use the usual path instead",
+            path.display()
+        );
+    }
     let is_writable = |link: &Path| writable.iter().any(|folder| link.starts_with(folder));
     if let Some(link) = links.into_iter().find(|link| is_writable(link)) {
         bail!(
@@ -120,7 +130,14 @@ fn refuse_links(path: &Path, links: Vec<PathBuf>, writable: &[&Path]) -> Result<
             link.display()
         );
     }
-    Ok(())
+    Ok(end)
+}
+
+/// Whether this is a place where macOS shows every file a second time. Links to it stay as they are when they
+/// are resolved, so the same file has two real paths.
+fn is_second_path(path: &Path) -> bool {
+    let is_hidden = |name: &std::ffi::OsStr| name.as_bytes().starts_with(b".");
+    path.starts_with("/System/Volumes") || path.iter().nth(1).is_some_and(is_hidden)
 }
 
 /// Finds everything that has to be mounted so that the project and the added folders work.
@@ -207,7 +224,11 @@ fn find_outside(system: &'static [&str], request: &Request, git: &Git) -> Result
         let path = &added_folder.path;
         if let Some((folder, user)) = writable.iter().find(|(outer, _)| path.starts_with(outer)) {
             let reason = if folder == user {
-                format!("{} has to be writable", folder.display())
+                let is_reason = |added: &&Added| !added.read_only && added.path == *user;
+                let origin = added.iter().find(is_reason);
+                let origin = origin.and_then(|added| added.origin.as_ref());
+                let origin = origin.map_or_else(String::new, |origin| format!(" for {origin}"));
+                format!("{} has to be writable{origin}", folder.display())
             } else {
                 format!("{} needs to write to {}", user.display(), folder.display())
             };
@@ -260,7 +281,11 @@ fn resolve(folders: &[Added], limits: &Limits, warnings: &mut Vec<String>) -> Re
         }
         match added.iter_mut().find(|other| other.path == folder) {
             // Writable wins.
-            Some(other) => other.read_only &= wanted.read_only,
+            Some(other) if other.read_only && !wanted.read_only => {
+                other.read_only = false;
+                other.origin.clone_from(&wanted.origin);
+            }
+            Some(_) => {}
             None => added.push(Added {
                 path: folder,
                 ..wanted.clone()
@@ -292,9 +317,37 @@ impl Folders {
     /// them, because it could then name any file. The file itself may be within reach: an agent only decides
     /// about its content then.
     pub fn follow(&self, file: &Path, state: &Path) -> Result<PathBuf> {
-        let (links, real) = links(file);
-        refuse_links(file, links, &self.within_reach(state))?;
-        Ok(real)
+        follow_in(file, &self.within_reach(state))
+    }
+
+    /// Fails if an agent could have chosen a folder that a file with settings names, through a link that it can
+    /// change. Somebody who writes an option looks at the folder now, but such a file stays the same.
+    pub fn check_added(&self, added: &[Added], state: &Path) -> Result<()> {
+        for folder in added.iter().filter(|added| added.origin.is_some()) {
+            let check = || {
+                // An agent has no influence on this path. Another session can put a link there at any moment, so
+                // it must not be resolved again: what is mounted has to be the same folder without that.
+                let wanted = self.follow(&folder.path, state)?;
+                let number = |path: &Path| {
+                    let metadata = open_plain(path)?.metadata()?;
+                    Ok::<_, anyhow::Error>((metadata.dev(), metadata.ino()))
+                };
+                let wanted = number(&wanted)
+                    .with_context(|| format!("cannot open {}", folder.path.display()))?;
+                let is_wanted = |rule: &Rule| match rule {
+                    Rule::Mount(mount) => number(&mount.source).is_ok_and(|found| found == wanted),
+                    _ => false,
+                };
+                ensure!(
+                    self.rules.iter().any(is_wanted),
+                    "{} is changing at the moment",
+                    folder.path.display()
+                );
+                Ok(())
+            };
+            folder.explain(check())?;
+        }
+        Ok(())
     }
 
     /// Everything that a VM of this repository could write to
@@ -401,12 +454,8 @@ impl Limits {
                 own.display()
             );
         }
-        // macOS has hidden folders there that contain a second path to every file.
         ensure!(
-            !folder
-                .iter()
-                .nth(1)
-                .is_some_and(|name| name.as_bytes().starts_with(b".")),
+            !is_second_path(folder),
             "{name} cannot be used in a VM. Use the usual path of this folder"
         );
         let is_temporary = TEMPORARY
@@ -751,6 +800,163 @@ mod tests {
             );
             assert!(message.contains(&reason), "{message}");
         }
+    }
+
+    #[test]
+    fn only_an_option_can_lead_through_a_link_of_an_agent() {
+        let host = Host::new();
+        fs::create_dir_all(host.path("own/data")).unwrap();
+        symlink("../own/data", host.path("main/data")).unwrap();
+        symlink("data", host.path("own/link")).unwrap();
+        let check = |path: &str, origin: Option<&str>| {
+            let added = [Added {
+                path: host.path(path),
+                read_only: true,
+                origin: origin.map(ToOwned::to_owned),
+            }];
+            let request = Request {
+                current: &host.path("main"),
+                added: &added,
+                other_worktrees: true,
+                home: &host.path(""),
+                own: &[],
+            };
+            let folders = find_outside(&[], &request, &Git::new("false".into())).unwrap();
+            folders.check_added(&added, &host.path("state"))
+        };
+        check("main/data", None).unwrap();
+        for path in ["own/data", "own/link"] {
+            check(path, Some("the mount 'a'")).unwrap();
+        }
+        let error = check("main/data", Some("the mount 'a'")).unwrap_err();
+        let error = format!("{error:#}");
+        assert!(error.contains("cannot use the mount 'a': "), "{error}");
+        assert!(error.contains("an agent can change"), "{error}");
+    }
+
+    #[test]
+    fn a_link_that_changes_all_the_time_never_leads_elsewhere() {
+        use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+
+        let host = Host::new();
+        let secret = host.path("own/secret");
+        fs::create_dir_all(&secret).unwrap();
+        let data = host.path("main/data");
+        fs::create_dir(&data).unwrap();
+        symlink("../own/secret", host.path("main/link")).unwrap();
+        let added = [Added {
+            path: data.clone(),
+            read_only: false,
+            origin: Some("the mount 'a'".to_owned()),
+        }];
+        let git = Git::new("false".into());
+        let has_ended = AtomicBool::new(false);
+        let (mut reached, mut wrong) = (0, 0);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let (aside, link) = (host.path("main/aside"), host.path("main/link"));
+                while !has_ended.load(Relaxed) {
+                    let _ = fs::rename(&data, &aside);
+                    let _ = fs::rename(&link, &data);
+                    let _ = fs::rename(&data, &link);
+                    let _ = fs::rename(&aside, &data);
+                }
+            });
+            let start = std::time::Instant::now();
+            while reached < 50 && start.elapsed().as_secs() < 20 {
+                let request = Request {
+                    current: &host.path("main"),
+                    added: &added,
+                    other_worktrees: false,
+                    home: &host.path(""),
+                    own: &[],
+                };
+                let Ok(folders) = find_outside(&[], &request, &git) else {
+                    continue;
+                };
+                let is_secret =
+                    |rule: &Rule| matches!(rule, Rule::Mount(mount) if mount.source == secret);
+                if folders.rules.iter().any(is_secret) {
+                    reached += 1;
+                    // The right moment is short.
+                    for _ in 0..50 {
+                        let result = folders.check_added(&added, &host.path("state"));
+                        wrong += usize::from(result.is_ok());
+                    }
+                }
+            }
+            has_ended.store(true, Relaxed);
+        });
+        assert_eq!(wrong, 0, "of {reached}");
+        assert!(reached > 0);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_second_path_to_a_file_is_refused() {
+        let host = Host::new();
+        fs::write(host.path("own"), "").unwrap();
+        let folders = host.find("main", &[], true).unwrap();
+        let state = host.path("state");
+        for start in ["/System/Volumes/Data", "/system/volumes/data", "/.nofollow"] {
+            for file in ["main/file", "own", "missing"] {
+                let path = host.path(file);
+                let path = PathBuf::from(format!("{start}{}", path.display()));
+                // On some volumes, macOS turns it into the usual path.
+                if real(&path) == host.path(file) {
+                    continue;
+                }
+                assert!(folders.follow(&path, &state).is_err(), "{}", path.display());
+                assert!(folders.check_out_of_reach(&path, &state).is_err());
+                // Also if only a link leads there
+                let link = host.path("link");
+                symlink(&path, &link).unwrap();
+                assert!(folders.follow(&link, &state).is_err(), "{}", path.display());
+                fs::remove_file(link).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn a_folder_that_makes_another_one_writable_is_named() {
+        let host = Host::new();
+        fs::create_dir_all(host.path("own/in")).unwrap();
+        let added = |path: &str, read_only, origin: Option<&str>| Added {
+            path: host.path(path),
+            read_only,
+            origin: origin.map(ToOwned::to_owned),
+        };
+        let added = [
+            added("own/in", true, None),
+            added("own", true, Some("the mount 'a'")),
+            added("own", false, Some("the mount 'b'")),
+        ];
+        let request = Request {
+            current: &host.path("main"),
+            added: &added,
+            other_worktrees: true,
+            home: &host.path(""),
+            own: &[],
+        };
+        let error = find_outside(&[], &request, &Git::new("false".into())).unwrap_err();
+        let error = format!("{error:#}");
+        assert!(
+            error.contains("has to be writable for the mount 'b'"),
+            "{error}"
+        );
+        let added = [Added {
+            path: host.path("main"),
+            ..added[1].clone()
+        }];
+        let request = Request {
+            added: &added,
+            ..request
+        };
+        let error = find_outside(&[], &request, &Git::new("false".into())).unwrap_err();
+        assert!(
+            format!("{error:#}").ends_with("main has to be writable"),
+            "{error:#}"
+        );
     }
 
     #[test]

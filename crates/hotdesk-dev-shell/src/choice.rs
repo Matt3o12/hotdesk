@@ -53,15 +53,15 @@ impl FromStr for Choice {
 }
 
 impl Choice {
-    /// Makes a relative folder start here, and not where the user is.
+    /// Replaces the folder, if the user has named one.
     #[must_use]
-    pub fn starting_at(self, start: &Path, home: &Path) -> Self {
+    pub fn with_folder(self, change: impl FnOnce(&Path) -> PathBuf) -> Self {
         match self {
             Self::Named {
                 folder: Some(folder),
                 name,
             } => Self::Named {
-                folder: Some(start.join(expand(&folder, home)).components().collect()),
+                folder: Some(change(&folder)),
                 name,
             },
             other => other,
@@ -87,14 +87,6 @@ impl fmt::Display for Choice {
                 write!(formatter, "{folder}{mark}{name}")
             }
         }
-    }
-}
-
-/// The user's shell only does this for options, not for a variable in quotes.
-pub fn expand(folder: &Path, home: &Path) -> PathBuf {
-    match folder.strip_prefix("~") {
-        Ok(rest) => home.join(rest),
-        Err(_) => folder.to_owned(),
     }
 }
 
@@ -131,25 +123,10 @@ mod tests {
     }
 
     #[test]
-    fn a_relative_folder_can_start_elsewhere() {
-        for (text, expected) in [
-            ("./a#ci", "/start/a#ci"),
-            ("~/a", "/home/a"),
-            ("/a", "/a"),
-            ("ci", "ci"),
-            ("none", "none"),
-        ] {
+    fn only_the_folder_is_replaced() {
+        for (text, expected) in [("./a#ci", "/b#ci"), ("ci", "ci"), ("none", "none")] {
             let choice = text.parse::<Choice>().unwrap();
-            let choice = choice.starting_at(Path::new("/start"), Path::new("/home"));
-            assert_eq!(choice.to_string(), expected);
+            assert_eq!(choice.with_folder(|_| "/b".into()).to_string(), expected);
         }
-    }
-
-    #[test]
-    fn the_home_folder_has_a_short_name() {
-        let home = Path::new("/home");
-        assert_eq!(expand(Path::new("~/a"), home), Path::new("/home/a"));
-        assert_eq!(expand(Path::new("~"), home), Path::new("/home"));
-        assert_eq!(expand(Path::new("a/~"), home), Path::new("a/~"));
     }
 }

@@ -2,7 +2,8 @@
 
 use std::{
     env,
-    fmt::Display,
+    ffi::OsString,
+    fmt::{Display, Write},
     fs,
     io::ErrorKind,
     path::{Path, PathBuf},
@@ -10,7 +11,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail};
-use hotdesk_config::{Config, Layer, Source, Switch};
+use hotdesk_config::{Config, Layer, Source, Switch, resolve};
 use hotdesk_dev_shell::Choice;
 use hotdesk_folders::{Added, Folders, real};
 use hotdesk_notice::printable;
@@ -63,8 +64,9 @@ impl Configuration {
         if let Some(project) = configuration.files.project.clone() {
             configuration.add_file(&project, home)?;
         }
-        configuration.add_variables()?;
-        configuration.add_options(cli);
+        let current = env::current_dir().context("cannot use the current folder")?;
+        configuration.add_variables(cli, &|name| env::var_os(name), &current, home)?;
+        configuration.add_options(cli, &current, home);
         configuration.add_mounts();
         Ok(configuration)
     }
@@ -80,29 +82,43 @@ impl Configuration {
         let folder = path.parent().unwrap_or(path);
         self.add(
             layer,
-            choice.map(|choice| choice.starting_at(folder, home)),
+            choice.map(|choice| starting_at(choice, folder, home)),
             &Source::File(path.to_owned()),
         );
         Ok(())
     }
 
-    fn add_variables(&mut self) -> Result<()> {
-        let layer = Layer {
-            memory: variable(MEMORY)?,
-            ..Layer::default()
-        };
-        self.add(layer, None, &Source::Variable(MEMORY));
-        let layer = Layer {
-            cpus: variable(CPUS)?,
-            ..Layer::default()
-        };
-        self.add(layer, None, &Source::Variable(CPUS));
-        let choice = variable(DEV_SHELL)?;
-        self.add(Layer::default(), choice, &Source::Variable(DEV_SHELL));
+    /// An option also wins over a variable that is not usable.
+    fn add_variables(
+        &mut self,
+        cli: &Cli,
+        read: &dyn Fn(&str) -> Option<OsString>,
+        current: &Path,
+        home: &Path,
+    ) -> Result<()> {
+        if cli.memory.is_none() {
+            let layer = Layer {
+                memory: variable(MEMORY, read)?,
+                ..Layer::default()
+            };
+            self.add(layer, None, &Source::Variable(MEMORY));
+        }
+        if cli.cpus.is_none() {
+            let layer = Layer {
+                cpus: variable(CPUS, read)?,
+                ..Layer::default()
+            };
+            self.add(layer, None, &Source::Variable(CPUS));
+        }
+        if cli.dev_shell.is_none() {
+            let choice = variable(DEV_SHELL, read)?;
+            let choice = choice.map(|choice| starting_at(choice, current, home));
+            self.add(Layer::default(), choice, &Source::Variable(DEV_SHELL));
+        }
         Ok(())
     }
 
-    fn add_options(&mut self, cli: &Cli) {
+    fn add_options(&mut self, cli: &Cli, current: &Path, home: &Path) {
         let layer = Layer {
             memory: cli.memory,
             ..Layer::default()
@@ -114,6 +130,7 @@ impl Configuration {
         };
         self.add(layer, None, &Source::Option("--cpus"));
         let choice = cli.dev_shell.clone();
+        let choice = choice.map(|choice| starting_at(choice, current, home));
         self.add(Layer::default(), choice, &Source::Option("--dev-shell"));
     }
 
@@ -124,6 +141,7 @@ impl Configuration {
             .iter()
             .map(|option| (real(&option.path), option.read_only))
             .collect();
+        let global = Source::File(self.files.global.clone());
         for (name, setting) in &mut self.config.mounts.0 {
             let Switch(Some(mount)) = &mut setting.value else {
                 continue;
@@ -135,10 +153,18 @@ impl Configuration {
                 mount.read_only = same().all(|(_, read_only)| *read_only);
                 setting.source = Source::Option(ADD_DIR);
             } else {
+                let mut origin = format!("the mount '{name}' in {}", setting.source);
+                if setting.source == global {
+                    // It may only be in the way of this project.
+                    let _ = write!(
+                        origin,
+                        " ('{name} = false' in the project file switches it off)"
+                    );
+                }
                 self.added.push(Added {
                     path: mount.path.clone(),
                     read_only: mount.read_only,
-                    origin: Some(format!("the mount '{name}' in {}", setting.source)),
+                    origin: Some(origin),
                 });
             }
         }
@@ -183,9 +209,10 @@ impl Configuration {
         format!("{}\n\n{}", lines.join("\n"), self.config.show())
     }
 
-    /// Fails if a VM could change one of the files, or create one that is missing. They decide what the next VM
-    /// gets. `state` is a folder that the VM can write to besides those of the project.
+    /// Fails if a VM could change what the next one gets: one of the files, also if it is still missing, or a
+    /// link on the way to a mount. `state` is a folder that the VM can write to besides those of the project.
     pub fn check_out_of_reach(&self, folders: &Folders, state: &Path) -> Result<()> {
+        folders.check_added(&self.added, state)?;
         let Files {
             global,
             has_global,
@@ -241,16 +268,24 @@ impl Files {
     }
 }
 
+fn starting_at(choice: Choice, folder: &Path, home: &Path) -> Choice {
+    choice.with_folder(|path| resolve(path, folder, home))
+}
+
 /// An empty variable counts as missing, like for paths.
-fn variable<T: FromStr<Err: Display>>(name: &str) -> Result<Option<T>> {
-    match env::var(name) {
-        Ok(text) if !text.is_empty() => text
-            .parse()
-            .map(Some)
-            .map_err(|error| anyhow!("{name} is not usable: {error}")),
-        Err(env::VarError::NotUnicode(_)) => bail!("{name} is not usable"),
-        _ => Ok(None),
-    }
+fn variable<T: FromStr<Err: Display>>(
+    name: &str,
+    read: &dyn Fn(&str) -> Option<OsString>,
+) -> Result<Option<T>> {
+    let Some(text) = read(name).filter(|text| !text.is_empty()) else {
+        return Ok(None);
+    };
+    let Some(text) = text.to_str() else {
+        bail!("{name} is not usable");
+    };
+    text.parse()
+        .map(Some)
+        .map_err(|error| anyhow!("{name} is not usable: {error}"))
 }
 
 #[cfg(test)]
@@ -277,9 +312,45 @@ mod tests {
         configuration
             .add_file(&file, Path::new("/home/me"))
             .unwrap();
-        configuration.add_options(&cli);
+        configuration.add_options(&cli, folder, Path::new("/home/me"));
         configuration.add_mounts();
         configuration
+    }
+
+    #[test]
+    fn an_option_wins_over_a_variable_that_is_not_usable() {
+        let folder = tempfile::tempdir().unwrap();
+        for (variable, option, value) in [
+            (MEMORY, "--memory", "5G"),
+            (CPUS, "--cpus", "2"),
+            (DEV_SHELL, "--dev-shell", "none"),
+        ] {
+            let mut configuration = configuration(folder.path(), "", &[]);
+            let read = |name: &str| (name == variable).then(|| "not valid".into());
+            let mut add = |options: &[&str]| {
+                let cli = Cli::parse_from([&["hotdesk"], options, &["shell"]].concat());
+                configuration.add_variables(&cli, &read, folder.path(), folder.path())
+            };
+            add(&[option, value]).unwrap();
+            let error = add(&[]).unwrap_err().to_string();
+            assert!(error.contains(variable), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_global_mount_can_be_switched_off_by_the_project() {
+        let folder = tempfile::tempdir().unwrap();
+        let origin = |is_global| {
+            let mut configuration = configuration(folder.path(), "[mounts]\na = \"/a\"", &[]);
+            if is_global {
+                configuration.files.global = folder.path().join("hotdesk.toml");
+            }
+            configuration.added.clear();
+            configuration.add_mounts();
+            configuration.added[0].origin.clone().unwrap()
+        };
+        assert!(origin(true).contains("'a = false' in the project file"));
+        assert!(!origin(false).contains("false"));
     }
 
     #[test]
@@ -329,7 +400,13 @@ mod tests {
         };
         let expected = format!("{}/shells#ci", folder.path().display());
         assert_eq!(shell(&[]), Some(expected));
-        assert_eq!(shell(&["--dev-shell", "./a"]).as_deref(), Some("./a"));
+        // In these tests, the user is in the same folder.
+        let expected = format!("{}/a", folder.path().display());
+        assert_eq!(shell(&["--dev-shell", "./b/../a"]), Some(expected));
+        assert_eq!(
+            shell(&["--dev-shell", "~/a"]).as_deref(),
+            Some("/home/me/a")
+        );
     }
 
     #[test]

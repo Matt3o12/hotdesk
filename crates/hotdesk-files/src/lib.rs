@@ -101,6 +101,23 @@ pub struct Opened {
 /// Opens a file for reading. No part of the absolute path may be a link: if somebody has put one there since the
 /// path was checked, this fails.
 pub fn open(path: &Path, max: u64) -> Result<Opened> {
+    let file = open_plain(path)?;
+    let metadata = file.metadata()?;
+    // Reading something else could take forever.
+    ensure!(metadata.is_file(), "this is not a file");
+    ensure!(
+        metadata.len() <= max,
+        "this is too large, {max} bytes are possible"
+    );
+    Ok(Opened {
+        file,
+        max,
+        executable: metadata.permissions().mode() & 0o111 != 0,
+    })
+}
+
+/// Opens a file or folder. Fails if any part of the absolute path is a link.
+pub fn open_plain(path: &Path) -> Result<File> {
     // Without waiting, in case it is something like a pipe
     let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
     let mut opened = openat(CWD, "/", flags | OFlags::DIRECTORY, Mode::empty())?;
@@ -119,19 +136,7 @@ pub fn open(path: &Path, max: u64) -> Result<Opened> {
         };
         opened = openat(&opened, name, flags | kind, Mode::empty())?;
     }
-    let file = File::from(opened);
-    let metadata = file.metadata()?;
-    // Reading something else could take forever.
-    ensure!(metadata.is_file(), "this is not a file");
-    ensure!(
-        metadata.len() <= max,
-        "this is too large, {max} bytes are possible"
-    );
-    Ok(Opened {
-        file,
-        max,
-        executable: metadata.permissions().mode() & 0o111 != 0,
-    })
+    Ok(File::from(opened))
 }
 
 impl Opened {
