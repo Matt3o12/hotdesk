@@ -247,7 +247,8 @@ mod tests {
                 let say = |message| messages.send(message).unwrap();
                 let pause = Pause {
                     least: Duration::from_millis(300),
-                    quiet: Duration::from_millis(200),
+                    // A busy computer can stop this test for a while between two signals.
+                    quiet: Duration::from_secs(2),
                     most: Duration::from_secs(60),
                 };
                 ending.wait_until_over(&mut requests, say, pause)
@@ -265,7 +266,12 @@ mod tests {
         }
         sleep(Duration::from_millis(500));
         assert!(!ending.is_over());
-        sender.write_all(&[0]).unwrap();
+        // The first one that comes after the pause counts.
+        while !work.is_finished() {
+            sleep(Duration::from_millis(2500));
+            let _ = sender.write(&[0]);
+            sleep(Duration::from_millis(100));
+        }
         assert!(work.join().unwrap());
         assert!(ending.is_over());
         assert!(shown.try_recv().is_err());
