@@ -54,26 +54,26 @@ impl Step {
         loss: None,
     };
 
-    /// `kept` is what the session saves after this, such as "the caches", if anything.
-    pub fn storing(kept: Option<&str>) -> Self {
-        let loss = "what programs have written last may be missing in your folders";
+    /// `kept` is what the session saves after this, such as "the caches", if anything. `finishes` is what the VM may have
+    /// to finish before that. Nobody knows yet whether there is something.
+    pub fn storing(kept: Option<&str>, finishes: &[Finish]) -> Self {
+        let mut losses = vec!["what programs have written last may be missing in your folders"];
+        losses.extend(finishes.iter().map(|finish| finish.loss));
+        let kept = kept.map(lost);
         Self {
             doing: "making sure that your folders contain everything".into(),
-            loss: Some(match kept {
-                Some(kept) => format!("{kept} of this session are lost, and {loss}").into(),
-                None => loss.into(),
-            }),
+            loss: Some(list(kept.as_deref().into_iter().chain(losses)).into()),
         }
     }
 
-    pub fn asking(kept: Option<&str>) -> Self {
-        let loss = "it is not remembered";
+    /// `finishes` is what the VM still has to finish.
+    pub fn asking(kept: Option<&str>, finishes: &[&Finish]) -> Self {
+        let losses = finishes.iter().map(|finish| finish.loss);
+        let kept = kept.map(lost);
+        let losses = std::iter::once("it is not remembered").chain(losses);
         Self {
             doing: "reading what to remember for the next session".into(),
-            loss: Some(match kept {
-                Some(kept) => format!("{loss}, and {kept} of this session are lost").into(),
-                None => loss.into(),
-            }),
+            loss: Some(list(losses.chain(kept.as_deref())).into()),
         }
     }
 
@@ -84,15 +84,14 @@ impl Step {
         }
     }
 
-    /// `kept` is the same as before.
-    pub fn finishing(finish: &Finish, kept: Option<&str>) -> Self {
-        let loss = finish.loss;
+    /// `others` is what comes after this one.
+    pub fn finishing(finish: &Finish, others: &[&Finish], kept: Option<&str>) -> Self {
+        let others = others.iter().map(|finish| finish.loss);
+        let kept = kept.map(lost);
+        let losses = std::iter::once(finish.loss).chain(others);
         Self {
             doing: format!("saving {}", finish.title).into(),
-            loss: Some(match kept {
-                Some(kept) => format!("{loss}, and {kept} of this session are lost").into(),
-                None => loss.into(),
-            }),
+            loss: Some(list(losses.chain(kept.as_deref())).into()),
         }
     }
 
@@ -112,6 +111,21 @@ impl Step {
             self.doing,
             loss.unwrap_or_default()
         )
+    }
+}
+
+fn lost(kept: &str) -> String {
+    format!("{kept} of this session are lost")
+}
+
+/// Joins sentences.
+pub fn list<'a>(parts: impl IntoIterator<Item = &'a str>) -> String {
+    let parts: Vec<_> = parts.into_iter().collect();
+    match parts.as_slice() {
+        [] => String::new(),
+        [one] => (*one).to_owned(),
+        [one, other] => format!("{one}, and {other}"),
+        [first @ .., last] => format!("{}, and {last}", first.join(", ")),
     }
 }
 
@@ -260,7 +274,7 @@ mod tests {
         // This one has ended the session.
         sender.write_all(&[0]).unwrap();
         let ending = Arc::new(Ending::new());
-        assert!(ending.set_step(Step::storing(None)));
+        assert!(ending.set_step(Step::storing(None, &[])));
         assert!(!ending.set_step(Step::saving("the caches")));
         let (messages, shown) = channel();
         let work = spawn({
@@ -323,9 +337,32 @@ mod tests {
             "still cleaning up. Pressing Ctrl-C again quits at once"
         );
         assert_eq!(
-            Step::storing(None).warning(),
+            Step::storing(None, &[]).warning(),
             "still making sure that your folders contain everything. Pressing Ctrl-C again quits at once, but then \
              what programs have written last may be missing in your folders"
+        );
+        let builds = Finish {
+            title: "the results",
+            loss: "they have to be built again",
+            is_needed: "true",
+            script: "",
+        };
+        let loss = |step: Step| step.loss.unwrap().into_owned();
+        let kept = Some("the caches");
+        assert_eq!(
+            loss(Step::storing(kept, std::slice::from_ref(&builds))),
+            "the caches of this session are lost, what programs have written last may be missing in your folders, and \
+             they have to be built again"
+        );
+        assert_eq!(
+            loss(Step::asking(kept, &[&builds])),
+            "it is not remembered, they have to be built again, and the caches of this session are lost"
+        );
+        // The VM has said that there is nothing.
+        assert_eq!(loss(Step::asking(None, &[])), "it is not remembered");
+        assert_eq!(
+            loss(Step::finishing(&builds, &[], kept)),
+            "they have to be built again, and the caches of this session are lost"
         );
         assert_eq!(
             Step::saving("the caches").farewell(),

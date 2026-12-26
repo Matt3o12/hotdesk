@@ -231,10 +231,12 @@ pub fn run(setup: &Setup, signals: &Signals) -> Result<Outcome> {
     let ended_by_itself = matches!(result, Ok(End::Program(_))) && signals.stop().is_none();
     state.leave(&terminal, ended_by_itself);
     if state.unsaved {
-        notice(
-            "the VM did not confirm that everything is stored. What programs have written last \
-             may be missing in your folders",
-        );
+        let folders = "What programs have written last may be missing in your folders";
+        let others = setup.plan.finishes.iter().map(|finish| finish.loss);
+        let losses = ending::list(std::iter::once(folders).chain(others));
+        notice(format!(
+            "the VM did not confirm that everything is stored. {losses}"
+        ));
     }
     if let Some(Err(_)) = state.answer {
         notice("what the next session should remember is lost, because you did not want to wait");
@@ -654,7 +656,7 @@ fn run_in_vm(
     state.connected = login.exists();
     signals.set_vm(vm.run.vm_process()?);
     signals.begin_step(if state.connected {
-        Step::storing(title)
+        Step::storing(title, &setup.plan.finishes)
     } else {
         Step::CLEANING_UP
     });
@@ -673,11 +675,11 @@ fn run_in_vm(
     state.unsaved = flushed.is_err();
     // Otherwise, the VM does not answer.
     if !state.unsaved {
+        let parts = flushed.as_deref().unwrap_or_default();
         if let Some(question) = &setup.question {
-            signals.begin_step(Step::asking(title));
+            signals.begin_step(Step::asking(title, parts));
             state.answer = vm.answer(question.script, &root);
         }
-        let parts = flushed.as_deref().unwrap_or_default();
         state.unfinished = finish_parts(parts, title, &mut vm, &root, signals);
         signals.begin_step(title.map_or(Step::CLEANING_UP, Step::saving));
     }
@@ -715,15 +717,16 @@ fn finish_parts(
     root: &Connection,
     signals: &Signals,
 ) -> Vec<String> {
-    let parts = parts.iter().filter_map(|part| {
-        signals.begin_step(Step::finishing(part, title));
+    let messages = parts.iter().enumerate().filter_map(|(position, part)| {
+        let others = parts.get(position + 1..).unwrap_or_default();
+        signals.begin_step(Step::finishing(part, others, title));
         let reason = vm.finish_part(part, root).err()?;
         let Finish { title, loss, .. } = part;
         Some(format!(
             "{title} is not saved completely: {reason:#}. {loss}"
         ))
     });
-    parts.collect()
+    messages.collect()
 }
 
 fn prepare_in_vm(setup: &Setup, preparation: &Preparation, signals: &Signals) -> Result<End> {

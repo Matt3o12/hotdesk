@@ -3637,6 +3637,25 @@ class ForcedExit(CacheTest):
         self.assertIn("Nix has to build again", self.force(process))
         self.assertEqual(self.use("cat rust/target/file"), "old\n")
 
+    def test_while_the_folders_are_stored(self):
+        """The VM does not answer, so nobody knows whether there is something that Nix has built."""
+        script = """
+            printf '#!/bin/sh\\nsleep 100\\n' | sudo tee /usr/local/bin/sync > /dev/null
+            sudo chmod +x /usr/local/bin/sync
+            echo ready; read -r _
+        """
+        loss = "Nix has to build again what is not saved yet"
+        process = self.start(script)
+        process.stdin.write(b"\n")
+        process.stdin.flush()
+        time.sleep(1)
+        doing = "making sure that your folders contain everything"
+        self.interrupt(process, doing, loss)
+        process.send_signal(signal.SIGINT)
+        _, stderr = process.communicate(timeout=TIMEOUT)
+        self.assertIn("did not confirm", stderr.decode())
+        self.assertIn(loss, stderr.decode())
+
     def test_with_the_keyboard(self):
         variables = {"HOTDESK_PROJECT_CONFIG": self.file}
         command = ("shell", "-ec", self.HANG)
