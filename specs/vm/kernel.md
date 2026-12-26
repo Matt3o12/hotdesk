@@ -1,20 +1,21 @@
 # Kernel
 
-hotdesk brings its own small Linux kernel, because nothing else influences the start time
-[as much](../../docs/boot-time-findings.md). The usual kernels support all kinds of hardware, and a VM needs
-almost none of it.
+hotdesk ships its own minimal Linux kernel because kernel initialization dominates VM
+[startup time](../../docs/boot-time-findings.md). General-purpose distribution kernels carry drivers for
+hundreds of hardware devices that a VM never uses.
 
-Everything is built in, and there are no modules that could be loaded later. This makes the start faster. In
-return, a missing feature needs a new kernel and cannot be added in a session.
+Everything needed is compiled directly into the kernel with no loadable modules, keeping boot times short. The
+trade-off is that missing kernel features cannot be loaded dynamically at runtime and require a kernel rebuild.
 
-It supports what the [platforms](platforms.md) and the [extensions](../extensions/overview.md) need.
+The kernel enables only what the supported [platforms](platforms.md) and
+[extensions](../extensions/overview.md) require.
 
-The source comes from nixpkgs, so security fixes arrive with a normal update. The configuration is our own,
-and has to be checked for each new series of the kernel. It is built and cached
-[like the image](image.md#building-it).
+Kernel sources come from nixpkgs, so security patches arrive with regular flake updates; only the kernel
+configuration is maintained by hotdesk. The kernel is built and cached
+[just like the image](image.md#building-it).
 
-The variable `HOTDESK_KERNEL` names another kernel.
+Set `HOTDESK_KERNEL` to test or override the kernel.
 
 ## Later
 
-- A test that fails if VMs start slower than before
+- A benchmark check that fails if VM startup time regresses

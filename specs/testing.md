@@ -1,43 +1,43 @@
 # Testing
 
-Most of hotdesk only shows that it works with a real VM. The tests therefore have two levels:
+Most of hotdesk can only be verified with a real VM, so tests are split into two levels:
 
-| Level          | Covers                                                                                                    | Command           | Runs                             |
-| -------------- | --------------------------------------------------------------------------------------------------------- | ----------------- | -------------------------------- |
-| **Checks**     | Formatting, lints, unit tests, shell completion, the Home Manager module, links and examples in the specs | `nix flake check` | In CI, on Linux and macOS        |
-| **End to end** | The real command with real VMs                                                                            | `nix run .#e2e`   | On request, and before a release |
+| Level          | Covers                                                                                                     | Command           | Runs                            |
+| -------------- | ---------------------------------------------------------------------------------------------------------- | ----------------- | ------------------------------- |
+| **Checks**     | Formatting, lints, unit tests, shell completion, the Home Manager module, links, and examples in the specs | `nix flake check` | In CI, on Linux and macOS       |
+| **End to end** | The real CLI with real VMs                                                                                 | `nix run .#e2e`   | On demand, and before a release |
 
-New behaviour comes with a test on the lowest level that can show it.
+New behaviour comes with a test at the lowest level that can verify it.
 
-The checks start no VM and do not build its kernel and image. Only the end-to-end tests notice if one of these
-is broken.
+The fast checks do not start a VM or build the kernel and image. Only the end-to-end tests catch regressions
+in the kernel or image.
 
 ## End-to-end tests
 
-These tests use hotdesk like a person does, through its command line and, where it matters, a terminal. They
-need a computer that can start VMs: a [supported](vm/platforms.md) Mac or Linux computer, or a VM of hotdesk
-with [KVM](extensions/kvm.md). Hosted CI runners usually cannot do it, so a developer has to start them.
+These tests drive hotdesk the way a user does, through the CLI and, where relevant, a real terminal. They
+require a host that can run VMs: a [supported](vm/platforms.md) Mac or Linux machine, or a hotdesk VM with
+[KVM](extensions/kvm.md). Because hosted CI runners usually lack VM support, a developer runs them manually.
 
-Both platforms have the same tests. Only what the system or the computer does not support is skipped.
+Both platforms run the same test suite, skipping only tests for features the host does not support.
 
-The tests need no account and cost nothing. Claude Code itself runs, but talks to a stand-in for its API with
-fixed answers. No real login is ever used, and no VM reaches the internet. The user's configuration, caches
-and login are not touched.
+The tests require no account and incur no API cost. Claude Code runs for real, but talks to a mock API server
+that returns fixed responses. No real credentials are used, no VM accesses the internet, and the user's
+configuration, caches, and login are left untouched.
 
-Security promises are tested from the side of an attacker, often as root in the VM. Such a test tries to write
-to a read-only folder, for example, or prepares files so that the next VM sees more.
+Security guarantees are tested from an attacker's perspective, often as root inside the VM—for example,
+attempting to write to a read-only mount or planting files to expose extra host paths to the next VM.
 
-Every complete run measures the start time. No limit makes the test fail, so a person has to compare the
-numbers.
+Every full run records VM startup times. No threshold fails the test automatically, so regressions are caught
+by comparing the numbers.
 
 ## By hand
 
-The tests cannot show whether these work:
+Automated tests cannot verify:
 
-- logging in to Claude, and work with the real service
-- downloads from the internet, such as packages and container images
-- how a session looks and feels in a real terminal, and names of sessions in a real browser
+- logging in to Claude and working against the real service
+- downloading packages, container images, or other artifacts from the internet
+- interactive terminal behaviour and session URLs in a real browser
 
 ## Later
 
-- Start the image in CI on Linux, to notice a broken kernel or image without a developer's computer
+- Booting the image in Linux CI to catch a broken kernel or image without a developer's machine

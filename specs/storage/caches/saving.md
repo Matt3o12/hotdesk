@@ -1,16 +1,17 @@
 # Saving caches
 
-Every session works on its own copy of a cache. Sessions can therefore run at the same time without waiting
-for each other. The copy takes no time and no space until something changes.
+Each session works on its own copy of a cache, so concurrent sessions run without waiting on locks or stepping
+on each other. Creating the copy takes negligible time and space until files are modified.
 
-When a session ends, its copy replaces the saved one if anything has changed. Copies are not merged: the
-session that ends last wins. This is simple and never mixes two states, but the other session's downloads are
-lost.
+When a session ends, its copy replaces the saved cache if anything changed. Copies are not merged—the last
+session to exit wins. This keeps behaviour simple and avoids corrupted mixed states, though downloads from an
+earlier-exiting concurrent session are overwritten.
 
-Everything that still runs in the VM is stopped before a cache is saved, such as a server in the background.
-Saving is quick on a Mac, and can take longer on [Linux](../../vm/platforms.md#linux).
+All remaining processes in the VM (such as background servers) are stopped before saving begins. Saving is
+nearly instant on macOS, and can take longer on [Linux](../../vm/platforms.md#linux) if the filesystem does not
+support fast cloning.
 
-A cache is saved completely or not at all. After a crash, the next session starts with what was saved before.
-If hotdesk notices that a cache cannot be saved, it says so.
+Saves are atomic: a cache is saved completely or not at all. If a session crashes, the next session resumes
+from the last completed save. If saving fails, hotdesk reports the error.
 
-The setting `type` stands for this behaviour. So far, its only value is `copy`, which is also the default.
+The `type` setting controls this strategy. Currently, the only supported value is `copy` (the default).

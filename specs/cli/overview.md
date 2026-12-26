@@ -1,62 +1,65 @@
 # Command line
 
-`hotdesk` starts an agent in a new VM for the project in the current folder. A few more commands show and
-check what hotdesk does.
+`hotdesk` starts an agent in a fresh VM for the project in the current folder. Additional subcommands inspect
+running sessions, manage configuration and caches, and check the host environment.
 
 ```sh
 hotdesk claude                       # start Claude Code
-hotdesk --memory 8G claude --resume  # with an option for hotdesk and one for Claude
+hotdesk --memory 8G claude --resume  # pass an option to hotdesk and another to Claude
 hotdesk shell                        # open a shell in the same kind of VM
-hotdesk list                         # show the running sessions
+hotdesk list                         # show running sessions
 ```
 
-`hotdesk --help` and `hotdesk COMMAND --help` describe every detail.
+Run `hotdesk --help` or `hotdesk COMMAND --help` for full usage details.
 
 ## Starting an agent
 
-The word after `hotdesk` names a [profile](../configuration/profiles.md), which says which agent to start and
-with which settings. `claude` always exists unless the user has disabled it. An unknown name is an error that
-lists the profiles.
+The first argument after any hotdesk options names a [profile](../configuration/profiles.md), which determines
+which agent to start and how to configure it. The built-in `claude` profile is always available unless
+disabled. Passing an unknown name fails with an error listing the available profiles.
 
-Options for hotdesk come before the profile. Everything after it goes to the agent unchanged.
+Options for hotdesk come before the profile name. Everything after it is passed to the agent unchanged.
 
-The project is the Git worktree that contains the current folder. Without Git, it is the current folder
-itself. A repository that contains the whole home folder, for example with dotfiles, does not count.
+The project is the Git worktree containing the current folder, or the current folder itself if it is not inside
+a Git repository. A repository that covers the entire home folder (such as a dotfiles repo rooted at `~`) does
+not count as a project.
 
 ## Commands
 
-| Command    | Purpose                                                                                                   |
-| ---------- | --------------------------------------------------------------------------------------------------------- |
-| `shell`    | Open a [shell](shell.md) instead of an agent                                                              |
-| `list`     | Show the running [sessions](sessions.md)                                                                  |
-| `forward`  | Make a [port](../networking/forwarding/overview.md) of a running session available on the host            |
-| `config`   | Show the final [configuration](../configuration/overview.md) and where each value comes from              |
-| `cache`    | Show and delete what is [kept for projects](../storage/cleanup.md)                                        |
-| `projects` | Show and change to which [group](../configuration/project-groups.md#changing-an-answer) a project belongs |
-| `doctor`   | [Check](doctor.md) the computer and the configuration without starting a VM                               |
+| Command    | Purpose                                                                                               |
+| ---------- | ----------------------------------------------------------------------------------------------------- |
+| `shell`    | Open an interactive [shell](shell.md) instead of an agent                                             |
+| `list`     | Show running [sessions](sessions.md)                                                                  |
+| `forward`  | Forward a [port](../networking/forwarding/overview.md) from a running session to the host             |
+| `config`   | Show the resolved [configuration](../configuration/overview.md) and where each value came from        |
+| `cache`    | Inspect and delete [persistent project data](../storage/cleanup.md)                                   |
+| `projects` | Inspect and update [project group assignments](../configuration/project-groups.md#changing-an-answer) |
+| `doctor`   | [Check](doctor.md) the host and configuration without starting a VM                                   |
 
 ## Options
 
-| Option                           | Meaning                                                                                                     |
-| -------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `--memory`, `--cpus`             | The [size of the VM](../vm/overview.md#size)                                                                |
-| `--add-dir FOLDER`               | [Mount another folder](../vm/mounts.md#other-folders). Can be repeated. `:ro` at the end makes it read-only |
-| `--dev-shell SHELL`              | Use another [dev shell](../dev-shells/overview.md#choosing-a-shell), or `none`                              |
-| `--refresh-dev-shell`            | [Prepare the dev shell again](../dev-shells/preparing.md#when-a-shell-is-prepared-again)                    |
-| `--docker`, `--kvm`, `--rosetta` | Switch on an [extension](../extensions/overview.md)                                                         |
-| `--name NAME`                    | Choose the [name of the session](sessions.md#names)                                                         |
-| `--profile NAME`                 | Use a profile [for a shell](shell.md#with-a-profile), or show its settings with `config`                    |
+| Option                           | Meaning                                                                                              |
+| -------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `--memory`, `--cpus`             | Override the [VM size](../vm/overview.md#size)                                                       |
+| `--add-dir FOLDER`               | [Mount an extra host folder](../vm/mounts.md#other-folders) (repeatable; append `:ro` for read-only) |
+| `--dev-shell SHELL`              | Use a different [dev shell](../dev-shells/overview.md#choosing-a-shell), or `none`                   |
+| `--refresh-dev-shell`            | [Rebuild the dev shell](../dev-shells/preparing.md#when-a-shell-is-prepared-again) from scratch      |
+| `--docker`, `--kvm`, `--rosetta` | Enable an [extension](../extensions/overview.md)                                                     |
+| `--name NAME`                    | Set the [session name](sessions.md#names)                                                            |
+| `--profile NAME`                 | Use a profile [for a shell](shell.md#with-a-profile), or inspect its resolved settings with `config` |
 
-They count for one session and win over the [configuration](../configuration/overview.md#sources).
+Command-line options apply to a single session and take precedence over all
+[configuration sources](../configuration/overview.md#sources).
 
 ## Exit status
 
-The exit status is that of the agent. If hotdesk itself fails, it says so and returns 1, or 2 if it does not
-understand the command line. Ctrl-C during the start ends hotdesk after it has cleaned up.
-[Ending a session](../vm/ending.md) describes what Ctrl-C does later.
+hotdesk exits with the agent's exit status. If hotdesk itself fails, it reports the error and exits with `1`,
+or `2` for invalid command-line usage. Pressing Ctrl+C during startup cleans up and exits.
+[Ending a session](../vm/ending.md) describes how Ctrl+C behaves once the session is running.
 
 ## Completion
 
-The package contains completion for bash, fish and zsh. It knows commands, options and the names that exist,
-such as profiles, groups, sessions and the keys of shared caches. A new profile is there at once. If the
-configuration has a mistake, only the names in it are missing.
+The package ships shell completions for bash, fish, and zsh. Completions cover commands, options, and dynamic
+names such as profiles, project groups, running sessions, and shared cache keys. Newly added profiles appear
+immediately. If the configuration file has an error, completions still work, omitting only the names defined in
+the file.

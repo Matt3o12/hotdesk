@@ -1,37 +1,32 @@
 # Network sandbox
 
-**Nothing of this is built yet.** This file says what is agreed. Until then, the [network](overview.md) is not
-restricted.
+**Planned, not yet implemented.** Until it is built, VM [network access](overview.md) is unrestricted.
 
-The sandbox will limit which hosts a VM can reach. An agent that makes a mistake, or follows instructions from
-a website, then cannot reach every service of the user.
+The network sandbox restricts which hosts a VM can contact, so an agent that makes a mistake—or follows a
+prompt injection from an external page—cannot reach arbitrary internal services or send data anywhere it likes.
 
-## What is agreed
+## Allowed hosts
 
-Only allowed host names can be reached. The list comes from the configuration, with defaults for the agent
-itself. The [binary caches](../extensions/nix.md#binary-caches) in the configuration are allowed as well. If
-one of them redirects downloads to another host, that host has to be allowed too.
+A VM can only connect to explicitly allowed hostnames. You configure the allowlist, and hotdesk automatically
+adds endpoints required by the agent and any configured [Nix binary caches](../extensions/nix.md#binary-caches).
+If a binary cache redirects downloads to another host, that host must also be allowed.
 
-The resolved address is checked too, so that an allowed name cannot lead to the host or the local network.
-Internal servers have to be allowed explicitly.
+hotdesk validates resolved IP addresses as well, so an allowed hostname cannot resolve to the host machine or
+the local network unless internal servers are explicitly permitted.
 
-The user sees blocked attempts, and allowing a host should be easy. The agent must not be able to approve
-anything.
+Blocked connection attempts are surfaced to the user with an easy way to approve a host. An agent can never
+approve hosts itself.
 
-A special name will stand for the host, limited to chosen ports, for example for a database that runs there.
-It comes with the sandbox because it needs the same rules.
+## Services on the host
 
-[Logins](secrets.md) that a VM can use without seeing them are planned together with the sandbox.
+A dedicated hostname refers to the host machine, restricted to explicitly allowed ports—letting a VM connect to
+a local database on the host while keeping all other host services unreachable.
+
+## Logins
+
+Alongside the sandbox, VMs will be able to use [credentials without seeing the secret](secrets.md).
 
 ## Limits
 
-An agent can still send data to every allowed host. A list of allowed hosts makes leaks harder and does not
-prevent them.
-
-## Open questions
-
-- How does the user see blocked attempts, and how do they allow a host?
-- What does the list look like in the configuration, and which hosts are in it by default?
-- What happens if a program connects to an IP address without a name?
-- What is the special name for the host, and how are its ports chosen?
-- Can a VM reach the [forwarded ports](forwarding/overview.md) and the names of other VMs?
+An agent can still send data to any allowed host. An allowlist makes data exfiltration harder, but cannot
+prevent it completely.

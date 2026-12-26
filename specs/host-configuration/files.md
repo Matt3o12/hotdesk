@@ -1,7 +1,7 @@
 # Files
 
-`[files]` copies files of the host into the VM, for example the configuration of a tool that hotdesk does not
-know.
+`[files]` copies individual host files into the VM—for example, configuration for a tool hotdesk does not
+handle directly.
 
 ```toml
 [files]
@@ -9,29 +9,30 @@ ripgrep = "~/.config/ripgrep/config"
 npm = { source = "~/.config/vm/npmrc", target = "~/.npmrc" }
 ```
 
-A file appears at the same place as on the host, or at its `target`. It is copied when the session starts, and
-changes in the VM are lost. A program can be copied too, and stays executable.
+Each file is placed at the same path as on the host, or at `target` if specified. Files are copied at session
+start, so edits made inside the VM are discarded when the session ends. Executable files keep their executable
+bit.
 
-Large files are refused, because they would slow down every start. For those and for whole folders, use a
-[mounted folder](../vm/mounts.md#other-folders).
+Large files are rejected to avoid slowing down every startup. Use a
+[mounted folder](../vm/mounts.md#other-folders) for large files or entire directories.
 
-A copy cannot replace a file that hotdesk creates, such as the agent's state. It also cannot be in a mounted
-folder, a cache or a system folder of the VM. A `~/.gitconfig` is possible, see [Git](git.md).
+A copied file cannot overwrite files managed by hotdesk (such as agent state), nor can it target a mounted
+folder, a cache, or a VM system directory. Targeting `~/.gitconfig` is allowed; see [Git](git.md).
 
 ## Links
 
-Links to a file are followed, for example into the Nix store. A link that an agent can change is an error,
-because the agent could then choose any file of the user for the next VM. This concerns links in every folder
-that the session can write to, in other worktrees, and in the state of all
-[profiles](../configuration/profiles.md), whichever one starts.
+Symlinks to files are followed (for example, into the Nix store). A symlink that an agent can modify is an
+error, because the agent could otherwise point the next VM at arbitrary host files. This applies to symlinks in
+any folder writable by the session, in other worktrees, and in the state folder of every
+[profile](../configuration/profiles.md), regardless of which profile is started.
 
-hotdesk does not notice if only an agent in another project can change the link. It also forgets the state of
-a profile that was removed, and the usual folder of the agent once every profile that uses it is disabled.
-Links that an agent has left there before are followed again.
+hotdesk cannot detect if only an agent in another project can modify the symlink. It also stops tracking the
+state folder of a removed profile, and the agent's default state folder once every profile using it is disabled;
+any symlinks an agent left behind there will be followed again.
 
-A link that leads into the Nix store in the end is always possible, for example one of Home Manager in the
-agent's state. An agent that changes it can only choose another file from the store, and those
-[are open to it anyway](../agents/claude/settings.md#files-from-the-nix-store).
+A symlink that ultimately resolves into the Nix store is always allowed (for example, one managed by Home Manager
+inside an agent's state folder). Even if an agent modifies it, it can only point to another file in the Nix
+store, which is [already accessible to it](../agents/claude/settings.md#files-from-the-nix-store).
 
-The file itself can be in a folder that an agent can write to. The agent then decides what the next VM gets,
-but only from what it has written itself.
+The target file itself may reside in a writable folder; in that case, the agent can control the file's contents
+for the next VM, but cannot exfiltrate other host files.

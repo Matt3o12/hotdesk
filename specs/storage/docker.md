@@ -1,27 +1,29 @@
 # Docker images
 
-Sessions with [Docker](../extensions/docker.md) keep their images and their build cache, so that a later
-session does not have to download and build them again. There is nothing to configure.
+Sessions using the [Docker extension](../extensions/docker.md) automatically persist downloaded images and
+build caches across sessions so later runs do not have to re-pull or rebuild them. No extra configuration is
+needed.
 
-All worktrees of a repository share them, and they are saved like a [cache](caches/saving.md): the session
-that ends last wins.
+Docker storage is shared across all worktrees of a repository and follows the same
+[last-exit-wins saving model](caches/saving.md) as caches.
 
-A session that only runs containers saves nothing. If Docker does not stop properly at the end, hotdesk says
-so and keeps the images as they were before the session.
+A session that only runs existing containers saves nothing. If the Docker daemon fails to shut down cleanly at
+session exit, hotdesk warns and leaves the previously saved images untouched.
 
 ## What is not kept
 
-Only images, their names and the results of builds are kept. Containers, volumes, networks and Docker's
-settings end with the session, so nothing that an earlier session has started runs again by itself. This is
-enforced before Docker starts, whatever the earlier session has left behind.
+Only images, their tags, and build cache layers persist. Containers, volumes, networks, and daemon settings are
+discarded at session end, so nothing started by a previous session can auto-start in the next one. This is
+enforced before Docker starts, regardless of what an earlier session left behind.
 
-An earlier session can still do harm: it can change the images, and it can make Docker change or delete
-everything that the next session may write to, also in another worktree of the repository.
+An earlier session can still tamper with stored images or build state, which could cause Docker in a later
+session (including in another worktree of the same repository) to modify or delete files that session can write
+to.
 
 ## Problems and size
 
-`docker image prune` and `docker builder prune` in a session free space once the session has ended. The images
-have the same [size limit](cleanup.md#size) as caches.
+Running `docker image prune` or `docker builder prune` inside a session reclaims space once the session exits.
+Docker storage shares the same [size limit](cleanup.md#size) as caches.
 
-If Docker cannot read the images and no longer starts, `hotdesk cache delete` helps. It also
-[deletes](cleanup.md#deleting) the caches and Nix builds of the project.
+If Docker storage becomes corrupted and the daemon refuses to start, run `hotdesk cache delete` to reset it
+(note that this also [deletes](cleanup.md#deleting) the project's caches and Nix builds).

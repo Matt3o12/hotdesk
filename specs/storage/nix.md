@@ -1,39 +1,39 @@
 # Nix builds
 
-What Nix builds in a session is kept for the other sessions of the same repository. `nix build` or
-`nix flake check` then only builds what is new. This is a part of the [Nix extension](../extensions/nix.md),
-and there is nothing to configure.
+Build outputs produced by Nix inside a session are persisted for other sessions of the same repository, so
+`nix build` and `nix flake check` only rebuild what changed. This is built into the
+[Nix extension](../extensions/nix.md) and requires no configuration.
 
-All sessions use the same builds at the same time. A result is available to the others as soon as it is saved,
-and no session replaces the work of another.
+Unlike caches, Nix builds are shared live across concurrent sessions: as soon as a build output is saved, other
+sessions can reuse it without overwriting each other's work.
 
-Only what Nix has built itself is kept, including the sources that it has fetched for a build. It can download
-everything else again from where it came from. The Nix store as a whole ends with the VM, because later
-sessions would otherwise run the agent and their tools from a store that an earlier agent could change.
+Only locally built outputs (and sources fetched during those builds) are persisted; everything else can be
+re-fetched from its upstream cache. The VM's Nix store as a whole is discarded on exit so an agent cannot
+tamper with tools or the agent binary used by later sessions.
 
-Nix does not wait until a result is saved. At the end of a session, hotdesk waits a few minutes at most for
-the rest.
+Nix does not block waiting for uploads to finish. When a session exits, hotdesk waits up to a few minutes for
+any remaining build outputs to finish saving.
 
-If a saved build is missing or damaged, Nix builds it again. If none can be used, hotdesk says so and starts
-without them.
+If a saved build is missing or corrupted, Nix transparently rebuilds it. If the build cache cannot be used at
+all, hotdesk warns and starts the session without it.
 
 ## Size
 
-About 10 GB are kept for each repository. At the end of a session, hotdesk deletes the builds that were not
-used for the longest time. During a session, they can take more.
+Each repository retains roughly 10 GB of Nix builds. At the end of a session, hotdesk evicts the least recently
+used entries to stay within budget. Usage may temporarily exceed the limit during a session.
 
 ## Safety
 
-The host does not trust the builds. It never looks into the files, follows no links, and deletes what does not
-belong there. A session cannot use them to write to files that only another session may change.
+The host treats saved Nix builds as untrusted: it never inspects their contents, never follows symlinks, and
+removes unexpected files. One session cannot use the build cache to write to files belonging to another session.
 
-A session can store a wrong result, and others of the same repository may use it. It cannot replace a package
-from a signed binary cache, as long as Nix can reach that cache.
+A session can store a bad build result that another session in the same repository might reuse, though it
+cannot override packages from a signed binary cache as long as that cache is reachable.
 
-A hostile session can also make Nix hang in the other sessions of the repository while it runs. hotdesk does
-not prevent that.
+A hostile session can cause Nix in other concurrent sessions of the same repository to hang; hotdesk does not
+prevent this.
 
 ## Limits
 
-Nix only reuses complete build steps. If a file changes, every step that uses it is built again. Nix also
-evaluates a flake again in each session.
+Nix only reuses complete derivation outputs. Changing an input file rebuilds every derivation that depends on
+it, and flake evaluation still runs fresh in each session.

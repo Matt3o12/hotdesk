@@ -1,7 +1,7 @@
 # Configuration
 
-hotdesk works without any configuration. A file is useful for what a project always needs, such as more memory
-or a folder that survives a session, and for using several accounts.
+hotdesk works out of the box without any configuration. A configuration file is useful when a project always
+needs extra resources (such as more memory or persistent caches), or when you use multiple agent accounts.
 
 ```toml
 memory = "8G"
@@ -16,78 +16,83 @@ cargo-registry = "~/.cargo/registry"
 enable = true
 ```
 
-`hotdesk config` shows the final configuration and where each value comes from.
-[`hotdesk doctor`](../cli/doctor.md) also checks whether everything in it exists and fits together.
-`hotdesk config` never shows a value that is read from a file or passed on from the host.
+`hotdesk config` prints the resolved configuration and where each value came from. It never prints values read
+from files or forwarded from the host environment. [`hotdesk doctor`](../cli/doctor.md) also verifies that
+configured paths exist and that settings are consistent.
 
 ## Sources
 
-Later sources win:
+Configuration is merged from lowest to highest precedence:
 
-1. The defaults of hotdesk
-2. The [global file](#global-file), for everything that belongs to the user or the computer
-3. The [profile](profiles.md) that was started, which is a part of the global file
-4. The [project file](#project-file), for what one project needs
-5. The variables `HOTDESK_MEMORY`, `HOTDESK_CPUS` and `HOTDESK_DEV_SHELL`
-6. [Options](../cli/overview.md#options) on the command line
+1. Built-in defaults
+2. The [global file](#global-file), for user-wide or machine-wide settings
+3. The selected [profile](profiles.md), defined in the global file
+4. The [project file](#project-file), for project-specific settings
+5. Environment variables: `HOTDESK_MEMORY`, `HOTDESK_CPUS`, and `HOTDESK_DEV_SHELL`
+6. Command-line [options](../cli/overview.md#options)
 
-Both files accept the same settings, except that profiles and project groups are only possible in the global
-file.
+Both config files accept the same settings, except that profiles and project groups are only allowed in the
+global file.
 
 ### Global file
 
-This is `~/.config/hotdesk/config.toml`, or the file that `HOTDESK_CONFIG` names. The usual one does not have
-to exist, but a file that a variable names does. The module for [Home Manager](home-manager.md) can write it.
+hotdesk reads `~/.config/hotdesk/config.toml`, or the path given by `HOTDESK_CONFIG`. The default file is
+optional, but a path specified via `HOTDESK_CONFIG` must exist. On Nix systems, the
+[Home Manager module](home-manager.md) can generate this file.
 
 ### Project file
 
-The project file is named by the variable `HOTDESK_PROJECT_CONFIG`, for example in the project's `.envrc`:
+A project configuration file is pointed to by `HOTDESK_PROJECT_CONFIG`, for example via a project's `.envrc`:
 
 ```sh
-export HOTDESK_PROJECT_CONFIG=~/Development/my-project/hotdesk.toml
+export HOTDESK_PROJECT_CONFIG=~/code/my-project.hotdesk.toml
 ```
 
-The file has to be outside of the project, for example next to its worktrees. hotdesk does not search for one
-in the project, because an agent can write there.
+The file must live outside the project (for example, alongside its folder). hotdesk never searches for a
+configuration file inside the project itself, because an agent can write there.
 
 ## Protection against agents
 
-An agent that could change the configuration could give the next VM access to more of the host. hotdesk
-therefore refuses to start if one of the files is in a worktree of the repository, in the state of any
-[profile](profiles.md), or in anything else that the VM can write to. Links on the way to a file count as well.
+If an agent could edit a configuration file, it could grant the next VM access to more of the host. hotdesk
+therefore refuses to start if any configuration file lies inside a worktree of the repository, inside the state
+folder of any [profile](profiles.md), or inside any other folder writable by the VM. Symlinks along the path to
+a configuration file are checked the same way.
 
-This also holds for a global file that does not exist, because an agent could create it. To work on
-`~/.config` itself, the user has to name a file elsewhere with `HOTDESK_CONFIG`. It can be empty.
+This applies even when the global file does not exist yet, because an agent could create it. To work on
+`~/.config` itself, point `HOTDESK_CONFIG` to a file outside it (an empty file is fine).
 
-hotdesk does not know which other folders the sessions of another project can write to, or could write to
-[earlier](../host-configuration/files.md#links). If a file is in one of them, an agent may have changed it.
+hotdesk does not know which other folders sessions of another project can write to—or could write to
+[earlier](../host-configuration/files.md#links). If a configuration file lives in one of those folders, an agent
+there may have modified it.
 
 ## Rules
 
-Everything in a list has a name, such as `notes` above. Entries with different names add up. If a more
-specific source uses the same name, its entry replaces the other one completely, and `false` switches it off:
+Map-style sections use named entries (such as `notes` above). Entries with different names merge across
+sources. When a higher-precedence source uses the same name, it replaces that entry completely; setting an
+entry to `false` disables it:
 
 ```toml
 [mounts]
 notes = false
 ```
 
-Relative paths start at the file that contains them, except for those of
-[caches](../storage/caches/overview.md). `~` is the home folder. An unknown setting is an error.
+Relative paths are resolved relative to the configuration file that defines them, except for
+[cache paths](../storage/caches/overview.md). `~` expands to the user's home folder. Unknown settings are an
+error.
 
 ## All settings
 
-| Setting                          | Meaning                                                                                |
-| -------------------------------- | -------------------------------------------------------------------------------------- |
-| `memory`, `cpus`                 | The [size of the VM](../vm/overview.md#size)                                           |
-| `dev-shell`                      | The [dev shell](../dev-shells/overview.md#choosing-a-shell)                            |
-| `[mounts]`                       | [Folders of the host](../vm/mounts.md#other-folders)                                   |
-| `[files]`                        | Copies of [files of the host](../host-configuration/files.md)                          |
-| `[env]`                          | [Variables](../host-configuration/variables.md)                                        |
-| `[git]`                          | What the VM gets of [Git](../host-configuration/git.md)                                |
-| `[caches]`                       | Folders that are [kept for later sessions](../storage/caches/overview.md)              |
-| `[ports]`                        | [Ports](../networking/forwarding/overview.md) of the VM that are available on the host |
-| `[docker]`, `[kvm]`, `[rosetta]` | [Extensions](../extensions/overview.md)                                                |
-| `[nix.caches]`                   | [Binary caches](../extensions/nix.md#binary-caches) for Nix                            |
-| `[profiles]`                     | [Agents and accounts](profiles.md). Only in the global file                            |
-| `[project-groups]`               | [Which profile may start where](project-groups.md). Only in the global file            |
+| Setting                          | Meaning                                                                   |
+| -------------------------------- | ------------------------------------------------------------------------- |
+| `memory`, `cpus`                 | [VM size](../vm/overview.md#size)                                         |
+| `dev-shell`                      | [Dev shell](../dev-shells/overview.md#choosing-a-shell) to use            |
+| `[mounts]`                       | Extra [host folders](../vm/mounts.md#other-folders) to mount              |
+| `[files]`                        | [Host files](../host-configuration/files.md) to copy into the VM          |
+| `[env]`                          | [Environment variables](../host-configuration/variables.md)               |
+| `[git]`                          | [Git settings](../host-configuration/git.md) inside the VM                |
+| `[caches]`                       | Folders [persisted across sessions](../storage/caches/overview.md)        |
+| `[ports]`                        | VM [ports](../networking/forwarding/overview.md) forwarded to the host    |
+| `[docker]`, `[kvm]`, `[rosetta]` | [Extensions](../extensions/overview.md)                                   |
+| `[nix.caches]`                   | Extra Nix [binary caches](../extensions/nix.md#binary-caches)             |
+| `[profiles]`                     | [Agent profiles and accounts](profiles.md) (global file only)             |
+| `[project-groups]`               | [Where profiles are allowed to run](project-groups.md) (global file only) |

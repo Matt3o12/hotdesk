@@ -1,31 +1,30 @@
 # Nix
 
-Every VM contains Nix, so that agents can build and check projects with it. This extension is always on. It
-keeps [what a session builds](../storage/nix.md) for later ones, and lets Nix use the binary caches of the
-user.
+Every VM includes Nix so agents can build and check Nix-based projects. This extension is always on: it
+persists [Nix build outputs](../storage/nix.md) across sessions and lets Nix use your configured binary caches.
 
 ## Binary caches
 
 ```toml
-[nix.caches.work]
+[nix.caches.team]
 url = "https://cache.example.org/main"
 public-keys = ["main:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="]
 ```
 
-They are used in addition to the public cache of Nix, in sessions and while a
-[dev shell](../dev-shells/preparing.md) is prepared. hotdesk does not take over the host's settings for Nix,
-because they can contain logins and caches that only work there.
+Configured caches are used alongside the public Nix cache, both in sessions and while preparing a
+[dev shell](../dev-shells/preparing.md). hotdesk does not copy the host's Nix configuration, because it may
+contain credentials or host-only caches.
 
-Nix ignores everything that is not signed with one of the public keys. Sessions never upload anything, because
-a changed result would otherwise reach every computer that trusts the cache.
+Nix rejects any artifact not signed by one of the listed public keys. Sessions never upload to binary caches,
+preventing a compromised or buggy agent from poisoning a cache trusted by other machines.
 
-If a cache cannot be reached, Nix goes on without it. It may then spend a long time building what it could
-have downloaded.
+If a cache is unreachable, Nix continues without it—which may result in lengthy local builds instead of
+downloads.
 
 ## Binary caches with a login
 
-This is not built yet, and `login` is an error that says so. It is planned together with the
-[network sandbox](../networking/sandbox.md).
+This feature is not implemented yet; setting `login` currently fails with an error saying so. It is planned
+alongside the [network sandbox](../networking/sandbox.md).
 
 ```toml
 [nix.caches.private]
@@ -34,5 +33,5 @@ public-keys = ["private:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="]
 login = { file = "~/.secrets/nix-cache" }
 ```
 
-`login` names a file on the host with the secret. [No VM will see it](../networking/secrets.md), but the agent
-and the flake of a dev shell can use the cache with it. The login should therefore only allow reading.
+`login` points to a host file holding the credential. [No VM will see the secret](../networking/secrets.md),
+but both the agent and dev shell preparation can authenticate against the cache. Use a read-only credential.

@@ -1,44 +1,46 @@
 # Docker
 
-With this extension, `docker` works in the VM, including Compose and Buildx. An agent can start the services
-of a project or build its images.
+With the Docker extension enabled, `docker`—including Compose and Buildx—works inside the VM so an agent can
+start project services or build container images.
 
 ```toml
 [docker]
 enable = true  # default: false
 ```
 
-`hotdesk --docker claude` switches it on for one session.
+Pass `--docker` (`hotdesk --docker claude`) to enable it for a single session.
 
-Every VM has a Docker of its own, so the agent cannot see or change containers of the host or of other VMs. It
-is the real Docker and not a replacement, because projects expect its exact behaviour. The agent can use it
-without `sudo`.
+Each VM runs its own isolated Docker daemon, so the agent cannot see or affect containers on the host or in
+other VMs. hotdesk runs real Docker rather than a substitute because projects often rely on its exact
+behaviour. The agent can run `docker` without `sudo`.
 
-[Images and the build cache](../storage/docker.md) are kept for later sessions. Containers are stopped without
-a warning when the session ends, as if the computer had lost power.
+[Images and build caches](../storage/docker.md) persist across sessions. Running containers are terminated
+immediately when the session ends, as if power were cut.
 
-Images for Intel and AMD processors need [Rosetta](rosetta.md), to run and to build them.
+Running or building `amd64` (Intel/AMD) images on Apple silicon requires [Rosetta](rosetta.md).
 
 ## Network
 
-Containers use the [network](../networking/overview.md) of the VM and need no settings for it. `localhost` in
-a container is the container itself.
+Containers share the VM's [network](../networking/overview.md) with no extra configuration. Inside a container,
+`localhost` refers to the container itself.
 
-A connection to another container seems to succeed at first even if it does not run. An open port therefore
-does not show that a service is ready. A `healthcheck` with `condition: service_healthy` does.
+Because of how the VM's network stack works, TCP connections to another container can initially appear to
+succeed even when the target service is not running. An open port alone does not prove readiness; use a
+`healthcheck` with `condition: service_healthy` instead.
 
 ## Files
 
-What a container writes to the project belongs to the user on the host, whichever user the container has.
+Files written by a container into the project belong to the host user, regardless of which UID the container
+runs as.
 
-On a Mac, every user in a container can read and change the whole project. On Linux, only root and the user
-with the same ID as the agent can. A database that runs as another user can therefore only keep its data in
-the project on a Mac. A volume works on both, but ends with the session.
+On macOS, any user inside a container can read and write the entire project. On Linux, only root and the UID
+matching the agent can. Consequently, a database container running as a non-root user can store data in the
+project folder on macOS, but not on Linux; a Docker volume works on both platforms, though it does not outlive
+the session.
 
-Everywhere else in the VM, also in caches, files belong to the user of the container. The agent may need
-`sudo` to delete them.
+Everywhere else in the VM (including caches), files belong to the container's user, so the agent may need
+`sudo` to remove them.
 
 ## Later
 
-- Logins for private registries, which do not work yet. The VM should
-  [never see them](../networking/secrets.md)
+- Authentication for private registries, keeping credentials [out of the VM](../networking/secrets.md)

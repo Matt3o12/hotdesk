@@ -1,18 +1,20 @@
 # Shell
 
-`hotdesk shell` opens a shell in the VM that an agent would get, with the same project, tools and caches. It
-is useful to try something by hand or to run a single command:
+`hotdesk shell` opens a shell inside the same VM environment an agent would get, with the same project, dev
+shell tools, and caches. It is useful for debugging, trying commands interactively, or running a one-off
+command:
 
 ```sh
 hotdesk shell
 hotdesk shell -c 'make test'
 ```
 
-Everything after `shell` goes to the shell unchanged.
+Everything after `shell` is passed to the shell unchanged.
 
-A plain shell gets no login, no state and no variables of any agent, so that nobody uses the wrong account by
-accident. If the configuration sets such a variable, hotdesk says that it leaves it out. The user can still
-log in and start an agent by hand, which is then told about the VM as usual.
+By default, a plain shell receives no agent login, state, or environment variables, preventing accidental use
+of the wrong account. If the configuration sets an agent variable, hotdesk warns that it is omitted. You can
+still log in and start an agent manually inside the shell, and it will still be informed that it is running in
+a VM.
 
 ## With a profile
 
@@ -20,6 +22,6 @@ log in and start an agent by hand, which is then told about the VM as usual.
 hotdesk --profile claude-work shell
 ```
 
-This opens the shell with the login and the variables of a [profile](../configuration/profiles.md). The user
-can start the agent in it, so it is only allowed in the same
-[project groups](../configuration/project-groups.md) as the profile.
+Passing `--profile` starts the shell with that [profile's](../configuration/profiles.md) login and environment
+variables. Because you can run the agent from this shell, it is subject to the same
+[project group](../configuration/project-groups.md) restrictions as the profile itself.

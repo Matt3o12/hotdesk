@@ -1,21 +1,22 @@
 # Running sessions
 
-`hotdesk list` shows the sessions that are running: their name, project, profile, start time and
-[ports](../networking/forwarding/overview.md), and the address of each port in the
-[browser](../networking/forwarding/browser-names.md).
+`hotdesk list` displays all active sessions: their name, project, profile, start time,
+[forwarded ports](../networking/forwarding/overview.md), and the
+[browser URL](../networking/forwarding/browser-names.md) for each port.
 
-It never shows the arguments of an agent or a shell, because they can contain prompts or secrets. If it cannot
-read a session, it says so and shows the others. Sessions that have crashed are found by
-[`hotdesk doctor`](doctor.md).
+It never displays the arguments passed to an agent or shell, because they may contain prompts or secrets. If
+one session cannot be inspected, `list` reports the error and still shows the rest. Leftover state from crashed
+sessions is detected by [`hotdesk doctor`](doctor.md).
 
 ## Names
 
-Every session has a name, for example to forward a port of it. It comes from the project's folder. If a
-running session already has this name, a number is added, such as `fix-login-2`. `--name` chooses another one:
+Every session gets a name, used for commands like port forwarding and for browser URLs. By default, the name is
+derived from the project folder. If another running session already has that name, a numeric suffix is added
+(for example, `fix-login-2`). Use `--name` to pick a custom name:
 
 ```sh
 hotdesk --name review claude
 ```
 
-If a running session has the chosen name, this is an error. A name consists of lowercase letters, digits and
-hyphens, so that it also works in the address of a website. A session keeps it until it ends.
+Choosing a name that is already in use by a running session fails with an error. Names consist of lowercase
+letters, digits, and hyphens so they are valid hostnames. A session keeps its name until it ends.

@@ -1,33 +1,35 @@
 # Storage
 
-The VM is deleted after every session. What later sessions should not have to download or build again is kept
-on the host:
+Because each VM is deleted when its session ends, data that should not be re-downloaded or rebuilt every time
+is stored on the host:
 
-| What                                              | Example                    | Who shares it                                       | When other sessions see a change |
-| ------------------------------------------------- | -------------------------- | --------------------------------------------------- | -------------------------------- |
-| [Prepared dev shells](../dev-shells/preparing.md) | The project's compiler     | All worktrees of the repository with its flake      | Never                            |
-| [Caches](caches/overview.md)                      | Downloads and build output | All worktrees of a repository, or as their key says | From their next start            |
-| [Docker images](docker.md)                        | A database for tests       | All worktrees of a repository                       | From their next start            |
-| [Nix builds](nix.md)                              | Results of `nix build`     | All worktrees of a repository                       | At once                          |
+| Data                                              | Example                       | Shared by                                              | When other sessions see updates |
+| ------------------------------------------------- | ----------------------------- | ------------------------------------------------------ | ------------------------------- |
+| [Prepared dev shells](../dev-shells/preparing.md) | Project compilers and tools   | All worktrees of the repository (or external flake)    | Never                           |
+| [Caches](caches/overview.md)                      | Package downloads, build dirs | All worktrees of a repository, or as configured by key | On next session start           |
+| [Docker images](docker.md)                        | Test databases, base images   | All worktrees of a repository                          | On next session start           |
+| [Nix builds](nix.md)                              | Outputs of `nix build`        | All worktrees of a repository                          | Immediately                     |
 
-None of this is the only copy of the user's work. If it is deleted, the next start or build takes longer.
-hotdesk removes old dev shells by itself, and the user can [delete](cleanup.md) everything else at any time.
-Files that must not be lost belong in a [mounted folder](../vm/mounts.md), such as the project.
+Everything stored here is disposable cache data, never the only copy of user work. Deleting it only makes the
+next startup or build slower. hotdesk prunes old dev shells automatically, and you can
+[delete](cleanup.md) everything else at any time. Files that must not be lost belong in a
+[mounted folder](../vm/mounts.md) such as the project itself.
 
-Dev shells are prepared before a session, and Nix builds are saved while it runs. Everything else is saved
-when the session [ends](../vm/ending.md). If the VM crashes or the user does not wait for the end, what is not
-saved yet is lost, and what was saved before stays as it was.
+Dev shells are prepared before a session starts, and Nix builds are saved continuously while it runs.
+Everything else is saved when the session [ends](../vm/ending.md). If the VM crashes or you force-quit before
+saving finishes, unsaved changes are lost while previously saved state remains intact.
 
 ## Who can change what
 
-An agent decides what its session leaves behind, and a later session may run it. How far this reaches is
-limited:
+An agent controls what its session stores, and later sessions may execute those artifacts. The blast radius is
+bounded:
 
-- Worktrees of a repository are not protected from each other. They share Git data that each of them can
-  change anyway.
-- Other projects are out of reach, unless the user gives a cache a [key](caches/sharing.md) that they share.
-- The VM that prepares a dev shell gets no caches, Docker images or Nix builds. A session could otherwise
-  change the dev shell of the next one.
-- The host never runs what a VM has stored, and does not look into the files.
+- Worktrees of the same repository are not isolated from each other, since they already share Git data that any
+  worktree can modify.
+- Other projects are isolated unless they explicitly share a cache [key](caches/sharing.md).
+- The VM that prepares a dev shell receives no caches, Docker images, or Nix builds, preventing a session from
+  tampering with future dev shells.
+- The host never executes stored VM artifacts and never inspects their contents.
 
-A project is known by its path. Another project that is moved there later gets what was kept for the first.
+Stored data is keyed by project path. Moving a different project to the same path later will inherit whatever
+was stored there.

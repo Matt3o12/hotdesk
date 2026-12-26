@@ -1,50 +1,53 @@
 # Preparing a dev shell
 
-A [dev shell](overview.md) is prepared before the first session that needs it, so that later sessions start
-without any work for Nix. This can take minutes, and the user sees what is happening.
+A [dev shell](overview.md) is prepared once before the first session that needs it, so subsequent sessions
+start without invoking Nix. Preparation can take a few minutes, and progress is shown live.
 
-Each session gets its own copy of the prepared shell. Sessions can use it at the same time, and none can
-change it for others.
+Each session receives its own copy of the prepared shell. Concurrent sessions can use the same shell without
+interfering with one another.
 
 ## Protection of the host
 
-An agent may have changed the flake, so the host does not run it. The shell is prepared in a VM of its own.
+Because an agent may have modified the flake, the host never evaluates it directly. Instead, hotdesk prepares
+the shell inside a dedicated, isolated VM.
 
-This VM gets a read-only copy of the flake: the files that Git knows, or the whole folder without Git. It also
-uses the [binary caches](../extensions/nix.md#binary-caches) in the configuration. It does not get:
+That preparation VM receives only a read-only copy of the flake (Git-tracked files, or the whole folder without
+Git) and any [binary caches](../extensions/nix.md#binary-caches) from the configuration. It does not receive:
 
-- an agent, or any secrets of the user
-- the Git data, or anything else of the project
-- mounted folders, files, variables or other extensions from the configuration
-- anything that a [session has stored](../storage/overview.md#who-can-change-what)
+- an agent or any user secrets
+- Git metadata or other project files
+- configured mounts, files, environment variables, or other extensions
+- anything [stored by earlier sessions](../storage/overview.md#who-can-change-what)
 
-The flake itself is never changed. If its lock file is missing or incomplete, Nix chooses the versions, and
-they stay until the shell is prepared again. Settings for Nix in the flake are accepted, but only have an
-effect on the shells of this flake.
+The flake itself is never modified. If its lock file is missing or incomplete, Nix resolves the missing inputs
+and those versions remain until the shell is prepared again. `nixConfig` settings in the flake are accepted,
+but only affect shells built from that flake.
 
-The host's own Nix store is not used, because macOS cannot represent all Linux packages in it: its file names
-usually ignore upper and lower case.
+The host's own Nix store is not reused because macOS filesystems are usually case-insensitive and cannot
+represent all Linux packages.
 
 ## Who shares a shell
 
-All worktrees of a repository share the shells of its flake. If several projects use a flake outside of them,
-they share its shells as well. Two repositories with a copy of the same flake do not, because a flake could
-otherwise influence the shells of others.
+All worktrees of a repository share the prepared shells of its flake. Multiple projects pointing to the same
+external flake also share its shells. Two separate repositories with identical flakes do not share prepared
+shells, preventing one repository's flake from influencing another's.
 
-A prepared shell contains nothing of the project except files that the shell itself uses.
+A prepared shell contains nothing from the project beyond the files the shell itself references.
 
-A few shells are kept for each project, because branches can need different ones. hotdesk removes those that
-nobody has used for a while. An interrupted or failed preparation is never reused.
+hotdesk retains several prepared shells per project so switching branches does not force constant rebuilds, and
+automatically prunes shells that have not been used recently. Interrupted or failed preparations are never
+reused.
 
 ## When a shell is prepared again
 
-hotdesk prepares a shell again if the files that define it have changed, and sometimes after an update of
-hotdesk. It cannot notice every change, for example if a flake only asks whether a file exists.
-`--refresh-dev-shell` then prepares the shell again from scratch.
+hotdesk automatically re-prepares a shell when the files defining it change, and occasionally after a hotdesk
+upgrade. It cannot detect every possible dependency—for example, a flake that only checks whether a file
+exists. Pass `--refresh-dev-shell` to rebuild the shell from scratch.
 
-If a shell is built from the whole project, almost every change makes this necessary. hotdesk points that out.
+If a shell copies the entire project source into its build inputs, nearly every edit will trigger a rebuild;
+hotdesk warns when this happens.
 
 ## Limits
 
-Preparing a large shell can need more memory than a session. The VM for it therefore has more, and the setting
-`memory` can raise that.
+Evaluating and building a large dev shell can require more memory than a regular session. The preparation VM
+therefore gets a higher default memory limit, which the `memory` setting can raise further.

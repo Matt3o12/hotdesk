@@ -1,32 +1,33 @@
 # Host configuration
 
-Tools in the VM only behave as the user expects if they get some of the user's configuration. hotdesk does not
-copy all of it: such files refer to programs that only exist on the host, or contain secrets.
+Tools inside the VM behave predictably when they inherit a minimal slice of the user's host setup. hotdesk does
+not copy the entire host environment, because host config files often reference host-only binaries or contain
+secrets.
 
-Without any setting, a session gets:
+By default, every session receives:
 
-- the user's identity and ignore rules for [Git](git.md)
-- the settings and the login of the [agent](../agents/overview.md)
-- the time zone, and the colours of the terminal. The language is not passed on, because the VM only has a
-  neutral one
+- the user's [Git](git.md) identity and global ignore rules
+- the [agent's](../agents/overview.md) settings and login
+- the host time zone and terminal colour settings (locale is not forwarded, because the VM uses a neutral
+  locale)
 
-The user can add [files](files.md) and [variables](variables.md), and
-[mount folders](../vm/mounts.md#other-folders).
+You can pass additional [files](files.md), [environment variables](variables.md), and
+[mounted folders](../vm/mounts.md#other-folders) through configuration.
 
 ## Secrets
 
-An agent can read everything that reaches the VM. A file or a variable with a token hands this token to the
-agent.
+An agent can read anything placed inside its VM. Any file or environment variable containing a token exposes
+that token to the agent.
 
-Claude cannot work without its login, so the VM gets
-[the logins and keys that belong to Claude](../agents/claude/login.md). hotdesk does not hand over any other
-credentials by itself, such as SSH keys.
+Because Claude cannot run without credentials, the VM receives
+[Claude's logins and keys](../agents/claude/login.md). hotdesk never forwards other host credentials—such as
+SSH keys—automatically.
 
-It is [planned](../networking/secrets.md) that a VM can use a login without seeing it.
+A planned feature will let a VM [use credentials without seeing them](../networking/secrets.md).
 
 ## Later
 
-Users of Home Manager could describe their environment in the VM with the modules that they already have:
-shell, editor, Git and settings of the agent. This would be built for Linux, so that programs in it work in
-the VM. It would be a layer on top of the [image](../vm/image.md), so that the image stays the same for
-everyone and the layer stays private. It would replace what hotdesk otherwise takes over from the host.
+Home Manager users could describe their VM environment using the modules they already maintain (shell, editor,
+Git, and agent settings), built for Linux so referenced binaries work inside the VM. This would be layered on
+top of the shared [base image](../vm/image.md)—keeping the base image generic and the user layer private—and
+would replace the host settings hotdesk otherwise copies.

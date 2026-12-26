@@ -1,54 +1,57 @@
 # Terminal
 
-A session behaves like a program on the host. Colours, resizing, Ctrl-C and piped input work, and text can be
-copied and pasted.
+A session behaves like a normal local command: colours, window resizing, Ctrl+C, piped I/O, and copy-paste all
+work as expected.
 
-If input or output is not a terminal, the program in the VM does not get one either. The output of a command
-can therefore be used in scripts:
+When stdin or stdout is not a TTY, the program inside the VM does not receive a TTY either, so commands compose
+cleanly in shell pipelines and scripts:
 
 ```sh
 hotdesk shell -c 'git log --oneline' > log.txt
 ```
 
-A program that suspends itself with Ctrl-Z continues at once, because there is no shell to return to.
+Suspending a program with Ctrl+Z resumes it immediately, because there is no outer job-control shell inside the
+VM to return to.
 
 ## Pasting images and files
 
-With Ctrl+V, the user can give the VM an image or a file that they have copied on the host. The terminal's own
-key for pasting, such as Cmd+V, can only do this with text.
+Pressing Ctrl+V passes an image or file copied on the host into the VM. Standard terminal paste shortcuts (such
+as Cmd+V) only handle text.
 
-A screenshot, a copied picture or a single copied image file can be read in the VM for a few seconds, or until
-the key is pressed again. Agents attach it as they do outside of a VM, and formats that they may not know are
-converted.
+A screenshot, copied image, or single copied image file becomes readable inside the VM for a few seconds, or
+until Ctrl+V is pressed again. Agents attach it just as they would on the host, and unsupported image formats
+are converted automatically.
 
-Any other file is copied into the VM, and the path of the copy is typed into the prompt. This also works for
-several files at once. The copies disappear with the VM, and changing them does not change the originals. The
-program has to tell pasted text from typed text, as Claude and Bash do. Others may show a few additional
-characters.
+Any other file (or multiple files at once) is copied into the VM, and the path to each copy is inserted into the
+prompt. Copies are discarded when the VM exits, and editing them does not affect the host originals. This
+relies on bracketed paste support in the foreground program (as in Claude and Bash); programs without it may
+display extra escape characters.
 
-While a file is in the clipboard, Ctrl+V only pastes, and loses any other meaning, such as the selection of a
-block in Vim. With an image, the program gets the key as well. With text, or nothing, it only gets the key.
+While a file is on the clipboard, Ctrl+V is intercepted for pasting and loses any other binding (such as visual
+block mode in Vim). When the clipboard holds an image, Ctrl+V is forwarded to the program as well. When it
+holds plain text or is empty, only the keystroke is sent.
 
-The clipboard may contain passwords. A VM therefore cannot ask for it: only the key makes something available,
-and only the image or the files that are in the clipboard at that moment. Text is never passed on with this
-key, and pasted text never copies a file, even if it is a path. File names are simplified, so that they cannot
-do anything in the prompt.
+Because the host clipboard may contain passwords, a VM can never read it on demand. Only an explicit Ctrl+V
+exposes the image or files currently on the clipboard. Plain text is never transferred via Ctrl+V, and pasted
+text never triggers a file copy even if it looks like a path. Copied filenames are sanitized so they cannot
+inject control sequences or shell metacharacters into the prompt.
 
-Files can only be pasted from [mounted folders](mounts.md), such as the project. A file there that the VM does not
-see, for example because a cache covers it, is refused as well. All of this also applies to image files, but not
-to screenshots and copied pictures, which are not files. Some terminals let a program change the clipboard, so an
-agent could otherwise put any file of the host there, and wait for the key.
+Files can only be pasted from [mounted folders](mounts.md) such as the project, and files hidden from the VM
+(for example, shadowed by a cache) are refused. This restriction applies to image files as well, though not to
+screenshots or raw copied images that have no backing file. Because some terminals allow programs to write to
+the host clipboard, this prevents an agent from placing an arbitrary host file path on the clipboard and waiting
+for you to press Ctrl+V.
 
-Folders, links, very large files and unusable images are refused, and the reason appears in the prompt. An image
-file that cannot be converted is pasted like any other file. Links are refused because an agent could replace a
-file in the project with one. For a file outside of the mounted folders, the reason is always the same, so that an
-agent does not learn whether it exists.
+Directories, symlinks, very large files, and unreadable images are rejected, with the reason shown in the
+prompt. An image file that cannot be converted is pasted as a regular file instead. Symlinks are rejected
+because an agent could replace a project file with one. For any file outside mounted folders, the error message
+is intentionally generic so an agent cannot probe whether a host path exists.
 
-The keyboard waits while something is copied. If this takes too long, for example because macOS asks for
-permission or a file has to be downloaded first, hotdesk gives up, and the user can paste again. Ctrl-C ends the
-wait at once. Nothing is pasted then, and the program gets the Ctrl-C as well.
+Keyboard input pauses while copying is in progress. If copying takes too long—for instance, because macOS prompts
+for permission or a cloud-backed file must download first—hotdesk times out so you can try again. Pressing
+Ctrl+C cancels the wait immediately without pasting and forwards Ctrl+C to the program.
 
 ## Later
 
-- Pasting files from everywhere, after the user has confirmed it
-- Pasting images and files on a Linux host, which would also make it work for a VM inside a VM
+- Pasting files from outside mounted folders after explicit user confirmation
+- Pasting images and files on Linux hosts (which would also enable it inside nested VMs)

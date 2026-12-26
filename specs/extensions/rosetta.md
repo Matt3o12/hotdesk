@@ -1,29 +1,31 @@
 # Rosetta
 
-With this extension, a VM on a Mac also runs programs for Intel and AMD processors (`amd64`), which Apple's
-Rosetta translates. This is most useful for [containers](docker.md) that only exist for these processors.
+With the Rosetta extension enabled, a VM on macOS can run `amd64` (Intel/AMD) Linux binaries using Apple's
+Rosetta translation. This is primarily useful for [Docker containers](docker.md) that are only published for
+`amd64`.
 
 ```toml
 [rosetta]
 enable = true   # default: false
-require = true  # default. With false, a session without Rosetta is possible
+require = true  # default; set to false to allow starting without Rosetta
 ```
 
-`hotdesk --rosetta claude` switches it on for one session.
+Pass `--rosetta` (`hotdesk --rosetta claude`) to enable it for a single session.
 
-Such programs start like all others. They have to bring their own libraries, because the VM has none for these
-processors. Containers and programs from Nix do that, and a single downloaded program often does not.
+Translated binaries execute transparently alongside native ones. They must supply their own `amd64` shared
+libraries, because the VM image only ships native libraries. Container images and Nix packages handle this
+automatically, whereas standalone downloaded binaries often do not.
 
 ## Requirements
 
-This needs a Mac with macOS 26 or newer. If Rosetta is not installed yet, hotdesk says how to do that. How
-long it will work is open, because Apple reduces what Rosetta can do in future versions of macOS.
+Requires macOS 26 or newer on Apple silicon. If Rosetta is not yet installed, hotdesk explains how to install
+it. Long-term availability depends on Apple's future support for Rosetta on macOS.
 
 ## Limits
 
-Programs for 32 bits do not work. Neither do debuggers that look into a translated program, and programs in a
-root folder without `/proc`.
+32-bit binaries are not supported, nor are debuggers inspecting translated processes or binaries running in a
+chroot without `/proc`.
 
 ## Later
 
-- Let Nix in the VM build for Intel and AMD processors
+- Allow Nix inside the VM to build `amd64` packages via Rosetta

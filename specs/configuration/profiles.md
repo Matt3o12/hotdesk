@@ -1,46 +1,62 @@
 # Profiles
 
-A profile names an agent and its settings. `hotdesk claude` starts the profile `claude`, which is built in.
-More profiles are useful for several accounts, such as one for work and a private one.
+A profile defines a named way to launch an agent with specific settings. `hotdesk claude` runs the built-in
+`claude` profile. Additional profiles are useful whenever a single setup is not enough:
+
+- multiple accounts or subscriptions, such as a backup subscription when the primary hits a rate limit, or
+  separate work and personal accounts
+- alternative API endpoints, such as a company LLM gateway or a cloud provider
+- different VM settings for the same agent, such as a larger VM for heavy builds
 
 ```toml
-[profiles.claude]
-enable = false
-
-[profiles.claude-private]
+[profiles.claude-second]
 inherits = "claude"
-state = "~/.local/state/claude/private"
+state = "~/.local/state/claude/second"
 
-[profiles.claude-work]
+[profiles.claude-gateway]
 inherits = "claude"
-state = "~/.local/state/claude/work"
+state = "~/.local/state/claude/gateway"
 memory = "8G"
 
-[profiles.claude-work.env]
+[profiles.claude-gateway.env]
 ANTHROPIC_BASE_URL = "https://llm.example.com"
 ANTHROPIC_AUTH_TOKEN = { file = "~/.secrets/llm-token" }
 ```
 
-The user now starts `hotdesk claude-private` or `hotdesk claude-work`. The plain `claude` is disabled, so that
-nobody starts it by accident.
+With this configuration, you can run `hotdesk claude`, `hotdesk claude-second`, or `hotdesk claude-gateway`.
 
-Every other profile inherits from an existing one, which also says which agent it starts. It can change every
-setting that a configuration file has, except for profiles and groups. A disabled profile can still be
-inherited from. A profile cannot have the name of a [command](../cli/overview.md#commands).
+Every custom profile must inherit from an existing one, which determines which agent it runs. A profile can
+override any setting allowed in a configuration file except profiles and project groups. Profile names cannot
+collide with built-in [commands](../cli/overview.md#commands).
 
-A mistake in a profile is an error for every session, also for those that do not use it.
+An invalid profile fails startup for every session, even sessions using a different profile.
 
 ## Separate accounts
 
-`state` is the folder in which the agent keeps its login and its history. Each account needs its own. Without
-`state`, a new profile uses the agent's usual folder, and so the login that is there.
+`state` sets the folder where the agent stores its login and conversation history. Give each account its own
+`state` folder. Without `state`, a profile falls back to the agent's default folder and shares whatever login
+is stored there.
 
-A new profile also gets none of the host's variables for the agent, such as an address or a token, because
-they could belong to another account. It only gets those that the configuration names, each by its full name.
-A pattern such as `ANTHROPIC_*` has no effect here. hotdesk says so, and also if a variable should be
-[passed on](../host-configuration/variables.md) that the host does not have.
+Custom profiles do not inherit agent-related environment variables (such as API URLs or tokens) from the host,
+preventing credentials from leaking across accounts. They only receive variables explicitly named in the
+configuration. Wildcard patterns such as `ANTHROPIC_*` do not match agent variables; hotdesk warns if you try,
+and also warns if a [forwarded variable](../host-configuration/variables.md) is unset on the host.
 
-The built-in `claude` behaves like Claude on the host and uses its [folder](../agents/claude/overview.md) and
-its [variables](../agents/claude/login.md).
+The built-in `claude` profile mirrors running Claude directly on the host, using its default
+[state folder](../agents/claude/overview.md) and [environment variables](../agents/claude/login.md).
 
-[Project groups](project-groups.md) limit a profile to certain projects.
+## Disabling a profile
+
+```toml
+[profiles.claude]
+enable = false
+```
+
+A disabled profile cannot be launched, though other profiles can still inherit from it. Disabling the built-in
+`claude` profile is useful when you want every session to name an explicit account so you never launch the
+wrong one by accident.
+
+## Limiting a profile to projects
+
+Use [project groups](project-groups.md) to restrict which projects a profile may run in—for example, to keep a
+work account out of personal repositories or to isolate client projects.

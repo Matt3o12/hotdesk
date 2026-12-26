@@ -1,7 +1,7 @@
 # Caches
 
-A cache is a folder in the VM that is kept for later sessions, such as downloads or build output. Without one,
-every session starts from scratch.
+A cache is a folder inside the VM that persists across sessions—ideal for package registries and build output.
+Without caches, every session starts from a cold build.
 
 ```toml
 [caches]
@@ -9,46 +9,47 @@ cargo-registry = "~/.cargo/registry"
 build = "target"
 ```
 
-Each cache has a name and a path in the VM. The path is in the home folder or in the project, and a relative
-one starts at the project. The host does not see the files in a cache.
+Each cache has a name and a VM path, either under the home folder or inside the project (relative paths resolve
+from the project root). Cache files are stored on the host in VM storage and are not directly visible as host
+files.
 
-A cache in the project hides the host's folder at that place, so build output for Linux and macOS stays apart.
-If the host has no such folder, an empty one may appear there.
+A cache inside the project shadows the host folder at that path, keeping Linux VM build output separate from
+macOS host build output. If the host does not have that folder yet, an empty directory may be created there as
+a mount point.
 
-A cache in the [global file](../../configuration/overview.md#global-file) applies to every project, but each
-project still has its own. How sessions use a cache at the same time is described in [saving](saving.md), and
-how projects share one in [sharing](sharing.md).
+Caches defined in the [global config](../../configuration/overview.md#global-file) apply to every project, with
+each project getting its own isolated copy by default. See [saving](saving.md) for how concurrent sessions
+update a cache, and [sharing](sharing.md) for sharing caches across projects.
 
 ## Limits
 
-hotdesk refuses paths that would hide something important, such as the project itself, its Git data or the
-agent's state. A cache also cannot overlap with another cache or a mounted folder, except for the project, and
-cannot replace a file or a link.
+hotdesk rejects cache paths that would shadow critical locations such as the project root, its Git metadata, or
+the agent's state folder. A cache also cannot overlap with another cache or a mounted folder (other than the
+project itself), and cannot replace a regular file or symlink.
 
-A cache should not contain logins or settings. The example therefore names only the downloads of Cargo and not
-its whole folder.
+Avoid caching folders that hold credentials or settings—that is why the example above caches only
+`~/.cargo/registry` rather than all of `~/.cargo`.
 
-Programs can empty the folder of a cache, but not delete or rename it. `cargo clean` deletes everything in
-`target` and then reports an error, which is harmless.
+Programs inside the VM can empty a cache folder, but cannot delete or rename the mount point itself. Tools like
+`cargo clean` delete everything inside `target` and then emit a harmless error when trying to remove `target`
+itself.
 
-The agent is told which folders are caches, and which of them other projects share.
+The agent is told which folders are caches and which of them are shared with other projects.
 
 ## Mounted folder or cache?
 
-|                      | Mounted folder                    | Cache                              |
-| -------------------- | --------------------------------- | ---------------------------------- |
-| **Use it for**       | Files that the host needs as well | Files that a tool can create again |
-| **Several sessions** | See each other's changes at once  | Do not see each other's changes    |
-| **If deleted**       | The user's data is lost           | The next session is slower         |
+|                         | Mounted folder                | Cache                                   |
+| ----------------------- | ----------------------------- | --------------------------------------- |
+| **Use for**             | Files the host also needs     | Regenerable downloads and build outputs |
+| **Concurrent sessions** | See each other's changes live | Isolated from each other                |
+| **If deleted**          | User data is lost             | Next session is slower                  |
 
-Do not mount the host's own `~/.cache` instead. Files for macOS and Linux would mix there, and the locks of
-tools such as Cargo may not work between VMs.
+Do not mount the host's `~/.cache` directly. macOS and Linux artifacts would collide, and file locks used by
+tools such as Cargo may not work reliably across VMs.
 
 ## Later
 
-- A folder that several sessions write to at once. It would only suit tools that need no locks and never
-  change a finished file.
-- A service on the host that several VMs can ask, such as a compiler cache or a mirror for packages. Where a
-  tool supports it, this is probably better than such a folder.
-- Size limits that the user can choose, and deleting caches that were not used for a long time.
-- Saving a cache during a long session.
+- Shared writable cache folders for concurrent sessions (only suitable for lock-free, content-addressed tools)
+- Host-side caching services shared across VMs, such as a compiler cache or package mirror
+- Configurable size limits and automatic expiry of unused caches
+- Periodic checkpointing of caches during long-running sessions

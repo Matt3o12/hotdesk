@@ -1,49 +1,48 @@
 # Git
 
-Git works in the VM without any setup. Commits have the user's name and email, and the agent does not commit
-files that the user ignores on the host.
+Git works inside the VM without any setup. Commits use the user's name and email, and the agent respects the
+user's global ignore rules from the host.
 
-hotdesk creates a small Git configuration for this instead of copying the user's, which often names editors
-and other programs of the host.
+Rather than copying the user's full Git configuration—which often references host-only editors, credential
+helpers, or tools—hotdesk generates a minimal configuration inside the VM.
 
 ```toml
 [git]
-copy-ignore = true      # the default
-other-worktrees = true  # the default
+copy-ignore = true      # default
+other-worktrees = true  # default
 ```
 
-`copy-ignore` gives the VM a copy of the user's global ignore file. `other-worktrees` decides whether the
-agent can read the [other worktrees](../vm/mounts.md#the-project) of the repository.
+`copy-ignore` copies the user's global ignore file into the VM. `other-worktrees` controls whether the agent
+can read the repository's [other worktrees](../vm/mounts.md#the-project).
 
 ## Identity
 
-Commits have the identity that Git on the host uses for the project and for each mounted repository, so
-different identities stay apart. Repositories inside of these have the same identity. New ones elsewhere in
-the VM use the global identity. If there is none, commits fail.
+Commits use the Git identity configured on the host for the project and for each mounted repository, keeping
+different identities separate. Nested repositories inherit the enclosing repository's identity; new
+repositories created elsewhere in the VM use the global identity (or fail to commit if none is set).
 
 ## Differences from the host
 
-Commits and tags are not signed, because the key is only on the host. hotdesk also passes on no credentials
-for a remote repository, so the user pushes from the host.
+Commits and tags are not signed, because signing keys stay on the host. hotdesk also does not forward remote
+credentials, so pushing happens from the host.
 
-Aliases and other preferences are missing. Users who want them can [copy a file](files.md) to `~/.gitconfig`
-in the VM. It wins over the configuration of hotdesk, but cannot switch on signing.
+Aliases and other personal preferences are not copied. If you want them, [copy a file](files.md) to
+`~/.gitconfig` in the VM; it overrides hotdesk's generated config, though it still cannot enable signing.
 
 ## Safety
 
-An agent can change the configuration of a repository, and Git runs programs that are named there. hotdesk
-only uses Git on the host in ways that run none of them.
+Because an agent can edit a repository's Git config—and Git executes arbitrary commands configured there—hotdesk
+invokes Git on the host only in ways that never run configured hooks or programs.
 
-Only the user's own configuration decides which ignore file is copied, because an agent could make the
-project's configuration name any file. If an agent can change a file of the user's configuration that could
-lead to this setting, or a [link](files.md#links) on the way to the ignore file, the session starts without the ignore
-file, and hotdesk says why. The ignore file itself can be in a folder that an agent can write to.
+Only the user's own Git config is consulted to locate the global ignore file, preventing a repository config
+from pointing hotdesk at an arbitrary host file. If an agent can modify a user config file that could determine
+this setting, or a [symlink](files.md#links) along the path to the ignore file, hotdesk skips it, explains why,
+and starts without it. The ignore file itself may reside in a folder writable by an agent.
 
-A repository can have an identity of its own, but only in its own files. What its configuration includes from
-elsewhere does not count, and hotdesk says so, because an agent could otherwise show the next VM a name or
-email from another file of the user. Conditions in the user's own configuration work as usual.
+A repository can define its own Git identity, but only directly inside its own config files. Any external file
+it includes is ignored (with a warning), because an agent could otherwise expose a name or email from another
+host file to the next VM. Conditional includes in the user's own Git config work as usual.
 
-One gap is known. If the user's own Git configuration is in a folder that an agent can write to, such as a
-project with dotfiles, the agent can choose the name and email of the next VM. It can also take them from any
-file of the user that is written like a Git configuration. The configuration should therefore not be in such a
-folder.
+One known gap remains: if the user's own Git config lives inside a folder writable by an agent (such as a
+dotfiles repository opened as a project), the agent can control the name and email used in the next VM, or pull
+them from any Git-formatted file on the host. Keep your personal Git config outside agent-writable folders.

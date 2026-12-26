@@ -1,41 +1,41 @@
 # Sharing caches
 
-All worktrees of a repository share a cache, and other projects do not see it. A key changes who shares it:
+By default, all worktrees of a repository share a cache while other projects stay isolated. Setting `key`
+controls how a cache is scoped:
 
 ```toml
 [caches]
-cargo-registry = "~/.cargo/registry"                 # the short form means ":repo"
+cargo-registry = "~/.cargo/registry"                 # shorthand defaults to key = ":repo"
 build = { path = "target", key = ":worktree" }
 npm = { path = "~/.npm", key = ":global" }
-models = { path = "~/.cache/models", key = "work" }  # a key of one's own
+models = { path = "~/.cache/models", key = "ml" }    # custom shared key
 ```
 
-| Key         | Who shares the cache                                                       |
-| ----------- | -------------------------------------------------------------------------- |
-| `:repo`     | All worktrees of a repository, or one project without Git. The default     |
-| `:worktree` | Only sessions in the same worktree. Without Git, it is the same as `:repo` |
-| `:global`   | All projects that set this key                                             |
-| any other   | All projects that set the same key                                         |
+| Key         | Shared by                                                                |
+| ----------- | ------------------------------------------------------------------------ |
+| `:repo`     | All worktrees of a repository, or a single project without Git (default) |
+| `:worktree` | Only sessions in the same worktree (equivalent to `:repo` without Git)   |
+| `:global`   | All projects that use this key                                           |
+| any other   | All projects that use the same custom key                                |
 
-The built-in keys start with a colon, so that a typing mistake is an error and not a new key.
+Built-in keys start with a colon so a typo fails with an error instead of silently creating a custom key.
 
-`:worktree` suits build output. Sessions in different worktrees then do not replace each other's work, but the
-cache needs more space. A new worktree starts with a copy of what was saved last in any worktree of the
-repository.
+`:worktree` fits build directories like `target`: sessions in different worktrees avoid overwriting each
+other's builds at the cost of extra disk space. A brand-new worktree is seeded from whichever worktree in the
+repository saved most recently.
 
-`:global` suits downloads, which are the same for all projects. Projects that share a key can read and change
-what the others have put into the cache, also if they belong to different
+`:global` fits immutable package downloads that are identical across projects. Note that any projects sharing a
+key can read and modify each other's cached files, even across different
 [project groups](../../configuration/project-groups.md).
 
-A cache is identified by its key and its name. Two projects that share one need the same name for it, but can
-use different paths. With a new key, a cache starts empty, and what was saved under the old one stays until
-the user [deletes](../cleanup.md) it.
+A cache is identified by its key and name. Two projects sharing a cache must use the same name, though they may
+mount it at different paths. Changing a cache's key starts a fresh empty cache; data under the old key remains
+until you [delete](../cleanup.md) it.
 
 ## Caches with the same key
 
-Caches with the same key are saved together, so that they always fit each other. If a session changes one of
-them, this includes those that it does not use: they go back to how they were when the session started. If
-projects with different caches share a key and run at the same time, one can therefore undo what the other has
-saved.
+Caches sharing a key are saved together so their states stay consistent. When a session changes one of them,
+the caches it does not use are also reset to how they were when the session started. If two projects with
+different caches share a key and run at the same time, one can therefore undo what the other saved.
 
-Caches with different keys are saved independently. If saving one fails, the others are not affected.
+Caches with different keys are saved independently; a failure saving one does not affect the others.

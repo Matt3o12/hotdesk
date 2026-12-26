@@ -1,36 +1,37 @@
 # Platforms
 
-hotdesk runs on Macs with Apple silicon, and on ARM computers with Linux. It behaves the same on both, except
-for what is listed here. x86 is missing so far, but nothing in the design prevents it.
+hotdesk supports Apple silicon Macs and ARM64 Linux machines. Behaviour is identical on both platforms except
+where noted below. x86_64 is not yet supported, though nothing in the architecture prevents adding it.
 
 ## macOS
 
-VMs use Apple's Virtualization framework.
+VMs run on Apple's Virtualization framework.
 
-If the Mac sleeps while a VM runs, the clock of the VM is corrected afterwards.
+If the Mac sleeps while a VM is running, the VM's clock is resynchronized on wake.
 
 ## Linux
 
-VMs use KVM and Cloud Hypervisor, which hotdesk brings along. Other hypervisors are not supported. With the
-usual way of QEMU, a VM could reach servers of the host that only trust the host itself, see the
-[findings](../../docs/nested-vm-findings.md).
+VMs run on KVM with Cloud Hypervisor, bundled by hotdesk. Other hypervisors are not supported. QEMU was
+[evaluated](../../docs/nested-vm-findings.md), but in its standard setup a VM could reach host services that
+trust localhost connections.
 
-The user needs access to KVM but does not have to be root. Linux 6.2 or newer with Landlock is required, and
-hotdesk refuses to start without it.
+The user needs access to `/dev/kvm`, but does not need root. Linux 6.2 or newer with Landlock enabled is
+required; hotdesk refuses to start without it.
 
-- Saving a cache or a dev shell can take as long as copying it, unless the file system can clone files.
-- If hotdesk is killed, its VM ends at once.
-- If the host sleeps while a VM runs, the clock of the VM is wrong afterwards.
-- If a mounted folder stops working, the session ends with a message.
+- Saving a cache or prepared dev shell takes as long as a full copy unless the host filesystem supports
+  reflink cloning.
+- If hotdesk is killed abruptly, its VM terminates immediately.
+- If the host sleeps while a VM is running, the VM's clock drifts and is not resynchronized.
+- If a mounted folder becomes unavailable, the session exits with an error.
 
-hotdesk also works inside a VM of hotdesk that has [KVM](../extensions/kvm.md). The start is only fast there
-if the outer system is set up to give out memory in large pieces.
+hotdesk also runs inside a hotdesk VM with [KVM](../extensions/kvm.md) enabled. Nested VMs only start quickly
+when the outer host uses huge pages for memory.
 
 ### Safety
 
-The program that gives the VM access to a mounted folder cannot read or change other files of the user, even
-if an attacker in the VM sends it unusual requests. Linux itself enforces this. An attacker who takes over
-this program could still see that other files exist, and change their permissions.
+The process serving mounted folders to the VM is sandboxed by the Linux kernel (Landlock) so it cannot read or
+modify other host files, even if compromised by malicious guest requests. An attacker who fully takes over that
+process could still probe whether other paths exist and alter their permissions.
 
-An agent can create programs with the set-uid bit in a writable folder, which is not possible on a Mac.
-Another user of the host who can reach and start such a program gets the rights of the user.
+On Linux, an agent can create setuid binaries inside a writable mounted folder (which macOS prevents). Another
+local user on the host who can reach and execute such a binary would gain the host user's privileges.

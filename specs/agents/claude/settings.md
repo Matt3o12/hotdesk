@@ -1,34 +1,37 @@
 # Settings
 
-The user's settings for Claude also apply in the VM, because most of them describe how Claude should behave.
-hotdesk only changes what does not fit there:
+Your Claude settings apply inside the VM as well, since most of them control how Claude behaves. hotdesk only
+adjusts what does not make sense inside a VM:
 
-- Claude's own sandbox for commands is off, because the VM replaces it.
-- Commands and variables that only make sense on the host are left out.
-- Rules for files in the home folder also apply to the paths of the host.
-- Git shows its output without a pager, because Claude cannot scroll.
+- Claude's own command sandbox is disabled, because the VM already provides isolation.
+- Host-only commands and environment variables are stripped out.
+- Rules referencing files in the home folder are adapted so they also apply to host paths.
+- Git paging is disabled, because Claude cannot scroll interactive pagers.
 
-The file on the host stays as it is. If hotdesk has to adapt it, the VM gets a copy, and changes to the
-settings in the VM are lost. If the host replaces the file during a session, the VM may see the original from
-then on.
+The host settings file is never modified. When adjustments are needed, the VM receives a copy, so changes made
+to settings inside the VM are discarded on exit. If the host replaces the file during a session, the VM may
+see the new file without hotdesk's adjustments from that point on.
 
-hotdesk says which settings it leaves out, which hooks it cannot check, and whether limits of the sandbox or
-of an organization do not apply. A hook that must not fail stays in place, even if it blocks Claude in the VM.
+hotdesk reports which settings it omitted, which hooks it could not inspect, and any sandbox or organization
+restrictions that do not apply inside the VM. A hook configured as required stays in place, even if it blocks
+Claude inside the VM.
 
-hotdesk never runs on the host what the settings name, because an agent can change them.
+hotdesk never executes anything referenced in Claude's settings on the host, because an agent can edit them.
 
 ## Files from the Nix store
 
-Settings, skills and other files are often links into the Nix store, for example with Home Manager. The VM
-gets copies of them. Scripts work if the VM has their interpreter, but other programs do not.
+Settings, skills, and related files are often symlinks into the Nix store (for example, when managed by Home
+Manager). hotdesk copies their targets into the VM. Scripts work if the VM has their interpreter, while
+host-compiled binaries do not.
 
-Links to other places do not work, and hotdesk names them. An agent can create links, and could otherwise get
-any file of the user into the next VM.
+Other symlinks only work if they point to something the VM can see. hotdesk reports the rest instead of
+copying their targets, because an agent could otherwise plant a symlink to pull arbitrary host files into the
+next VM.
 
-An agent can read everything in the Nix store in this way, up to a limit for each start. The store is readable
-for every user of the host, but may still contain private things.
+An agent can read any file in the Nix store via symlinks, up to a per-startup size limit. While the Nix store
+is world-readable on the host, it may still contain sensitive data if misused.
 
 ## What is not checked
 
-hotdesk does not look at the settings of a project, plugins and MCP servers. If an MCP server needs a program
-that only the host has, it does not start, and hotdesk does not mention it.
+hotdesk does not inspect project-level settings, plugins, or MCP servers. If an MCP server depends on a program
+only installed on the host, it will fail to start without a warning from hotdesk.

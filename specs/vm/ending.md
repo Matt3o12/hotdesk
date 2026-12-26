@@ -1,29 +1,30 @@
 # Ending a session
 
-A session ends when the agent or the shell exits. hotdesk then makes sure that all files of the project are on
-the host, saves what [later sessions](../storage/overview.md) get again, and deletes the VM. This usually
-takes no time that anybody notices.
+A session ends when the agent or shell exits. hotdesk flushes project files to the host, saves
+[persistent data](../storage/overview.md) for future sessions, and deletes the VM. Usually this finishes too
+quickly to notice.
 
-If the host does not confirm in time that all files are stored, hotdesk says so.
+If the host does not confirm within the timeout that all files have been flushed, hotdesk reports a warning.
 
 ## Leaving early
 
-During a session, Ctrl-C belongs to the program in the VM. While hotdesk finishes the session, it works like
-this:
+While a session is running, Ctrl+C goes to the program inside the VM. Once shutdown begins, Ctrl+C works in two
+stages:
 
-1. The first Ctrl-C shows what hotdesk is doing and what is lost by quitting now, such as caches or Nix builds
-   that are not saved yet.
-2. The next one forces the exit, whatever hotdesk is doing.
+1. The first Ctrl+C reports what hotdesk is currently doing and what would be lost by aborting (such as unsaved
+   caches or Nix builds).
+2. A second Ctrl+C forces an immediate exit.
 
-A forced exit leaves no VM behind, does not damage what was saved before, and says what was lost. Holding the
-key for a moment does not count as pressing it again. The exit status tells that there was a signal.
+A forced exit still cleans up the VM, leaves previously saved state intact, and reports what was lost. Holding
+Ctrl+C down briefly does not count as pressing it twice. The exit status reflects that hotdesk was interrupted.
 
-Other requests to stop hotdesk count like Ctrl-C. Closing the window ends the session but forces nothing.
+Other termination signals behave like Ctrl+C. Closing the terminal window ends the session cleanly without
+forcing an abort.
 
 ## If a VM does not stop
 
-Sometimes the operating system cannot end the process of a VM. hotdesk waits for a while, names the process
-and goes on without it. Caches that are not saved by then are lost.
+Occasionally the host OS cannot terminate a VM process promptly. hotdesk waits briefly, prints the process
+details, and exits without it; any caches not yet saved are lost.
 
-A later start removes what is left once the process is gone. If hotdesk cannot be sure about that,
-`hotdesk doctor` names the folder that the user can delete.
+A later startup cleans up leftover files once the process is gone. If hotdesk cannot verify whether cleanup is
+safe, `hotdesk doctor` prints the folder path so you can delete it manually.

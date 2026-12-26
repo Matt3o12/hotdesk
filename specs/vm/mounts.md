@@ -1,21 +1,22 @@
 # Mounted folders
 
-A mounted folder is a folder of the host that the VM sees live. Changes on one side are visible on the other
-at once. The project is always mounted, and the user can add more folders.
+A mounted folder is a host folder shared live with the VM—changes on either side appear immediately on the
+other. The current project is always mounted, and you can mount additional folders as needed.
 
-Mounted folders have the same path as on the host, so that paths in messages and in the history of the agent
-are right on both sides. If the path of the project contains a link, the VM uses the real path, and hotdesk
-says so. What a VM creates in a mounted folder belongs to the user on the host.
+Mounted folders appear at the same absolute path inside the VM as on the host, so file paths in error messages
+and agent conversation history match on both sides. If the project path traverses a symlink, the VM uses the
+resolved real path and hotdesk warns you. Files created by the VM in a mounted folder are owned by the host
+user.
 
 ## The project
 
-The session starts in the folder in which the user has started hotdesk, and sees the whole Git worktree around
-it. The agent can write to the project and to its Git data.
+A session starts in the current working directory and mounts the entire Git worktree containing it, with write
+access to both the working tree and its Git metadata.
 
-The other worktrees of the repository are visible but read-only, so that the agent can compare branches and
-Git does not take them for deleted. The agent can also read files there that Git ignores, such as `.env`.
-`other-worktrees = false` in the section [`[git]`](../host-configuration/git.md) hides them. If there are very
-many, only those that were used last are visible.
+Other worktrees of the same repository are mounted read-only so the agent can inspect other branches and Git
+does not treat them as missing. Note that this exposes Git-ignored files in those worktrees as well (such as
+`.env`). Set `other-worktrees = false` under [`[git]`](../host-configuration/git.md) to hide them. If a
+repository has very many worktrees, only the most recently used ones are mounted.
 
 ## Other folders
 
@@ -29,42 +30,44 @@ reference = { path = "~/reference-data", read-only = true }
 hotdesk --add-dir ~/notes --add-dir ~/reference-data:ro claude
 ```
 
-These folders are writable unless the user says otherwise. The host enforces `read-only`, so not even root in
-the VM can write there. An option wins over the configuration for the same folder. If two options, or two
-entries, name the same folder differently, it is writable.
+Extra mounts are writable by default. Read-only mounts are enforced by the host, so not even root inside the VM
+can write to them. For the same folder, `--add-dir` overrides the configuration file. If two entries or flags
+refer to the same folder with different permissions, writable wins.
 
-If a folder is a linked Git worktree, its shared Git data is mounted as well, with the same access as the
-folder. Its other worktrees are not.
+Mounting a linked Git worktree also mounts its shared Git metadata with the same access mode, though not its
+other worktrees.
 
-A writable folder can be inside a read-only one. The reverse is an error, because the VM could get around it.
+A writable folder may be nested inside a read-only mount. The reverse—nesting a read-only mount inside a
+writable one—is an error, because the VM could bypass the restriction.
 
 ## What cannot be mounted
 
-hotdesk refuses folders that contain the whole home folder or hotdesk's own data, and system folders of the VM
-or the host. On Linux, this includes everything in `/tmp`. It also refuses volumes that the platform cannot
+hotdesk refuses to mount folders containing the entire home directory, hotdesk's own data, or host/VM system
+directories (including anything under `/tmp` on Linux). It also rejects filesystems that the platform cannot
 share safely.
 
-There is room for about 20 folders. hotdesk needs a few of them, and [caches](../storage/caches/overview.md),
-[Docker images](../storage/docker.md) and [Nix builds](../storage/nix.md) count as well. Caches with the same
-key count once.
+There is a limit of roughly 20 mounts per VM. hotdesk reserves a few for internal use, and
+[caches](../storage/caches/overview.md), [Docker storage](../storage/docker.md), and
+[Nix builds](../storage/nix.md) count toward this limit (caches sharing a key count once).
 
 ## What an agent can influence
 
-An agent can change the files with which the parts of a Git repository refer to each other. It must not use
-them to make other folders of the host visible in the next VM. hotdesk therefore only follows such a reference
-if the other side refers back. Otherwise, the user has to mount the Git data. A folder that is replaced while
-the VM starts is not used either. These gaps are known:
+Git worktrees and submodules link to each other through plain files that an agent can edit. To stop an agent
+from pointing those references at arbitrary host folders for the next VM, hotdesk only follows a Git reference
+when both sides point back to each other; otherwise you must mount the Git directory explicitly. Folders
+swapped out during VM startup are also rejected. Known gaps remain:
 
-- An agent can delete the `.git` of the project. The next session then takes a repository further out for the
-  project. hotdesk notices this for worktrees and submodules of that repository, but an agent can hide it. It
-  does not notice independent repositories inside each other.
-- An agent can make the Git data claim that another folder is the main worktree. The next VM can then read
-  this folder, but not write to it.
-- A folder of `--add-dir` can be reached through a link that an agent can change. hotdesk says where the link
-  leads. In the configuration, such a link is an error, because nobody looks at it again.
+- An agent can delete the project's `.git` entry so the next session treats an enclosing repository as the
+  project. hotdesk detects this for worktrees and submodules of that enclosing repository (though an agent can
+  obscure it), and does not detect unrelated nested repositories.
+- An agent can edit Git metadata to claim another folder is the main worktree, granting the next VM read-only
+  (not write) access to that folder.
+- A path passed via `--add-dir` may traverse a symlink an agent can modify; hotdesk prints the resolved target
+  so you can verify it. In a configuration file, such a symlink is an error because it is not reviewed on every
+  run.
 
 ## Known problem
 
-On a Mac, Git in the VM sometimes failed with "Permission denied" in a clone that shares files with another
-repository. A plain `git clone` of a local repository creates such a clone. The cause is not known for
-certain. `git clone --no-hardlinks` avoids it.
+On macOS, Git inside the VM can fail with "Permission denied" in local clones that share object files via hard
+links (the default for `git clone` of a local path). Cloning with `git clone --no-hardlinks` avoids the issue.
+The root cause is not yet confirmed.

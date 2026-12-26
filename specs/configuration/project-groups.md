@@ -1,12 +1,13 @@
 # Project groups
 
-Project groups limit a [profile](profiles.md) to certain projects, so that nobody uses a private account for
-work by accident. Without them, every profile starts everywhere.
+Project groups restrict a [profile](profiles.md) to specific sets of projects so accounts are only used where
+they belong—for example, keeping a work or client account out of personal code, and vice versa. Without project
+groups, every profile can start anywhere.
 
 ```toml
 [project-groups]
-work = ["~/Development/work"]
-personal = ["~/Development/personal", "~/notes"]
+work = ["~/code/work"]
+personal = ["~/code/personal", "~/notes"]
 
 [profiles.claude-private]
 inherits = "claude"
@@ -18,60 +19,62 @@ allowed-in = ["work"]
 ask-in = ["personal"]
 ```
 
-A group lists folders, and every project in them belongs to it. If a folder of one group is in a folder of
-another, the inner one wins.
+Each group lists one or more folders; every project under those folders belongs to that group. When one group's
+folder is nested inside another's, the more specific (inner) folder wins.
 
-A profile starts in the groups of `allowed-in`. In those of `ask-in`, hotdesk asks each time whether to start
-it anyway. Everywhere else, it is refused. A profile that names neither is not limited. Each of the two
-settings is inherited by itself. A [shell](../cli/shell.md) with a profile has the same limits.
+A profile starts freely in its `allowed-in` groups, prompts for confirmation each time in its `ask-in` groups,
+and is refused everywhere else. A profile that sets neither is unrestricted. `allowed-in` and `ask-in` are
+inherited independently. A [`hotdesk shell`](../cli/shell.md) started with `--profile` enforces the same rules.
 
 ## Projects without a group
 
-If a project is in no group, hotdesk asks once which one it belongs to and remembers the answer. It shows the
-folders that the answer counts for. Without a terminal, it refuses to start.
+When a restricted profile is started in a project that does not belong to any group, hotdesk prompts once to
+assign it to a group and remembers the choice, showing which folders the assignment covers. If no interactive
+terminal is attached, startup is refused.
 
-An answer belongs to a path. Another project that is moved there later gets the same answer. No VM can see or
-change the answers, and [freeing space](../storage/cleanup.md) does not delete them.
+Saved assignments are keyed by path, so moving a different project to the same path inherits the old
+assignment. VMs cannot read or modify saved assignments, and [cache cleanup](../storage/cleanup.md) does not
+delete them.
 
 ### Changing an answer
 
 ```sh
-hotdesk projects                          # the groups, their folders and the answers
-hotdesk projects set work                 # for the current project
-hotdesk projects set work ~/other-folder  # for another one
-hotdesk projects forget                   # ask again
-hotdesk projects cleanup --dry            # show answers for folders that no longer exist
+hotdesk projects                          # list groups, their folders, and saved assignments
+hotdesk projects set work                 # assign the current project
+hotdesk projects set work ~/other-folder  # assign another folder
+hotdesk projects forget                   # clear the saved assignment and prompt again next time
+hotdesk projects cleanup --dry            # show saved assignments for missing folders
 hotdesk projects cleanup --force          # remove them
 ```
 
-These commands cannot change what the configuration says.
+These commands only manage saved answers; they cannot override rules defined in the configuration file.
 
 ## What counts
 
-A profile has to be allowed in every folder that the session can reach:
+A profile must be allowed in every folder the session can access:
 
-- **The project** counts with all worktrees of its repository, and with folders of other groups inside it.
-- **Mounted folders** count, and so does the folder of a dev shell. If such a folder is in a group of
-  `ask-in`, hotdesk accepts it without a question, because work may use a public repository as a reference.
-- **Other worktrees of a mounted folder** only count if their group is known. The VM gets their commits but
-  not their files. For a dev shell, they do not count.
+- **The project**, including all worktrees of its repository and any nested folders belonging to other groups.
+- **Mounted folders** and the dev shell's folder. If one of these belongs to an `ask-in` group, hotdesk allows
+  it without prompting, since mounted folders are commonly used as references.
+- **Other worktrees of a mounted folder**, if their group is known (the VM can read their commits, though not
+  their working trees). Other worktrees of a dev shell folder do not count.
 
-A private profile should therefore never have a client's group in `ask-in`. The private account could
-otherwise see a mounted folder of the client without a question. A folder that is only a reference should be
-mounted read-only, so that nothing from work is written into it.
+Do not place a group in `ask-in` if the profile must never see its files, because a mounted folder from that
+group will be accepted without a prompt. Mount reference folders read-only so nothing from the current project
+can be written back into them.
 
 ## If something is not clear
 
-Mistakes never allow more. A profile that names an unknown group is an error. A profile with limits also does
-not start if a folder of the configuration is in two groups, does not exist, or is found through a link that
-an agent can change, or if the answers cannot be read.
+Ambiguities fail closed. Naming an unknown group in a profile is an error. A restricted profile also refuses to
+start if a configured folder belongs to two groups, does not exist, is reached through a symlink an agent can
+modify, or if saved assignments cannot be read.
 
 ## Limits
 
-This protects against mistakes of the user, not against somebody who changes the configuration.
+Project groups guard against user mistakes, not against someone who edits the configuration.
 
-hotdesk finds the worktrees of a repository through files that an agent can change, so an agent can hide one
-of them. The folder in which the session starts is always checked.
+Because hotdesk discovers a repository's worktrees from Git metadata that an agent can modify, an agent could
+hide a worktree from this check. The folder where the session starts is always checked.
 
-Caches with a [shared key](../storage/caches/sharing.md) are not checked. Projects of different groups that
-use the same key share the files in them.
+Caches with a [shared key](../storage/caches/sharing.md) are not checked against project groups. Projects in
+different groups that use the same cache key share those cached files.

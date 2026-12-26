@@ -1,20 +1,21 @@
 # Trust in a project
 
-A project can contain hooks, which are commands that Claude runs by itself. Claude therefore asks whether the
-user trusts a project. hotdesk never answers for the user, but makes sure that nobody has to answer in every
-new VM.
+Projects can define hooks that Claude runs automatically, so Claude asks whether you trust a project before
+running them. hotdesk never answers this prompt on your behalf, but persists your answer so you do not have to
+confirm again in every new VM.
 
-If the profile or `CLAUDE_CONFIG_DIR` names a [folder](overview.md), Claude keeps the answer there, and Claude
-on the host uses it too.
+When a profile sets `state` or `CLAUDE_CONFIG_DIR` is set, Claude stores the answer directly in its
+[configuration folder](overview.md), and Claude on the host shares it.
 
-Otherwise, hotdesk remembers the answer for all worktrees of the repository when Claude ends. An answer in a
-[shell](../../cli/shell.md) is lost, and Claude on the host asks again.
+Otherwise, hotdesk records your answer when Claude exits and applies it to all worktrees of the repository. An
+answer given inside a [`hotdesk shell`](../../cli/shell.md) is not saved, and Claude on the host will still
+prompt.
 
 ## An exception for the agent
 
-Nothing that a VM writes should change what the next one may do. This answer is an exception, because an agent
-can forge it. The project's dev shell can do so too, as it runs in the same VM.
+Normally, nothing a VM writes may expand what the next VM is allowed to do. Project trust is a deliberate
+exception, because an agent (or the project's dev shell, which runs in the same VM) can forge the trust record.
 
-This is accepted, because both can already use the project and the login. What hotdesk remembers can only be
-forged for a repository that they can write to. Answers in Claude's own folder can be forged for every
-project.
+This trade-off is accepted because both already have access to the project and the agent's login. Answers stored
+by hotdesk can only be forged for repositories the session can write to; answers stored in Claude's own
+configuration folder can be forged for any project.

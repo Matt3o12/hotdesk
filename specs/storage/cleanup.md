@@ -1,43 +1,44 @@
 # Freeing space
 
-`hotdesk cache` shows and deletes what is kept for projects: caches, Docker images and Nix builds. It does not
-include prepared [dev shells](../dev-shells/preparing.md). hotdesk removes old ones by itself.
+`hotdesk cache` inspects and deletes persistent project data: caches, Docker images, and Nix builds. Prepared
+[dev shells](../dev-shells/preparing.md) are not included because hotdesk prunes old ones automatically.
 
 ```sh
-hotdesk cache                       # what is kept, and how much space it takes
-hotdesk cache delete                # everything of the current project
-hotdesk cache delete ~/old-project  # everything of another project
-hotdesk cache delete --key :global  # the caches that all projects share
-hotdesk cache cleanup --dry         # what belongs to projects and worktrees that no longer exist
-hotdesk cache cleanup --force       # delete that
+hotdesk cache                       # list stored data and disk usage
+hotdesk cache delete                # delete all stored data for the current project
+hotdesk cache delete ~/old-project  # delete stored data for another project
+hotdesk cache delete --key :global  # delete caches under a shared key
+hotdesk cache cleanup --dry         # preview data for projects and worktrees that no longer exist
+hotdesk cache cleanup --force       # delete it
 ```
 
 ## Size
 
-A cache grows until the user deletes it or a tool in a session deletes something in it. All caches with the
-same [key](caches/sharing.md) can take up to 256 GiB together. [Nix builds](nix.md#size) have a limit of their
-own.
+Caches grow until you delete them or a tool inside a session cleans them up. All caches sharing a
+[key](caches/sharing.md) have a combined upper limit of 256 GiB. [Nix builds](nix.md#size) have their own
+separate limit.
 
-Caches are not part of the host's backups, as far as the platform allows that.
+Caches are excluded from host backups wherever the platform supports it.
 
 ## Deleting
 
-`hotdesk cache delete` deletes everything of a project and its worktrees. The folder does not have to exist
-any more. For a worktree that is gone, only what belonged to it is deleted, because nothing leads from there
-to the project.
+`hotdesk cache delete` removes all stored data for a project and all of its worktrees, even if the project
+folder has already been deleted. When targeting a deleted worktree directly, only that worktree's own data is
+removed, because hotdesk can no longer resolve its parent repository.
 
-Caches that several projects share are never deleted with a project, only by naming their key.
+Shared caches are never deleted alongside a project; delete them explicitly with `--key`.
 
-Sessions that still run are not disturbed. They keep their copy of a cache or of the Docker images, but do not
-bring it back when they end. What Nix builds in them is still kept.
+Deleting caches does not disrupt running sessions. Active sessions keep using their in-progress copies of
+caches and Docker images, but skip saving them on exit. Nix builds produced by running sessions are still
+retained.
 
 ## Projects and worktrees that are gone
 
-The caches of a deleted worktree are deleted at the end of a later session in the same repository. The folder
-has to be missing, and Git must not know the worktree any more. A worktree on a disk that is not connected
-therefore keeps its caches. An agent can change what Git knows, but this only affects caches of its own
-repository.
+When a worktree is deleted and Git no longer knows about it, its caches are automatically cleaned up at the end
+of a later session in the same repository. A worktree on a disconnected external drive therefore keeps its
+caches as long as Git still tracks it. Although an agent can edit Git's worktree list, that can only affect
+caches within its own repository.
 
-If a whole project is gone, its data stays until the user runs `hotdesk cache cleanup --force`. This command
-deletes the data of every project and worktree whose folder is missing. That includes those on a disk that is
-not connected, and worktrees that Git still knows. `--dry` shows first what would be deleted.
+When an entire project is removed, its stored data remains until you run `hotdesk cache cleanup --force`. That
+command deletes data for every project and worktree whose folder is missing—including those on disconnected
+drives and worktrees still known to Git. Run with `--dry` first to preview what will be removed.

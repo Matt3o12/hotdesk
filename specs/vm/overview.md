@@ -1,13 +1,13 @@
 # VM
 
-Every session gets a new Linux VM of its own, which is deleted when the session ends. An agent can therefore
-change its system without consequences for the host or for other sessions.
+Every session runs in a fresh, disposable Linux VM that is deleted on exit. Agents can install packages or
+modify system files freely without affecting the host or other sessions.
 
-There is no service in the background. Starting is fast, and VMs only need space for what they change. An
-update of hotdesk does not affect VMs that are running.
+There is no background daemon. VMs start quickly and only consume disk space for data they write. Upgrading
+hotdesk does not disrupt already-running VMs.
 
-If a VM crashes, restarts or can no longer be reached, its session ends and the user sees what the VM has
-reported. The next start removes whatever a crash has left behind.
+If a VM crashes, reboots, or becomes unreachable, its session ends and hotdesk prints any diagnostic output
+reported by the VM. The next startup cleans up anything left behind by a crash.
 
 ## Size
 
@@ -16,25 +16,26 @@ memory = "8G"
 cpus = 6
 ```
 
-VMs are small by default. A project that needs more says so in the
-[configuration](../configuration/overview.md), and `--memory` and `--cpus` change the size for one session. A
-VM cannot be larger than the computer.
+VMs default to a small size. Projects that need more resources can raise them in the
+[configuration](../configuration/overview.md), and `--memory` and `--cpus` override them for a single session.
+A VM cannot be configured with more resources than the host has.
 
-Memory is a limit and not a reservation. Several busy VMs together can therefore use more than the computer
-has.
+Memory is a cap, not an upfront reservation, so multiple busy VMs can together demand more memory than the host
+has available.
 
 ## Inside the VM
 
-The [system](image.md) is a small Debian. The agent is a normal user who can become root, the administrator of
-the VM, at any time without a password. The VM is the boundary, not the user in it.
+The [guest OS](image.md) is a minimal Debian system. The agent runs as a regular user with passwordless `sudo`:
+the VM itself is the isolation boundary, not user permissions inside it.
 
-The project and other [mounted folders](mounts.md) are on the host, and changes there are real. Everything
-else is lost at the end, except for what hotdesk [stores](../storage/overview.md) for later sessions.
+The project and any other [mounted folders](mounts.md) live on the host, so edits there take effect
+immediately. Everything else is discarded on exit unless hotdesk [persists it](../storage/overview.md) for
+future sessions.
 
-Only the user who has started hotdesk can enter the VM from outside. This does not use a network, so there is
-no password or key to manage. The only other way in are
-[forwarded ports](../networking/forwarding/overview.md).
+Only the host user who started hotdesk can attach to the VM from outside. Communication does not use a network,
+so there are no passwords or SSH keys to manage. [Forwarded ports](../networking/forwarding/overview.md) are the
+only other way into a VM.
 
 ## Later
 
-- A warning if the running VMs could together use more memory than the computer has
+- Warn when running VMs have combined memory limits exceeding the host's physical RAM

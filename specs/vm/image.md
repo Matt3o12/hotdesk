@@ -1,40 +1,40 @@
 # Image
 
-The image is the system inside the VM. It is a small Debian with what every session needs: basic command-line
-tools, Git, Nix and the agent.
+The VM image is a minimal Debian root filesystem containing what every session needs: standard CLI utilities,
+Git, Nix, and the agent.
 
-[Docker](../extensions/docker.md) is in it as well, because it needs system services that a dev shell cannot
-provide. It is switched off until the configuration asks for it.
+[Docker](../extensions/docker.md) is included in the image as well, since it requires system services that a
+dev shell cannot provide. It remains disabled unless enabled in configuration or on the command line.
 
-The image contains no credentials and nothing that is specific to a user.
+The image contains no credentials and nothing user-specific.
 
 ## Why Debian
 
-Agents know Debian best. Programs are in the usual places, downloaded programs run, and packages are installed
-as documented. This matters most for projects without a dev shell.
+Coding agents are most familiar with Debian: tools live in standard paths, prebuilt binaries run out of the
+box, and `apt` works as documented. This matters especially for projects without a Nix dev shell.
 
-NixOS starts [equally fast](../../docs/boot-time-findings.md) and would be easier to configure. But what users
-mostly want to configure is their own environment, which is
-[possible on Debian](../host-configuration/overview.md#later) too. hotdesk needs little from the system, so
-this choice can be changed later.
+NixOS boots [just as fast](../../docs/boot-time-findings.md) and is easier to configure declaratively, but what
+users usually want to customize is their personal environment—which can also be layered
+[on top of Debian](../host-configuration/overview.md#later). Because hotdesk expects very little from the guest
+OS, this choice can be revisited later.
 
 ## More packages
 
-`apt` installs more Debian packages, which last until the session ends. They come from the same day as the
-image, so that they fit it.
+`apt` can install additional Debian packages during a session, lasting until the VM exits. Packages are pinned
+to the same snapshot date as the image so versions stay consistent.
 
 ## Building it
 
-Nix builds the image like a normal package. All Debian packages are from one fixed day, so the result does not
-depend on when it is built. Security updates only arrive when hotdesk moves to a later day.
+Nix builds the image as a normal package, pinning all Debian packages to a fixed snapshot date for reproducible
+builds. Security updates arrive when hotdesk advances the snapshot date.
 
-A Mac cannot build the image itself, and there is no public binary cache for it yet. It needs a Linux builder,
-or a cache that is filled by the user's own CI. The flake has the image and the [kernel](kernel.md) as
-separate packages for this.
+macOS cannot build the Linux image natively, and no public binary cache exists yet. Until one is available,
+macOS users need either a Linux remote builder or a private binary cache populated by their own builds or CI.
+The flake exposes the image and [kernel](kernel.md) as separate packages for this purpose.
 
-The variable `HOTDESK_IMAGE` names another image.
+Set `HOTDESK_IMAGE` to test or override the VM image.
 
 ## Later
 
-- A public binary cache
-- Updating the agent without building the image again
+- A public binary cache for prebuilt images and kernels
+- Updating the agent without rebuilding the entire VM image

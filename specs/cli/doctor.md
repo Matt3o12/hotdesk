@@ -1,41 +1,44 @@
 # Doctor
 
-`hotdesk doctor` finds out what is wrong with the computer or the configuration. It does the checks of a start
-without starting a VM, and shows all results at once instead of stopping at the first problem.
+`hotdesk doctor` diagnoses issues with the host environment or configuration. It runs the same pre-flight
+checks as starting a session without launching a VM, and reports all findings at once instead of stopping at
+the first error.
 
-It checks a session in the current folder, with every enabled profile. Options such as `--docker` have the
-same effect as for a session. Outside of a project, it checks everything that does not depend on one.
+It checks a session in the current folder against every enabled profile, honouring flags such as `--docker`.
+When run outside a project, it checks everything that does not depend on one.
 
-It changes nothing, asks nothing and shows no secrets.
+`doctor` is strictly read-only: it changes nothing, never prompts, and never prints secrets.
 
 ## Results
 
-A **problem** prevents a session, and only problems make the command fail. A **warning** is something that a
-session only mentions or ignores. Everything else is a **hint**.
+A **problem** would prevent a session from starting, and only problems cause `doctor` to fail. A **warning** is
+something a session would mention or ignore. Everything else is reported as a **hint**.
 
-What the user has chosen is not a problem, such as a profile that is not allowed in the current folder.
-Neither is a computer that cannot run an [extension](../extensions/overview.md), unless the configuration
-requires it.
+Intentional user restrictions are not problems—for example, a profile that is disallowed in the current folder.
+Likewise, a host that lacks support for an [extension](../extensions/overview.md) is only a problem if the
+configuration requires it.
 
 ## What it checks in addition
 
-Some things do not prevent a start but make a session useless or need attention:
+Some issues do not prevent startup but can make a session unusable or require cleanup:
 
-- too little disk space
-- a server for the agent's API that cannot be reached. hotdesk only connects to the server that the profile
-  uses and sends nothing. It does not check the servers of cloud providers
-- profiles without a login. hotdesk cannot tell whether a login still works, and never looks into the macOS
-  Keychain
-- sessions that do not answer, and what is left of those that have crashed
-- ports in the configuration that are taken, and [names](../networking/forwarding/browser-names.md) that do
-  not lead to their session
-- [caches](../storage/cleanup.md) and [answers](../configuration/project-groups.md#changing-an-answer) for
-  projects that no longer exist
+- low available disk space
+- unreachable API endpoints for configured profiles (hotdesk opens a connection without sending data, and skips
+  cloud provider endpoints)
+- profiles with no stored login (hotdesk cannot verify whether a login is still valid, and never inspects the
+  macOS Keychain)
+- unresponsive sessions and leftover state from crashed ones
+- configured ports that are already in use, and [browser names](../networking/forwarding/browser-names.md) that
+  do not resolve to their session
+- [caches](../storage/cleanup.md) and
+  [saved project group assignments](../configuration/project-groups.md#changing-an-answer) for folders that no
+  longer exist
 
 ## Limits
 
-Some problems only appear while a VM or a dev shell is prepared. A mistake can also hide others, for example
-if a file cannot be read at all. What it shows is right, but may not be everything.
+Some issues only surface while preparing a VM or dev shell, and one error can mask others (for example, an
+unreadable config file). A clean run is accurate for what it checked, but cannot guarantee a session will
+succeed.
 
 ## Checking a file
 
@@ -43,8 +46,8 @@ if a file cannot be read at all. What it shows is right, but may not be everythi
 hotdesk doctor --config config.toml
 ```
 
-This only checks what is in the file. It is always read as a
-[global file](../configuration/overview.md#global-file). A project file can be checked too, but hotdesk does
-not notice if it contains profiles or project groups, which are not possible there. The result does not depend
-on the computer, so a configuration can be checked where it is built, also for another computer. It does not
-matter whether the files and folders in it exist.
+This validates a single file in isolation, always parsed as a
+[global configuration file](../configuration/overview.md#global-file). You can pass a project config file too,
+though `doctor` will not flag profiles or project groups that are disallowed in project files. Because the
+check does not depend on the local host or whether referenced paths exist, it can run during builds or CI, even
+for a different target machine.

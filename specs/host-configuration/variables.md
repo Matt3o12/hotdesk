@@ -1,7 +1,7 @@
 # Variables
 
-`[env]` sets environment variables in the VM. A value is written in the configuration, read from a file, or
-passed on from the host.
+`[env]` sets environment variables inside the VM. Values can be literal strings, read from a file, or forwarded
+from the host environment.
 
 ```toml
 [env]
@@ -11,23 +11,24 @@ EDITOR = { forward = true }
 "RUST_*" = { forward = true }
 ```
 
-A file contains only the value, and is read when the session starts. This keeps secrets out of the
-configuration. The same rules for [links](files.md#links) apply as for other files. No other user of the host
-can see the values.
+The file contains only the value itself, not `NAME=value`. It is read at session start, which keeps secrets
+out of the configuration file. The same [symlink rules](files.md#links) apply as for `[files]`. Other users on
+the host cannot see the resolved values.
 
-A name with `*` at the end passes on all variables of the host that start like this. If the host does not have
-a variable, nothing is passed on.
+A trailing `*` forwards all host environment variables matching that prefix. If a forwarded variable is not set
+on the host, nothing is passed.
 
-Only sessions get these variables. The VM that prepares a [dev shell](../dev-shells/preparing.md) does not.
+These variables are only passed to sessions, never to the VM that prepares a
+[dev shell](../dev-shells/preparing.md).
 
 ## Priority
 
-A variable with its full name wins over the dev shell and over hotdesk. With `false`, the session does not
-have it at all.
+An explicitly named variable overrides both the dev shell and hotdesk's defaults. Setting it to `false` unsets
+it completely.
 
-A name with `*` only adds variables that nobody else sets. It never passes on variables of the
-[agent](../agents/claude/login.md), so that no account is used by accident. With `false`, it only switches off
-the same entry of a more general source.
+A wildcard entry (`*`) only adds variables that are not already set by another source. It never forwards
+[agent variables](../agents/claude/login.md), preventing accidental credential leaks. Setting a wildcard entry
+to `false` only disables the matching entry from a lower-precedence source.
 
-Some variables cannot be set, because the session depends on them, such as `PATH`, `HOME` and those for the
-network. Naming one is an error.
+Reserved variables required for the session to function—such as `PATH`, `HOME`, and networking variables—cannot
+be overridden and fail with an error if named.
