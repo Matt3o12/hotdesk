@@ -14,6 +14,11 @@ Read `specs/overview.md` first, then the spec for the area you are changing.
 - **Keep implementation details out of specs.** Versions, flags, package lists, file
   layouts and measurements go stale. If a refactoring that leaves behaviour alone would
   make a sentence wrong, it does not belong in a spec.
+- **One topic per spec.** Each area of `specs/` is a folder with an `overview.md`, and each
+  topic has one file, however small. A file starts with what the thing is and why one
+  wants it, then how to use it, how it behaves, and its limits, in short paragraphs of
+  plain sentences. Lists are for real lists, a setting is explained once at its feature,
+  and security promises and known gaps are never dropped.
 - **Change the spec together with the behaviour**, in the same commit.
 - **Mark ideas as ideas.** They go under "Later" and are not commitments. Do not
   implement one unless asked.
