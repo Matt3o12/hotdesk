@@ -19,8 +19,10 @@ is deleted when the session ends.
 - Every name seems to have an address, because it is only looked up when a program connects to it. A
   connection that closes at once can mean that the host does not exist or refuses it. `curl -v
 https://HOST:PORT` shows the reason in the answer of the proxy, whatever the port is for.
-- `localhost` is this VM, not the user's computer. The user's browser cannot open a server that you
-  start here.
+- `localhost` is this VM, not the user's computer. The user's browser can only open a server that you start here if the
+  user has opened its port: with `hotdesk forward PORT` on their computer while this session runs, or for later sessions
+  in the section `[ports]` of hotdesk's configuration. It is enough if the server listens on `localhost`. The port can
+  have another number on their computer, and `hotdesk list` shows them the address.
 - If `HOTDESK_DEV_SHELL_PATH` is set, you are in the Nix dev shell of the project, and its tools are in
   `PATH`. Changes of the flake have an effect from the next session on, or in `nix develop`.
 - `nix run nixpkgs#TOOL` and `nix shell nixpkgs#TOOL` provide more tools until the VM is deleted.
