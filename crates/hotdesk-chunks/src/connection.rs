@@ -12,9 +12,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use socket2::SockRef;
-
-use crate::chunks::{MAX_DATA, Reader, Writer};
+use crate::{
+    breaker::Breaker,
+    chunks::{MAX_DATA, Reader, Writer},
+};
 
 /// Enough for a thread that calls [`pass_on`]. Buffers are not on the stack.
 pub const STACK: usize = 128 << 10;
@@ -47,19 +48,34 @@ const LIMITS: Limits = Limits {
 /// still have more in its buffer, or without any buffer.
 ///
 /// If the connection breaks on one side, it is reset on the other one. For this, the caller has to close
-/// `peer` afterwards. It can end a connection early if it shuts down both streams from another thread.
+/// `peer` and all copies of it afterwards. To end a connection early, there is [`pass_on_until`].
 pub fn pass_on(
     peer: &TcpStream,
     tunnel: &UnixStream,
     chunks: Reader<&UnixStream>,
 ) -> io::Result<()> {
-    pass_on_with(peer, tunnel, chunks, LIMITS)
+    pass_on_with(peer, tunnel, chunks, &Breaker::default(), LIMITS)
+}
+
+/// Like [`pass_on`], but another thread can end the connection with the [`Breaker`]. In the meantime, there
+/// is a copy of both streams, so this needs two more open files.
+pub fn pass_on_until(
+    peer: &TcpStream,
+    tunnel: &UnixStream,
+    chunks: Reader<&UnixStream>,
+    breaker: &Breaker,
+) -> io::Result<()> {
+    let _watch = breaker
+        .watch(peer, tunnel)
+        .inspect_err(|_| breaker.cut(peer, tunnel))?;
+    pass_on_with(peer, tunnel, chunks, breaker, LIMITS)
 }
 
 fn pass_on_with(
     peer: &TcpStream,
     tunnel: &UnixStream,
     chunks: Reader<&UnixStream>,
+    breaker: &Breaker,
     limits: Limits,
 ) -> io::Result<()> {
     // On macOS, these fail if a stream has already ended. There may still be something to read, and
@@ -74,11 +90,10 @@ fn pass_on_with(
     let connection = &Connection {
         peer,
         tunnel,
+        breaker,
         limits,
         has_sent_all: AtomicBool::new(false),
         has_received_all: AtomicBool::new(false),
-        is_broken: AtomicBool::new(false),
-        peer_has_all: AtomicBool::new(false),
         sent: AtomicUsize::new(0),
     };
     let (result, was_delivered) = channel();
@@ -112,13 +127,11 @@ pub fn refuse(tunnel: &UnixStream, mut chunks: Reader<&UnixStream>) -> io::Resul
 struct Connection<'a> {
     peer: &'a TcpStream,
     tunnel: &'a UnixStream,
+    /// If it is broken, the peer has to see a reset.
+    breaker: &'a Breaker,
     limits: Limits,
     has_sent_all: AtomicBool,
     has_received_all: AtomicBool,
-    /// The other side is gone, so the peer has to see a reset.
-    is_broken: AtomicBool,
-    /// The peer got everything, and a normal end after it.
-    peer_has_all: AtomicBool,
     /// Changes whenever the tunnel has taken something.
     sent: AtomicUsize,
 }
@@ -131,7 +144,7 @@ impl Connection<'_> {
 
         impl Drop for Cut<'_> {
             fn drop(&mut self) {
-                self.0.cut();
+                self.0.breaker.cut(self.0.peer, self.0.tunnel);
             }
         }
 
@@ -139,31 +152,6 @@ impl Connection<'_> {
         direction()?;
         std::mem::forget(cut);
         Ok(())
-    }
-
-    /// Ends both directions, without knowing what has become of the other side. If the peer already has the
-    /// end, a reset could only take away what it has not read yet.
-    fn cut(&self) {
-        if self.peer_has_all.load(Ordering::Relaxed) {
-            self.stop_reading();
-        } else {
-            self.break_peer();
-        }
-        let _ = self.tunnel.shutdown(Shutdown::Both);
-    }
-
-    /// Lets both directions of the peer end. It must not look like a normal end, so there is a reset as
-    /// soon as the connection is closed.
-    fn break_peer(&self) {
-        // This fails if the connection is already broken.
-        let _ = SockRef::from(self.peer).set_linger(Some(Duration::ZERO));
-        self.stop_reading();
-    }
-
-    /// Wakes the thread that reads. The peer does not notice it.
-    fn stop_reading(&self) {
-        self.is_broken.store(true, Ordering::Relaxed);
-        let _ = self.peer.shutdown(Shutdown::Read);
     }
 
     /// Fails if the tunnel is broken, or silent for too long.
@@ -196,7 +184,7 @@ impl Connection<'_> {
             let result = peer.read(&mut buffer);
             // Linux still returns what arrives afterwards, but the peer may never learn that there is room
             // again. What stays unread is answered with a reset.
-            if self.is_broken.load(Ordering::Relaxed) {
+            if self.breaker.is_broken() {
                 return Ok(false);
             }
             match result {
@@ -228,20 +216,17 @@ impl Connection<'_> {
             let _ = self.tunnel.set_read_timeout(Some(self.limits.tick));
         }
         if chunks.is_broken() {
-            self.break_peer();
+            self.breaker.break_peer(self.peer);
         }
         let mut silence = Silence::default();
         loop {
             match chunks.wait_until_closed() {
-                Ok(())
-                    if self.has_sent_all.load(Ordering::Relaxed)
-                        || self.is_broken.load(Ordering::Relaxed) =>
-                {
+                Ok(()) if self.has_sent_all.load(Ordering::Relaxed) || self.breaker.is_broken() => {
                     return Ok(());
                 }
                 // It was closed while we were sending.
                 Ok(()) => return Err(ErrorKind::UnexpectedEof.into()),
-                Err(_) if chunks.is_broken() => self.break_peer(),
+                Err(_) if chunks.is_broken() => self.breaker.break_peer(self.peer),
                 Err(error) if is_temporary(&error) => silence.check(error, &self.has_sent_all)?,
                 Err(error) => return Err(error),
             }
@@ -254,7 +239,7 @@ impl Connection<'_> {
         loop {
             let error = match chunks.fill_buf() {
                 Ok([]) => {
-                    self.peer_has_all.store(true, Ordering::Relaxed);
+                    self.breaker.peer_has_all();
                     return Ok(self.peer.shutdown(Shutdown::Write).is_ok());
                 }
                 Ok(data) => {
@@ -283,7 +268,7 @@ impl Connection<'_> {
         while !data.is_empty() {
             match peer.write(data) {
                 Ok(length) => data = data.get(length..).unwrap_or_default(),
-                Err(error) if is_temporary(&error) && !self.is_broken.load(Ordering::Relaxed) => {}
+                Err(error) if is_temporary(&error) && !self.breaker.is_broken() => {}
                 Err(error) => return Err(error),
             }
         }
@@ -361,7 +346,10 @@ mod tests {
     }
 
     fn start(peer: TcpStream, tunnel: UnixStream, limits: Limits) -> JoinHandle<io::Result<()>> {
-        thread::spawn(move || pass_on_with(&peer, &tunnel, Reader::new(&tunnel), limits))
+        thread::spawn(move || {
+            let breaker = Breaker::default();
+            pass_on_with(&peer, &tunnel, Reader::new(&tunnel), &breaker, limits)
+        })
     }
 
     const SHORT: Limits = Limits {
@@ -635,20 +623,77 @@ mod tests {
         assert_eq!(read_until_reset(&program), b"");
     }
 
+    fn start_until(
+        peer: TcpStream,
+        tunnel: UnixStream,
+        breaker: &Breaker,
+    ) -> JoinHandle<io::Result<()>> {
+        let breaker = breaker.clone();
+        thread::spawn(move || pass_on_until(&peer, &tunnel, Reader::new(&tunnel), &breaker))
+    }
+
     #[test]
-    fn another_thread_can_end_it() {
+    fn another_thread_can_end_it_and_nobody_takes_it_for_complete() {
+        for is_stuck in [false, true] {
+            let (program, inside) = tcp_pair();
+            let (vm, host) = UnixStream::pair().unwrap();
+            let breaker = Breaker::default();
+            let thread = start_until(inside, vm, &breaker);
+            (&program).write_all(b"half").unwrap();
+            let mut chunks = Reader::new(&host);
+            let mut half = [0; 4];
+            chunks.read_exact(&mut half).unwrap();
+            assert_eq!(&half, b"half");
+            Writer::new(&host).write_all(b"half").unwrap();
+            let mut half = [0; 4];
+            (&program).read_exact(&mut half).unwrap();
+            assert_eq!(&half, b"half");
+            if is_stuck {
+                // Until every buffer is full, because the program reads nothing
+                host.set_write_timeout(Some(Duration::from_millis(200)))
+                    .unwrap();
+                while Writer::new(&host).write_all(&[7; 1000]).is_ok() {}
+            }
+            let begin = Instant::now();
+            breaker.break_off();
+            assert!(thread.join().unwrap().is_err());
+            assert!(begin.elapsed() < Duration::from_secs(5));
+            // There may still be time to say that the connection is broken.
+            let error = chunks.read(&mut half).unwrap_err();
+            assert!(
+                matches!(
+                    error.kind(),
+                    ErrorKind::UnexpectedEof | ErrorKind::ConnectionReset
+                ),
+                "{error}"
+            );
+            // Although the breaker still exists
+            read_until_reset(&program);
+        }
+    }
+
+    #[test]
+    fn it_can_be_ended_before_it_starts_or_after_its_end() {
         let (program, inside) = tcp_pair();
         let (vm, _host) = UnixStream::pair().unwrap();
-        let (peer, tunnel) = (inside.try_clone().unwrap(), vm.try_clone().unwrap());
-        let thread = start(inside, vm, LIMITS);
-        // While it is stuck
-        sleep(Duration::from_millis(50));
-        let begin = Instant::now();
-        let _ = tunnel.shutdown(Shutdown::Both);
-        let _ = peer.shutdown(Shutdown::Both);
-        let _ = thread.join().unwrap();
-        assert!(begin.elapsed() < Duration::from_secs(5));
-        assert_eq!(read_all(&program).unwrap(), b"");
+        let breaker = Breaker::default();
+        breaker.break_off();
+        assert!(start_until(inside, vm, &breaker).join().unwrap().is_err());
+        assert_eq!(read_until_reset(&program), b"");
+
+        let (program, inside) = tcp_pair();
+        let (vm, host) = UnixStream::pair().unwrap();
+        let breaker = Breaker::default();
+        let thread = start_until(inside, vm, &breaker);
+        let mut chunks = Writer::new(&host);
+        chunks.write_all(b"all").unwrap();
+        chunks.end().unwrap();
+        program.shutdown(Shutdown::Write).unwrap();
+        assert_eq!(Reader::new(&host).read(&mut [0]).unwrap(), 0);
+        host.shutdown(Shutdown::Write).unwrap();
+        thread.join().unwrap().unwrap();
+        breaker.break_off();
+        assert_eq!(read_all(&program).unwrap(), b"all");
     }
 
     #[test]

@@ -6,12 +6,14 @@
 //! send everything in [chunks](Writer), which also say how it ends, and nobody closes a tunnel before
 //! everything has arrived.
 
+mod breaker;
 mod chunks;
 mod connection;
 mod places;
 
 pub use crate::{
+    breaker::Breaker,
     chunks::{Reader, Writer},
-    connection::{STACK, pass_on, refuse},
+    connection::{STACK, pass_on, pass_on_until, refuse},
     places::{Place, Places},
 };
