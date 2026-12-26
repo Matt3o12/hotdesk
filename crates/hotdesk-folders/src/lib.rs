@@ -39,6 +39,9 @@ const SYSTEM: &[&str] = &[
 /// Exceptions, where macOS keeps temporary files.
 const TEMPORARY: &[&str] = &["/private/var/folders", "/private/var/tmp"];
 
+/// Where Nix keeps what it has built. Every user of the host can read it, and nothing in it changes.
+const STORE: &str = "/nix/store";
+
 /// Stands for the project if there is none. By convention, nobody creates it.
 pub const NOWHERE: &str = "/nonexistent";
 
@@ -417,11 +420,31 @@ impl Folders {
         Ok(())
     }
 
-    /// Resolves the links on the way to a file that the VM gets a copy of. Fails if a VM could change one of
-    /// them, because it could then name any file. The file itself may be within reach: an agent only decides
-    /// about its content then.
-    pub fn follow(&self, file: &Path, state: Option<&Path>) -> Result<PathBuf> {
-        follow_in(file, &self.within_reach(state))
+    /// Resolves the links on the way to a file or folder. Fails if a VM could change one of them, because it could
+    /// then name any other.
+    pub fn follow(&self, path: &Path, state: Option<&Path>) -> Result<PathBuf> {
+        follow_in(path, &self.within_reach(state))
+    }
+
+    /// The same for a file that the VM gets a copy of. The file itself may be within reach: an agent only decides about
+    /// its content then. An agent may also change a link if the file is in the Nix store: with links in its state, it
+    /// gets everything from there anyway. What this returns must not be resolved again, because only this path was
+    /// checked.
+    pub fn follow_to_copy(&self, file: &Path, state: Option<&Path>) -> Result<PathBuf> {
+        self.follow_to_copy_from(Path::new(STORE), file, state)
+    }
+
+    fn follow_to_copy_from(
+        &self,
+        store: &Path,
+        file: &Path,
+        state: Option<&Path>,
+    ) -> Result<PathBuf> {
+        self.follow(file, state).or_else(|error| match links(file) {
+            // It has no links, also if the way has changed since the first look.
+            Ok((_, end)) if end.starts_with(store) => Ok(end),
+            _ => Err(error),
+        })
     }
 
     /// Returns the folder of a dev shell without links, or fails if a VM must not see it, or if an agent could have
@@ -857,6 +880,49 @@ mod tests {
         }
         // This leads nowhere.
         assert!(follow("own/loop").is_err());
+    }
+
+    #[test]
+    fn an_agent_can_choose_a_copy_from_the_store() {
+        let host = Host::new();
+        for folder in ["store/package", "store-of-somebody", "own"] {
+            fs::create_dir_all(host.path(folder)).unwrap();
+        }
+        for file in ["store/package/file", "store-of-somebody/file", "own/file"] {
+            fs::write(host.path(file), "").unwrap();
+        }
+        for (link, destination) in [
+            // As with Home Manager, where one package leads to another
+            ("store/link", "store/package/file"),
+            ("store/out", "own"),
+            ("store/back", "main/in"),
+            ("main/in", "store/link"),
+            ("main/folder", "store/package"),
+            ("main/out", "store/out/file"),
+            ("main/back", "store/back"),
+            ("main/similar", "store-of-somebody/file"),
+            ("main/up", "store/package/../../own/file"),
+        ] {
+            symlink(host.path(destination), host.path(link)).unwrap();
+        }
+        let folders = host.find("main", &[], true).unwrap();
+        let store = host.path("store");
+        let follow = |path: &str| folders.follow_to_copy_from(&store, &host.path(path), None);
+        for path in ["main/in", "main/folder/file", "main/back"] {
+            assert_eq!(
+                follow(path).unwrap(),
+                host.path("store/package/file"),
+                "{path}"
+            );
+            // For everything else, such as a folder, the link still counts.
+            assert!(folders.follow(&host.path(path), None).is_err(), "{path}");
+        }
+        for path in ["main/out", "main/similar", "main/up"] {
+            let error = follow(path).unwrap_err().to_string();
+            assert!(error.contains("an agent can change"), "{path}: {error}");
+        }
+        // The user can still do that.
+        assert_eq!(follow("store/out/file").unwrap(), host.path("own/file"));
     }
 
     #[test]

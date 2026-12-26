@@ -2651,9 +2651,51 @@ class ClaudeState(ClaudeTest):
 
         # No VM gets the usual folder here, so its links are those of the user.
         disabled = "[profiles.claude]\nenable = false\n"
-        result = start(disabled + own, self.state / "CLAUDE.md")
+        result = start(disabled + own, self.state / "link/key")
+        self.assertEqual((result.returncode, result.stdout), (0, b"secret\n"))
+
+    def test_a_link_into_the_store_is_no_way_out(self):
+        """Home Manager puts such links into the state, where an agent can change them."""
+        private = self.folder("private") / "key"
+        private.write_text("secret\n")
+        plain = self.STORE / "CLAUDE.md"
+        up = self.STORE / Path(*[".."] * (len(self.STORE.parts) - 1))
+        config = self.root / "config.toml"
+        ignore = self.root / "gitconfig"
+        link = self.state / "CLAUDE.md"
+        ignore.write_text(f'[core]\n\texcludesFile = "{quoted(link)}"\n')
+        config.write_text(
+            f"""
+            [files]
+            a = {{ source = "{quoted(link)}", target = "~/a" }}
+            [env]
+            B = {{ file = "{quoted(link)}" }}
+            """
+        )
+        script = 'cat ~/a; echo "$B"; cat "$(git config core.excludesFile)"'
+        command = (*self.PROFILE, "shell", "-ec", script)
+
+        def start(destination, **variables):
+            link.unlink(missing_ok=True)
+            link.symlink_to(destination)
+            env = self.environment(GIT_CONFIG_GLOBAL=ignore, **variables)
+            return run(*command, cwd=self.project, env=env)
+
+        result = start(plain, HOTDESK_CONFIG=config)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, (self.STORE / "CLAUDE.md").read_bytes())
+        text = plain.read_text()
+        expected = f"{text}{text.rstrip()}\n{text}"
+        self.assertEqual(result.stdout.decode(), expected)
+        for destination in private, up / private.relative_to("/"):
+            with self.subTest(destination):
+                self.assertTrue(destination.samefile(private))
+                result = start(destination, HOTDESK_CONFIG=config)
+                self.assertEqual((result.returncode, result.stdout), (1, b""))
+                self.assertIn(b"which an agent can change", result.stderr)
+        # A session starts without the ignore file, but not without the others.
+        result = start(private)
+        self.assertNotIn(b"secret", result.stdout)
+        self.assertIn(b"does not get your global ignore file", result.stderr)
 
 
 class ClaudeSettings(ClaudeTest):

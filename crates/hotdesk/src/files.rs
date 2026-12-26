@@ -24,10 +24,11 @@ impl<'a> Reader<'a> {
         Self { folders, state }
     }
 
-    /// Fails if a link that an agent can change leads to the file. It could name any file of the user.
+    /// Fails if a link that an agent can change leads to the file, unless that is in the Nix store. It could name any
+    /// file of the user.
     pub fn open(self, path: &Path, max: u64) -> Result<Opened> {
         self.folders
-            .follow(path, self.state)
+            .follow_to_copy(path, self.state)
             .and_then(|real| open(&real, max))
             .with_context(|| format!("cannot use {}", path.display()))
     }

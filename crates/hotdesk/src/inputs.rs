@@ -50,7 +50,7 @@ pub fn git(
 ) -> Result<hotdesk_git::Section> {
     let state = state.map(|state| state.folder.as_path());
     let reach = hotdesk_git::Reach {
-        follow: &|path| folders.follow(path, state),
+        follow: &|path| folders.follow_to_copy(path, state),
         check_out_of_reach: &|path| folders.check_out_of_reach(path, state),
     };
     hotdesk_git::rules(

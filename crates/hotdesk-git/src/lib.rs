@@ -58,7 +58,8 @@ pub struct Section {
 
 /// What agents can change on the host
 pub struct Reach<'a> {
-    /// Resolves the links on the way to a file. Fails if an agent could change one of them.
+    /// Resolves the links on the way to a file. Fails if an agent could change one of them and get something that it
+    /// must not have.
     pub follow: &'a dyn Fn(&Path) -> Result<PathBuf>,
     /// Fails if an agent could change the file itself or a link on the way to it.
     pub check_out_of_reach: &'a dyn Fn(&Path) -> Result<()>,

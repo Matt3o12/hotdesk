@@ -26,5 +26,9 @@ that the session can write to, in other worktrees, and in the state of all
 [profiles](../configuration/profiles.md), whichever one starts. hotdesk does not notice if only an agent in
 another project can change the link.
 
+A link that leads into the Nix store in the end is always possible, for example one of Home Manager in the
+agent's state. An agent that changes it can only choose another file from the store, and those
+[are open to it anyway](../agents/claude/settings.md#files-from-the-nix-store).
+
 The file itself can be in a folder that an agent can write to. The agent then decides what the next VM gets,
 but only from what it has written itself.
