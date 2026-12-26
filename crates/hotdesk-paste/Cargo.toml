@@ -1,0 +1,22 @@
+[package]
+name = "hotdesk-paste"
+description = "Watches the terminal's input for Ctrl+V, and gives the VM what the user pastes"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+hotdesk-clipboard.workspace = true
+rustix = { workspace = true, features = ["pty"] }
+serde_json.workspace = true
+signal-hook.workspace = true
+unicode-normalization.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

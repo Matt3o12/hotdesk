@@ -15,6 +15,23 @@ clap = { version = "4.5", features = ["derive", "string"] }
 # Completion that asks the program is not declared stable yet, so an update can need changes.
 clap_complete = { version = "4.6", features = ["unstable-dynamic"] }
 libc = "0.2"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+  "NSBitmapImageRep",
+  "NSImageRep",
+  "NSPasteboard",
+  "NSPasteboardItem",
+  "std",
+] }
+objc2-foundation = { version = "0.3", default-features = false, features = [
+  "NSArray",
+  "NSData",
+  "NSDictionary",
+  "NSEnumerator",
+  "NSString",
+  "NSURL",
+  "std",
+] }
 rustix = { version = "1", features = [
   "event",
   "fs",
@@ -40,6 +57,7 @@ hotdesk-builds.path = "crates/hotdesk-builds"
 hotdesk-cache.path = "crates/hotdesk-cache"
 hotdesk-chunks.path = "crates/hotdesk-chunks"
 hotdesk-claude.path = "crates/hotdesk-claude"
+hotdesk-clipboard.path = "crates/hotdesk-clipboard"
 hotdesk-cloud-hypervisor.path = "crates/hotdesk-cloud-hypervisor"
 hotdesk-config.path = "crates/hotdesk-config"
 hotdesk-control.path = "crates/hotdesk-control"
@@ -53,6 +71,7 @@ hotdesk-kvm.path = "crates/hotdesk-kvm"
 hotdesk-names.path = "crates/hotdesk-names"
 hotdesk-nix.path = "crates/hotdesk-nix"
 hotdesk-notice.path = "crates/hotdesk-notice"
+hotdesk-paste.path = "crates/hotdesk-paste"
 hotdesk-ports.path = "crates/hotdesk-ports"
 hotdesk-prepared.path = "crates/hotdesk-prepared"
 hotdesk-projects.path = "crates/hotdesk-projects"
