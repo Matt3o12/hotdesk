@@ -7,12 +7,11 @@ use std::{
     io,
     net::TcpListener,
     os::unix::net::UnixStream,
-    sync::mpsc::{Sender, channel},
     thread::{Builder, scope, sleep},
     time::Duration,
 };
 
-use hotdesk_chunks::{Reader, STACK, pass_on};
+use hotdesk_chunks::{Places, Reader, STACK, pass_on};
 
 /// Further ones wait until another has ended. The host accepts 1000 at once.
 const MAX_CONNECTIONS: usize = 900;
@@ -27,15 +26,10 @@ fn serve_with(
     connect: &(impl Fn() -> io::Result<UnixStream> + Sync),
     max_connections: usize,
 ) {
-    let (free, places) = channel();
-    for _ in 0..max_connections {
-        let _ = free.send(());
-    }
+    let places = Places::new(max_connections);
     scope(|scope| {
         loop {
-            // Never fails, because there is always the sender above.
-            let _ = places.recv();
-            let place = Place(free.clone());
+            let place = places.take();
             match listener.accept() {
                 Ok((program, _)) => {
                     // If there cannot be another thread, this closes the connection.
@@ -55,15 +49,6 @@ fn serve_with(
     });
 }
 
-/// Is free again when it is dropped, also after a panic.
-struct Place(Sender<()>);
-
-impl Drop for Place {
-    fn drop(&mut self) {
-        let _ = self.0.send(());
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -71,7 +56,10 @@ mod tests {
     use std::{
         io::{ErrorKind, Read, Write},
         net::{Shutdown, SocketAddr, TcpStream},
-        sync::{Mutex, PoisonError, mpsc::Receiver},
+        sync::{
+            Mutex, PoisonError,
+            mpsc::{Receiver, channel},
+        },
         thread,
     };
 

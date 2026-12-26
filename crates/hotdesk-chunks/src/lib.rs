@@ -8,8 +8,10 @@
 
 mod chunks;
 mod connection;
+mod places;
 
 pub use crate::{
     chunks::{Reader, Writer},
     connection::{STACK, pass_on, refuse},
+    places::{Place, Places},
 };

@@ -17,13 +17,13 @@ use std::{
     net::TcpStream,
     os::unix::net::{UnixListener, UnixStream},
     path::Path,
-    sync::{Arc, Condvar, Mutex, PoisonError, mpsc::channel},
+    sync::mpsc::channel,
     thread::{Builder, sleep},
     time::Duration,
 };
 
 use anyhow::{Context, Result};
-use hotdesk_chunks::{Reader, Writer, pass_on, refuse};
+use hotdesk_chunks::{Place, Places, Reader, Writer, pass_on, refuse};
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 
 pub use crate::check::{Unreachable, check};
@@ -76,13 +76,13 @@ fn max_connections() -> usize {
 /// Accepts connections in a thread that does nothing else. macOS refuses further ones as soon as 128 wait,
 /// and it can take a while to start a thread for each when a program opens hundreds at once.
 fn serve(listener: UnixListener, max_connections: usize) -> io::Result<()> {
-    let slots = Arc::new(Slots::new(max_connections));
+    let places = Places::new(max_connections);
     let (accepted, clients) = channel();
     Builder::new().name("proxy".to_owned()).spawn(move || {
-        for (slot, client) in clients {
+        for (place, client) in clients {
             // If there cannot be another thread, this closes the connection.
             let _ = Builder::new().stack_size(STACK).spawn(move || {
-                let _slot: Slot = slot;
+                let _place: Place = place;
                 // The other side already knows, or is gone.
                 let _ = handle(&client);
             });
@@ -90,11 +90,11 @@ fn serve(listener: UnixListener, max_connections: usize) -> io::Result<()> {
     })?;
     Builder::new().name("accept".to_owned()).spawn(move || {
         loop {
-            let slot = Slots::take(&slots);
+            let place = places.take();
             match listener.accept() {
                 Ok((client, _)) => {
                     // The other thread never ends before this one.
-                    let _ = accepted.send((slot, client));
+                    let _ = accepted.send((place, client));
                 }
                 // Probably, there are too many open files in the whole system.
                 Err(_) => sleep(Duration::from_millis(100)),
@@ -126,43 +126,6 @@ fn open(input: &mut impl BufRead, output: &mut impl Write) -> io::Result<TcpStre
             request.refuse(output, &error)?;
             Err(error)
         }
-    }
-}
-
-/// Limits how many connections there are at once.
-struct Slots {
-    free: Mutex<usize>,
-    changed: Condvar,
-}
-
-/// Gives its place back when it is dropped, also after a panic.
-struct Slot(Arc<Slots>);
-
-impl Slots {
-    fn new(number: usize) -> Self {
-        Self {
-            free: Mutex::new(number),
-            changed: Condvar::new(),
-        }
-    }
-
-    /// Waits for a free one.
-    fn take(slots: &Arc<Self>) -> Slot {
-        let free = slots.free.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut free = slots
-            .changed
-            .wait_while(free, |free| *free == 0)
-            .unwrap_or_else(PoisonError::into_inner);
-        *free -= 1;
-        Slot(Arc::clone(slots))
-    }
-}
-
-impl Drop for Slot {
-    fn drop(&mut self) {
-        let mut free = self.0.free.lock().unwrap_or_else(PoisonError::into_inner);
-        *free += 1;
-        self.0.changed.notify_one();
     }
 }
 
@@ -340,25 +303,6 @@ mod tests {
             let _ = client.read_to_end(&mut Vec::new());
         }
         network.connect();
-    }
-
-    #[test]
-    fn further_connections_wait_for_a_free_place() {
-        let slots = Arc::new(Slots::new(1));
-        let first = Slots::take(&slots);
-        thread::scope(|scope| {
-            let second = scope.spawn(|| Slots::take(&slots));
-            sleep(Duration::from_millis(50));
-            assert!(!second.is_finished());
-            // As after a panic in one connection
-            let _ = scope
-                .spawn(move || {
-                    let _first = first;
-                    panic!("expected by this test");
-                })
-                .join();
-            second.join().unwrap();
-        });
     }
 
     #[test]
