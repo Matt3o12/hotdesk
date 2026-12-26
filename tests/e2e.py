@@ -1897,6 +1897,71 @@ class GitTest(ProjectTest):
                 is_refused = b"does not get your global ignore file" in result.stderr
                 self.assertEqual(is_refused, expected is None, result.stderr)
 
+    def test_an_agent_cannot_name_the_ignore_file(self):
+        """It could name any file in a Git configuration that it can write to, without any link."""
+        main = self.repository()
+        tree = self.worktree(main, "tree")
+        state, own = self.folder("state"), self.folder("own")
+        (own / "private").write_text("secret\n")
+        (own / "empty").touch()
+        names = f'[core]\n\texcludesFile = "{quoted(own / "private")}"\n'
+
+        def include(path, condition=""):
+            key = f'includeIf "{condition}"' if condition else "include"
+            return f'[{key}]\n\tpath = "{quoted(path)}"\n'
+
+        for folder in main, tree, state, own:
+            (folder / "config").write_text(names)
+            (folder / "way").write_text(include(own / "config"))
+            (folder / "unrelated").write_text("[alias]\n\tx = y\n")
+        (own / "link").symlink_to(main / "config")
+        # Like those of Home Manager
+        (own / "to-own").symlink_to(own / "config")
+        config = self.root / "gitconfig"
+        cases = [
+            (names, True),
+            (include(own / "config"), True),
+            (include("own/way"), True),
+            (include(own / "to-own"), True),
+            (include(own / "link"), False),
+            # Does not apply to the setting of the user, whatever is in it
+            (names + include(main / "config", "gitdir:**/"), True),
+            # The last one counts, but an agent could change that.
+            (include(main / "config") + names, False),
+        ]
+        for folder in main, tree, state:
+            cases += [
+                (include(folder / "config"), False),
+                (include(folder / "way"), False),
+                (names + include(folder / "unrelated"), True),
+            ]
+        script = 'file=$(git config core.excludesFile) || exit 0; cat "$file"'
+        command = ("--profile", "claude", "shell", "-ec", script)
+        env = environment(GIT_CONFIG_GLOBAL=config, CLAUDE_CONFIG_DIR=state)
+
+        def check(is_copied, env=env):
+            result = run(*command, cwd=main, env=env)
+            self.assertEqual(
+                (result.returncode, result.stdout), (0, b"secret\n" * is_copied)
+            )
+            is_refused = b"does not get your global ignore file" in result.stderr
+            self.assertEqual(is_refused, not is_copied, result.stderr)
+
+        for text, is_copied in cases:
+            with self.subTest(text):
+                config.write_text(text)
+                check(is_copied)
+        with self.subTest("the file itself"):
+            check(False, env | {"GIT_CONFIG_GLOBAL": str(main / "config")})
+        with self.subTest("a variable"):
+            config.write_text("")
+            variables = {
+                "GIT_CONFIG_COUNT": "1",
+                "GIT_CONFIG_KEY_0": "core.excludesFile",
+                "GIT_CONFIG_VALUE_0": str(own / "private"),
+            }
+            check(True, env | variables)
+
     def test_without_an_identity_commits_fail(self):
         result = run(
             "shell",

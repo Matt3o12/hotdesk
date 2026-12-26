@@ -4,9 +4,11 @@
 //! there. The VM gets a small one with what matters: who the user is, and what to ignore.
 
 use std::{
-    env, fs,
+    env,
+    ffi::OsStr,
+    fs,
     io::ErrorKind,
-    os::unix::ffi::{OsStrExt, OsStringExt},
+    os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
 };
 
@@ -33,6 +35,14 @@ pub const RESERVED: &[&str] = &["GIT_CONFIG*"];
 /// A folder that belongs to no repository.
 const NOWHERE: &str = "/";
 
+/// The setting for the ignore file, and those that can lead to another file with it. Git writes most names in lower
+/// case.
+const IGNORE_SETTINGS: &str = r"^(core\.excludesfile|include\.path|includeif\..*\.path)$";
+const IGNORE_KEY: &str = "core.excludesfile";
+
+/// What Git writes before a file that a setting is from
+const FILE: &[u8] = b"file:";
+
 /// More than anybody writes by hand, and still quick to copy
 const MAX_IGNORE: u64 = 16 << 20;
 
@@ -44,22 +54,34 @@ pub struct Section {
     pub warning: Option<String>,
 }
 
-/// Resolves the links on the way to a file. Fails if an agent could change one of them.
-pub type Follow<'a> = &'a dyn Fn(&Path) -> Result<PathBuf>;
+/// What agents can change on the host
+pub struct Reach<'a> {
+    /// Resolves the links on the way to a file. Fails if an agent could change one of them.
+    pub follow: &'a dyn Fn(&Path) -> Result<PathBuf>,
+    /// Fails if an agent could change the file itself or a link on the way to it.
+    pub check_out_of_reach: &'a dyn Fn(&Path) -> Result<()>,
+}
 
-/// With `ignore`, the VM gets a copy of the user's global ignore file.
-pub fn rules(git: &Git, repositories: &[Repository], ignore: Option<Follow>) -> Result<Section> {
+/// With `copy_ignore`, the VM gets a copy of the user's global ignore file.
+pub fn rules(
+    git: &Git,
+    repositories: &[Repository],
+    copy_ignore: bool,
+    reach: &Reach,
+) -> Result<Section> {
     // Starting Git takes most of the time, so let all of them run at once.
     let ask = |folder: &Path| git.config_in(folder, &["--get-regexp", r"^user\.(name|email)$"]);
     let default = ask(Path::new(NOWHERE))?;
     // Not the project's setting. An agent could have changed it, and get a copy of any file.
-    let ignore = ignore
-        .map(|follow| {
-            let setting = git.config_in(
-                Path::new(NOWHERE),
-                &["--type=path", "--get", "core.excludesFile"],
-            );
-            setting.map(|setting| (setting, follow))
+    let ignore = copy_ignore
+        .then(|| {
+            let arguments = [
+                "--show-origin",
+                "--type=path",
+                "--get-regexp",
+                IGNORE_SETTINGS,
+            ];
+            git.config_in(Path::new(NOWHERE), &arguments)
         })
         .transpose()?;
     let answers = repositories
@@ -76,11 +98,9 @@ pub fn rules(git: &Git, repositories: &[Repository], ignore: Option<Follow>) -> 
     // Worktrees that the host creates in the meantime look deleted.
     config.extend(b"[gc]\n\tworktreePruneExpire = never\n");
     let mut warning = None;
-    if let Some((setting, follow)) = ignore
-        && let Some(path) = ignore_file(setting)?
-    {
+    if let Some(settings) = ignore {
         // The user has not named this file to hotdesk, so it is no reason to refuse the start.
-        match follow(&path).and_then(|real| read(&real)) {
+        match ignore_file(&settings.values()?, reach) {
             Ok(Some(content)) => {
                 config.extend(format!("[core]\n\texcludesFile = {IGNORE}\n").bytes());
                 rules.push(file(IGNORE, content));
@@ -177,10 +197,40 @@ impl Identity {
     }
 }
 
+/// The content of the user's global ignore file, if there is one. `settings` are those of [`IGNORE_SETTINGS`], each
+/// with the file that it is from.
+fn ignore_file(settings: &[Vec<u8>], reach: &Reach) -> Result<Option<Vec<u8>>> {
+    let (origins, settings): (Vec<_>, Vec<_>) = settings
+        .chunks(2)
+        .filter_map(|pair| Some((pair.first()?, pair.get(1)?)))
+        .unzip();
+    let prefix = [IGNORE_KEY.as_bytes(), b"\n"].concat();
+    let named = settings
+        .iter()
+        .rev()
+        .find_map(|setting| setting.strip_prefix(prefix.as_slice()));
+    if named.is_some() {
+        // An agent that can change one of them could name any file. This includes files that are only on the way to the
+        // setting. The rest are variables and options, which no agent can change.
+        for origin in origins
+            .iter()
+            .filter_map(|origin| origin.strip_prefix(FILE))
+        {
+            let origin = Path::new(NOWHERE).join(OsStr::from_bytes(origin));
+            (reach.check_out_of_reach)(&origin)
+                .with_context(|| format!("{} can name any file", origin.display()))?;
+        }
+    }
+    match ignore_path(named)? {
+        Some(path) => read(&(reach.follow)(&path)?),
+        None => Ok(None),
+    }
+}
+
 /// Where the user's global ignore file would be. It may not exist.
-fn ignore_file(setting: Answer) -> Result<Option<PathBuf>> {
-    let path = match setting.value()? {
-        Some(path) => PathBuf::from(std::ffi::OsString::from_vec(path)),
+fn ignore_path(named: Option<&[u8]>) -> Result<Option<PathBuf>> {
+    let path = match named {
+        Some(path) => PathBuf::from(OsStr::from_bytes(path)),
         // Git's default
         None => match env::var_os("XDG_CONFIG_HOME").filter(|value| !value.is_empty()) {
             Some(folder) => PathBuf::from(folder).join("git/ignore"),

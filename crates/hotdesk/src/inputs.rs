@@ -49,12 +49,15 @@ pub fn git(
     state: Option<&ClaudeState>,
 ) -> Result<hotdesk_git::Section> {
     let state = state.map(|state| state.folder.as_path());
-    let follow = |path: &Path| folders.follow(path, state);
-    let ignore = config.git.copy_ignore.value;
+    let reach = hotdesk_git::Reach {
+        follow: &|path| folders.follow(path, state),
+        check_out_of_reach: &|path| folders.check_out_of_reach(path, state),
+    };
     hotdesk_git::rules(
         &settings.git,
         &folders.repositories,
-        ignore.then_some(&follow),
+        config.git.copy_ignore.value,
+        &reach,
     )
     .context("cannot find out who you are for Git")
 }

@@ -35,9 +35,10 @@ An agent can change the configuration of a repository, and Git runs programs tha
 only uses Git on the host in ways that run none of them.
 
 Only the user's own configuration decides which ignore file is copied, because an agent could make the
-project's configuration name any file. If an agent can change a link on the way to the ignore file, hotdesk
-does not follow it. The session then starts without the file, and hotdesk says why.
+project's configuration name any file. If an agent can change a file of the user's configuration that leads to
+this setting, or a link on the way to the ignore file, the session starts without the ignore file, and hotdesk
+says why. The ignore file itself can be in a folder that an agent can write to.
 
 One gap is known. If the user's own Git configuration is in a folder that an agent can write to, such as a
-project with dotfiles, the agent can name any file of the user as the ignore file. The next VM then gets a
-copy of it. The configuration should therefore not be in such a folder.
+project with dotfiles, the agent can choose the name and email of the next VM. The configuration should
+therefore not be in such a folder.
