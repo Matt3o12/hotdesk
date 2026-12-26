@@ -53,6 +53,8 @@ pub struct Request<'a> {
     pub home: &'a Path,
     /// hotdesk's own folders. A VM that could write to them could change the next one.
     pub own: &'a [&'a Path],
+    /// Where agents keep their state, whether this session gets it or not. They may not exist.
+    pub states: &'a [PathBuf],
 }
 
 /// A folder besides the project.
@@ -119,6 +121,8 @@ pub struct Folders {
     limits: Limits,
     /// hotdesk's own folders, as the user has named them
     own: Vec<PathBuf>,
+    /// Every folder with an agent's state that a VM can have, without links
+    states: Vec<PathBuf>,
 }
 
 fn writable(rules: &[Rule]) -> Vec<&Path> {
@@ -265,6 +269,10 @@ fn find_for(
         warnings,
         limits: limits.clone(),
         own: request.own.iter().map(|&own| own.to_owned()).collect(),
+        // One that no VM may see is a mistake, but only the profile that names it does not start.
+        states: (request.states.iter().map(|state| real(state)))
+            .filter(|state| limits.check(state).is_ok())
+            .collect(),
     };
     // Folders that have to be writable, and what needs them.
     let mut writable = vec![(project.to_owned(), project.to_owned())];
@@ -470,10 +478,16 @@ impl Folders {
         Ok(())
     }
 
-    /// Everything that a VM of this repository could write to
+    /// Everything that a VM of this repository could write to, and the state of all agents, which VMs of any project
+    /// can have
     fn within_reach<'a>(&'a self, state: Option<&'a Path>) -> Vec<&'a Path> {
         let mut folders = writable(&self.rules);
-        folders.extend(self.related.iter().map(PathBuf::as_path));
+        folders.extend(
+            self.related
+                .iter()
+                .chain(&self.states)
+                .map(PathBuf::as_path),
+        );
         folders.extend(state);
         folders
     }
@@ -729,6 +743,7 @@ mod tests {
                     &self.path(".cache/hotdesk"),
                     &self.path(".local/state/hotdesk"),
                 ],
+                states: &[],
             };
             // Nix runs these tests in a folder that belongs to the system.
             find_outside(&[], &request, &Git::new("false".into()))
@@ -900,24 +915,74 @@ mod tests {
         for link in ["main/link", "tree/link", "state/link"] {
             symlink(host.path("own"), host.path(link)).unwrap();
         }
-        let find = |own: &str| {
+        let find_with = |own: &str, states: &[&str]| {
+            let states: Vec<_> = states.iter().map(|state| host.path(state)).collect();
             let request = Request {
                 current: &host.path("main"),
                 added: &[],
                 other_worktrees: true,
                 home: &host.path(""),
                 own: &[&host.path(own)],
+                states: &states,
             };
             find_outside(&[], &request, &Git::new("false".into()))
         };
+        let find = |own: &str| find_with(own, &[]);
         find("own").unwrap().state(&host.path("state")).unwrap();
         for own in ["main/link/hotdesk", "tree/link/hotdesk"] {
             let error = format!("{:#}", find(own).unwrap_err());
             assert!(error.contains("hotdesk's own data: "), "{error}");
         }
+        assert!(find_with("state/link/hotdesk", &["state"]).is_err());
         let folders = find("state/link/hotdesk").unwrap();
         assert!(folders.state(&host.path("state")).is_err());
         folders.state(&host.path("other")).unwrap();
+    }
+
+    #[test]
+    fn the_state_of_every_agent_is_in_reach() {
+        let host = Host::new();
+        for folder in ["claude/inner", "own", "link-to"] {
+            fs::create_dir_all(host.path(folder)).unwrap();
+        }
+        fs::write(host.path("claude/file"), "").unwrap();
+        symlink(host.path("own"), host.path("claude/b")).unwrap();
+        // The user has moved the folder.
+        symlink(host.path("claude"), host.path("moved")).unwrap();
+        let find = |states: &[&str]| {
+            let states: Vec<_> = states.iter().map(|state| host.path(state)).collect();
+            let request = Request {
+                current: &host.path("main"),
+                added: &[],
+                other_worktrees: true,
+                home: &host.path(""),
+                own: &[&host.path(".cache/hotdesk")],
+                states: &states,
+            };
+            find_outside(&[], &request, &Git::new("false".into())).unwrap()
+        };
+        for state in ["claude", "moved"] {
+            // The home folder and one that does not exist change nothing.
+            let folders = find(&["", state, "missing/state", ".cache/hotdesk"]);
+            assert_eq!(folders.states.len(), 2);
+            for session in [None, Some(host.path("other"))] {
+                let session = session.as_deref();
+                assert!(folders.follow(&host.path("claude/b/key"), session).is_err());
+                assert!(folders.usable(&host.path("claude/b"), session).is_err());
+                let file = host.path("claude/file");
+                assert_eq!(folders.follow(&file, session).unwrap(), file);
+                assert!(folders.check_out_of_reach(&file, session).is_err());
+                folders
+                    .check_out_of_reach(&host.path("own/file"), session)
+                    .unwrap();
+            }
+            // One state can be in another, but no agent may choose where.
+            assert!(folders.state(&host.path("claude/b")).is_err());
+            for path in ["claude/inner", "claude/new", state] {
+                folders.state(&host.path(path)).unwrap();
+            }
+        }
+        find(&[]).state(&host.path("claude/b")).unwrap();
     }
 
     #[test]
@@ -1034,6 +1099,7 @@ mod tests {
                 other_worktrees: true,
                 home: &host.path(""),
                 own: &[],
+                states: &[],
             };
             let folders = find_outside(&[], &request, &Git::new("false".into())).unwrap();
             folders.check_added(&added, Some(&host.path("state")))
@@ -1083,6 +1149,7 @@ mod tests {
                 other_worktrees: false,
                 home: &host.path(""),
                 own: &[],
+                states: &[],
             };
             let folders = find_outside(&[], &request, &git).unwrap();
             for _ in 0..20_000 {
@@ -1098,6 +1165,7 @@ mod tests {
                     other_worktrees: false,
                     home: &host.path(""),
                     own: &[],
+                    states: &[],
                 };
                 let Ok(folders) = find_outside(&[], &request, &git) else {
                     continue;
@@ -1173,6 +1241,7 @@ mod tests {
             other_worktrees: true,
             home: &host.path(""),
             own: &[],
+            states: &[],
         };
         let error = find_outside(&[], &request, &Git::new("false".into())).unwrap_err();
         let error = format!("{error:#}");
@@ -1213,6 +1282,7 @@ mod tests {
                 other_worktrees: true,
                 home: &host.path(""),
                 own: &[],
+                states: &[],
             };
             let error = find_outside(&[], &request, &Git::new("false".into())).unwrap_err();
             let error = format!("{error:#}");
@@ -1321,6 +1391,7 @@ mod tests {
                 other_worktrees: true,
                 home: &host.path(""),
                 own: &[&host.path(".cache/hotdesk")],
+                states: &[],
             };
             let folders = find_outside(&[], &request, &Git::new("false".into())).unwrap();
             folders.check_out_of_reach(&host.path(file), Some(&host.path("state")))

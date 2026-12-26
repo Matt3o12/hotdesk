@@ -39,7 +39,7 @@ use crate::{
     configuration::Configuration,
     dev_shell::{DevShell, Wish},
     extensions::{Extensions, extensions},
-    inputs::{ClaudeState, Inputs, Planned, claude_state, git},
+    inputs::{ClaudeState, Inputs, Planned, claude_state, claude_states, git},
     settings::Settings,
 };
 
@@ -274,6 +274,7 @@ fn folders(
         other_worktrees: configuration.config.git.other_worktrees.value,
         home: &settings.home,
         own: &settings.own(),
+        states: &claude_states(configuration, &settings.home),
     };
     if has_project {
         hotdesk_folders::find(&request, &settings.git)

@@ -51,6 +51,8 @@ pub struct Configuration {
     pub left_out: Vec<String>,
     /// The folder with the agent's state, if the profile names one
     pub state: Option<PathBuf>,
+    /// The same for all profiles, with whether the user has defined it, see [`Profiles::states`]
+    pub states: Vec<(Option<PathBuf>, bool)>,
     /// Whether the user has defined the profile. It then gets no variables of the agent from the host, unless the
     /// configuration names them.
     pub is_own_profile: bool,
@@ -147,6 +149,7 @@ impl Configuration {
             profile: None,
             left_out: Vec::new(),
             state: None,
+            states: Vec::new(),
             is_own_profile: false,
             limits: None,
             groups: GroupFolders::default(),
@@ -154,6 +157,7 @@ impl Configuration {
         };
         // From general to specific
         let profiles = configuration.add_global(home)?;
+        configuration.states = profiles.states().collect();
         if let Some((name, is_agent)) = profile {
             let chosen = profiles.choose(name).map_err(|error| {
                 if is_agent {

@@ -53,14 +53,14 @@ in the project, because an agent can write there.
 ## Protection against agents
 
 An agent that could change the configuration could give the next VM access to more of the host. hotdesk
-therefore refuses to start if one of the files is in a worktree of the repository, or in anything else that
-the VM can write to. Links on the way to a file count as well.
+therefore refuses to start if one of the files is in a worktree of the repository, in the state of any
+[profile](profiles.md), or in anything else that the VM can write to. Links on the way to a file count as well.
 
 This also holds for a global file that does not exist, because an agent could create it. To work on
 `~/.config` itself, the user has to name a file elsewhere with `HOTDESK_CONFIG`. It can be empty.
 
-hotdesk only knows the folders of the current session. If a file is in the folder of another project, the
-agents there can change it.
+hotdesk does not know which other folders the sessions of another project can write to. If a file is in one of
+them, the agents there can change it.
 
 ## Rules
 

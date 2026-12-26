@@ -31,7 +31,7 @@ In a Git repository, a flake consists of the files that Git knows, as usual with
 `flake.nix` was never added to Git, hotdesk says so and starts without a dev shell.
 
 A flake cannot be the home folder. It also cannot be reached through a link that an agent can change, such as
-one in the project, in another worktree or in the agent's state.
+one in the project, in another worktree or in the state of an agent.
 
 ## In a session
 

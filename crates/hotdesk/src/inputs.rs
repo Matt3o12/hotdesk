@@ -17,6 +17,7 @@ use hotdesk_variables::{Claims, Combined, Found, Wanted};
 
 use crate::{
     caches,
+    configuration::Configuration,
     files::{Files, Reader},
     settings::Settings,
     trust::Trust,
@@ -202,6 +203,19 @@ pub fn claude_state(
         warning,
         uses_host,
     })
+}
+
+/// The folders with Claude's state of all profiles. Agents can write to them, also if this session has another
+/// profile or none. They may not exist or be usable.
+pub fn claude_states(configuration: &Configuration, home: &Path) -> Vec<PathBuf> {
+    let locate = |named: &Option<PathBuf>, uses_host| {
+        hotdesk_claude::State::locate(home, named.as_deref(), uses_host)
+    };
+    let states = configuration.states.iter().flat_map(|(named, is_own)| {
+        // The variable of the host can be different in another terminal.
+        [locate(named, false), locate(named, !is_own)]
+    });
+    states.flatten().map(|state| state.folder).collect()
 }
 
 impl ClaudeState {

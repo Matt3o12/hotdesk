@@ -146,6 +146,21 @@ impl Profiles {
         enabled.map(|(name, _)| name.as_str())
     }
 
+    /// The folders with the agent's state that VMs of any profile can write to, and whether the user has defined that
+    /// profile. Nothing stands for the usual folder. If only profiles that are disabled use that one, it is not here:
+    /// no VM gets it, and it belongs to the agent of the host. A folder that a disabled one names is, because the
+    /// user may have switched it off after it was used.
+    pub fn states(&self) -> impl Iterator<Item = (Option<PathBuf>, bool)> {
+        let states = self.0.iter().map(|(name, profile)| {
+            let state = self.with_ancestors(name).unwrap_or_default();
+            let state = state.iter().find_map(|(_, profile)| profile.state.clone());
+            (profile.is_disabled, state, name != BUILT_IN)
+        });
+        states
+            .filter(|(is_disabled, state, _)| !is_disabled || state.is_some())
+            .map(|(_, state, is_own)| (state, is_own))
+    }
+
     /// Fails if there is no such profile, or if it is disabled.
     pub fn choose(&self, name: &str) -> Result<Chosen> {
         let problem = match self.0.get(name) {
@@ -241,6 +256,7 @@ mod tests {
     fn claude_is_always_there() {
         for profiles in [Profiles::default(), profiles("").unwrap()] {
             assert_eq!(profiles.enabled().collect::<Vec<_>>(), ["claude"]);
+            assert_eq!(profiles.states().collect::<Vec<_>>(), [(None, false)]);
             let chosen = profiles.choose("claude").unwrap();
             assert_eq!(chosen.state, None);
             assert!(!chosen.is_own);
@@ -295,6 +311,26 @@ mod tests {
         assert_eq!(*work, expected);
         let state = profiles.choose("other").unwrap().state;
         assert_eq!(state.as_deref(), Some(Path::new("/home/me/state")));
+    }
+
+    #[test]
+    fn a_state_counts_if_a_vm_may_have_it() {
+        let states = |content: &str| profiles(content).unwrap().states().collect::<Vec<_>>();
+        let named = |path: &str, is_own| (Some(PathBuf::from(path)), is_own);
+        let work = "[work]\ninherits = \"claude\"\nstate = \"/work\"";
+        assert_eq!(states(work), [(None, false), named("/work", true)]);
+        assert_eq!(
+            states(&format!("[claude]\nenable = false\n{work}\nenable = false")),
+            [named("/work", true)]
+        );
+        assert_eq!(
+            states("[claude]\nenable = false\n[own]\ninherits = \"claude\""),
+            [(None, true)]
+        );
+        assert_eq!(
+            states("[claude]\nstate = \"/a\"\n[own]\ninherits = \"claude\""),
+            [named("/a", false), named("/a", true)]
+        );
     }
 
     #[test]

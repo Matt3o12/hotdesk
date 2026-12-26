@@ -20,9 +20,11 @@ folder, a cache or a system folder of the VM. A `~/.gitconfig` is possible, see 
 
 ## Links
 
-Links to a file are followed, for example into the Nix store. A link in another worktree, or in a folder that
-the session can write to, is an error, because an agent could then choose any file of the user for the next
-VM. hotdesk does not notice if an agent in another project can change the link.
+Links to a file are followed, for example into the Nix store. A link that an agent can change is an error,
+because the agent could then choose any file of the user for the next VM. This concerns links in every folder
+that the session can write to, in other worktrees, and in the state of all
+[profiles](../configuration/profiles.md), whichever one starts. hotdesk does not notice if only an agent in
+another project can change the link.
 
 The file itself can be in a folder that an agent can write to. The agent then decides what the next VM gets,
 but only from what it has written itself.

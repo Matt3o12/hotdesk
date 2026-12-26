@@ -2454,6 +2454,56 @@ class ClaudeState(ClaudeTest):
                 env = self.environment(**variables)
                 self.assert_refused("which an agent can change", cwd=main, env=env)
 
+    def test_an_agent_of_another_profile_chooses_nothing(self):
+        """Its VM can write to its own state, which this session does not have."""
+        private = self.folder("private")
+        (private / "key").write_text("secret\n")
+        named = self.folder("home/named")
+        for folder in self.state, named:
+            (folder / "link").symlink_to(private)
+            (folder / "plain").write_text("plain\n")
+        (self.state / "CLAUDE.md").symlink_to(self.STORE / "CLAUDE.md")
+        config = self.root / "config.toml"
+        env = self.environment(HOTDESK_CONFIG=config)
+
+        def start(profiles, source, *options):
+            config.write_text(
+                f'[files]\na = {{ source = "{quoted(source)}", target = "~/a" }}\n{profiles}'
+            )
+            command = (*options, "shell", "-c", "cat ~/a")
+            return run(*command, cwd=self.project, env=env)
+
+        own = '[profiles.own]\ninherits = "claude"\nstate = "~/named"\n'
+        # Neither exists or can be used.
+        other = """
+            [profiles.missing]
+            inherits = "claude"
+            state = "~/missing/state"
+            [profiles.wrong]
+            inherits = "claude"
+            state = "~"
+        """
+        for source, options in (
+            (self.state / "link/key", ()),
+            (named / "link/key", ()),
+            (named / "link/key", self.PROFILE),
+            (self.state / "link/key", ("--profile", "own")),
+            (self.state / "link/key", ("--profile", "missing")),
+        ):
+            with self.subTest(source=source, options=options):
+                result = start(own + other, source, *options)
+                self.assertNotIn(b"secret", result.stdout)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(b"which an agent can change", result.stderr)
+        result = start(own + other, named / "plain")
+        self.assertEqual((result.returncode, result.stdout), (0, b"plain\n"))
+
+        # No VM gets the usual folder here, so its links are those of the user.
+        disabled = "[profiles.claude]\nenable = false\n"
+        result = start(disabled + own, self.state / "CLAUDE.md")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, (self.STORE / "CLAUDE.md").read_bytes())
+
 
 class ClaudeSettings(ClaudeTest):
     def hook(self, command, **options):
