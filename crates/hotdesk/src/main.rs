@@ -124,7 +124,7 @@ fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
         rules: extensions,
     } = extensions(config, &settings.backend, builds_folder)?;
     let git = git(config, settings, &folders, state)?;
-    if let Some(warning) = &git.warning {
+    for warning in &git.warnings {
         notice(warning);
     }
     let inputs = Inputs::new(config, settings, &folders, state, git.rules, extensions)?;

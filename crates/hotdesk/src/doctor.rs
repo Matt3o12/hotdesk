@@ -626,7 +626,7 @@ impl Session<'_> {
     ) -> Option<Account> {
         let git = match git(&self.configuration.config, self.settings, folders, state) {
             Ok(git) => {
-                report.warnings("Git", git.warning);
+                report.warnings("Git", git.warnings);
                 git.rules
             }
             Err(error) => {

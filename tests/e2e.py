@@ -1897,6 +1897,92 @@ class GitTest(ProjectTest):
                 is_refused = b"does not get your global ignore file" in result.stderr
                 self.assertEqual(is_refused, expected is None, result.stderr)
 
+    def test_an_agent_cannot_choose_who_the_user_is(self):
+        """Otherwise, the next VM would get a name from any file that looks like a configuration."""
+        own = self.folder("own")
+        for name in "private", "work", "client":
+            (own / name).write_text(f"[user]\n\tname = {name}\n")
+        config = self.root / "gitconfig"
+        self.git("config", "--file", config, "include.path", GIT_CONFIG, cwd=ROOT)
+        key = "includeIf.gitdir:**/work/**.path"
+        self.git("config", "--file", config, key, own / "work", cwd=ROOT)
+        env = environment(GIT_CONFIG_GLOBAL=config)
+
+        def check(name, folder, is_refused=False):
+            script = "git commit -q --allow-empty -m new; git log -1 --format='%an|%ae'"
+            result = run("shell", "-ec", script, cwd=folder, env=env)
+            self.assertEqual(
+                (result.returncode, result.stdout.decode()),
+                (0, f"{name}|global@example.com\n"),
+                result.stderr,
+            )
+            message = b"do not get the name or e-mail address"
+            self.assertEqual(message in result.stderr, is_refused, result.stderr)
+
+        def include(folder, path):
+            self.git("config", "--add", "include.path", path, cwd=folder)
+
+        def attack_with_a_link(folder):
+            (folder / "link").symlink_to(own / "private")
+            include(folder, "../link")
+
+        def attack_with_the_file(folder):
+            file = folder / ".git/config"
+            file.unlink()
+            file.symlink_to(own / "private")
+
+        def attack_with_the_worktree(folder):
+            """Paths relative to it would look as if they were in the project."""
+            self.git("config", "core.worktree", self.root, cwd=folder)
+            include(folder, f"../../{own.name}/private")
+            (folder / own.name).mkdir()
+            (folder / own.name / "private").touch()
+
+        for number, attack in enumerate(
+            (
+                lambda folder: include(folder, own / "private"),
+                attack_with_a_link,
+                attack_with_the_file,
+                attack_with_the_worktree,
+            )
+        ):
+            with self.subTest(attack=number):
+                folder = self.repository(f"attack-{number}")
+                attack(folder)
+                env["GIT_CONFIG_GLOBAL"] = str(config)
+                check("Global", folder, is_refused=True)
+
+        with self.subTest("the user's own condition"):
+            work = self.repository("work")
+            check("work", work)
+            check("work", self.worktree(work, "work-tree"))
+            include(work, own / "private")
+            check("work", work, is_refused=True)
+        with self.subTest("in the repository"):
+            main = self.repository()
+            tree = self.worktree(main, "tree")
+            (main / "names").write_text("[user]\n\tname = project\n")
+            include(main, "../names")
+            check("project", main)
+            self.git("config", "user.name", "last", cwd=main)
+            include(main, own / "private")
+            check("last", main, is_refused=True)
+            self.git("config", "--unset-all", "include.path", cwd=main)
+            check("last", tree)
+            self.git("config", "extensions.worktreeConfig", "true", cwd=main)
+            self.git("config", "--worktree", "user.name", "tree", cwd=tree)
+            check("tree", tree)
+            check("last", main)
+        with self.subTest("a link on the way to the project"):
+            (self.root / "to-main").symlink_to(main)
+            check("last", self.root / "to-main")
+        with self.subTest("a project without Git"):
+            script = (
+                "git init -q; git commit -q --allow-empty -m new; git log --format=%an"
+            )
+            result = run("shell", "-ec", script, cwd=self.folder("plain"), env=env)
+            self.assertEqual((result.stdout, result.stderr), (b"Global\n", b""))
+
     def test_an_agent_cannot_name_the_ignore_file(self):
         """It could name any file in a Git configuration that it can write to, without any link."""
         main = self.repository()

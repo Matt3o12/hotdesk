@@ -12,9 +12,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use hotdesk_files::open;
-use hotdesk_repository::{Answer, Git, Repository};
+use hotdesk_repository::{Git, Repository};
 use hotdesk_rules::{File, Rule};
 
 /// The system's configuration, so that a user's own one in the VM has priority.
@@ -35,6 +35,8 @@ pub const RESERVED: &[&str] = &["GIT_CONFIG*"];
 /// A folder that belongs to no repository.
 const NOWHERE: &str = "/";
 
+const IDENTITY_SETTINGS: &str = r"^user\.(name|email)$";
+
 /// The setting for the ignore file, and those that can lead to another file with it. Git writes most names in lower
 /// case.
 const IGNORE_SETTINGS: &str = r"^(core\.excludesfile|include\.path|includeif\..*\.path)$";
@@ -51,7 +53,7 @@ const MAX_IGNORE: u64 = 16 << 20;
 pub struct Section {
     pub rules: Vec<Rule>,
     /// What the user may not expect
-    pub warning: Option<String>,
+    pub warnings: Vec<String>,
 }
 
 /// What agents can change on the host
@@ -70,8 +72,7 @@ pub fn rules(
     reach: &Reach,
 ) -> Result<Section> {
     // Starting Git takes most of the time, so let all of them run at once.
-    let ask = |folder: &Path| git.config_in(folder, &["--get-regexp", r"^user\.(name|email)$"]);
-    let default = ask(Path::new(NOWHERE))?;
+    let default = git.config_in(Path::new(NOWHERE), &["--get-regexp", IDENTITY_SETTINGS])?;
     // Not the project's setting. An agent could have changed it, and get a copy of any file.
     let ignore = copy_ignore
         .then(|| {
@@ -86,10 +87,19 @@ pub fn rules(
         .transpose()?;
     let answers = repositories
         .iter()
-        .map(|repository| Ok((repository, ask(&repository.folder)?)))
+        .map(|repository| {
+            let arguments = [
+                "--show-scope",
+                "--show-origin",
+                "--get-regexp",
+                IDENTITY_SETTINGS,
+            ];
+            // Not from within the worktree: Git would name some files relative to a folder that an agent can choose.
+            Ok((repository, git.config_of(&repository.git_dir, &arguments)?))
+        })
         .collect::<Result<Vec<_>>>()?;
 
-    let default = Identity::read(default)?;
+    let default = Identity::parse(&default.values()?);
     let mut rules = Vec::new();
     let mut config = b"[user]\n\tuseConfigOnly = true\n".to_vec();
     config.extend(default.lines());
@@ -97,7 +107,7 @@ pub fn rules(
     config.extend(b"[safe]\n\tdirectory = *\n");
     // Worktrees that the host creates in the meantime look deleted.
     config.extend(b"[gc]\n\tworktreePruneExpire = never\n");
-    let mut warning = None;
+    let mut warnings = Vec::new();
     if let Some(settings) = ignore {
         // The user has not named this file to hotdesk, so it is no reason to refuse the start.
         match ignore_file(&settings.values()?, reach) {
@@ -107,7 +117,7 @@ pub fn rules(
             }
             Ok(None) => {}
             Err(error) => {
-                warning = Some(format!(
+                warnings.push(format!(
                     "the VM does not get your global ignore file for Git: {error:#}"
                 ));
             }
@@ -117,9 +127,11 @@ pub fn rules(
     let mut answers = answers
         .into_iter()
         .map(|(repository, answer)| {
-            let identity = Identity::read(answer)
+            let settings = answer
+                .values()
                 .with_context(|| format!("in {}", repository.folder.display()))?;
-            Ok((repository, identity))
+            let settings = trusted(&settings, repository, reach, &mut warnings);
+            Ok((repository, Identity::parse(&settings)))
         })
         .collect::<Result<Vec<_>>>()?;
     // The last match counts, so inner folders have to come after outer ones.
@@ -148,7 +160,61 @@ pub fn rules(
         rules.push(variable(&format!("GIT_CONFIG_KEY_{number}"), key));
         rules.push(variable(&format!("GIT_CONFIG_VALUE_{number}"), value));
     }
-    Ok(Section { rules, warning })
+    Ok(Section { rules, warnings })
+}
+
+/// The settings that no agent has taken from a file of the user. `settings` has the scope and the file before each. An
+/// agent can make the configuration of a repository include any file, or replace it with a link.
+///
+/// It could also do that and undo it between Git and this check. That is accepted: at most, it gets a name and an
+/// address from a file that looks like a configuration of Git.
+fn trusted(
+    settings: &[Vec<u8>],
+    repository: &Repository,
+    reach: &Reach,
+    warnings: &mut Vec<String>,
+) -> Vec<Vec<u8>> {
+    let folders = [
+        &repository.folder,
+        &repository.git_dir,
+        &repository.common_dir,
+    ];
+    let check = |origin: &[u8]| {
+        let file = Path::new(OsStr::from_bytes(
+            origin.strip_prefix(FILE).unwrap_or(origin),
+        ));
+        ensure!(file.is_absolute(), "nobody knows where it is");
+        let real = (reach.follow)(file)?;
+        ensure!(
+            folders.iter().any(|folder| real.starts_with(folder)),
+            "it does not belong to the repository, and an agent could have included it"
+        );
+        Ok(())
+    };
+    let mut found = Vec::new();
+    for entry in settings.chunks(3) {
+        let [scope, origin, setting] = entry else {
+            continue;
+        };
+        // Everything else is from the user, also if it only applies to this repository.
+        let is_of_user = matches!(scope.as_slice(), b"system" | b"global" | b"command");
+        match if is_of_user { Ok(()) } else { check(origin) } {
+            Ok(()) => found.push(setting.clone()),
+            Err(error) => {
+                let origin = origin.strip_prefix(FILE).unwrap_or(origin);
+                let warning = format!(
+                    "commits in {} do not get the name or e-mail address from {}: {error:#}",
+                    repository.folder.display(),
+                    Path::new(OsStr::from_bytes(origin)).display()
+                );
+                // A file can have both.
+                if !warnings.contains(&warning) {
+                    warnings.push(warning);
+                }
+            }
+        }
+    }
+    found
 }
 
 fn file(target: &str, content: Vec<u8>) -> Rule {
@@ -166,10 +232,6 @@ struct Identity {
 }
 
 impl Identity {
-    fn read(answer: Answer) -> Result<Self> {
-        Ok(Self::parse(&answer.values()?))
-    }
-
     /// Each entry is a key and a value with a line break in between. The last ones count.
     fn parse(entries: &[Vec<u8>]) -> Self {
         let mut identity = Self::default();
