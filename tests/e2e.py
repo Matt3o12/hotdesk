@@ -1849,6 +1849,54 @@ class GitTest(ProjectTest):
             ],
         )
 
+    def test_an_agent_cannot_choose_the_ignore_file(self):
+        """It could be any file of the user, and the next VM would get a copy."""
+        main = self.repository()
+        tree = self.worktree(main, "tree")
+        state = self.folder("state")
+        own = self.folder("own")
+        (own / "private").write_text("secret\n")
+        for folder in main, tree, state:
+            (folder / "ignore").symlink_to(own / "private")
+            (folder / "folder").symlink_to(own)
+            (folder / "plain").write_text("plain\n")
+        (own / "link").symlink_to("private")
+        (own / "to-main").symlink_to(main / "plain")
+        (own / "to-link").symlink_to(main / "ignore")
+        store = Path(os.environ["HOTDESK_E2E_CLAUDE"]) / "CLAUDE.md"
+        (own / "store").symlink_to(store)
+        cases = [
+            (own / "private", "secret\n"),
+            (own / "link", "secret\n"),
+            (own / "store", store.read_text()),
+            (own / "to-main", "plain\n"),
+            (own / "to-link", None),
+            (own / "missing", ""),
+        ]
+        for folder in main, tree, state:
+            cases += [
+                (folder / "ignore", None),
+                (folder / "folder/private", None),
+                (folder / "plain", "plain\n"),
+            ]
+        config = self.root / "gitconfig"
+        script = 'file=$(git config core.excludesFile) || exit 0; cat "$file"'
+        for ignore, expected in cases:
+            with self.subTest(ignore):
+                self.git(
+                    "config", "--file", config, "core.excludesFile", ignore, cwd=ROOT
+                )
+                result = run(
+                    *("--profile", "claude", "shell", "-ec", script),
+                    cwd=main,
+                    env=environment(GIT_CONFIG_GLOBAL=config, CLAUDE_CONFIG_DIR=state),
+                )
+                self.assertEqual(
+                    (result.returncode, result.stdout.decode()), (0, expected or "")
+                )
+                is_refused = b"does not get your global ignore file" in result.stderr
+                self.assertEqual(is_refused, expected is None, result.stderr)
+
     def test_without_an_identity_commits_fail(self):
         result = run(
             "shell",
@@ -5797,6 +5845,16 @@ class Doctor(ConfigurationTest):
         file.write_text("")
         found = self.doctor("doctor", status=1, HOTDESK_PROJECT_CONFIG=file)
         self.expect(found["problem"], "an agent could change it")
+
+        (self.home / ".claude").mkdir()
+        (self.main / "ignore").symlink_to(self.home / "private")
+        config = self.root / "gitconfig"
+        self.git(
+            *("config", "--file", config, "core.excludesFile", self.main / "ignore"),
+            cwd=self.main,
+        )
+        found = self.doctor("doctor", status=0, GIT_CONFIG_GLOBAL=config)
+        self.expect(found["warning"], "does not get your global ignore file")
 
     def test_project_groups(self):
         work = self.folder("work")

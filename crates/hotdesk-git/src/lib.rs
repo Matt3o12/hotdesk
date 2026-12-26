@@ -11,6 +11,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
+use hotdesk_files::open;
 use hotdesk_repository::{Answer, Git, Repository};
 use hotdesk_rules::{File, Rule};
 
@@ -32,18 +33,33 @@ pub const RESERVED: &[&str] = &["GIT_CONFIG*"];
 /// A folder that belongs to no repository.
 const NOWHERE: &str = "/";
 
-/// `copy_ignore` is whether the VM gets a copy of the user's global ignore file.
-pub fn rules(git: &Git, repositories: &[Repository], copy_ignore: bool) -> Result<Vec<Rule>> {
+/// More than anybody writes by hand, and still quick to copy
+const MAX_IGNORE: u64 = 16 << 20;
+
+/// What the VM gets for Git
+#[derive(Debug, Clone, Default)]
+pub struct Section {
+    pub rules: Vec<Rule>,
+    /// What the user may not expect
+    pub warning: Option<String>,
+}
+
+/// Resolves the links on the way to a file. Fails if an agent could change one of them.
+pub type Follow<'a> = &'a dyn Fn(&Path) -> Result<PathBuf>;
+
+/// With `ignore`, the VM gets a copy of the user's global ignore file.
+pub fn rules(git: &Git, repositories: &[Repository], ignore: Option<Follow>) -> Result<Section> {
     // Starting Git takes most of the time, so let all of them run at once.
     let ask = |folder: &Path| git.config_in(folder, &["--get-regexp", r"^user\.(name|email)$"]);
     let default = ask(Path::new(NOWHERE))?;
     // Not the project's setting. An agent could have changed it, and get a copy of any file.
-    let ignore = copy_ignore
-        .then(|| {
-            git.config_in(
+    let ignore = ignore
+        .map(|follow| {
+            let setting = git.config_in(
                 Path::new(NOWHERE),
                 &["--type=path", "--get", "core.excludesFile"],
-            )
+            );
+            setting.map(|setting| (setting, follow))
         })
         .transpose()?;
     let answers = repositories
@@ -59,11 +75,23 @@ pub fn rules(git: &Git, repositories: &[Repository], copy_ignore: bool) -> Resul
     config.extend(b"[safe]\n\tdirectory = *\n");
     // Worktrees that the host creates in the meantime look deleted.
     config.extend(b"[gc]\n\tworktreePruneExpire = never\n");
-    if let Some(ignore) = ignore
-        && let Some(content) = ignore_file(ignore)?
+    let mut warning = None;
+    if let Some((setting, follow)) = ignore
+        && let Some(path) = ignore_file(setting)?
     {
-        config.extend(format!("[core]\n\texcludesFile = {IGNORE}\n").bytes());
-        rules.push(file(IGNORE, content));
+        // The user has not named this file to hotdesk, so it is no reason to refuse the start.
+        match follow(&path).and_then(|real| read(&real)) {
+            Ok(Some(content)) => {
+                config.extend(format!("[core]\n\texcludesFile = {IGNORE}\n").bytes());
+                rules.push(file(IGNORE, content));
+            }
+            Ok(None) => {}
+            Err(error) => {
+                warning = Some(format!(
+                    "the VM does not get your global ignore file for Git: {error:#}"
+                ));
+            }
+        }
     }
 
     let mut answers = answers
@@ -100,7 +128,7 @@ pub fn rules(git: &Git, repositories: &[Repository], copy_ignore: bool) -> Resul
         rules.push(variable(&format!("GIT_CONFIG_KEY_{number}"), key));
         rules.push(variable(&format!("GIT_CONFIG_VALUE_{number}"), value));
     }
-    Ok(rules)
+    Ok(Section { rules, warning })
 }
 
 fn file(target: &str, content: Vec<u8>) -> Rule {
@@ -149,8 +177,8 @@ impl Identity {
     }
 }
 
-/// The content of the user's global ignore file, if there is one.
-fn ignore_file(setting: Answer) -> Result<Option<Vec<u8>>> {
+/// Where the user's global ignore file would be. It may not exist.
+fn ignore_file(setting: Answer) -> Result<Option<PathBuf>> {
     let path = match setting.value()? {
         Some(path) => PathBuf::from(std::ffi::OsString::from_vec(path)),
         // Git's default
@@ -162,9 +190,22 @@ fn ignore_file(setting: Answer) -> Result<Option<Vec<u8>>> {
             },
         },
     };
-    match fs::metadata(&path) {
-        // Reading something else could take forever. An empty setting also ends here.
-        Ok(metadata) if metadata.is_file() => fs::read(&path)
+    // An empty setting means that there is none.
+    if path.as_os_str().is_empty() {
+        return Ok(None);
+    }
+    let path = std::path::absolute(&path);
+    path.map(Some)
+        .context("cannot find your global ignore file")
+}
+
+/// The content of a file, if there is one. Links on the way were resolved, and another one can only be there because
+/// somebody has replaced something since then.
+fn read(path: &Path) -> Result<Option<Vec<u8>>> {
+    match fs::symlink_metadata(path) {
+        // Reading something else could take forever.
+        Ok(metadata) if metadata.is_file() => open(path, MAX_IGNORE)
+            .and_then(hotdesk_files::Opened::read)
             .map(Some)
             .with_context(|| format!("cannot read {}", path.display())),
         Ok(_) => Ok(None),

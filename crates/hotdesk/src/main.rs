@@ -123,8 +123,11 @@ fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
         translator,
         rules: extensions,
     } = extensions(config, &settings.backend, builds_folder)?;
-    let git = git(config, settings, &folders)?;
-    let inputs = Inputs::new(config, settings, &folders, state, git, extensions)?;
+    let git = git(config, settings, &folders, state)?;
+    if let Some(warning) = &git.warning {
+        notice(warning);
+    }
+    let inputs = Inputs::new(config, settings, &folders, state, git.rules, extensions)?;
     let cache_disks = caches::Disks::new(settings, &folders);
 
     let newcomer = newcomer(cli, &folders, settings)?;

@@ -41,11 +41,19 @@ pub const CLAIMS: Claims = Claims {
 };
 
 /// What Git in the VM needs. Has to run Git on the host.
-pub fn git(config: &Config, settings: &Settings, folders: &Folders) -> Result<Vec<Rule>> {
+pub fn git(
+    config: &Config,
+    settings: &Settings,
+    folders: &Folders,
+    state: Option<&ClaudeState>,
+) -> Result<hotdesk_git::Section> {
+    let state = state.map(|state| state.folder.as_path());
+    let follow = |path: &Path| folders.follow(path, state);
+    let ignore = config.git.copy_ignore.value;
     hotdesk_git::rules(
         &settings.git,
         &folders.repositories,
-        config.git.copy_ignore.value,
+        ignore.then_some(&follow),
     )
     .context("cannot find out who you are for Git")
 }
@@ -65,7 +73,7 @@ pub struct Inputs<'a> {
 }
 
 impl<'a> Inputs<'a> {
-    /// `git` are the rules from [`git`]. Preparing a dev shell can take minutes. This finds out before that whether the rest is possible.
+    /// `git` are the rules of [`git`]. Preparing a dev shell can take minutes. This finds out before that whether the rest is possible.
     pub fn new(
         config: &'a Config,
         settings: &'a Settings,

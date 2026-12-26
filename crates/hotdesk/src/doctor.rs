@@ -624,8 +624,11 @@ impl Session<'_> {
         topic: &str,
         report: &mut Report,
     ) -> Option<Account> {
-        let git = match git(&self.configuration.config, self.settings, folders) {
-            Ok(git) => git,
+        let git = match git(&self.configuration.config, self.settings, folders, state) {
+            Ok(git) => {
+                report.warnings("Git", git.warning);
+                git.rules
+            }
             Err(error) => {
                 report.problem("session", &error);
                 return None;
