@@ -6,10 +6,11 @@
 use std::{
     collections::HashSet,
     ffi::OsString,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 use anyhow::{Result, bail, ensure};
+use unicode_normalization::UnicodeNormalization;
 
 /// The user in the VM, and their home folder.
 pub const USER: &str = "agent";
@@ -167,7 +168,7 @@ impl Mount {
 }
 
 /// Rules that fit together.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Plan {
     /// In the order in which they have to be mounted: outer folders come first. All targets are
     /// different.
@@ -410,6 +411,41 @@ impl Plan {
             .iter()
             .filter(|mount| target.starts_with(&mount.target))
             .max_by_key(|mount| mount.target.components().count())
+    }
+
+    /// Whether programs in the VM can read this file of the host anyway. The path must not contain links. One with `..`
+    /// could lead out of a folder, so it never counts.
+    pub fn shows(&self, file: &Path) -> bool {
+        if file.components().any(|part| part == Component::ParentDir) {
+            return false;
+        }
+        let file = comparable(file);
+        let files = self.covers.iter().map(|file| &file.target);
+        let caches = self.caches.iter().map(|cache| &cache.target);
+        let services = self.service_data.iter().map(|data| &data.folder);
+        let hidden = files.chain(caches).chain(services);
+        let hidden: Vec<_> = hidden.map(|path| comparable(path)).collect();
+        self.mounts.iter().any(|mount| {
+            let Ok(rest) = file.strip_prefix(comparable(&mount.source)) else {
+                return false;
+            };
+            let place = comparable(&mount.target).join(rest);
+            let enclosing = self
+                .mounts
+                .iter()
+                .filter(|mount| place.starts_with(comparable(&mount.target)))
+                .max_by_key(|mount| mount.target.components().count());
+            // Something else can be there instead.
+            enclosing == Some(mount) && !hidden.iter().any(|hidden| place.starts_with(hidden))
+        })
+    }
+}
+
+/// macOS writes letters such as `ë` in two ways, and both are the same file. Elsewhere, they are different files.
+fn comparable(path: &Path) -> PathBuf {
+    match path.to_str() {
+        Some(path) if cfg!(target_os = "macos") => path.nfc().collect::<String>().into(),
+        _ => path.to_owned(),
     }
 }
 
@@ -686,5 +722,50 @@ mod tests {
             ])
             .is_ok()
         );
+    }
+
+    #[test]
+    fn which_files_the_vm_sees() {
+        let plan = Plan::new(vec![
+            writable("/work/project"),
+            at("/other/library", "/work/project/library", Access::ReadOnly),
+            Rule::Cover(File::new("/work/project/.config", "")),
+            Rule::Cache(Cache {
+                name: "target".to_owned(),
+                key: "key".to_owned(),
+                target: "/work/project/target".into(),
+                within: "/work/project".into(),
+            }),
+        ])
+        .unwrap();
+        for (file, expected) in [
+            ("/work/project/a.pdf", true),
+            ("/work/project/folder/a.pdf", true),
+            ("/other/library/a.pdf", true),
+            ("/work/a.pdf", false),
+            ("/work/project-2/a.pdf", false),
+            ("/work/project/../a.pdf", false),
+            ("/work/project/folder/../a.pdf", false),
+            ("/other/a.pdf", false),
+            // The VM sees something else there.
+            ("/work/project/library/a.pdf", false),
+            ("/work/project/.config", false),
+            ("/work/project/target/a.pdf", false),
+        ] {
+            assert_eq!(plan.shows(Path::new(file)), expected, "{file}");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn both_ways_to_write_a_letter_are_the_same_file() {
+        let (one, two) = ("/work/t\u{eb}st", "/work/te\u{308}st");
+        for (folder, file) in [(one, two), (two, one)] {
+            let hidden = format!("{folder}/\u{eb}");
+            let plan = Plan::new(vec![writable(folder), Rule::Cover(File::new(hidden, ""))]);
+            let plan = plan.unwrap();
+            assert!(plan.shows(&Path::new(file).join("a.pdf")));
+            assert!(!plan.shows(&Path::new(file).join("e\u{308}")));
+        }
     }
 }

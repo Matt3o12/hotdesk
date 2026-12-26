@@ -33,7 +33,8 @@ rustPlatform.buildRustPackage {
     "--package=hotdesk"
     "--package=hotdesk-connect"
   ]
-  ++ lib.optional stdenv.hostPlatform.isLinux "--package=hotdesk-cloud-hypervisor";
+  ++ lib.optional stdenv.hostPlatform.isLinux "--package=hotdesk-cloud-hypervisor"
+  ++ lib.optional stdenv.hostPlatform.isDarwin "--package=hotdesk-clipboard";
   cargoTestFlags = [ "--workspace" ];
   nativeBuildInputs = [ installShellFiles ];
   nativeCheckInputs = [

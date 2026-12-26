@@ -5,6 +5,7 @@ mod console;
 mod ending;
 mod files;
 mod names;
+mod paste;
 mod ports;
 mod signals;
 mod vm;
@@ -16,7 +17,7 @@ use std::{
     io::{IsTerminal, stderr},
     os::fd::AsFd,
     path::{Path, PathBuf},
-    process::Stdio,
+    process::{Command, Stdio},
     thread::sleep,
     time::{Duration, Instant},
 };
@@ -24,6 +25,7 @@ use std::{
 use anyhow::{Context, Error, Result, anyhow, ensure};
 use hotdesk_disk::{Progress, Template};
 use hotdesk_notice::notice;
+use hotdesk_paste::Input;
 use hotdesk_ports::Tunnels;
 pub use hotdesk_ports::Wanted;
 use hotdesk_rules::{Access, Finish, Kept, Mount, Plan, USER};
@@ -145,6 +147,8 @@ pub struct Tools {
     pub ssh: PathBuf,
     pub connect: PathBuf,
     pub resize2fs: PathBuf,
+    /// Reads the clipboard. Without it, only text can be pasted.
+    pub clipboard: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -638,18 +642,15 @@ fn run_in_vm(
     let connection = prestart.connection.clone();
     let root = prestart.root.clone();
     // This can fail because of what the user has asked for. Find out before the slow part.
-    let mut ssh_command = connection.command(&program, &login)?;
+    let ssh_command = connection.command(&program, &login)?;
 
     let mut deadline = Instant::now();
     let mut vm = match prestart.start(setup, &extra, signals, &mut deadline) {
         Ok(vm) => vm,
         Err(end) => return Ok(end),
     };
-    let mut client = Client(
-        ssh_command
-            .spawn()
-            .with_context(|| format!("cannot run {}", setup.tools.ssh.display()))?,
-    );
+    let pasted = vm.run.path().join("pasted");
+    let (mut client, input) = start_program(setup, ssh_command, &connection, &program, pasted)?;
     let end = vm
         .wait_for_program(&mut client, &connection, &login, deadline)
         .unwrap_or_else(|end| end);
@@ -662,6 +663,8 @@ fn run_in_vm(
     });
     // The program can write until its connection ends.
     drop(client);
+    // From now on, the terminal belongs to hotdesk again.
+    drop(input);
     if !state.connected {
         return Ok(end);
     }
@@ -707,6 +710,26 @@ fn run_in_vm(
         }
     }
     Ok(end)
+}
+
+/// Connects the user's terminal to the program. `pasted` is a folder for copies of what the user pastes.
+fn start_program(
+    setup: &Setup,
+    mut ssh: Command,
+    connection: &Connection,
+    program: &Program,
+    pasted: PathBuf,
+) -> Result<(Client, Option<Input>)> {
+    let tools = &setup.tools;
+    let clipboard = tools.clipboard.as_ref().filter(|_| program.terminal);
+    let input = clipboard
+        .and_then(|program| paste::watch(program, pasted, connection, setup.plan, &mut ssh));
+    let child = ssh.spawn();
+    let client = Client(child.with_context(|| format!("cannot run {}", tools.ssh.display()))?);
+    if let Some(input) = &input {
+        input.start(client.0.id());
+    }
+    Ok((client, input))
 }
 
 /// `title` stands for what the session saves after this, if anything. Returns messages about what is not finished.

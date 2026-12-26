@@ -76,9 +76,8 @@ getting in the way of another agent. It is not a barrier against a malicious age
 
 ## What is planned
 
-- A [network sandbox](networking/sandbox.md): only allowed hosts can be reached, and a VM can use a login
-  [without seeing it](networking/secrets.md)
-- [Images from the clipboard](vm/terminal.md#images-from-the-clipboard) can be pasted into Claude
+The next step is a [network sandbox](networking/sandbox.md): only allowed hosts can be reached, and a VM can
+use a login [without seeing it](networking/secrets.md).
 
 Everything else that the specs call "Later" is only an idea. One more belongs to no other spec: to work in a
 private clone of the repository instead of the real folder.

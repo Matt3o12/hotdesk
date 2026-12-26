@@ -44,6 +44,8 @@ echo "nixbld:x:30000:$members" >> etc/group
 cp -r --no-preserve=mode,ownership "$files"/. .
 cp "$bridge/bin/hotdesk-bridge" usr/lib/hotdesk/bridge
 chmod 755 usr/lib/hotdesk/*
+# Agents know this program for images in the clipboard.
+ln -s /usr/lib/hotdesk/wl-paste usr/local/bin/wl-paste
 chmod 440 etc/sudoers.d/agent
 cp --no-preserve=mode,ownership "$registry" etc/nix/registry.json
 

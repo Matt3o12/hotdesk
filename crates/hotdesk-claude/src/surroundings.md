@@ -49,6 +49,8 @@ https://HOST:PORT` shows the reason in the answer of the proxy, whatever the por
   open port, but use a `healthcheck` and `condition: service_healthy` in Compose.
 - From outside of containers, use published ports on `localhost`. HTTPS to the IP address of a container leaves the
   VM.
+- Files in `/tmp/pasted` are copies of what the user has pasted with Ctrl+V. The originals are on the user's computer,
+  where you cannot change them.
 - There are no credentials for pushing to a remote repository. Commit, and leave pushing to the user.
 - The user's computer may run another system, and it sees files that you build in the project. Programs
   that were built there may not run here, and the reverse.

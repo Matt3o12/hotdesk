@@ -50,6 +50,7 @@ impl Settings {
                 ssh: tool("ssh"),
                 connect: tool("hotdesk-connect"),
                 resize2fs: tool("resize2fs"),
+                clipboard: cfg!(target_os = "macos").then(|| tool("hotdesk-clipboard")),
             },
         })
     }

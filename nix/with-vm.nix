@@ -31,7 +31,10 @@ let
     }
     // (
       if stdenv.hostPlatform.isDarwin then
-        { vfkit = lib.getExe vfkit; }
+        {
+          hotdesk-clipboard = lib.getExe' hotdesk "hotdesk-clipboard";
+          vfkit = lib.getExe vfkit;
+        }
       else
         {
           cloud-hypervisor = lib.getExe' cloud-hypervisor "cloud-hypervisor";

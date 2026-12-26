@@ -20,6 +20,8 @@
 #     connects to port 1082 of the host, see crates/hotdesk-bridge/src/ports.rs.
 #   - vsock port 1024 is a QEMU guest agent that can only set the clock. It starts after the
 #     marker, and earlier connections are closed.
+#   - An image in /tmp/.hotdesk-clipboard whose name ends with .png, .jpeg, .gif or .webp is what the user has just
+#     pasted. The program wl-paste prints the newest one, and the host deletes them.
 #   - Nix also reads /etc/nix/hotdesk.conf. With /usr/lib/hotdesk/build-done as its post-build-hook, what it builds is
 #     saved in the background in /run/hotdesk/nix-builds, see /usr/lib/hotdesk/save-builds.
 #   - Docker does not run. Starting docker.socket is enough: the first program that connects to it starts the

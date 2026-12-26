@@ -1,0 +1,32 @@
+#!/bin/sh
+# Prints the image that the user has just pasted. Agents run this when they see Ctrl+V. The host only puts something here
+# after that key, and deletes it after a few seconds. The options are those of the program with this name for Wayland.
+wanted=
+list=
+while [ $# -gt 0 ]; do
+  case $1 in
+    -l | --list-types) list=1 ;;
+    -t | --type)
+      wanted=${2-}
+      [ $# -lt 2 ] || shift
+      ;;
+    --type=*) wanted=${1#*=} ;;
+  esac
+  shift
+done
+
+# shellcheck disable=SC2012 # hotdesk chooses the names
+image=$(ls -t /tmp/.hotdesk-clipboard/*.png /tmp/.hotdesk-clipboard/*.jpeg /tmp/.hotdesk-clipboard/*.gif \
+  /tmp/.hotdesk-clipboard/*.webp 2> /dev/null | head -n 1)
+type=image/${image##*.}
+if [ -z "$image" ]; then
+  echo "Nothing is copied" >&2
+  exit 1
+elif [ -n "$list" ]; then
+  echo "$type"
+elif [ -z "$wanted" ] || [ "$wanted" = image ] || [ "$wanted" = "$type" ]; then
+  exec cat "$image"
+else
+  echo "Clipboard content is not available as requested type \"$wanted\"" >&2
+  exit 1
+fi

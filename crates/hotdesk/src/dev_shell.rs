@@ -287,6 +287,7 @@ mod tests {
                 ssh: "ssh".into(),
                 connect: "connect".into(),
                 resize2fs: "resize2fs".into(),
+                clipboard: None,
             },
             cache: "/cache".into(),
             kernel: "/kernel".into(),
