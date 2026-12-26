@@ -2,6 +2,7 @@
 //!
 //! This only says what the user wants. Whether it is possible is decided by those who use it.
 
+mod binary_cache;
 mod document;
 mod entry;
 mod entry_error;
@@ -21,6 +22,7 @@ use std::{
 };
 
 pub use crate::{
+    binary_cache::BinaryCache,
     document::Global,
     entry::{Cache, File, Kind, Mount, Port, Switch, Variable},
     entry_error::{EntryError, Section},
@@ -128,6 +130,7 @@ pub struct Config {
     pub kvm: Kvm,
     pub rosetta: Rosetta,
     pub docker: Docker,
+    pub nix: Nix,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -160,6 +163,12 @@ pub struct Docker {
     pub enable: Setting<bool>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Nix {
+    /// Those that Nix uses besides its own
+    pub caches: Entries<BinaryCache>,
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -186,6 +195,7 @@ impl Default for Config {
             docker: Docker {
                 enable: Setting::default(false),
             },
+            nix: Nix::default(),
         }
     }
 }
@@ -206,6 +216,7 @@ impl Config {
             kvm,
             rosetta,
             docker,
+            nix,
         } = layer;
         self.memory.replace(memory, source);
         self.cpus.replace(cpus, source);
@@ -224,6 +235,7 @@ impl Config {
         self.rosetta.enable.replace(rosetta.enable, source);
         self.rosetta.require.replace(rosetta.require, source);
         self.docker.enable.replace(docker.enable, source);
+        self.nix.caches.replace(nix.caches, source);
     }
 }
 

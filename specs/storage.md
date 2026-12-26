@@ -167,24 +167,35 @@ _Milestone "Nix builds"._ What Nix builds in a session is kept for others of the
 
 - **It is a binary cache in a folder of the host**, which all sessions of a repository mount at the same time. Nix can
   use a plain folder in this way, without a server. The store itself stays in the VM and ends with it.
-- **It needs no locks**, unlike other caches. A result appears completely or not at all, and is never changed
-  afterwards. Two sessions can therefore save the same one.
+- **It needs no locks**, unlike other caches. A result appears completely or not at all. It is never changed
+  afterwards, only replaced as a whole if the same is built again. Two sessions can therefore save the same one.
 - **Other sessions can use a result as soon as it is saved**, also those in other worktrees. None replaces the work of
   another.
 - **Only what Nix has built is kept**, including sources that it has fetched for a build. What comes from another binary
   cache is not, because Nix can get it there again.
 - **Saving happens in the background**, right after each build, and builds do not wait for it. At the end of a session,
-  hotdesk waits for the rest. The user can [force it to quit](vm-runtime.md#the-end-of-a-session). Then, or if the VM
-  crashes, only what was not saved yet is lost.
+  hotdesk waits for the rest, but only for a few minutes. The user can
+  [force it to quit](vm-runtime.md#the-end-of-a-session). Then, or if the VM crashes, only what was not saved yet is
+  lost.
 - **It only ever costs time.** If something in it is missing or damaged, Nix builds it again.
 - **Its size is limited** to about 10 GB per repository. What was not used for the longest time is deleted first, at the
-  end of a session. During one, it can become larger.
+  end of a session. During one, it can become larger. If there is too much to do this quickly, the
+  next sessions that change something in it go on.
+- **Deleting does not disturb sessions that still run.** If Nix does not find a result any more, it gets it somewhere else
+  or builds it again.
 - **It takes less space than keeping the store.** Results are compressed, and a dev shell or a downloaded package is not
   in it. While a session runs, its own results exist a second time in its store.
 - **An agent can put a changed result into it**, and other sessions may use it at once. As with other caches, this does
   not reach other projects. Nix asks the signed caches first, so a changed result cannot replace a package that they
-  have.
-- **The host does not trust the folder.** It only looks at names, sizes and dates, and follows no links.
+  have. This only holds as long as Nix can reach them.
+- **The host does not trust the folder.** It only looks at names, sizes and dates, follows no links, and deletes whatever
+  does not look like a part of a result.
+- **Links in the folder lead nowhere, also in a VM.** Otherwise, one session could make another one write to a file that
+  only the other one may change.
+- **It never prevents a start.** If the folder cannot be used, hotdesk says so and starts without the build cache.
+- **A hostile session can make Nix hang in other sessions** of the same repository while it runs, by what it puts into
+  the folder. hotdesk does not prevent that.
+- **It counts as one of the mounted folders**, whose number is limited.
 - **The VM that prepares a dev shell does not get it.** A session could otherwise change what is prepared.
 
 Keeping the store of a session instead would bind the results to one dev shell and one image. Later sessions would also

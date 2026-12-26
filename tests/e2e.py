@@ -23,6 +23,7 @@ import shlex
 import shutil
 import signal
 import socket
+import stat
 import statistics
 import struct
 import subprocess
@@ -109,6 +110,9 @@ PRIVATE = ("ANTHROPIC", "CLAUDE", "HOTDESK")
 OTHERS = ("AI_AGENT", "PWD", "TZ")
 # hotdesk mentions that it does not use them.
 PROXIES = ("ALL_PROXY", "HTTPS_PROXY", "HTTP_PROXY")
+
+# Counts the folders of the host that a VM sees, without the one that every session has.
+OTHER_FOLDERS = "grep virtiofs /proc/mounts | grep -vc nix-builds"
 
 # Claude believes that it is logged in, until it talks to its servers.
 LOGIN = {
@@ -201,11 +205,15 @@ def stop_started():
 
 
 def vm_processes():
-    """The only VM on Linux, and what shares its only folder: the process that watches, and virtiofsd."""
+    """The only VM on Linux, and what shares its folders. For each one, that is a process that watches, and virtiofsd,
+    which comes last."""
     (vm,) = [line.split()[0] for line in processes() if HYPERVISOR in line]
     found = [vm]
+    level = [vm]
     for _ in range(2):
-        found += subprocess.check_output(["pgrep", "-P", found[-1]], text=True).split()
+        command = ["pgrep", "-P", ",".join(level)]
+        level = subprocess.check_output(command, text=True).split()
+        found += level
     return found
 
 
@@ -619,7 +627,8 @@ class Ending(Test):
         killed = start("shell", "-c", "echo started; sleep 100")
         self.assertEqual(killed.stdout.readline(), b"started\n")
         vm, *others = vm_processes()
-        self.assertEqual(len(others), 2)
+        # Two for each folder
+        self.assertEqual(len(others), 4)
         killed.kill()
         killed.communicate(timeout=TIMEOUT)
         for pid in vm, *others:
@@ -634,8 +643,8 @@ class Ending(Test):
         os.kill(int(virtiofsd), signal.SIGKILL)
         _, errors = session.communicate(timeout=TIMEOUT)
         self.assertEqual(session.returncode, 1)
-        self.assertIn(
-            f"the program that shares {PROJECT} with the VM has failed", errors.decode()
+        self.assertRegex(
+            errors.decode(), "the program that shares /.+ with the VM has failed"
         )
 
     def test_reused_process_id(self):
@@ -1605,13 +1614,13 @@ class Folders(ProjectTest):
         project = self.folder("outer/project")
         inner = self.folder("outer/project/inner")
         output = self.script(
-            """
+            f"""
             touch "$1/project/inner/new"
             ! sudo touch "$1/new" 2> /dev/null
             # The shell around this script is still in there.
             sudo umount -l "$1/project"
             ! sudo touch "$1/project/inner/other" 2> /dev/null
-            grep -c virtiofs /proc/mounts
+            {OTHER_FOLDERS}
             """,
             outer,
             cwd=project,
@@ -1624,7 +1633,7 @@ class Folders(ProjectTest):
         (self.root / "link").symlink_to(outer)
         result = run(
             *("--add-dir", "..", "--add-dir", f"{self.root}/link:ro"),
-            *("shell", "-c", 'touch "$1/new"; grep -c virtiofs /proc/mounts'),
+            *("shell", "-c", f'touch "$1/new"; {OTHER_FOLDERS}'),
             *("sh", outer),
             cwd=project,
         )
@@ -1648,7 +1657,7 @@ class Folders(ProjectTest):
         self.assert_refused("whole home folder", cwd=HOME)
         many = [self.folder(f"many/{number}") for number in range(21)]
         options = [word for folder in many for word in ("--add-dir", str(folder))]
-        self.assert_refused("at most 20 folders", *options, cwd=project)
+        self.assert_refused("at most 21 folders", *options, cwd=project)
 
     # Writes through mapped memory, which stays in the VM until somebody asks for it. The
     # process keeps running. Numbers are those of Linux on ARM.
@@ -1889,9 +1898,7 @@ class GitTest(ProjectTest):
         other_tree = self.worktree(other, "other-tree")
         main = self.repository()
         linked = self.worktree(main, "linked")
-        count = (
-            "grep -c virtiofs /proc/mounts; sudo grep -r top-secret /etc /home || true"
-        )
+        count = f"{OTHER_FOLDERS}; sudo grep -r top-secret /etc /home || true"
 
         # What an agent could do in a session
         self.script(
@@ -3088,6 +3095,385 @@ class CacheSaving(CacheTest):
         self.assertEqual(self.use("cat rust/target/file"), "old\n")
 
 
+class NixBuilds(CacheTest):
+    """What Nix builds is kept in a folder that all sessions of a repository share."""
+
+    # A result that differs each time, and another one that refers to it
+    FILE = """
+        let
+          build = name: script: derivation {
+            inherit name;
+            system = builtins.currentSystem;
+            builder = "/bin/sh";
+            args = [ "-c" "read -r id < /proc/sys/kernel/random/uuid; ${script}" ];
+          };
+        in rec {
+          part = build "part" "echo $id > $out";
+          whole = build "whole" "read -r part < ${part}; echo $id $part ${part} > $out";
+          other = build "other" "echo $id > $out";
+        }
+    """
+    # Prints whether Nix has built something, and the result.
+    BUILD = """
+        build() {
+            path=$(nix-build --no-out-link default.nix -A "$1" 2> /tmp/log) ||
+                { cat /tmp/log >&2; exit 1; }
+            grep -q "^building" /tmp/log && echo built || echo found
+            cat "$path"
+        }
+    """
+    FOLDER = "/run/hotdesk/nix-builds"
+
+    def setUp(self):
+        super().setUp()
+        self.configure("")
+        (self.main / "default.nix").write_text(self.FILE)
+        self.git("add", ".", cwd=self.main)
+        self.git("commit", "-qm", "x", cwd=self.main)
+
+    def build(self, name="whole", before="", **options):
+        """Returns whether it was built, and the result."""
+        output = self.use(f"{self.BUILD}\n{before}\nbuild {name}", **options)
+        how, result = output.split("\n", 1)
+        return how == "built", result
+
+    def folder_on_host(self, project=None):
+        (folder,) = [
+            file.parent / "builds"
+            for file in (CACHE / "caches").glob("*/project")
+            if file.read_text() == str(project or self.main)
+            and (file.parent / "builds").exists()
+        ]
+        return folder
+
+    def entry(self, result):
+        """The description of a result on the host. The text is that of `whole`, which names its part."""
+        name = Path(result.split()[-1]).name.split("-")[0]
+        return self.folder_on_host() / f"{name}.narinfo"
+
+    def test_later_and_other_sessions_use_a_result(self):
+        other = self.worktree(self.main, "other")
+        script = f"{self.BUILD}\necho ready; read -r _; build whole; build other"
+        running = self.start(script, cwd=other)
+        is_new, result = self.build()
+        self.assertTrue(is_new)
+        self.assertEqual(self.build(), (False, result))
+        stdout, stderr = running.communicate(b"\n", timeout=TIMEOUT)
+        self.assertEqual((running.returncode, self.messages(stderr)), (0, ""))
+        lines = stdout.decode().splitlines()
+        self.assertEqual(
+            (lines[0], lines[1] + "\n", lines[2]), ("found", result, "built")
+        )
+        self.assertEqual(self.build("other"), (False, f"{lines[3]}\n"))
+
+        # Another project with the same derivation
+        foreign = self.repository("foreign")
+        (foreign / "default.nix").write_text(self.FILE)
+        self.assertTrue(self.build(cwd=foreign)[0])
+        self.assertNotEqual(self.build(cwd=foreign)[1], result)
+
+    def test_commands_for_caches(self):
+        project = self.repository("elsewhere")
+        (project / "default.nix").write_text(self.FILE)
+
+        def listed():
+            lines = self.cache()[0].splitlines()
+            return [line for line in lines if f"  {project}  Nix builds" in line]
+
+        self.use("true", cwd=project)
+        self.assertEqual(listed(), [])
+        _, stderr = self.cache("delete", status=1, cwd=project)
+        self.assertIn("there are no caches", stderr)
+
+        script = f"{self.BUILD}\nbuild whole; echo ready; read -r _; build other"
+        running = start("shell", "-ec", script, cwd=project, env=self.variables())
+        self.assertEqual(running.stdout.readline(), b"built\n")
+        result = running.stdout.readline().decode()
+        self.assertEqual(running.stdout.readline(), b"ready\n")
+        wait_until(
+            lambda: len([*self.folder_on_host(project).glob("*.narinfo")]) == 2,
+            "not everything was saved",
+        )
+        self.assertTrue(listed())
+        self.assertIn(
+            f"the caches of {project} (", self.cache("delete", cwd=project)[1]
+        )
+        self.assertEqual(listed(), [])
+        # It can add to them again.
+        self.assertEqual(self.end(running), "")
+        self.assertEqual(len(listed()), 1)
+        self.assertFalse(self.build("other", cwd=project)[0])
+        is_new, again = self.build(cwd=project)
+        self.assertTrue(is_new)
+        self.assertNotEqual(again, result)
+
+        shutil.rmtree(project)
+        self.assertIn("(the project no longer exists)", listed()[0])
+        self.assertTrue(self.doctor()[1])
+        self.assertIn(str(project), self.cache("cleanup", "--dry")[0])
+        self.assertEqual(len(listed()), 1)
+        self.cache("cleanup", "--force")
+        self.assertEqual(listed(), [])
+
+    def test_damage_only_costs_time(self):
+        def write(content):
+            return lambda file: file.write_bytes(content)
+
+        def content_file(file):
+            (content,) = file.parent.glob(f"{file.stem}-*.nar.zst")
+            return content
+
+        def info(change):
+            def change_info(file):
+                info = file.with_name("nix-cache-info")
+                info.unlink(missing_ok=True)
+                change(info)
+                file.unlink()
+
+            return change_info
+
+        damages = {
+            "no content": lambda file: content_file(file).unlink(),
+            "half of the content": lambda file: os.truncate(content_file(file), 20),
+            "other content": lambda file: content_file(file).write_bytes(b"x" * 99),
+            "no description": Path.unlink,
+            "empty description": write(b""),
+            "nonsense": write(b"\x00\xff: x\nStorePath: /etc"),
+            "settings that make no sense": info(write(b"Priority: x\n")),
+            "settings that never end": info(os.mkfifo),
+            "other store": info(write(b"StoreDir: /x\n")),
+        }
+        _, result = self.build()
+        for name, damage in damages.items():
+            # The part is only needed if the whole is built again.
+            script = f"sudo rm -f {self.FOLDER}/*; build whole > /dev/null"
+            self.use(f"{self.BUILD}\n{script}")
+            is_new, result = self.build()
+            self.assertFalse(is_new)
+            with self.subTest(name):
+                damage(self.entry(result))
+                _, after = self.build("part")
+                # It is repaired.
+                self.assertEqual(self.build("part"), (False, after))
+                self.assertNotEqual(after, result.split()[1] + "\n")
+
+    def test_signed_caches_come_first(self):
+        served = self.main / "served"
+        # The right one is only in the cache of the user, and the forged one in that of the sessions.
+        output = self.use(f"""{self.BUILD}
+            nix=(nix --extra-experimental-features nix-command)
+            "${{nix[@]}}" key generate-secret --key-name test-1 > ~/secret
+            "${{nix[@]}}" key convert-secret-to-public < ~/secret; echo
+            build other
+            "${{nix[@]}}" copy --to "file://$HOME/served?secret-key=$HOME/secret" "$path" 2> /dev/null
+            cp -r ~/served .
+        """)
+        key, right = re.search(r"(test-1:\S+)\s+built\n(.*\n)", output).groups()
+        shutil.rmtree(self.folder_on_host())
+        # The same path with other content, which only somebody without a signature can claim.
+        self.use(f"""{self.BUILD}
+            build other > /dev/null
+            sudo mount -o remount,rw /nix/store 2> /dev/null || true
+            sudo chmod u+w "$path"; echo forged | sudo tee "$path" > /dev/null
+            sudo chmod a-w "$path"
+            sudo nix-store --dump "$path" | zstd -q > /tmp/nar
+            until [ -e {self.FOLDER}/*.narinfo ]; do sleep 0.1; done
+            info=({self.FOLDER}/*.narinfo)
+            hash=$(basename "$info" .narinfo)
+            sudo rm -f {self.FOLDER}/"$hash"-*
+            sudo cp /tmp/nar {self.FOLDER}/"$hash"-forged.nar.zst
+            nar=$(zstd -dq < /tmp/nar | sha256sum | cut -d ' ' -f 1)
+            sudo sed -i "s|^URL: .*|URL: $hash-forged.nar.zst|; s|^NarHash: .*|NarHash: sha256:$nar|
+                s|^NarSize: .*|NarSize: $(zstd -dq < /tmp/nar | wc -c)|" "$info"
+        """)
+        self.assertEqual(self.build("other"), (False, "forged\n"))
+
+        port = Network.files(self, served)
+        # Only the host can reach the server. This gives its address in the VM a name.
+        reach = f"""{Network.LOOKUP}
+            echo "$(lookup 127.1) cache.test" | sudo tee -a /etc/hosts > /dev/null
+        """
+
+        def configure(key):
+            self.configure(f"""
+                [nix.caches.test]
+                url = "http://cache.test:{port}"
+                public-keys = ["{key}"]
+            """)
+
+        configure(key)
+        self.assertEqual(self.build("other", before=reach), (False, right))
+        # Without the right signature, it does not count.
+        configure(f"test-1:{'A' * 43}=")
+        self.assertNotEqual(self.build("other", before=reach)[1], right)
+        # Nix goes on if there is no answer.
+        configure(key)
+        self.assertNotEqual(self.build("other")[1], right)
+
+    def test_the_host_cleans_up_what_does_not_belong_there(self):
+        outside = self.root / "outside"
+        outside.mkdir()
+        (outside / "file").write_text("mine")
+        name = "a" * 32
+        self.build()
+        self.use(f"""
+            cd {self.FOLDER}
+            sudo ln -s {shlex.quote(str(outside))} link
+            sudo ln -s {shlex.quote(str(outside / "file"))} {name}.narinfo
+            sudo mkfifo pipe {"b" * 32}.narinfo
+            sudo mkdir -p {"c" * 32}.narinfo/a/b closed/a
+            sudo ln -s {shlex.quote(str(outside))} closed/link
+            sudo touch -- -rf '*' $'\\n' closed/a/file
+            sudo perl -e 'for (1..100) {{ mkdir "x" x 200; chdir "x" x 200 }}'
+            sudo chmod 0 closed/a closed
+        """)
+        folder = self.folder_on_host()
+        names = {file.name for file in folder.iterdir()} - {"nix-cache-info"}
+        self.assertEqual(len(names), 4, names)
+        self.assertEqual((outside / "file").read_text(), "mine")
+        self.assertFalse(self.build()[0])
+
+    def test_links_of_other_sessions_lead_nowhere(self):
+        """Root in one VM must not write through links that another one puts there."""
+        mine = self.main / "mine"
+        (mine / "folder").mkdir(parents=True)
+        file = mine / "file"
+        file.write_text("mine")
+        os.utime(file, (0, 0))
+        self.build()
+        folder = self.folder_on_host()
+        names = [info.name for info in folder.glob("*.narinfo")]
+
+        # What root writes itself: a folder in place of a result, and a file with a name that Nix uses for its own ones
+        for info in folder.iterdir():
+            if info.is_file():
+                info.unlink()
+        for name in names:
+            (folder / name).symlink_to(mine / "folder")
+        for process in range(1, 6000):
+            (folder / f"nix-cache-info.tmp.{process}.1").symlink_to(file)
+        self.assertTrue(self.build()[0])
+        with self.subTest("the name of a result"):
+            self.assertEqual([*(mine / "folder").iterdir()], [])
+            for name in names:
+                self.assertTrue(stat.S_ISREG((folder / name).lstat().st_mode), name)
+        with self.subTest("a name that Nix uses"):
+            self.assertEqual(file.read_text(), "mine")
+
+        file.write_text("mine")
+        os.utime(file, (0, 0))
+
+        # At the end, root sets the date of what the session has used.
+        self.use(f"""{self.BUILD}
+            build other > /dev/null
+            hash=$(basename "$path" | cut -d - -f 1)
+            info={self.FOLDER}/$hash.narinfo
+            until [ -e "$info" ]; do sleep 0.1; done
+            sudo ln -sfn {shlex.quote(str(file))} "$info"
+        """)
+        with self.subTest("the date"):
+            self.assertEqual(file.stat().st_mtime, 0)
+
+        # As soon as an unfinished file is gone, there is a link in its place.
+        output = self.use(f"""{self.BUILD}
+            cd {self.FOLDER}
+            sudo perl -MTime::HiRes=time -e '
+                my %seen; $| = 1; print "watching\n";
+                while (1) {{
+                    opendir my $folder, "."; $seen{{$_}} = 1 for grep {{ /^[.][0-9a-z]{{32}}[.]/ }} readdir $folder;
+                    symlink($ARGV[0], $_) && ++$count && print "planted\n" for keys %seen;
+                }}
+            ' {shlex.quote(str(file))} > /tmp/planted & watcher=$!
+            until [ -s /tmp/planted ]; do sleep 0.1; done
+            cd - > /dev/null
+            for name in part whole other; do
+                sudo rm -f {self.FOLDER}/*.narinfo
+                nix-build --no-out-link default.nix -A $name > /dev/null 2>&1
+                sleep 0.5
+            done
+            sudo pkill perl; wait $watcher || true
+            grep -c planted /tmp/planted
+        """)
+        self.assertGreater(int(output), 0)
+        with self.subTest("the name of an unfinished file"):
+            self.assertEqual(file.read_text(), "mine")
+
+    def test_other_sessions_cannot_prevent_a_start(self):
+        self.build()
+        folder = self.folder_on_host()
+        # Deleting everything in there would never end.
+        script = f"""
+            cd {self.FOLDER}
+            sudo perl -e '
+                while (1) {{
+                    mkdir "nix-cache-info";
+                    for (1..50) {{ mkdir "nix-cache-info/" . $n++ if $n < 100000 }}
+                }}
+            ' &
+            until [ -d nix-cache-info ]; do sleep 0.1; done
+            echo ready; read -r _; sudo pkill perl
+        """
+        running = self.start(script)
+        for _ in range(3):
+            result = run(
+                "shell", "-c", "echo works", cwd=self.main, env=self.variables()
+            )
+            self.assertEqual((result.returncode, result.stdout), (0, b"works\n"))
+        self.end(running)
+
+        # It cannot be used at all.
+        shutil.rmtree(folder)
+        folder.write_text("")
+        result = run("shell", "-c", "echo works", cwd=self.main, env=self.variables())
+        self.assertEqual((result.returncode, result.stdout), (0, b"works\n"))
+        self.assertIn(
+            "this session cannot use or keep what Nix builds",
+            self.messages(result.stderr),
+        )
+
+    def test_a_crash_only_loses_what_is_not_saved(self):
+        script = f"{self.BUILD}\nbuild whole; echo ready; read -r _"
+        for how in "crash", "kill":
+            with self.subTest(how):
+                self.use(f"sudo rm -f {self.FOLDER}/*")
+                end = "echo c | sudo tee /proc/sysrq-trigger" if how == "crash" else ""
+                running = start(
+                    *("shell", "-ec", f"{script}; {end}"),
+                    cwd=self.main,
+                    env=self.variables(),
+                )
+                lines = [running.stdout.readline().decode() for _ in range(3)]
+                self.assertEqual((lines[0], lines[2]), ("built\n", "ready\n"))
+                folder = self.folder_on_host()
+                wait_until(
+                    lambda folder=folder: len([*folder.glob("*.narinfo")]) == 2,
+                    "it was not saved",
+                )
+                if how == "kill":
+                    running.kill()
+                running.communicate(b"\n", timeout=TIMEOUT)
+                self.assertNotEqual(running.returncode, 0)
+                self.assertEqual(self.build(), (False, lines[1]))
+
+    def test_a_failure_is_mentioned(self):
+        result = run(
+            *(
+                "shell",
+                "-ec",
+                f"{ForcedExit.zstd('echo no space >&2; exit 1')}{self.BUILD}\nbuild other",
+            ),
+            cwd=self.main,
+            env=self.variables(),
+        )
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(
+            self.messages(result.stderr),
+            "hotdesk: what Nix has built is not saved completely: no space. "
+            "Nix has to build again what is not saved yet\n",
+        )
+        self.assertTrue(self.build("other")[0])
+
+
 class ForcedExit(CacheTest):
     """Whoever does not want to wait at the end of a session is told what is lost, and can quit then."""
 
@@ -3155,6 +3541,31 @@ class ForcedExit(CacheTest):
         self.assertIn("are not saved: a further signal", self.force(process))
         output = self.use(f"{images}; cat rust/target/file")
         self.assertEqual(output, "small\nold\n")
+
+    @staticmethod
+    def zstd(script):
+        """Replaces a program that the VM needs to save what Nix has built."""
+        program = shlex.quote(f"#!/bin/sh\n{script}\n")
+        path = "/usr/local/bin/zstd"
+        return (
+            f"printf %s {program} | sudo tee {path} > /dev/null; sudo chmod +x {path}\n"
+        )
+
+    def test_while_nix_builds_are_saved(self):
+        (self.main / "default.nix").write_text(NixBuilds.FILE)
+        script = f"""{self.zstd("sleep 100")}
+            echo new > rust/target/file
+            nix-build --no-out-link default.nix -A other 2> /dev/null > /dev/null
+            echo ready; read -r _
+        """
+        process = self.start(script)
+        process.stdin.write(b"\n")
+        process.stdin.flush()
+        doing = "saving what Nix has built"
+        self.assertIn(doing.encode(), process.stderr.readline())
+        self.interrupt(process, doing, "the caches of this session are lost")
+        self.assertIn("Nix has to build again", self.force(process))
+        self.assertEqual(self.use("cat rust/target/file"), "old\n")
 
     def test_with_the_keyboard(self):
         variables = {"HOTDESK_PROJECT_CONFIG": self.file}
@@ -3365,7 +3776,7 @@ class CacheLimits(CacheTest):
             )
             self.configure("\n".join(["[caches]", *lines, more]))
 
-        # The project is the only folder of the host.
+        # The project and what Nix has built are the only folders of the host.
         configure(20)
         output = self.use("for n in ~/c/*; do echo $n > $n/file; done; ls ~/c | wc -l")
         self.assertEqual(output.strip(), "20")
@@ -3384,10 +3795,10 @@ class CacheLimits(CacheTest):
         # The images of Docker need a disk too.
         for count, more in (21, ""), (20, "[docker]\nenable = true"):
             configure(count, more)
-            self.refuse("this one needs 1 and 21")
+            self.refuse("this one needs 2 and 21")
             result = run("doctor", cwd=self.main, env=self.variables())
             self.assertEqual(result.returncode, 1)
-            self.assertIn(b"this one needs 1 and 21", result.stdout)
+            self.assertIn(b"this one needs 2 and 21", result.stdout)
         for number in range(20):
             self.cache("delete", "--key", f"limit-{number}")
 
@@ -3918,6 +4329,32 @@ class DevShells(DevShellTest):
         self.assertEqual(
             self.use(script, "--refresh-dev-shell"), ("version 1\none two\n", True)
         )
+
+    def test_binary_caches_help_to_prepare_it(self):
+        settings = "/etc/nix/hotdesk.conf"
+        build = f"{self.BUILD}\ncat {settings} > $out/settings || true"
+        (self.project / "build.sh").write_text(build)
+        # What earlier sessions have built must not reach it.
+        script = 'cat "$(dirname "$(type -P tool)")/../settings"'
+        self.assertEqual(self.use(script), ("", True))
+        file = self.root / "hotdesk.toml"
+        file.write_text(f"""
+            [nix.caches.test]
+            url = "http://localhost:1/a"
+            public-keys = ["a:{"A" * 43}="]
+        """)
+        variables = {"HOTDESK_PROJECT_CONFIG": file}
+        self.assertEqual(self.use(script, **variables), ("", False))
+        output, prepared = self.use(
+            f"{script}; echo; cat {settings}", "--refresh-dev-shell", **variables
+        )
+        self.assertTrue(prepared)
+        before, after = output.split("\n\n")
+        for text in before, after:
+            self.assertIn("extra-substituters = http://localhost:1/a", text)
+        self.assertNotIn("nix-builds", before)
+        self.assertNotIn("hook", before)
+        self.assertIn("nix-builds", after)
 
     def test_other_shells(self):
         other = self.folder("other flake")
@@ -5382,7 +5819,7 @@ class Doctor(ConfigurationTest):
         found = self.doctor(*options, "doctor", status=1)
         # With the project, and with Claude's state
         self.expect(
-            found["problem"], "at most 20 folders", "at most 20 folders of the host"
+            found["problem"], "at most 21 folders", "at most 21 folders of the host"
         )
 
     def test_too_many_worktrees(self):

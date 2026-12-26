@@ -1,0 +1,9 @@
+#!/bin/sh
+# Nix runs this after each build and waits for it, so it only takes a note. hotdesk-builds.path notices that.
+# If this failed, the build would fail as well.
+name=${DRV_PATH##*/}
+{
+  [ -d /run/hotdesk/built ] || mkdir -p /run/hotdesk/built
+  echo "$OUT_PATHS" > "/run/hotdesk/.$name" && mv "/run/hotdesk/.$name" "/run/hotdesk/built/$name"
+} 2> /dev/null
+exit 0

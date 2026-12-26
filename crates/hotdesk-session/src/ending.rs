@@ -13,6 +13,7 @@ use std::{
 };
 
 use hotdesk_notice::notice;
+use hotdesk_rules::Finish;
 use hotdesk_run::VmProcess;
 use signal_hook::low_level::emulate_default_handler;
 
@@ -80,6 +81,18 @@ impl Step {
         Self {
             doing: format!("saving {kept}").into(),
             loss: Some("those that are not saved yet stay as they were before this session".into()),
+        }
+    }
+
+    /// `kept` is the same as before.
+    pub fn finishing(finish: &Finish, kept: Option<&str>) -> Self {
+        let loss = finish.loss;
+        Self {
+            doing: format!("saving {}", finish.title).into(),
+            loss: Some(match kept {
+                Some(kept) => format!("{loss}, and {kept} of this session are lost").into(),
+                None => loss.into(),
+            }),
         }
     }
 

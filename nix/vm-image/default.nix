@@ -20,6 +20,8 @@
 #     connects to port 1082 of the host, see crates/hotdesk-bridge/src/ports.rs.
 #   - vsock port 1024 is a QEMU guest agent that can only set the clock. It starts after the
 #     marker, and earlier connections are closed.
+#   - Nix also reads /etc/nix/hotdesk.conf. With /usr/lib/hotdesk/build-done as its post-build-hook, what it builds is
+#     saved in the background in /run/hotdesk/nix-builds, see /usr/lib/hotdesk/save-builds.
 #   - Docker does not run. Starting docker.socket is enough: the first program that connects to it starts the
 #     rest. The user agent may use it. All data is in /var/lib/docker.
 #     It can be used in another VM.

@@ -248,6 +248,7 @@ dependencies = [
  "anyhow",
  "clap",
  "clap_complete",
+ "hotdesk-builds",
  "hotdesk-cache",
  "hotdesk-claude",
  "hotdesk-cloud-hypervisor",
@@ -260,6 +261,7 @@ dependencies = [
  "hotdesk-git",
  "hotdesk-kvm",
  "hotdesk-names",
+ "hotdesk-nix",
  "hotdesk-notice",
  "hotdesk-ports",
  "hotdesk-prepared",
@@ -290,10 +292,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "hotdesk-builds"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "rustix",
+ "tempfile",
+]
+
+[[package]]
 name = "hotdesk-cache"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "hotdesk-builds",
  "hotdesk-disk",
  "hotdesk-rules",
  "rustix",
@@ -433,6 +445,13 @@ dependencies = [
 [[package]]
 name = "hotdesk-names"
 version = "0.1.0"
+
+[[package]]
+name = "hotdesk-nix"
+version = "0.1.0"
+dependencies = [
+ "hotdesk-rules",
+]
 
 [[package]]
 name = "hotdesk-notice"

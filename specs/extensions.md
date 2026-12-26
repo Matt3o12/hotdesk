@@ -35,7 +35,6 @@ projects with it. This extension keeps the results, and lets Nix use the binary 
 [nix.caches.work]
 url = "https://cache.example.org/main"
 public-keys = ["main:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="]
-login = { file = "~/.secrets/nix-cache" }  # only for a cache that needs one
 ```
 
 - **It is always on**, and has neither `enable` nor an option.
@@ -45,12 +44,21 @@ login = { file = "~/.secrets/nix-cache" }  # only for a cache that needs one
 - **hotdesk does not take over the host's settings for Nix.** They can contain logins, and caches that only work there.
 - **They are for all VMs**, also for the one that prepares a dev shell, where they save the most time. A change does not
   prepare a shell again, and applies to the next session.
+- **Each one needs its public keys.** Nix ignores what is not signed with one of them.
 - **Sessions only read from them.** hotdesk uploads nothing, because a changed result would otherwise reach every
   computer that trusts the cache.
 - **If a cache cannot be reached or refuses the login, Nix goes on without it.** It may then build for a long time what
   it could have downloaded.
 
-**Logins** come with the milestone "Network sandbox". Until then, only caches without one work.
+**Logins** come with the milestone "Network sandbox". Until then, only caches without one work, and `login` is an error
+that says so.
+
+```toml
+[nix.caches.private]
+url = "https://cache.example.org/private"
+public-keys = ["private:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="]
+login = { file = "~/.secrets/nix-cache" }
+```
 
 - **`login` names a file of the host with the secret.** The proxy on the host reads it and adds it to the requests, so no
   VM ever sees it, not even in Nix's own settings. See [networking](networking.md#logins).

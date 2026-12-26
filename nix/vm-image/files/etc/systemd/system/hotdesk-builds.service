@@ -1,0 +1,11 @@
+[Unit]
+Description=Save what Nix has built
+# It starts again whenever there is something new.
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/hotdesk/save-builds
+# The builds that still run come first, also if there is not enough memory for both.
+Nice=19
+OOMScoreAdjust=1000

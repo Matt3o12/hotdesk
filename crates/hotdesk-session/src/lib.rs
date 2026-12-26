@@ -26,7 +26,7 @@ use hotdesk_disk::{Progress, Template};
 use hotdesk_notice::notice;
 use hotdesk_ports::Tunnels;
 pub use hotdesk_ports::Wanted;
-use hotdesk_rules::{Access, Kept, Mount, Plan, USER};
+use hotdesk_rules::{Access, Finish, Kept, Mount, Plan, USER};
 use hotdesk_run::{Run, State as RunState, find, remove_dead};
 use hotdesk_running::{Newcomer, PREPARING, Session, new_id};
 use hotdesk_ssh::{Connection, Program};
@@ -165,6 +165,8 @@ struct State {
     /// What the VM says to the question at the end.
     /// It is an error if the user did not want to wait.
     answer: Option<Result<Vec<u8>>>,
+    /// Messages about what the VM has not finished
+    unfinished: Vec<String>,
     /// Which disks of [`Plan::kept`] are lost, and why
     lost: Vec<(usize, String)>,
     /// The terminal belongs to hotdesk again.
@@ -236,6 +238,9 @@ pub fn run(setup: &Setup, signals: &Signals) -> Result<Outcome> {
     }
     if let Some(Err(_)) = state.answer {
         notice("what the next session should remember is lost, because you did not want to wait");
+    }
+    for message in &state.unfinished {
+        notice(message);
     }
     for (what, reason) in summarize(&state.lost, &setup.plan.kept()) {
         notice(format!(
@@ -672,6 +677,8 @@ fn run_in_vm(
             signals.begin_step(Step::asking(title));
             state.answer = vm.answer(question.script, &root);
         }
+        let parts = flushed.as_deref().unwrap_or_default();
+        state.unfinished = finish_parts(parts, title, &mut vm, &root, signals);
         signals.begin_step(title.map_or(Step::CLEANING_UP, Step::saving));
     }
     // This stops everything in the VM, so it comes last.
@@ -682,7 +689,7 @@ fn run_in_vm(
         };
         let what = title.unwrap_or_default();
         let lost =
-            flushed.and_then(|()| vm.save_caches(setup.plan, &root, &cache_disks, what, &keep));
+            flushed.and_then(|_| vm.save_caches(setup.plan, &root, &cache_disks, what, &keep));
         state.lost = match lost {
             Ok(lost) => lost
                 .into_iter()
@@ -698,6 +705,25 @@ fn run_in_vm(
         }
     }
     Ok(end)
+}
+
+/// `title` stands for what the session saves after this, if anything. Returns messages about what is not finished.
+fn finish_parts(
+    parts: &[&Finish],
+    title: Option<&str>,
+    vm: &mut Vm,
+    root: &Connection,
+    signals: &Signals,
+) -> Vec<String> {
+    let parts = parts.iter().filter_map(|part| {
+        signals.begin_step(Step::finishing(part, title));
+        let reason = vm.finish_part(part, root).err()?;
+        let Finish { title, loss, .. } = part;
+        Some(format!(
+            "{title} is not saved completely: {reason:#}. {loss}"
+        ))
+    });
+    parts.collect()
 }
 
 fn prepare_in_vm(setup: &Setup, preparation: &Preparation, signals: &Signals) -> Result<End> {

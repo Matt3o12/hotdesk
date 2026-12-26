@@ -6,7 +6,9 @@ use std::fmt::Write;
 
 use hotdesk_notice::{is_visible, printable};
 
-use crate::{Cache, Config, Entries, File, Kind, Mount, Port, Source, Switch, Variable};
+use crate::{
+    BinaryCache, Cache, Config, Entries, File, Kind, Mount, Port, Source, Switch, Variable,
+};
 
 impl Config {
     /// Can be used as a file again. Contains no secrets, only where they are.
@@ -29,6 +31,7 @@ impl Config {
             kvm,
             rosetta,
             docker,
+            nix,
         } = self;
         line("memory", &quote(&memory.value.to_string()), &memory.source);
         line("cpus", &cpus.value.to_string(), &cpus.source);
@@ -63,6 +66,12 @@ impl Config {
             } else {
                 port.to_string()
             }
+        });
+        section(&mut text, "nix.caches", &nix.caches, |cache| {
+            let BinaryCache { url, public_keys } = cache;
+            let keys: Vec<_> = public_keys.iter().map(|key| quote(key)).collect();
+            let (url, keys) = (quote(url), keys.join(", "));
+            format!("{{ url = {url}, public-keys = [{keys}] }}")
         });
         for (section, settings) in [
             (
@@ -156,6 +165,11 @@ mod tests {
         web = 3000
         own = { port = 4000, exclusive = true }
         db = false
+        [nix.caches]
+        off = false
+        [nix.caches.work]
+        url = "https://cache.example.org/main"
+        public-keys = ["main:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="]
         [git]
         copy-ignore = false
         [kvm]
@@ -202,6 +216,10 @@ db = false  # /x.toml
 own = { port = 4000, exclusive = true }  # /x.toml
 web = 3000  # /x.toml
 
+[nix.caches]
+off = false  # /x.toml
+work = { url = "https://cache.example.org/main", public-keys = ["main:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="] }  # /x.toml
+
 [git]
 copy-ignore = false  # /x.toml
 other-worktrees = true  # default
@@ -241,6 +259,7 @@ enable = true  # /x.toml
             assert_eq!(second.env, first.env);
             assert_eq!(second.caches, first.caches);
             assert_eq!(second.ports, first.ports);
+            assert_eq!(second.nix, first.nix);
             assert_eq!(second.show().lines().count(), shown.lines().count());
         }
     }

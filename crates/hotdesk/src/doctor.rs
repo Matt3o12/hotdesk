@@ -34,6 +34,7 @@ use crate::{
     cli::Cli,
     configuration::{ANY_HOME, Configuration, check_global, check_project, read_any_global},
     dev_shell::WITHOUT,
+    extensions::nix,
     files,
     inputs::{CLAIMS, ClaudeState, Inputs, Planned, claude_state, git},
     mentions,
@@ -633,7 +634,9 @@ impl Session<'_> {
             let git = git.clone();
             // The other extensions make no difference here.
             let docker = hotdesk_docker::rules(config.docker.enable.value);
-            let inputs = Inputs::new(config, self.settings, folders, state, git, docker)?;
+            let builds = caches::builds_folder(self.settings, folders);
+            let rules = [docker, nix(config, Some(builds))].concat();
+            let inputs = Inputs::new(config, self.settings, folders, state, git, rules)?;
             inputs.plan(&[])
         };
         let mut config = self.configuration.config.clone();
@@ -777,10 +780,11 @@ fn check_config(config: &Config, claude: &[Rule]) -> Result<()> {
         files::places(config, Path::new(ANY_HOME), claude.to_vec())?,
         caches::places(config)?,
         hotdesk_docker::rules(config.docker.enable.value),
+        nix(config, None),
     ];
     let plan = Plan::new(rules.concat())?;
-    // Every session sees at least the project.
-    check_devices(1, plan.kept().len())?;
+    // Every session sees at least the project and what Nix has built.
+    check_devices(2, plan.kept().len())?;
     hotdesk_ssh::check_variables(&plan.variables)
 }
 
@@ -926,7 +930,7 @@ mod tests {
         assert_eq!(found(&content(20)), []);
         let found = found(&content(21));
         assert!(
-            found.len() == 1 && found[0].1.contains("at most 21"),
+            found.len() == 1 && found[0].1.contains("at most 22"),
             "{found:?}"
         );
     }

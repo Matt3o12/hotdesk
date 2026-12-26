@@ -57,6 +57,10 @@ let
       port = 3000;
       exclusive = true;
     };
+    nix.caches.work = {
+      url = "https://cache.example.org/main";
+      public-keys = [ "main:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" ];
+    };
     # Not a secret, so it can be in the store.
     files.npm = {
       source = ./check-home-module.nix;
@@ -80,7 +84,7 @@ let
       "~/dev/work"
     ];
     mounts.notes = false;
-    inherit (base) ports;
+    inherit (base) ports nix;
     files.npm = {
       source = "${./check-home-module.nix}";
       target = "~/.npmrc";

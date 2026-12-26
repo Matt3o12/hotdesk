@@ -1,0 +1,10 @@
+[Unit]
+Description=Notice when Nix has built something
+DefaultDependencies=no
+# Nobody should have to wait for it.
+After=hotdesk-ready.service
+
+[Path]
+DirectoryNotEmpty=/run/hotdesk/built
+MakeDirectory=yes
+TriggerLimitIntervalSec=0

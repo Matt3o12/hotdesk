@@ -10,7 +10,7 @@ BLOCK = re.compile(r"^```toml\n(.*?)^```$", re.MULTILINE | re.DOTALL)
 # What hotdesk says about parts of examples that are only ideas for later.
 EXPECTED = {
     "[cargo]": "unknown field `cargo`",
-    "[nix.caches": "unknown field `nix`",
+    "[nix.caches.private]": "logins for binary caches are not possible yet",
 }
 
 hotdesk, *names = sys.argv[1:]

@@ -40,7 +40,7 @@ use crate::{
     configuration::Configuration,
     dev_shell::{DevShell, Wish},
     extensions::{Extensions, extensions},
-    inputs::{Inputs, Planned, claude_state, git},
+    inputs::{ClaudeState, Inputs, Planned, claude_state, git},
     settings::Settings,
 };
 
@@ -109,30 +109,21 @@ fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
         notice(message);
     }
     // A dev shell can take minutes. Find out before that whether the rest is possible.
-    let state = match configuration.profile {
-        Some(_) => Some(claude_state(
-            settings,
-            &folders,
-            configuration.state.as_deref(),
-            !configuration.is_own_profile,
-        )?),
-        None => None,
-    };
+    let state = state(&configuration, settings, &folders)?;
     let state = state.as_ref();
-    if let Some(warning) = state.and_then(|state| state.warning.as_ref()) {
-        notice(warning);
-    }
     configuration.check_out_of_reach(&folders, state.map(|state| state.folder.as_path()))?;
     // Before this, nothing of the project may reach a VM.
     projects::check(&configuration, settings, &folders)?;
     if let Some(state) = state {
         state.create()?;
     }
+    let builds = caches::Builds::open(settings, &folders);
+    let builds_folder = builds.as_ref().map(|builds| builds.folder.clone());
     let Extensions {
         nested,
         translator,
         rules: extensions,
-    } = extensions(config, &settings.backend)?;
+    } = extensions(config, &settings.backend, builds_folder)?;
     let git = git(config, settings, &folders)?;
     let inputs = Inputs::new(config, settings, &folders, state, git, extensions)?;
     let cache_disks = caches::Disks::new(settings, &folders);
@@ -146,6 +137,7 @@ fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
         choice: &configuration.dev_shell,
         refresh: cli.refresh_dev_shell,
         project: &folders.project,
+        nix: &extensions::nix(config, None),
         check: &|folder| check_dev_shell(folder, &folders, settings),
     };
     loop {
@@ -200,6 +192,9 @@ fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
         }
         if !matches!(&result, Err(error) if error.is::<DiskGone>()) {
             caches::remove_old_worktrees(settings, &folders);
+            if let Some(builds) = &builds {
+                builds.shrink(&signals);
+            }
             // A signal during the last steps counts like one before them.
             return match (result, signals.stop()) {
                 (Ok(_), Some(signal)) => Ok(Outcome::Stopped(signal)),
@@ -209,6 +204,27 @@ fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
         // Another hotdesk has cleaned up at the wrong moment.
         wish.refresh = false;
     }
+}
+
+/// Where Claude's state is, if there is a profile. Mentions what the user may not expect.
+fn state(
+    configuration: &Configuration,
+    settings: &Settings,
+    folders: &Folders,
+) -> Result<Option<ClaudeState>> {
+    if configuration.profile.is_none() {
+        return Ok(None);
+    }
+    let state = claude_state(
+        settings,
+        folders,
+        configuration.state.as_deref(),
+        !configuration.is_own_profile,
+    )?;
+    if let Some(warning) = &state.warning {
+        notice(warning);
+    }
+    Ok(Some(state))
 }
 
 /// The ports in the configuration, each with one of its names, and whether it is exclusive. Several can have the same

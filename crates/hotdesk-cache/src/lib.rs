@@ -10,6 +10,10 @@
 //!   <owner>/key              what the projects that share the disk have in common
 //!   <owner>/generation       changes when the caches are deleted
 //!   <owner>/copy.img         the disk, missing until a session has saved one
+//!
+//! What Nix has built is not on a disk, but in a folder that all sessions of a project use at the same time:
+//!
+//!   <owner>/builds           see `hotdesk-builds`. There is no generation and no disk then
 
 mod owner;
 mod place;
@@ -24,6 +28,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
+use hotdesk_builds::Builds;
 
 pub use crate::owner::Owner;
 pub use crate::place::{Places, rule, rule_anywhere};
@@ -38,6 +43,7 @@ const LOCK_TIMEOUT: Duration = Duration::from_secs(5);
 const LOCK: &str = "lock";
 const GENERATION: &str = "generation";
 const DISK: &str = "copy.img";
+const BUILDS: &str = "builds";
 
 /// All caches, in one folder.
 #[derive(Debug, Clone)]
@@ -111,6 +117,23 @@ impl Caches {
         Ok(true)
     }
 
+    /// The folder that all sessions of this owner share. It does not have to exist.
+    pub fn builds(&self, owner: &Owner) -> Builds {
+        Builds::new(self.of(owner).join(BUILDS))
+    }
+
+    /// Makes this folder known, so that it can be listed and deleted.
+    pub fn create_builds(&self, owner: &Owner) -> Result<Builds> {
+        self.create()?;
+        let _lock = self.lock()?;
+        let folder = self.of(owner);
+        if Owner::read(&folder).as_ref() != Some(owner) {
+            create_folder(&folder)?;
+            owner.write(&folder)?;
+        }
+        Ok(self.builds(owner))
+    }
+
     /// Everything that is saved: first what several projects can share, then sorted by project.
     pub fn list(&self) -> Result<Vec<Saved>> {
         let mut found = Vec::new();
@@ -139,17 +162,17 @@ impl Caches {
     }
 
     /// Deletes all caches whose owner matches, also for sessions that still run: these keep their copies, but cannot
-    /// save them any more. Returns what was saved for them, if anything.
+    /// save them any more. They can add to what Nix has built again. Returns what was saved for them, if anything.
     pub fn delete(&self, matches: impl Fn(&Owner) -> bool) -> Result<Vec<Saved>> {
         // Without any, there may be no folder for the lock.
         if !self.contains(&matches)? {
             return Ok(Vec::new());
         }
+        let mut deleted = self.delete_builds(&matches)?;
         let _lock = self.lock()?;
-        let mut deleted = Vec::new();
         // Somebody else may have deleted some in the meantime.
         for (folder, owner) in self.folders()? {
-            if !matches(&owner) {
+            if !matches(&owner) || is_shared(&folder) {
                 continue;
             }
             let space = space(&folder).unwrap_or_default();
@@ -159,6 +182,27 @@ impl Caches {
             fs::remove_dir_all(&folder)
                 .with_context(|| format!("cannot delete {}", folder.display()))?;
             deleted.push(Saved { owner, space });
+        }
+        Ok(deleted)
+    }
+
+    /// Does not hold the lock, because VMs decide how much there is to delete.
+    fn delete_builds(&self, matches: &impl Fn(&Owner) -> bool) -> Result<Vec<Saved>> {
+        let mut deleted = Vec::new();
+        for (folder, owner) in self.folders()? {
+            if !matches(&owner) || !is_shared(&folder) {
+                continue;
+            }
+            let space = space(&folder);
+            Builds::new(folder.join(BUILDS)).clear()?;
+            // Otherwise, there can be sessions that go on to use the folder.
+            if owner.project().is_some_and(|project| !project.exists()) {
+                let _lock = self.lock()?;
+                fs::remove_dir(folder.join(BUILDS))
+                    .and_then(|()| fs::remove_dir_all(&folder))
+                    .with_context(|| format!("cannot delete {}", folder.display()))?;
+            }
+            deleted.extend(space.map(|space| Saved { owner, space }));
         }
         Ok(deleted)
     }
@@ -250,8 +294,16 @@ fn create_folder(folder: &Path) -> Result<()> {
         .with_context(|| format!("cannot create {}", folder.display()))
 }
 
-/// How much the saved disk takes on the host, or nothing if there is none.
+/// Whether sessions use what is in there at the same time, instead of a copy.
+fn is_shared(folder: &Path) -> bool {
+    folder.join(BUILDS).is_dir()
+}
+
+/// How much is saved in the folder of an owner, or nothing if there is nothing.
 fn space(folder: &Path) -> Option<u64> {
+    if is_shared(folder) {
+        return Builds::new(folder.join(BUILDS)).space().ok()?;
+    }
     let metadata = folder.join(DISK).metadata().ok()?;
     Some(metadata.blocks() * 512)
 }
@@ -406,6 +458,33 @@ mod tests {
         let running = host.open(PROJECT_A, "4");
         assert_eq!(host.delete(PROJECT_A)[0].space, 0);
         assert!(!host.save(&running, "4", "four"));
+    }
+
+    #[test]
+    fn sessions_go_on_to_use_a_deleted_folder() {
+        let host = host();
+        let project = host.path("project");
+        fs::create_dir(&project).unwrap();
+        let owner = Owner::Service {
+            project: project.clone(),
+            name: "nix".to_owned(),
+        };
+        let builds = host.caches.create_builds(&owner).unwrap();
+        builds.open().unwrap();
+        // Nobody wants to know about an empty one.
+        assert_eq!(host.owners(), [] as [Owner; 0]);
+        let project = project.to_str().unwrap();
+        assert_eq!(host.delete(project), []);
+        let file = builds.folder().join(format!("{}.narinfo", "a".repeat(32)));
+        fs::write(&file, "x").unwrap();
+        assert_eq!(host.owners(), std::slice::from_ref(&owner));
+        assert_eq!(host.delete(project)[0].owner, owner);
+        fs::write(&file, "x").unwrap();
+        assert_eq!(host.owners(), std::slice::from_ref(&owner));
+
+        fs::remove_dir(project).unwrap();
+        assert_eq!(host.delete(project).len(), 1);
+        assert!(!host.caches.contains(|_| true).unwrap());
     }
 
     #[test]

@@ -16,6 +16,7 @@ use hotdesk_folders::{Folders, NOWHERE, real};
 use hotdesk_notice::{notice, printable};
 use hotdesk_repository::Repository;
 use hotdesk_rules::{HOME, Kept, Plan, Rule};
+use hotdesk_session::Signals;
 use hotdesk_vm::check_devices;
 use unicode_normalization::UnicodeNormalization;
 
@@ -185,6 +186,64 @@ impl<'a> Disks<'a> {
     }
 }
 
+/// How much of what Nix has built stays for each project
+const MAX_BUILDS: u64 = 10_000_000_000;
+
+/// What Nix has built in all sessions of a project
+pub struct Builds {
+    cache: hotdesk_builds::Builds,
+    /// Without links, for a VM.
+    pub folder: PathBuf,
+    before: hotdesk_builds::State,
+}
+
+fn builds_of(folders: &Folders) -> Owner {
+    Owner::Service {
+        project: folders.identity().to_owned(),
+        name: hotdesk_nix::NAME.to_owned(),
+    }
+}
+
+/// Where that is, whether it exists or not.
+pub fn builds_folder(settings: &Settings, folders: &Folders) -> PathBuf {
+    let builds = all(settings).builds(&builds_of(folders));
+    builds.folder().to_owned()
+}
+
+impl Builds {
+    /// Makes the folder ready for a session. Other sessions can prevent that, but this one is possible without it.
+    pub fn open(settings: &Settings, folders: &Folders) -> Option<Self> {
+        let open = || -> Result<Self> {
+            let cache = all(settings).create_builds(&builds_of(folders))?;
+            let before = cache.open()?;
+            let folder = cache.folder().canonicalize()?;
+            Ok(Self {
+                cache,
+                folder,
+                before,
+            })
+        };
+        open()
+            .inspect_err(|error| {
+                notice(format!(
+                    "this session cannot use or keep what Nix builds: {error:#}"
+                ));
+            })
+            .ok()
+    }
+
+    /// Deletes what is too much, at the end of a session. This never makes one fail.
+    pub fn shrink(&self, signals: &Signals) {
+        // Most sessions do not build anything.
+        if self.cache.state().is_ok_and(|state| state == self.before) {
+            return;
+        }
+        if let Err(error) = self.cache.shrink(MAX_BUILDS, &|| signals.is_over()) {
+            notice(format!("{error:#}"));
+        }
+    }
+}
+
 /// Deletes the caches of worktrees of this project that are gone. This is for the end of a session, so that no start
 /// has to wait for it, and never makes one fail.
 pub fn remove_old_worktrees(settings: &Settings, folders: &Folders) {
@@ -313,6 +372,9 @@ fn describe(owner: &Owner, lists: &mut Lists) -> String {
         }
         Owner::Service { project, name } if name == hotdesk_docker::NAME => {
             format!("{}  Docker images", path(project))
+        }
+        Owner::Service { project, name } if name == hotdesk_nix::NAME => {
+            format!("{}  Nix builds", path(project))
         }
         Owner::Service { project, name } => {
             format!("{}  service {}", path(project), printable(name))

@@ -10,7 +10,7 @@ use std::{
     path::Path,
 };
 
-use hotdesk_rules::{Access, HOME, Kept, Plan, USER};
+use hotdesk_rules::{Access, Finish, HOME, Kept, Plan, USER};
 use hotdesk_ssh::quote;
 
 /// The name of a mount for the VM and the platform. It depends on the position in the plan.
@@ -165,9 +165,10 @@ fn script(plan: &Plan) -> (OsString, Vec<u8>) {
 /// A script that returns once everything the VM has written to shared folders is on the host.
 /// Only what programs write through mapped memory would be missing otherwise.
 ///
-/// The VM's own disk is left out. It is about to be deleted, and could take long.
+/// The VM's own disk is left out. It is about to be deleted, and could take long. The script also prints which parts of
+/// [`Plan::finishes`] have something to do, for [`needed`].
 pub fn flush(plan: &Plan) -> OsString {
-    let mut script = Script("exec sync -f -- ".into());
+    let mut script = Script("sync -f -- ".into());
     let targets: Vec<_> = plan
         .mounts
         .iter()
@@ -175,7 +176,26 @@ pub fn flush(plan: &Plan) -> OsString {
         .map(|mount| mount.target.as_os_str())
         .collect();
     script.line(&targets);
+    script.0.push("status=$?\n");
+    for (position, finish) in plan.finishes.iter().enumerate() {
+        let condition = finish.is_needed;
+        script
+            .0
+            .push(format!("if {condition}; then echo {position}; fi\n"));
+    }
+    script.0.push("exit \"$status\"\n");
     script.0
+}
+
+/// What has something to do at the end. `output` is what the script of [`flush`] has printed.
+pub fn needed<'a>(plan: &'a Plan, output: &[u8]) -> Vec<&'a Finish> {
+    let output = String::from_utf8_lossy(output);
+    let is_needed = |position: usize| output.lines().any(|line| line == position.to_string());
+    let finishes = plan.finishes.iter().enumerate();
+    finishes
+        .filter(|(position, _)| is_needed(*position))
+        .map(|(_, finish)| finish)
+        .collect()
 }
 
 /// A script for the end of a session with caches. It stops everything that still runs. [`Saved`] understands what it
@@ -329,7 +349,34 @@ mod tests {
                 r"mount -t virtiofs -o rw share-1 '/it'\''s/in' ",
             ]
         );
-        assert_eq!(flush(&plan), "exec sync -f -- '/it'\\''s/in' \n");
+        let sync = "sync -f -- '/it'\\''s/in' \nstatus=$?\n";
+        assert_eq!(flush(&plan), format!("{sync}exit \"$status\"\n").as_str());
+
+        let finish = |is_needed| Finish {
+            title: "",
+            loss: "",
+            is_needed,
+            script: "",
+        };
+        let plan = Plan {
+            finishes: vec![finish("false"), finish("true"), finish("[ -e / ]")],
+            ..plan
+        };
+        let script = flush(&plan)
+            .into_string()
+            .unwrap()
+            .replace(sync, "status=3\n");
+        let output = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(script)
+            .output();
+        let output = output.unwrap();
+        assert_eq!(output.status.code(), Some(3));
+        let needed: Vec<_> = needed(&plan, &output.stdout)
+            .iter()
+            .map(|finish| finish.is_needed)
+            .collect();
+        assert_eq!(needed, ["true", "[ -e / ]"]);
     }
 
     #[test]

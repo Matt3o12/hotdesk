@@ -56,10 +56,10 @@ pub fn compare_resources(
     Ok(())
 }
 
-/// Every platform can provide this many next to the other devices. Apple's framework accepts two more, and otherwise only
-/// says that something is invalid.
-const MAX_SHARES: usize = 20;
-const MAX_SHARES_AND_DISKS: usize = 21;
+/// Every platform can provide this many next to the other devices. Apple's framework accepts one more, which Rosetta
+/// needs. After that, it only says that something is invalid.
+const MAX_SHARES: usize = 21;
+const MAX_SHARES_AND_DISKS: usize = 22;
 
 /// Fails if a VM cannot get that many folders of the host, or disks besides that of the system.
 pub fn check_devices(shares: usize, disks: usize) -> anyhow::Result<()> {
@@ -243,13 +243,13 @@ mod tests {
 
     #[test]
     fn folders_and_disks_share_a_limit() {
-        for (shares, disks) in [(20, 0), (20, 1), (1, 20)] {
+        for (shares, disks) in [(21, 0), (21, 1), (2, 20)] {
             assert!(check_devices(shares, disks).is_ok(), "{shares} {disks}");
         }
         let error = |shares, disks| check_devices(shares, disks).unwrap_err().to_string();
-        assert!(error(21, 0).contains("at most 20 folders of the host"));
-        assert!(error(20, 2).contains("this one needs 20 and 2"));
-        assert!(error(1, 21).contains("at most 21 folders"));
+        assert!(error(22, 0).contains("at most 21 folders of the host"));
+        assert!(error(21, 2).contains("this one needs 21 and 2"));
+        assert!(error(1, 22).contains("at most 22 folders"));
     }
 
     #[test]

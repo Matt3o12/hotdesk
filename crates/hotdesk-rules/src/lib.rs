@@ -37,6 +37,7 @@ pub enum Rule {
     /// in place. If a command fails, the session does not start. The user sees what it writes to
     /// standard error.
     Script(String),
+    Finish(Finish),
 }
 
 /// A folder that both sides see live.
@@ -118,6 +119,19 @@ pub struct ServiceData {
     pub finish: &'static str,
 }
 
+/// Something that the VM's root has to finish at the end of a session, before anything is stopped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Finish {
+    /// What the user calls it, as in "saving the results"
+    pub title: &'static str,
+    /// What happens without the rest of it. A sentence without its end
+    pub loss: &'static str,
+    /// A condition for the shell that is quick to check. Without it, nobody has to wait for the script.
+    pub is_needed: &'static str,
+    /// A shell script. If it prints something, the last line is the reason why it could not do everything.
+    pub script: &'static str,
+}
+
 /// What is on a disk that later sessions get again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kept<'a> {
@@ -170,6 +184,8 @@ pub struct Plan {
     pub variables: Vec<(String, OsString)>,
     /// In the order of the rules
     pub scripts: Vec<String>,
+    /// In the order of the rules
+    pub finishes: Vec<Finish>,
     /// Optional folders that the VM does not see, usually because there are too many.
     pub left_out: Vec<PathBuf>,
 }
@@ -215,6 +231,7 @@ impl Plan {
                 Rule::Cache(cache) => caches.push(cache),
                 Rule::ServiceData(data) => plan.service_data.push(data),
                 Rule::Script(script) => plan.scripts.push(script),
+                Rule::Finish(finish) => plan.finishes.push(finish),
                 Rule::Variable(name, value) => {
                     plan.variables.retain(|(other, _)| *other != name);
                     plan.variables.push((name, value));

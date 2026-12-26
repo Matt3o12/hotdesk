@@ -11,9 +11,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, Error, Result, anyhow, ensure};
+use anyhow::{Context, Error, Result, anyhow, bail, ensure};
 use hotdesk_notice::notice;
-use hotdesk_rules::Plan;
+use hotdesk_rules::{Finish, Plan};
 use hotdesk_run::Run;
 use hotdesk_setup::Saved;
 use hotdesk_ssh::Connection;
@@ -37,6 +37,9 @@ const FLUSH_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long the VM may take to stop everything that still runs and to finish writing to the disk with the
 /// caches. After a large build, that can be a lot.
 const SAVE_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// How long the VM may take for each [`Finish`]. The user can end the wait at any time.
+const FINISH_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// How long the process of a killed VM may take to end if there are caches to save. On a busy computer, one with much
 /// memory can need a while, and giving up loses them.
@@ -255,11 +258,26 @@ impl Vm<'_> {
         }
     }
 
-    /// Lets the VM finish writing to folders of the host. Fails if it has not confirmed that.
-    pub fn flush(&mut self, plan: &Plan, root: &Connection) -> Result<()> {
+    /// Lets the VM finish writing to folders of the host. Fails if it has not confirmed that. Returns what has something
+    /// to do after that.
+    pub fn flush<'a>(&mut self, plan: &'a Plan, root: &Connection) -> Result<Vec<&'a Finish>> {
         let script = hotdesk_setup::flush(plan);
         let result = self.finish(&script, root, FLUSH_TIMEOUT, None)?;
         ensure!(result.status?, "the VM could not store your folders");
+        Ok(hotdesk_setup::needed(plan, &result.output))
+    }
+
+    /// Fails if not everything is done.
+    pub fn finish_part(&mut self, part: &Finish, root: &Connection) -> Result<()> {
+        let mut slow = Slow::new(part.title);
+        let script = part.script.as_ref();
+        let result = self.finish(script, root, FINISH_TIMEOUT, Some(&mut slow))?;
+        let is_done = result.status?;
+        let output = String::from_utf8_lossy(&result.output);
+        if let Some(reason) = output.lines().last() {
+            bail!("{reason}");
+        }
+        ensure!(is_done, "the VM could not finish it");
         Ok(())
     }
 

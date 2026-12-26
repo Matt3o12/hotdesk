@@ -71,8 +71,8 @@ _Milestone "Mounts"._ Before it, a VM sees nothing of the host.
 
 ## The end of a session
 
-When the program in the VM has ended, hotdesk makes sure that the project's files are stored, saves caches and cleans up.
-Usually, nobody notices that. If it takes longer, the same rule applies to all of it:
+When the program in the VM has ended, hotdesk makes sure that the project's files are stored, saves caches and what Nix has
+built, and cleans up. Usually, nobody notices that. If it takes longer, the same rule applies to all of it:
 
 - **The first Ctrl-C only shows a message:** what hotdesk is doing, and what is lost by quitting now.
 - **The next one forces the exit**, whatever hotdesk is doing, even if it hangs. It gets a short moment to stop in an

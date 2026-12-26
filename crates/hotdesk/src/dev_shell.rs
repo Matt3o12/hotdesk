@@ -12,7 +12,7 @@ use hotdesk_dev_shell::{
 };
 use hotdesk_notice::notice;
 use hotdesk_prepared::{Entry, Prepared};
-use hotdesk_rules::Plan;
+use hotdesk_rules::{Plan, Rule};
 use hotdesk_session::{Outcome, Preparation, Setup, Signals, prepare, system};
 use rustix::fs::statvfs;
 
@@ -41,6 +41,8 @@ pub struct Wish<'a> {
     /// Do not use what was prepared earlier.
     pub refresh: bool,
     pub project: &'a Path,
+    /// What Nix gets from the user
+    pub nix: &'a [Rule],
     /// Returns a folder without links, or fails if a VM must not see it.
     pub check: &'a dyn Fn(&Path) -> Result<PathBuf>,
 }
@@ -211,7 +213,7 @@ fn prepare_shell(
         ));
     }
 
-    let plan = Plan::new(flake.rules(copy.clone()))?;
+    let plan = Plan::new([&flake.rules(copy.clone()), wish.nix].concat())?;
     let setup = preparing(session, flake.command(), &plan);
     let saved = std::cell::Cell::new(None);
     let outcome = prepare(
@@ -262,7 +264,6 @@ fn prepare_shell(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hotdesk_rules::Rule;
     use hotdesk_session::{Caches, Tools, Wanted};
 
     #[test]
