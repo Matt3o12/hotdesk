@@ -7,6 +7,9 @@
 //! What arrives is not trusted. Every connection has threads of its own, so one that is slow, broken
 //! or even panics does not affect the others. There is a limit for their number, and further ones
 //! wait until another has ended.
+//!
+//! A connection that breaks is reset on the other side, too. There is one known gap: on macOS, a program that leaves
+//! megabytes of an answer unread while it sends does not learn of the reset before it reads them or closes the connection.
 
 mod check;
 mod connect;
