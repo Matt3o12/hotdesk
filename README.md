@@ -19,7 +19,7 @@ the project, has a network, and brings the tools of the project's Nix dev shell.
 - Servers in a VM can be opened from the host, with `hotdesk forward` or the configuration.
 - Profiles separate several accounts, and can be limited to some projects.
 - `hotdesk list` shows the running sessions, and `hotdesk doctor` finds what is wrong with the computer or the configuration.
-- A [module](specs/configuration.md#nix-modules) for Home Manager installs and configures hotdesk.
+- A [module](specs/configuration/home-manager.md) for Home Manager installs and configures hotdesk.
 
 The network is not restricted yet: a VM reaches everything that your computer can reach. See the
 [trust model](specs/overview.md#trust-model).
@@ -37,23 +37,8 @@ agent.
 
 ## Specs
 
-Start with the [overview](specs/overview.md). It also says what exists and what is planned.
-
-| Spec                                              | Covers                                                        |
-| ------------------------------------------------- | ------------------------------------------------------------- |
-| [overview](specs/overview.md)                     | Principles, trust model, what exists and what is planned      |
-| [cli](specs/cli.md)                               | Commands, options, sessions and their names, `hotdesk doctor` |
-| [vm-runtime](specs/vm-runtime.md)                 | Life of a VM, mounts, the end of a session, platforms         |
-| [vm-kernel](specs/vm-kernel.md)                   | The kernel                                                    |
-| [vm-image](specs/vm-image.md)                     | The Debian system, and how it is built                        |
-| [dev-shells](specs/dev-shells.md)                 | Finding and preparing the project's tools                     |
-| [storage](specs/storage.md)                       | What outlives a VM: caches, Docker images, Nix builds         |
-| [configuration](specs/configuration.md)           | Files, settings, profiles, project groups, Home Manager       |
-| [host-configuration](specs/host-configuration.md) | What the VM takes over from the user, Git, secrets            |
-| [agent-runtimes](specs/agent-runtimes.md)         | Claude Code: state, login, settings, trust                    |
-| [networking](specs/networking.md)                 | Network, port forwarding, and the planned sandbox             |
-| [extensions](specs/extensions.md)                 | Support for tools: Nix, KVM, Rosetta, Docker                  |
-| [testing](specs/testing.md)                       | Levels of tests and what they promise                         |
+Start with the [overview](specs/overview.md). It explains the terms and the trust model, says what exists and what is planned,
+and [leads to the specs of each area](specs/overview.md#what-exists).
 
 The [boot time findings](docs/boot-time-findings.md) and the [nested VM findings](docs/nested-vm-findings.md)
 explain why some of these decisions were made.
@@ -80,17 +65,17 @@ nix build .#packages.aarch64-linux.vm-image
 The package sets the first three of these variables unless they are set already. A command built with Cargo needs
 the first two, and finds the programs, including `hotdesk-connect`, through `PATH` if there is no `HOTDESK_TOOLS`.
 
-| Variable                                              | Meaning                                                                                                 |
-| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| `HOTDESK_KERNEL`                                      | The kernel's file                                                                                       |
-| `HOTDESK_IMAGE`                                       | Folder with the image                                                                                   |
-| `HOTDESK_TOOLS`                                       | Folder with the programs that hotdesk runs on the host                                                  |
-| `HOTDESK_MEMORY`, `HOTDESK_CPUS`, `HOTDESK_DEV_SHELL` | Same values as for the options, which win                                                               |
-| `HOTDESK_CONFIG`                                      | The [global file](specs/configuration.md#global-file). `~/.config/hotdesk/config.toml` if it is not set |
-| `HOTDESK_CACHE_DIR`                                   | Where hotdesk stores its data. `~/.cache/hotdesk` if it is not set                                      |
-| `HOTDESK_STATE_DIR`                                   | Where hotdesk remembers your answers. `~/.local/state/hotdesk` if it is not set                         |
-| `HOTDESK_PROJECT_CONFIG`                              | The [project file](specs/configuration.md#project-file)                                                 |
-| `HOTDESK_DOCTOR_SERVER`                               | For tests: what `hotdesk doctor` connects to instead of the usual address of Claude's API               |
+| Variable                                              | Meaning                                                                                                          |
+| ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `HOTDESK_KERNEL`                                      | The kernel's file                                                                                                |
+| `HOTDESK_IMAGE`                                       | Folder with the image                                                                                            |
+| `HOTDESK_TOOLS`                                       | Folder with the programs that hotdesk runs on the host                                                           |
+| `HOTDESK_MEMORY`, `HOTDESK_CPUS`, `HOTDESK_DEV_SHELL` | Same values as for the options, which win                                                                        |
+| `HOTDESK_CONFIG`                                      | The [global file](specs/configuration/overview.md#global-file). `~/.config/hotdesk/config.toml` if it is not set |
+| `HOTDESK_CACHE_DIR`                                   | Where hotdesk stores its data. `~/.cache/hotdesk` if it is not set                                               |
+| `HOTDESK_STATE_DIR`                                   | Where hotdesk remembers your answers. `~/.local/state/hotdesk` if it is not set                                  |
+| `HOTDESK_PROJECT_CONFIG`                              | The [project file](specs/configuration/overview.md#project-file)                                                 |
+| `HOTDESK_DOCTOR_SERVER`                               | For tests: what `hotdesk doctor` connects to instead of the usual address of Claude's API                        |
 
 ## License
 
