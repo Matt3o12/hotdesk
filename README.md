@@ -12,10 +12,17 @@ deleted afterwards. Your project folder, the agent's own state and the caches
 stay.
 
 **Status:** early development. `hotdesk claude` and `hotdesk shell` open in a new VM that sees
-the project, has a network, and brings the tools of the project's Nix dev shell. Downloads and build output
-can be kept in caches. Settings come from a file for the user and one for the project. Profiles separate several
-accounts, and can be limited to some projects. `hotdesk list` shows the running sessions. A
-[module](specs/configuration.md#nix-modules) for Home Manager installs and configures hotdesk.
+the project, has a network, and brings the tools of the project's Nix dev shell.
+
+- Caches, Docker images and what Nix builds can be kept for later sessions.
+- Docker, VMs in the VM, and programs for Intel and AMD processors on a Mac are switched on when a project needs them.
+- Servers in a VM can be opened from the host, with `hotdesk forward` or the configuration.
+- Profiles separate several accounts, and can be limited to some projects.
+- `hotdesk list` shows the running sessions, and `hotdesk doctor` finds what is wrong with the computer or the configuration.
+- A [module](specs/configuration.md#nix-modules) for Home Manager installs and configures hotdesk.
+
+The network is not restricted yet: a VM reaches everything that your computer can reach. See the
+[trust model](specs/overview.md#trust-model).
 
 ## Goals
 
@@ -30,23 +37,23 @@ agent.
 
 ## Specs
 
-Start with the [overview](specs/overview.md). It also lists the milestones.
+Start with the [overview](specs/overview.md). It also says what exists and what is planned.
 
-| Spec                                              | Covers                                    |
-| ------------------------------------------------- | ----------------------------------------- |
-| [overview](specs/overview.md)                     | Principles, trust model, milestones       |
-| [cli](specs/cli.md)                               | Commands, profiles, completion            |
-| [vm-runtime](specs/vm-runtime.md)                 | Life of a VM, mounts, terminal, platforms |
-| [vm-kernel](specs/vm-kernel.md)                   | The kernel                                |
-| [vm-image](specs/vm-image.md)                     | The Debian system                         |
-| [dev-shells](specs/dev-shells.md)                 | Finding and preparing the project's tools |
-| [storage](specs/storage.md)                       | What outlives a VM                        |
-| [configuration](specs/configuration.md)           | Config files and overrides                |
-| [host-configuration](specs/host-configuration.md) | What the VM takes over from the user, Git |
-| [agent-runtimes](specs/agent-runtimes.md)         | Claude Code, and other agents later       |
-| [networking](specs/networking.md)                 | How a VM reaches the network              |
-| [testing](specs/testing.md)                       | Levels of tests and what they promise     |
-| [extensions](specs/extensions.md)                 | Optional features such as compiler caches |
+| Spec                                              | Covers                                                        |
+| ------------------------------------------------- | ------------------------------------------------------------- |
+| [overview](specs/overview.md)                     | Principles, trust model, what exists and what is planned      |
+| [cli](specs/cli.md)                               | Commands, options, sessions and their names, `hotdesk doctor` |
+| [vm-runtime](specs/vm-runtime.md)                 | Life of a VM, mounts, the end of a session, platforms         |
+| [vm-kernel](specs/vm-kernel.md)                   | The kernel                                                    |
+| [vm-image](specs/vm-image.md)                     | The Debian system, and how it is built                        |
+| [dev-shells](specs/dev-shells.md)                 | Finding and preparing the project's tools                     |
+| [storage](specs/storage.md)                       | What outlives a VM: caches, Docker images, Nix builds         |
+| [configuration](specs/configuration.md)           | Files, settings, profiles, project groups, Home Manager       |
+| [host-configuration](specs/host-configuration.md) | What the VM takes over from the user, Git, secrets            |
+| [agent-runtimes](specs/agent-runtimes.md)         | Claude Code: state, login, settings, trust                    |
+| [networking](specs/networking.md)                 | Network, port forwarding, and the planned sandbox             |
+| [extensions](specs/extensions.md)                 | Support for tools: Nix, KVM, Rosetta, Docker                  |
+| [testing](specs/testing.md)                       | Levels of tests and what they promise                         |
 
 The [boot time findings](docs/boot-time-findings.md) and the [nested VM findings](docs/nested-vm-findings.md)
 explain why some of these decisions were made.
