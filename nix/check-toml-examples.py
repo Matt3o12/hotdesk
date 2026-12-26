@@ -1,4 +1,4 @@
-"""Check that hotdesk accepts every ```toml block in the given Markdown files, on any computer."""
+"""Check that hotdesk accepts every ```toml block in the Markdown files below a folder, on any computer."""
 
 import re
 import subprocess
@@ -9,15 +9,18 @@ from pathlib import Path
 BLOCK = re.compile(r"^```toml\n(.*?)^```$", re.MULTILINE | re.DOTALL)
 # What hotdesk says about parts of examples that are only ideas for later.
 EXPECTED = {
-    "[cargo]": "unknown field `cargo`",
     "[nix.caches.private]": "logins for binary caches are not possible yet",
 }
 
-hotdesk, *names = sys.argv[1:]
+hotdesk, folder = sys.argv[1:]
+names = sorted(Path(folder).rglob("*.md"))
+if not names:
+    sys.exit(f"no Markdown files found in {folder}")
+
 count = 0
 failed = False
 for name in names:
-    text = Path(name).read_text()
+    text = name.read_text()
     for block in BLOCK.finditer(text):
         count += 1
         with tempfile.NamedTemporaryFile(suffix=".toml") as file:
