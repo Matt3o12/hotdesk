@@ -16,7 +16,7 @@ use anyhow::{Context, Result};
 use hotdesk_control::{Answer, Answered, Failure, Request, ask, serve};
 use hotdesk_names::url;
 use hotdesk_notice::notice;
-use hotdesk_ports::{Port, Ports, Refusal, Tunnels};
+use hotdesk_ports::{Port, Ports, Refusal, Tunnels, Wanted};
 use hotdesk_running::Session;
 use hotdesk_vm::greet;
 
@@ -92,9 +92,10 @@ pub fn start(
     others: Sessions,
     tunnels: Tunnels,
     way: Way,
-    wanted: &[u16],
+    wanted: &[Wanted],
 ) -> Result<Open> {
     let id = others.id.clone();
+    let sessions = others.clone();
     let ports = Arc::new(Ports::new(
         name.to_owned(),
         tunnels,
@@ -102,15 +103,20 @@ pub fn start(
         others,
     ));
     let mut open = Vec::new();
-    for (wanted, port) in wanted.iter().zip(ports.open_all(wanted)) {
+    for (Wanted { vm: wanted, .. }, port) in wanted.iter().zip(ports.open_all(wanted)) {
         match port {
             Ok(port) => {
                 if port.host != *wanted {
+                    let owner = sessions.owner(*wanted, MAX_ASKING);
+                    let owner = owner.map(|owner| format!(" by the session '{owner}'"));
+                    let browsers = port.settled_name(MAX_ASKING).map(|named| url(name, named));
+                    let browsers = browsers.map(|url| format!(", and for browsers as {url}"));
                     notice(format!(
-                        "port {wanted} is in use on this computer, so port {wanted} of the VM is available as \
-                         localhost:{}, and for browsers as {}",
+                        "port {wanted} is in use on this computer{}, so port {wanted} of the VM is available as \
+                         localhost:{}{}",
+                        owner.unwrap_or_default(),
                         port.host,
-                        url(name, port.settled_name(MAX_ASKING))
+                        browsers.unwrap_or_default()
                     ));
                 }
                 open.push(port);
@@ -137,7 +143,8 @@ fn answer(
     let describe = |port: &Port| hotdesk_control::Port {
         vm: port.vm,
         host: port.host,
-        named: Some(port.named()),
+        named: port.named(),
+        exclusive: port.exclusive,
     };
     let refuse = |reason: &str| Answer::Refused(reason.to_owned());
     let answer = match request {
@@ -145,7 +152,11 @@ fn answer(
         Request::Forward { vm: 0, .. } | Request::Forward { host: Some(0), .. } => {
             refuse("there is no port 0")
         }
-        Request::Forward { vm, host } => match ports.open(*vm, *host) {
+        &Request::Forward {
+            vm,
+            host,
+            exclusive,
+        } => match ports.open(Wanted { vm, exclusive }, host) {
             Ok(port) => {
                 // The command says it to the user.
                 port.settled_name(MAX_ASKING);

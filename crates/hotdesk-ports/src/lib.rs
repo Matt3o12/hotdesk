@@ -26,7 +26,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 
 pub use crate::{address::preview, shared::Shared, tunnel::Tunnels};
 use crate::{
@@ -114,6 +114,14 @@ pub trait Others: Send + Sync {
     fn addresses(&self) -> Vec<String>;
 }
 
+/// A port of the VM that should be available on the host
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Wanted {
+    pub vm: u16,
+    /// Nobody looks at requests, and no other session gets a name there.
+    pub exclusive: bool,
+}
+
 /// All ports of the host that lead to one VM
 pub struct Ports(Arc<Inner>);
 
@@ -135,6 +143,8 @@ struct Inner {
 pub struct Port {
     pub vm: u16,
     pub host: u16,
+    /// Has no names at all
+    pub exclusive: bool,
     connections: Arc<Connections>,
     welcome: Arc<Welcome>,
     shared: Arc<Shared>,
@@ -157,15 +167,16 @@ enum Names {
 
 impl Port {
     /// The port of the host under which a browser finds this one with the name of the session
-    pub fn named(&self) -> u16 {
+    pub fn named(&self) -> Option<u16> {
         match *self.names() {
-            Names::Yes(_) => self.vm,
-            _ => self.host,
+            _ if self.exclusive => None,
+            Names::Yes(_) => Some(self.vm),
+            _ => Some(self.host),
         }
     }
 
     /// The same, but waits a short time if the others are just being asked.
-    pub fn settled_name(&self, limit: Duration) -> u16 {
+    pub fn settled_name(&self, limit: Duration) -> Option<u16> {
         let start = Instant::now();
         while matches!(*self.names(), Names::Trying) && start.elapsed() < limit {
             sleep(Duration::from_millis(1));
@@ -215,37 +226,48 @@ impl Ports {
     ///
     /// If this session has already had the port, and other sessions still have their names there, it gets it back. It never
     /// gets one that belonged to another session.
-    pub fn open(&self, vm: u16, host: Option<u16>) -> Result<Arc<Port>> {
+    pub fn open(&self, wanted: Wanted, host: Option<u16>) -> Result<Arc<Port>> {
+        let Wanted { vm, exclusive } = wanted;
         let fits = |port: &Arc<Port>| port.vm == vm && host.is_none_or(|host| port.host == host);
+        let check = |port: Arc<Port>| {
+            // Somebody else has opened it, and maybe relies on the names.
+            ensure!(
+                port.exclusive || !exclusive,
+                "port {vm} is already available as localhost:{}, but not exclusively",
+                port.host
+            );
+            Ok(port)
+        };
         if let Some(port) = self.0.ports().into_iter().find(fits) {
-            return Ok(port);
+            return check(port);
         }
-        // This can take a moment, and the others can ask us at the same time.
-        let before = self.0.get_back(host.unwrap_or(vm));
+        // This can take a moment, and the others can ask us at the same time. They keep their names there.
+        let before = (!exclusive).then(|| self.0.get_back(host.unwrap_or(vm)));
         let mut open = self.0.lock();
         if let Some(port) = open.iter().filter_map(Weak::upgrade).find(fits) {
-            return Ok(port);
+            return check(port);
         }
         // Somebody else can have opened that one for another port of the VM in the meantime.
         let is_open = |number| {
             let mut ports = open.iter().filter_map(Weak::upgrade);
             ports.any(|port| port.host == number)
         };
-        let before = before.filter(|place| !is_open(place.port));
+        let before = before.flatten().filter(|place| !is_open(place.port));
         let place = match (before, host) {
             (Some(place), _) => place,
             (None, Some(host)) => take(host, vm)?,
             (None, None) => take_next(vm)?,
         };
-        self.0.serve(vm, place, &mut open)
+        self.0.serve(wanted, place, &mut open)
     }
 
     /// The same for several ports without a wish for the host, in the same order. Each of them must be there only once.
-    pub fn open_all(&self, ports: &[u16]) -> Vec<Result<Arc<Port>>> {
+    pub fn open_all(&self, ports: &[Wanted]) -> Vec<Result<Arc<Port>>> {
         let mut open = self.0.lock();
-        let places = ports.iter().zip(take_all(ports));
+        let numbers: Vec<_> = ports.iter().map(|wanted| wanted.vm).collect();
+        let places = ports.iter().zip(take_all(&numbers));
         places
-            .map(|(vm, place)| self.0.serve(*vm, place?, &mut open))
+            .map(|(wanted, place)| self.0.serve(*wanted, place?, &mut open))
             .collect()
     }
 
@@ -282,7 +304,8 @@ impl Ports {
     /// has the sockets from before.
     pub fn take_back(&self, port: u16, client: TcpStream) -> Result<(), Refusal> {
         let ports = self.0.ports();
-        let Some(port) = ports.iter().find(|open| open.host == port) else {
+        let mut ports = ports.iter().filter(|open| !open.exclusive);
+        let Some(port) = ports.find(|open| open.host == port) else {
             return Err(Refusal::Missing(format!("port {port} is not open")));
         };
         if !self.0.waiting.has_room() {
@@ -294,15 +317,19 @@ impl Ports {
 
     /// The sockets for this port of the host, if we have them
     pub fn share(&self, port: u16) -> Option<Arc<Shared>> {
-        self.0.ports().iter().find_map(|open| {
-            if open.host == port {
-                return Some(Arc::clone(&open.shared));
-            }
-            match &*open.names() {
-                Names::Yes(shared) if open.vm == port => Some(Arc::clone(shared)),
-                _ => None,
-            }
-        })
+        let ports = self.0.ports();
+        ports
+            .iter()
+            .filter(|open| !open.exclusive)
+            .find_map(|open| {
+                if open.host == port {
+                    return Some(Arc::clone(&open.shared));
+                }
+                match &*open.names() {
+                    Names::Yes(shared) if open.vm == port => Some(Arc::clone(shared)),
+                    _ => None,
+                }
+            })
     }
 }
 
@@ -315,9 +342,10 @@ impl Inner {
         self.lock().iter().filter_map(Weak::upgrade).collect()
     }
 
-    /// This port of the VM
+    /// This port of the VM, which can be exclusive only if there is no other one
     fn find(&self, vm: u16) -> Option<Arc<Port>> {
-        self.ports().into_iter().find(|port| port.vm == vm)
+        let ports = self.ports().into_iter().filter(|port| port.vm == vm);
+        ports.min_by_key(|port| port.exclusive)
     }
 
     fn had(&self) -> MutexGuard<'_, BTreeSet<u16>> {
@@ -339,7 +367,7 @@ impl Inner {
 
     fn serve(
         self: &Arc<Self>,
-        vm: u16,
+        Wanted { vm, exclusive }: Wanted,
         place: Place,
         open: &mut Vec<Weak<Port>>,
     ) -> Result<Arc<Port>> {
@@ -364,11 +392,12 @@ impl Inner {
         let thread = Builder::new()
             .name("port".to_owned())
             .stack_size(STACK)
-            .spawn(move || accepting.run(&theirs.listeners, &theirs.owner))
+            .spawn(move || accepting.run(&theirs.listeners, &theirs.owner, exclusive))
             .context("cannot start a thread for a port")?;
         let port = Arc::new(Port {
             vm,
             host,
+            exclusive,
             connections,
             welcome,
             shared,
@@ -377,7 +406,9 @@ impl Inner {
             thread: Some(thread),
         });
         self.join(&port);
-        self.had().insert(host);
+        if !exclusive {
+            self.had().insert(host);
+        }
         open.retain(|port| port.strong_count() > 0);
         open.push(Arc::downgrade(&port));
         Ok(port)
@@ -386,7 +417,7 @@ impl Inner {
     /// If this port has another number on the host, another session may have the right one. Then the name of ours also has
     /// to work there. Does not wait for it.
     fn join(self: &Arc<Self>, port: &Arc<Port>) {
-        if port.vm == port.host {
+        if port.vm == port.host || port.exclusive {
             return;
         }
         let mut names = port.names();
@@ -426,7 +457,10 @@ impl Drop for Port {
 impl Welcome {
     /// Accepts connections until the other end of `stopped` is closed. Only starts a thread for each, because macOS refuses
     /// further ones as soon as 128 wait.
-    fn run(self: Arc<Self>, listeners: &[TcpListener], stopped: &OwnedFd) {
+    ///
+    /// For an exclusive port, nobody has to look at them. So as long as there is no place in the VM, they stay outside.
+    fn run(self: Arc<Self>, listeners: &[TcpListener], stopped: &OwnedFd, exclusive: bool) {
+        let vm = self.vm.filter(|_| exclusive);
         let mut is_full = false;
         loop {
             let listeners = if is_full { &[] } else { listeners };
@@ -443,16 +477,24 @@ impl Welcome {
             }
             is_full = false;
             for (listener, _) in listeners.iter().zip(ready).filter(|(_, ready)| *ready) {
-                if !self.inner.waiting.has_room() {
-                    is_full = true;
+                let place = vm.and_then(|vm| Some((vm, self.inner.places.take()?)));
+                is_full = match vm {
+                    Some(_) => place.is_none(),
+                    None => !self.inner.waiting.has_room(),
+                };
+                if is_full {
                     break;
                 }
-                match listener.accept() {
-                    Ok((client, _)) => self.start(client),
+                match (listener.accept(), place) {
+                    // If there cannot be another thread, this closes the connection.
+                    (Ok((client, _)), Some((vm, place))) => {
+                        let _ = self.inner.start(&self.connections, vm, client, place);
+                    }
+                    (Ok((client, _)), None) => self.start(client),
                     // It is gone already, or another session was faster.
-                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                    (Err(error), _) if error.kind() == io::ErrorKind::WouldBlock => {}
                     // Probably, there are too many open files.
-                    Err(_) => sleep(PAUSE),
+                    (Err(_), _) => sleep(PAUSE),
                 }
             }
         }
@@ -486,7 +528,7 @@ impl Welcome {
             while let Ok(ready) = wait(&files, None) {
                 match ready[..] {
                     [true, _] => return,
-                    [_, true] => return self.run(&shared.listeners, &stopped),
+                    [_, true] => return self.run(&shared.listeners, &stopped, false),
                     _ => {}
                 }
             }
@@ -511,6 +553,13 @@ mod tests {
     };
 
     pub const PATIENCE: Duration = Duration::from_secs(20);
+
+    pub const fn shared(vm: u16) -> Wanted {
+        Wanted {
+            vm,
+            exclusive: false,
+        }
+    }
 
     /// There are none.
     struct Nobody;
@@ -615,7 +664,7 @@ mod tests {
     fn both_addresses_lead_to_the_vm() {
         let (ports, ended) = ports();
         let host = free();
-        let port = ports.open(3000, Some(host)).unwrap();
+        let port = ports.open(shared(3000), Some(host)).unwrap();
         assert_eq!((port.vm, port.host), (3000, host));
         for address in ["127.0.0.1", "::1"] {
             let (mut client, vm) = connect(address, host).unwrap();
@@ -633,13 +682,17 @@ mod tests {
     fn a_port_is_open_as_long_as_somebody_needs_it() {
         let (ports, ended) = ports();
         let host = free();
-        let first = ports.open(3000, Some(host)).unwrap();
+        let first = ports.open(shared(3000), Some(host)).unwrap();
         // Nobody has to choose, because it already is there.
-        let second = ports.open(3000, None).unwrap();
-        let same = ports.open(3000, Some(host)).unwrap();
+        let second = ports.open(shared(3000), None).unwrap();
+        let same = ports.open(shared(3000), Some(host)).unwrap();
         assert_eq!((second.host, same.host), (host, host));
         assert_eq!(list(&ports), [(3000, host)]);
-        let error = ports.open(4000, Some(host)).err().unwrap().to_string();
+        let error = ports
+            .open(shared(4000), Some(host))
+            .err()
+            .unwrap()
+            .to_string();
         assert!(error.ends_with("is in use on this computer"), "{error}");
 
         drop((first, same));
@@ -654,7 +707,7 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::ConnectionReset);
         assert_eq!(ended.recv_timeout(PATIENCE), Ok(3000));
         assert!(connect("127.0.0.1", host).is_err());
-        assert!(ports.open(4000, Some(host)).is_ok());
+        assert!(ports.open(shared(4000), Some(host)).is_ok());
     }
 
     /// The program sends without an end.
@@ -672,7 +725,7 @@ mod tests {
     fn a_slow_client_sees_the_end() {
         let ports = endless();
         for round in 0..40 {
-            let port = ports.open(3000, Some(free())).unwrap();
+            let port = ports.open(shared(3000), Some(free())).unwrap();
             let (mut client, _) = connect("127.0.0.1", port.host).unwrap();
             let reader = spawn(move || {
                 let mut buffer = vec![0; 1 << 20];
@@ -699,7 +752,7 @@ mod tests {
     #[test]
     fn a_client_that_does_not_read_does_not_delay_the_end() {
         let ports = endless();
-        let port = ports.open(3000, Some(free())).unwrap();
+        let port = ports.open(shared(3000), Some(free())).unwrap();
         let _clients: Vec<_> = (0..20)
             .map(|_| connect("127.0.0.1", port.host).unwrap())
             .collect();
@@ -714,7 +767,7 @@ mod tests {
     fn a_vm_port_can_have_several_places() {
         let (ports, _ended) = ports();
         let hosts = [free(), free()];
-        let open = hosts.map(|host| ports.open(3000, Some(host)).unwrap());
+        let open = hosts.map(|host| ports.open(shared(3000), Some(host)).unwrap());
         assert_eq!(list(&ports).len(), 2);
         for port in &open {
             assert_eq!(connect("127.0.0.1", port.host).unwrap().1, 3000);
@@ -724,36 +777,49 @@ mod tests {
     #[test]
     fn several_ports_open_at_once() {
         let (ports, _ended) = ports();
-        let wanted = [free(), free()];
-        let _taken = TcpListener::bind(("127.0.0.1", wanted[0])).unwrap();
+        let numbers = [free(), free()];
+        let wanted = numbers.map(shared);
+        let _taken = TcpListener::bind(("127.0.0.1", numbers[0])).unwrap();
         let open = ports.open_all(&wanted);
         let [Ok(first), Ok(second)] = &open[..] else {
             panic!("not possible");
         };
-        assert!(first.host > wanted[0]);
-        assert_eq!(second.host, wanted[1]);
-        assert_eq!(connect("::1", first.host).unwrap().1, wanted[0]);
+        assert!(first.host > numbers[0]);
+        assert_eq!(second.host, numbers[1]);
+        assert_eq!(connect("::1", first.host).unwrap().1, numbers[0]);
     }
 
     #[test]
     fn further_connections_wait_for_a_free_place() {
         let (ports, ended) = ports();
-        let port = ports.open(3000, Some(free())).unwrap();
-        let connect = || connect("127.0.0.1", port.host).unwrap();
-        let mut all: Vec<_> = (0..MAX_CONNECTIONS).map(|_| connect()).collect();
-        let mut waiting = TcpStream::connect(("127.0.0.1", port.host)).unwrap();
-        waiting
-            .set_read_timeout(Some(Duration::from_millis(200)))
-            .unwrap();
-        assert!(waiting.read(&mut [0; 2]).is_err());
-        drop(all.pop());
-        ended.recv_timeout(PATIENCE).unwrap();
-        waiting.set_read_timeout(Some(PATIENCE)).unwrap();
-        waiting.read_exact(&mut [0; 2]).unwrap();
-        // The port can also be closed while all places are taken.
-        let start = Instant::now();
-        drop(port);
-        assert!(start.elapsed() < PATIENCE / 4);
+        for exclusive in [false, true] {
+            let wanted = Wanted {
+                vm: 3000,
+                exclusive,
+            };
+            let port = ports.open(wanted, Some(free())).unwrap();
+            let connect = || connect("127.0.0.1", port.host).unwrap();
+            let mut all: Vec<_> = (0..MAX_CONNECTIONS).map(|_| connect()).collect();
+            let mut waiting = TcpStream::connect(("127.0.0.1", port.host)).unwrap();
+            waiting
+                .set_read_timeout(Some(Duration::from_millis(200)))
+                .unwrap();
+            assert!(waiting.read(&mut [0; 2]).is_err());
+            drop(all.pop());
+            ended.recv_timeout(PATIENCE).unwrap();
+            waiting.set_read_timeout(Some(PATIENCE)).unwrap();
+            waiting.read_exact(&mut [0; 2]).unwrap();
+            // The port can also be closed while all places are taken.
+            let start = Instant::now();
+            drop(port);
+            assert!(start.elapsed() < PATIENCE / 4);
+            drop((all, waiting));
+            while ports.0.places.used() > 0 {
+                assert!(start.elapsed() < PATIENCE);
+                sleep(PAUSE);
+            }
+            while ended.try_recv().is_ok() {}
+        }
     }
 
     #[test]
@@ -769,7 +835,7 @@ mod tests {
             }
             open()
         });
-        let port = ports.open(3000, Some(free())).unwrap();
+        let port = ports.open(shared(3000), Some(free())).unwrap();
         for works in [false, false, true] {
             let mut client = TcpStream::connect(("127.0.0.1", port.host)).unwrap();
             assert_eq!(client.read_to_end(&mut Vec::new()).is_ok(), works);
@@ -779,7 +845,7 @@ mod tests {
     #[test]
     fn a_connection_is_reset_if_nothing_listens() {
         let (ports, _ended) = ports();
-        let port = ports.open(81, Some(free())).unwrap();
+        let port = ports.open(shared(81), Some(free())).unwrap();
         let start = Instant::now();
         for _ in 0..3 {
             let mut client = TcpStream::connect(("127.0.0.1", port.host)).unwrap();
@@ -803,7 +869,7 @@ mod tests {
                 Ok(host)
             });
             for ends_with_session in [false, true] {
-                let port = ports.open(3000, Some(free())).unwrap();
+                let port = ports.open(shared(3000), Some(free())).unwrap();
                 let mut client = TcpStream::connect(("127.0.0.1", port.host)).unwrap();
                 client.set_read_timeout(Some(PATIENCE)).unwrap();
                 let mut vm = asked.recv_timeout(PATIENCE).unwrap();
@@ -840,7 +906,7 @@ mod tests {
             },
         );
         let ports = new(tunnels, connect);
-        let port = ports.open(3000, Some(free())).unwrap();
+        let port = ports.open(shared(3000), Some(free())).unwrap();
         let mut client = TcpStream::connect(("127.0.0.1", port.host)).unwrap();
         client.set_read_timeout(Some(PATIENCE)).unwrap();
         client.read_exact(&mut [0]).unwrap();

@@ -25,6 +25,7 @@ use anyhow::{Context, Error, Result, anyhow, ensure};
 use hotdesk_disk::{Progress, Template};
 use hotdesk_notice::notice;
 use hotdesk_ports::Tunnels;
+pub use hotdesk_ports::Wanted;
 use hotdesk_rules::{Access, Kept, Mount, Plan, USER};
 use hotdesk_run::{Run, State as RunState, find, remove_dead};
 use hotdesk_running::{Newcomer, PREPARING, Session, new_id};
@@ -41,7 +42,11 @@ use crate::{
     console::Console,
     vm::{CacheDisk, Client, End, Vm, store_disk},
 };
-pub use crate::{names::ports, ports::Contact, signals::Signals};
+pub use crate::{
+    names::{owner, ports},
+    ports::Contact,
+    signals::Signals,
+};
 
 // What the image promises, see nix/vm-image/default.nix.
 const SSH_PORT: u32 = 22;
@@ -96,7 +101,7 @@ pub struct Setup<'a> {
     pub question: Option<Question<'a>>,
     /// The ports of the VM that are available on the host from the start, each of them once. A VM that only prepares its
     /// disk has none.
-    pub ports: Vec<u16>,
+    pub ports: Vec<Wanted>,
     /// The disks for what the plan keeps. They are not used if there are none.
     pub caches: Option<Caches<'a>>,
 }

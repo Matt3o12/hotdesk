@@ -27,12 +27,12 @@ use std::{
 
 use anyhow::{Context, Result};
 use clap::Parser;
-use hotdesk_config::Config;
+use hotdesk_config::{Config, Port};
 use hotdesk_folders::{Added, Folders, Request};
 use hotdesk_notice::notice;
 use hotdesk_rules::Plan;
 use hotdesk_running::Newcomer;
-use hotdesk_session::{DiskGone, Outcome, Question, Setup, Signals};
+use hotdesk_session::{DiskGone, Outcome, Question, Setup, Signals, Wanted};
 use signal_hook::low_level::emulate_default_handler;
 
 use crate::{
@@ -82,9 +82,9 @@ fn start(cli: &Cli) -> Result<Outcome> {
             let home = settings::home()?;
             list::command(&settings::cache(&home)?, &home)?;
         }
-        Task::Forward(port, session) => {
+        Task::Forward(port, exclusive, session) => {
             let home = settings::home()?;
-            forward::command(port, session, &settings::cache(&home)?, &home)?;
+            forward::command(port, exclusive, session, &settings::cache(&home)?, &home)?;
         }
         Task::Doctor(file) => {
             let is_healthy = match file {
@@ -211,10 +211,15 @@ fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
     }
 }
 
-/// The ports in the configuration, each with one of its names. Several can have the same number.
-fn ports(config: &Config) -> BTreeMap<u16, &str> {
-    let ports = config.ports.active();
-    ports.map(|(name, port, _)| (port.0.get(), name)).collect()
+/// The ports in the configuration, each with one of its names, and whether it is exclusive. Several can have the same
+/// number. If one of them is exclusive, all are, because then nobody gets more than the user wants.
+fn ports(config: &Config) -> BTreeMap<u16, (&str, bool)> {
+    let mut ports = BTreeMap::new();
+    for (name, Port { port, exclusive }, _) in config.ports.active() {
+        let entry = ports.entry(port.get()).or_insert((name, false));
+        entry.1 |= exclusive;
+    }
+    ports
 }
 
 /// How the session introduces itself to others. Fails if the user has chosen a name that is in use. The VM's start
@@ -286,7 +291,10 @@ fn setup<'a>(
         prepared: None,
         cpus: config.cpus.value.get(),
         memory_mib: config.memory.value.mib(),
-        ports: ports(config).into_keys().collect(),
+        ports: ports(config)
+            .into_iter()
+            .map(|(vm, (_, exclusive))| Wanted { vm, exclusive })
+            .collect(),
         // Only the session needs these.
         newcomer: None,
         nested: false,

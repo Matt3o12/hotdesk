@@ -1,6 +1,13 @@
 //! What a session needs from the others, so that all of their names work in the browser
 
-use std::{fmt::Display, os::fd::BorrowedFd, path::PathBuf, thread};
+use std::{
+    fmt::Display,
+    os::fd::BorrowedFd,
+    path::PathBuf,
+    sync::mpsc::channel,
+    thread::{self, Builder},
+    time::Duration,
+};
 
 use hotdesk_control::{Answer, Failure, Port, Request};
 use hotdesk_names::url;
@@ -10,6 +17,7 @@ use hotdesk_running::Session;
 use crate::{ports::Contact, running};
 
 /// The sessions that run at the moment of a question
+#[derive(Clone)]
 pub struct Sessions {
     /// The folder for everything that hotdesk stores
     pub cache: PathBuf,
@@ -18,6 +26,19 @@ pub struct Sessions {
 }
 
 impl Sessions {
+    /// The name of the other session that uses this port of the host, if it answers in time.
+    pub fn owner(&self, port: u16, limit: Duration) -> Option<String> {
+        let (sender, found) = channel();
+        let this = self.clone();
+        let find = move || {
+            let mut sessions = running(&this.cache).sessions;
+            sessions.retain(|one| one.session.id != this.id);
+            let _ = sender.send(owner(&sessions, port));
+        };
+        Builder::new().spawn(find).ok()?;
+        found.recv_timeout(limit).ok()?
+    }
+
     /// Lets the session for which this is true take a connection.
     fn give(
         &self,
@@ -85,6 +106,21 @@ impl Others for Sessions {
         };
         sessions.iter().zip(ports).flat_map(addresses).collect()
     }
+}
+
+/// The name of the session that uses this port of the host. If the first one has ended, another one can still have its name
+/// there.
+pub fn owner(sessions: &[Contact], port: u16) -> Option<String> {
+    let ports = ports(sessions);
+    let find = |uses: fn(&Port) -> Option<u16>| {
+        let mut all = sessions.iter().zip(&ports);
+        let found = all.find(|(_, ports)| {
+            let mut ports = ports.iter().flatten();
+            ports.any(|one| uses(one) == Some(port))
+        });
+        found.map(|(contact, _)| contact.session.name.clone())
+    };
+    find(|port| Some(port.host)).or_else(|| find(|port| port.named))
 }
 
 /// The ports of each of these sessions. One that does not answer takes a while, but only once.

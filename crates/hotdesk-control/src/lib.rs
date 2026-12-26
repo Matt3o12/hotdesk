@@ -66,6 +66,9 @@ pub struct Port {
     /// The port under which the name of the session leads to it. Older versions have no names.
     #[serde(default)]
     pub named: Option<u16>,
+    /// Everything there is only for this session, so it has no name.
+    #[serde(default)]
+    pub exclusive: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,7 +77,13 @@ pub enum Request {
     /// Which ports are available on the host?
     Ports,
     /// Make a port available until this connection ends. Without a port on the host, the session chooses one.
-    Forward { vm: u16, host: Option<u16> },
+    /// An older version has no names, so there each port is as if it were exclusive.
+    Forward {
+        vm: u16,
+        host: Option<u16>,
+        #[serde(default)]
+        exclusive: bool,
+    },
     /// Who listens on this port of the host? Each session that can do it has the same sockets, so nobody else can take the
     /// port when one of them ends.
     Listeners { port: u16 },
@@ -372,6 +381,7 @@ mod tests {
         vm: 3000,
         host: 3001,
         named: Some(3000),
+        exclusive: false,
     };
 
     const ID: &str = "5e55";
@@ -424,13 +434,18 @@ mod tests {
         let (_folder, socket, dropped) = session();
         let ask = |request| ask(&socket, ID, request, &[]).unwrap();
         assert_eq!(ask(Request::Ports).answer, Answer::Ports(vec![PORT]));
-        let refused = ask(Request::Forward { vm: 1, host: None });
+        let refused = ask(Request::Forward {
+            vm: 1,
+            host: None,
+            exclusive: false,
+        });
         assert_eq!(refused.answer, Answer::Refused("no".to_owned()));
 
         // The port stays open as long as the connection.
         let forwarded = ask(Request::Forward {
             vm: 3000,
             host: None,
+            exclusive: true,
         });
         assert_eq!(forwarded.answer, Answer::Forwarded(PORT));
         assert!(dropped.recv_timeout(PATIENCE + PATIENCE / 2).is_err());
@@ -501,6 +516,7 @@ mod tests {
             let forward = Request::Forward {
                 vm: 3000,
                 host: None,
+                exclusive: false,
             };
             for request in [Request::Ports, forward] {
                 let failure = super::ask(&socket, id, request, &[]).unwrap_err();

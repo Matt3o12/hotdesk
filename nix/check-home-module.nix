@@ -53,6 +53,10 @@ let
     };
     project-groups.work = [ "~/dev/work" ];
     mounts.notes.path = "~/notes";
+    ports.web = {
+      port = 3000;
+      exclusive = true;
+    };
     # Not a secret, so it can be in the store.
     files.npm = {
       source = ./check-home-module.nix;
@@ -76,6 +80,7 @@ let
       "~/dev/work"
     ];
     mounts.notes = false;
+    inherit (base) ports;
     files.npm = {
       source = "${./check-home-module.nix}";
       target = "~/.npmrc";

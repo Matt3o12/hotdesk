@@ -73,7 +73,7 @@ fn in_command(Port { vm, host, .. }: Port) -> Option<String> {
     })
 }
 
-/// Older versions have no names.
+/// Older versions have no names, and exclusive ports neither.
 fn in_browser(name: &str, port: Port) -> Option<String> {
     port.named.map(|port| url(name, port))
 }
@@ -139,7 +139,12 @@ mod tests {
 
     #[test]
     fn ports_look_like_on_the_command_line() {
-        let port = |vm, host, named| Port { vm, host, named };
+        let port = |vm, host, named| Port {
+            vm,
+            host,
+            named,
+            exclusive: false,
+        };
         let ports = [port(80, 8080, None), port(3000, 3001, Some(3000))];
         let same = [port(3000, 3000, None)];
         let shown = |ports| show(ports, in_command);

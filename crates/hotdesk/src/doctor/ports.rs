@@ -70,7 +70,7 @@ fn describe(owner: Option<&&Contact>) -> String {
 fn check_names(ports: &[(&Contact, Port)], owners: &BTreeMap<u16, &Contact>, report: &mut Report) {
     for (contact, port) in ports {
         // Without a name, the owner of the port still gets everything there.
-        if port.host == port.vm || port.named == Some(port.vm) {
+        if port.exclusive || port.host == port.vm || port.named == Some(port.vm) {
             continue;
         }
         let owner = owners.get(&port.vm);

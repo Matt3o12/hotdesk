@@ -70,8 +70,9 @@ web = 3000
   IPv6. As long as it is open, no other program can listen there for `localhost` or for all addresses, and on macOS
   possibly not for the computer's network address either.
 - **The first session gets the port.** If it is taken, by another session or any other program, hotdesk uses the next
-  free one and says which, and under which [name](#names-in-the-browser) a browser finds it. `hotdesk list` shows them all. A port in the configuration never takes the place of another
-  one there that is free.
+  free one and says which, who has the port if it is another session, and under which [name](#names-in-the-browser) a
+  browser finds it. `hotdesk list` shows them all. A port in the configuration never takes the place of another one there
+  that is free.
 - **A port that is not possible does not prevent a session.** hotdesk only says why. That is so for most ports below 1024,
   which need special rights on the host. `hotdesk forward 8080:80` works.
 - **`hotdesk forward 8080:3000` chooses the port on the host.** If that one is taken, it is an error, because somebody
@@ -133,6 +134,29 @@ http://fix-login-2.hotdesk.localhost:3000
 - **A name does not make a connection slower**, because each session serves its own connections. Only if the client waits for
   the server to speak first, as with some databases, a connection takes a few milliseconds longer to open.
 - Websites with HTTPS may follow later.
+
+### Exclusive ports
+
+Some projects already use names of their own, often several on one port, such as `http://shop.localhost:3000` and
+`http://api.localhost:3000`. Then a port can belong to one session alone:
+
+```toml
+[ports]
+web = { port = 3000, exclusive = true }
+```
+
+- **hotdesk does not look at requests**, and passes on everything, whatever name it was opened with. Names that end with
+  `.localhost` need no setup in browsers. Others have to lead to this computer, which hotdesk does not set up.
+- **No other session gets a name there**, and the session has none for this port either. Another one that wants the same
+  port gets the next free one, and its name works with that.
+- **Nobody takes the port over.** It is free as soon as the session ends, and the next one can have it.
+- **If the port is taken**, also by the name of another session, hotdesk uses the next free one, as always. The message is
+  important here, because the project's own names still lead to the old number.
+- **`hotdesk forward --exclusive 3000` does the same** until it ends. If the session already has this port in the usual way,
+  that is an error.
+
+Without this, such names also reach the session that got the port, because only those below `hotdesk.localhost` belong to
+hotdesk. But they lead nowhere once this session has ended and others still have their names there.
 
 ### From the VM to the host
 

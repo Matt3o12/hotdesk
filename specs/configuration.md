@@ -190,6 +190,7 @@ downloads = "~/.cache/some-tool"
 
 [ports]
 web = 3000
+login = { port = 8443, exclusive = true }
 
 [git]
 copy-ignore = true      # the default
@@ -219,7 +220,8 @@ a certain tool, see [host-configuration](host-configuration.md). `[kvm]`, `[rose
 - **Files** are copied at the start. Without a `target`, a file appears at the same place, relative to the home
   folder if it is in there. See [below](#files-of-the-host).
 - **Ports** of the VM are available on the host, see [networking](networking.md#ports-on-the-host). If the same port has
-  several names, it is still only one.
+  several names, it is still only one. An [exclusive](networking.md#exclusive-ports) one belongs to one session alone. If
+  one of several names is exclusive, the port is, so that nobody gets more than was meant.
 - **Variables** have a fixed value, are read from a file when the VM starts, or are passed on from the host. If
   they are passed on, a name can end with `*`, which stands for everything that starts like this.
 - **A file for a variable contains only its value.** A line break at the end does not count.

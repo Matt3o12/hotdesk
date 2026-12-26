@@ -6748,7 +6748,8 @@ class Ports(SessionTest):
         self.assertEqual((second.returncode, output), (0, b""))
         self.assertEqual(
             errors.decode(),
-            f"hotdesk: port {port} is in use on this computer, so port {port} of the VM is available as "
+            f"hotdesk: port {port} is in use on this computer by the session 'main', "
+            f"so port {port} of the VM is available as "
             f"localhost:{other}, and for browsers as http://main-2.hotdesk.localhost:{port}\n",
         )
         self.assertFalse(self.is_open(other))
@@ -6900,7 +6901,9 @@ class Ports(SessionTest):
         next_one, text = self.forward(port, "--vm", "main")
         address = f"http://main.hotdesk.localhost:{port}"
         self.assertIn(
-            f", not as localhost:{port}, and for browsers as {address}. ", text
+            f", not as localhost:{port}, which the session 'main-2' uses, "
+            f"and for browsers as {address}. ",
+            text,
         )
         self.assertRegex(self.ports()["main"], rf"^\d+:{port}$")
         for process in command, next_one:
@@ -7717,6 +7720,96 @@ END
                 pool.submit(self.assert_leads, port, "second") for _ in range(300)
             ]:
                 result.result()
+        self.end(first)
+        self.end(second)
+
+    def assert_answers(self, port, host, name):
+        client = self.connect(port)
+        client.sendall(f"GET / HTTP/1.1\r\nHost: {host}\r\n\r\n".encode())
+        answer = self.read(client).decode().split("\r\n\r\n")[1].strip()
+        self.assertEqual(answer, f"{name} got Host: {host}")
+
+    def test_own_names(self):
+        own = (
+            "foobar.localhost",
+            "api.localhost",
+            # Only looks like one of ours
+            "my-hotdesk.localhost",
+            "app.example.test",
+        )
+
+        def assert_own_names_lead_to(name):
+            for host in own:
+                self.assert_answers(port, f"{host}:{port}", name)
+
+        for is_exclusive in False, True:
+            with self.subTest(is_exclusive=is_exclusive):
+                (port,) = self.free(1)
+                self.configure(port)
+                if is_exclusive:
+                    # One of them is enough.
+                    with self.file.open("a") as file:
+                        file.write(f"own = {{ port = {port}, exclusive = true }}\n")
+                first = self.website("first", port)
+                assert_own_names_lead_to("first")
+                self.configure(port)
+                second = self.website("second", port)
+                if is_exclusive:
+                    ports = {row[0]: row[3] for row in self.list_with_ports()}
+                    other = int(ports["second"].split(":")[0])
+                    self.assertGreater(other, port)
+                    self.assertEqual(self.addresses["first"], "-")
+                    # It does not matter that others have names.
+                    self.assert_answers(port, self.host("second"), "first")
+                    self.wait_for_names(other, "second")
+                    self.assert_leads(other, "second")
+                    first_name = f"http://{self.host('first')}"
+                    for _, text in self.sessions_in_doctor("ports"):
+                        self.assertNotIn(first_name, text)
+                else:
+                    self.wait_for_names(port, "first", "second")
+                assert_own_names_lead_to("first")
+                self.end(first)
+                if is_exclusive:
+                    third = self.website("third", port)
+                    assert_own_names_lead_to("third")
+                    self.end(third)
+                self.end(second)
+
+    def test_forward_can_be_exclusive(self):
+        (port,) = self.free(1)
+        first, second = self.website("first", port), self.website("second", port)
+
+        def forward(*arguments):
+            command = start("forward", *arguments, str(port), env=self.variables())
+            return command, command.stderr.readline().decode()
+
+        command, text = forward("--exclusive", "--vm", "first")
+        self.assertEqual(
+            text,
+            f"hotdesk: port {port} of the session 'first' is available as localhost:{port}. "
+            "Ctrl-C ends this\n",
+        )
+        self.assert_answers(port, f"foobar.localhost:{port}", "first")
+        other, text = forward("--vm", "second")
+        user = "which the session 'first' uses"
+        self.assertIn(f", not as localhost:{port}, {user}, and for browsers", text)
+        command.terminate()
+        command.communicate(timeout=TIMEOUT)
+
+        def is_closed():
+            ports = {row[0]: row[3] for row in self.list_with_ports()}
+            return ports["first"] == "-"
+
+        wait_until(is_closed, "still open")
+        self.takes(port).close()
+        # Others can already have a name on this one.
+        refused, text = forward("--exclusive", "--vm", "second")
+        self.assertIn(", but not exclusively", text)
+        refused.communicate(timeout=TIMEOUT)
+        self.assertEqual(refused.returncode, 1)
+        other.terminate()
+        other.communicate(timeout=TIMEOUT)
         self.end(first)
         self.end(second)
 

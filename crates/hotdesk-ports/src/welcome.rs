@@ -84,7 +84,8 @@ impl Welcome {
             (request, None) => return self.serve_without_name(&connection, &ticket, &request),
         };
         if name == self.inner.name {
-            if let Some(port) = self.inner.find(self.port) {
+            let port = self.inner.find(self.port);
+            if let Some(port) = port.filter(|port| !port.exclusive) {
                 // It ends with that port, and not with this one.
                 let other = connection.release().and_then(|c| port.connections.add(c));
                 drop(port);
@@ -345,30 +346,43 @@ impl Inner {
                 "port {vm} of the session '{name}' is not available on this computer"
             )));
         };
+        if port.exclusive {
+            return Err(Refusal::Missing(format!(
+                "port {vm} of the session '{name}' is exclusive, so it has no name"
+            )));
+        }
         // If the port got its number later than ours, we do not have its sockets yet.
         self.join(&port);
         let place = self.places.take();
         let place = place.ok_or_else(|| Refusal::Full(full(name)))?;
-        let connections = Arc::clone(&port.connections);
-        let inner = Arc::clone(self);
+        let started = self.start(&port.connections, vm, client, place);
+        started.map_err(|error| Refusal::Unavailable(error.to_string()))
+    }
+
+    /// Serves a connection that nobody has to look at, in a thread of its own.
+    pub fn start(
+        self: &Arc<Self>,
+        connections: &Arc<Connections>,
+        vm: u16,
+        client: TcpStream,
+        place: Place,
+    ) -> io::Result<()> {
+        let (inner, connections) = (Arc::clone(self), Arc::clone(connections));
         let handle = move || {
             if let Ok(Some(connection)) = prepare(Arc::new(client), &connections) {
                 let _ = inner.pass_on(&connection, None, vm, &place);
             }
         };
-        let thread = Builder::new().stack_size(STACK).spawn(handle);
-        thread
-            .map(drop)
-            .map_err(|error| Refusal::Unavailable(error.to_string()))
+        Builder::new().stack_size(STACK).spawn(handle).map(drop)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use crate::{
-        Others, Port, Ports, Refusal, Shared,
+        Others, Port, Ports, Refusal, Shared, Wanted,
         address::tests::free,
-        tests::{PATIENCE, vm},
+        tests::{PATIENCE, shared, vm},
     };
     use std::{
         collections::BTreeMap,
@@ -490,7 +504,7 @@ mod tests {
 
     fn wait_for_name(port: &Port) {
         let start = Instant::now();
-        while port.named() != port.vm {
+        while port.named() != Some(port.vm) {
             assert!(start.elapsed() < PATIENCE);
             sleep(Duration::from_millis(5));
         }
@@ -501,9 +515,9 @@ mod tests {
         let sessions = Sessions::default();
         let (a, b) = (sessions.start("a"), sessions.start("b"));
         let number = free();
-        let first = a.open(number, None).unwrap();
-        let second = b.open(number, None).unwrap();
-        assert_eq!((first.host, first.named()), (number, number));
+        let first = a.open(shared(number), None).unwrap();
+        let second = b.open(shared(number), None).unwrap();
+        assert_eq!((first.host, first.named()), (number, Some(number)));
         assert!(second.host > number);
         wait_for_name(&second);
 
@@ -538,8 +552,8 @@ mod tests {
             sessions.start("c"),
         );
         let number = free();
-        let first = a.open(number, None).unwrap();
-        let others = [&b, &c].map(|ports| ports.open(number, None).unwrap());
+        let first = a.open(shared(number), None).unwrap();
+        let others = [&b, &c].map(|ports| ports.open(shared(number), None).unwrap());
         for port in &others {
             wait_for_name(port);
         }
@@ -575,7 +589,7 @@ mod tests {
         // Nobody else can have the port, and a new session gets a name there.
         assert!(TcpListener::bind(("127.0.0.1", number)).is_err());
         let a = sessions.start("a");
-        let port = a.open(number, None).unwrap();
+        let port = a.open(shared(number), None).unwrap();
         assert!(port.host > number);
         wait_for_name(&port);
         drop(others);
@@ -594,9 +608,9 @@ mod tests {
         let (a, b) = (sessions.start("a"), sessions.start("b"));
         let number = free();
         // The user has chosen another one, although this one is free.
-        let port = b.open(number, Some(free())).unwrap();
+        let port = b.open(shared(number), Some(free())).unwrap();
         sleep(super::DOUBT);
-        let first = a.open(number, None).unwrap();
+        let first = a.open(shared(number), None).unwrap();
         assert_eq!(first.host, number);
         let to_b = format!("b:{number}");
         assert_leads(number, "b.hotdesk.localhost", &to_b);
@@ -610,10 +624,10 @@ mod tests {
         let sessions = Sessions::default();
         let a = sessions.start("a");
         let (chosen, other) = (free(), free());
-        let _first = a.open(3000, Some(chosen)).unwrap();
+        let _first = a.open(shared(3000), Some(chosen)).unwrap();
         assert_leads(chosen, "a.hotdesk.localhost", "a:3000");
         // Now there also is one with this number.
-        let _second = a.open(chosen, Some(other)).unwrap();
+        let _second = a.open(shared(chosen), Some(other)).unwrap();
         assert_leads(chosen, "a.hotdesk.localhost", &format!("a:{chosen}"));
         assert_leads(chosen, "localhost", "a:3000");
         // Also if the client waits first, so that there already is a way to the other port
@@ -635,9 +649,9 @@ mod tests {
         let sessions = Sessions::default();
         let (a, b) = (sessions.start("a"), sessions.start("b"));
         // Nothing listens on this port of the VM.
-        let _first = a.open(81, Some(free())).unwrap();
-        let first = a.open(3000, Some(free())).unwrap();
-        let _second = b.open(first.host, Some(free())).unwrap();
+        let _first = a.open(shared(81), Some(free())).unwrap();
+        let first = a.open(shared(3000), Some(free())).unwrap();
+        let _second = b.open(shared(first.host), Some(free())).unwrap();
         let mut client = connect(first.host);
         sleep(super::GRACE * 10);
         let request = b"GET / HTTP/1.1\r\nHost: b.hotdesk.localhost\r\n\r\n";
@@ -653,7 +667,7 @@ mod tests {
         let a = sessions.start("a");
         for text in ["", "GET / HT", "GET / HTTP/1.1\r\nHost: b.hot"] {
             for vm in [3000, 81] {
-                let port = a.open(vm, Some(free())).unwrap();
+                let port = a.open(shared(vm), Some(free())).unwrap();
                 let mut client = connect(port.host);
                 client.write_all(text.as_bytes()).unwrap();
                 sleep(super::GRACE * 5);
@@ -671,8 +685,8 @@ mod tests {
         let sessions = Sessions::default();
         let (a, b) = (sessions.start("a"), sessions.start("b"));
         let number = free();
-        let _first = a.open(number, None).unwrap();
-        let port = b.open(number, None).unwrap();
+        let _first = a.open(shared(number), None).unwrap();
+        let port = b.open(shared(number), None).unwrap();
         let clients: Vec<_> = (0..crate::MAX_CONNECTIONS)
             .map(|_| {
                 let mut client = connect(port.host);
@@ -696,15 +710,15 @@ mod tests {
         let sessions = Sessions::default();
         let (a, b) = (sessions.start("a"), sessions.start("b"));
         let number = free();
-        let first = a.open(number, None).unwrap();
-        let second = b.open(number, None).unwrap();
+        let first = a.open(shared(number), None).unwrap();
+        let second = b.open(shared(number), None).unwrap();
         wait_for_name(&second);
         drop(first);
         // Both could get the same sockets back.
         for _ in 0..20 {
             let open = [3000, 4000].map(|vm| {
                 let a = Arc::clone(&a);
-                spawn(move || a.open(vm, Some(number)).ok())
+                spawn(move || a.open(shared(vm), Some(number)).ok())
             });
             let open = open.map(|thread| thread.join().unwrap());
             assert_eq!(open.iter().flatten().count(), 1);
@@ -716,8 +730,8 @@ mod tests {
         let sessions = Sessions::default();
         let (a, b) = (sessions.start("a"), sessions.start("b"));
         let number = free();
-        let first = a.open(number, None).unwrap();
-        let second = b.open(number, None).unwrap();
+        let first = a.open(shared(number), None).unwrap();
+        let second = b.open(shared(number), None).unwrap();
         wait_for_name(&second);
         let to_b = format!("b:{number}");
         // Also those that never finish a request. After the end of the first session, they arrive at the second.
@@ -750,8 +764,8 @@ mod tests {
         let sessions = Sessions::default();
         let (a, b) = (sessions.start("a"), sessions.start("b"));
         let number = free();
-        let _first = a.open(number, None).unwrap();
-        let _second = b.open(number, None).unwrap();
+        let _first = a.open(shared(number), None).unwrap();
+        let _second = b.open(shared(number), None).unwrap();
         // The system only keeps 128 that nobody has accepted yet.
         let clients = [(); 100].map(|()| {
             spawn(move || {
@@ -775,17 +789,17 @@ mod tests {
             sessions.start("c"),
         );
         let number = free();
-        let first = a.open(number, None).unwrap();
-        let second = b.open(number, None).unwrap();
+        let first = a.open(shared(number), None).unwrap();
+        let second = b.open(shared(number), None).unwrap();
         wait_for_name(&second);
         drop(first);
         assert_page(number, "localhost", "404");
         // Another one does not get it.
-        let third = c.open(number, None).unwrap();
+        let third = c.open(shared(number), None).unwrap();
         assert!(third.host > number);
         wait_for_name(&third);
         for host in [None, Some(number)] {
-            let first = a.open(number, host).unwrap();
+            let first = a.open(shared(number), host).unwrap();
             assert_eq!(first.host, number);
             // It does not matter which session accepts the connection.
             for _ in 0..20 {
@@ -813,5 +827,60 @@ mod tests {
             assert_page(number, "localhost", "404");
         }
         assert!(TcpListener::bind(("127.0.0.1", number)).is_err());
+    }
+
+    #[test]
+    fn an_exclusive_port_belongs_to_one_session() {
+        let sessions = Sessions::default();
+        let (a, b) = (sessions.start("a"), sessions.start("b"));
+        let number = free();
+        let exclusive = Wanted {
+            vm: number,
+            exclusive: true,
+        };
+        let first = a.open(exclusive, None).unwrap();
+        assert_eq!((first.host, first.named()), (number, None));
+        // The other one only gets its own number.
+        let second = b.open(shared(number), None).unwrap();
+        assert!(second.host > number);
+        assert_eq!(second.settled_name(PATIENCE), Some(second.host));
+        let to_a = format!("a:{number}");
+        for host in [
+            "foobar.localhost",
+            "api.localhost",
+            "localhost",
+            "a.hotdesk.localhost",
+            "b.hotdesk.localhost",
+            "hotdesk.localhost",
+            "x.b.hotdesk.localhost",
+        ] {
+            assert_leads(number, host, &to_a);
+        }
+        let to_b = format!("b:{number}");
+        assert_leads(second.host, "b.hotdesk.localhost", &to_b);
+        let page = assert_page(second.host, "a.hotdesk.localhost", "404");
+        assert!(page.contains("not available"), "{page}");
+        // It is the same port, so it stays exclusive. The other way round is not possible.
+        assert!(a.open(shared(number), None).unwrap().exclusive);
+        let error = b.open(exclusive, None).err().unwrap().to_string();
+        assert!(error.contains("not exclusively"), "{error}");
+
+        // Nobody takes it over.
+        drop(first);
+        let third = b.open(shared(number), Some(number)).unwrap();
+        assert_leads(number, "foobar.localhost", &to_b);
+        // Now others have names there, so nobody can have it alone.
+        let first = a.open(shared(number), None).unwrap();
+        wait_for_name(&first);
+        for host in ["foobar.localhost", "api.localhost", "my-hotdesk.localhost"] {
+            assert_leads(number, host, &to_b);
+        }
+        drop(third);
+        let c = sessions.start("c");
+        let fourth = c.open(exclusive, None).unwrap();
+        assert!(fourth.host > number);
+        // Its name leads nowhere, also where others have theirs.
+        let page = assert_page(number, "c.hotdesk.localhost", "404");
+        assert!(page.contains("is exclusive"), "{page}");
     }
 }

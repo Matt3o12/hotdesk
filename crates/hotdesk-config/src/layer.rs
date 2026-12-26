@@ -165,10 +165,20 @@ mod tests {
     }
 
     #[test]
-    fn ports_are_numbers() {
-        let layer = Layer::parse("[ports]\nweb = 3000\noff = false").unwrap();
-        let port = Switch(Some(Port(3000.try_into().unwrap())));
-        let expected = [("off".to_owned(), Switch(None)), ("web".to_owned(), port)];
+    fn ports_have_a_short_and_a_long_form() {
+        let content = "[ports]\na = 3000\nb = { port = 3000 }\nc = { port = 3000, exclusive = true }\noff = false";
+        let layer = Layer::parse(content).unwrap();
+        let port = |exclusive| {
+            let port = 3000.try_into().unwrap();
+            Switch(Some(Port { port, exclusive }))
+        };
+        let expected = [
+            ("a", port(false)),
+            ("b", port(false)),
+            ("c", port(true)),
+            ("off", Switch(None)),
+        ];
+        let expected = expected.map(|(name, port)| (name.to_owned(), port));
         assert_eq!(layer.ports, expected.into());
     }
 

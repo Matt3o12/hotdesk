@@ -83,6 +83,7 @@ their [ports](networking.md#ports-on-the-host), and where a [browser](networking
   browser](networking.md#names-in-the-browser). The name of a folder is converted.
 - **It never shows the arguments of a command.** They can contain prompts or secrets.
 - **It changes nothing**, and shows no sessions that have crashed.
+- **An [exclusive](networking.md#exclusive-ports) port has no address with a name.**
 - **Ports look like on the command line** of `hotdesk forward`: `3000`, or `8080:3000` if the host uses another one. A
   question mark means that the session does not say it.
 - **What cannot be read is no obstacle**, neither for the list, which mentions it, nor for a start.
