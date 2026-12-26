@@ -59,8 +59,8 @@ therefore refuses to start if one of the files is in a worktree of the repositor
 This also holds for a global file that does not exist, because an agent could create it. To work on
 `~/.config` itself, the user has to name a file elsewhere with `HOTDESK_CONFIG`. It can be empty.
 
-hotdesk does not know which other folders the sessions of another project can write to. If a file is in one of
-them, the agents there can change it.
+hotdesk does not know which other folders the sessions of another project can write to, or could write to
+[earlier](../host-configuration/files.md#links). If a file is in one of them, an agent may have changed it.
 
 ## Rules
 

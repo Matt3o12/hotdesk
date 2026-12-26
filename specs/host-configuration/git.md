@@ -35,8 +35,8 @@ An agent can change the configuration of a repository, and Git runs programs tha
 only uses Git on the host in ways that run none of them.
 
 Only the user's own configuration decides which ignore file is copied, because an agent could make the
-project's configuration name any file. If an agent can change a file of the user's configuration that leads to
-this setting, or a [link](files.md#links) on the way to the ignore file, the session starts without the ignore
+project's configuration name any file. If an agent can change a file of the user's configuration that could
+lead to this setting, or a [link](files.md#links) on the way to the ignore file, the session starts without the ignore
 file, and hotdesk says why. The ignore file itself can be in a folder that an agent can write to.
 
 A repository can have an identity of its own, but only in its own files. What its configuration includes from
@@ -44,5 +44,6 @@ elsewhere does not count, and hotdesk says so, because an agent could otherwise 
 email from another file of the user. Conditions in the user's own configuration work as usual.
 
 One gap is known. If the user's own Git configuration is in a folder that an agent can write to, such as a
-project with dotfiles, the agent can choose the name and email of the next VM. The configuration should
-therefore not be in such a folder.
+project with dotfiles, the agent can choose the name and email of the next VM. It can also take them from any
+file of the user that is written like a Git configuration. The configuration should therefore not be in such a
+folder.

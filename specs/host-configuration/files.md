@@ -23,8 +23,11 @@ folder, a cache or a system folder of the VM. A `~/.gitconfig` is possible, see 
 Links to a file are followed, for example into the Nix store. A link that an agent can change is an error,
 because the agent could then choose any file of the user for the next VM. This concerns links in every folder
 that the session can write to, in other worktrees, and in the state of all
-[profiles](../configuration/profiles.md), whichever one starts. hotdesk does not notice if only an agent in
-another project can change the link.
+[profiles](../configuration/profiles.md), whichever one starts.
+
+hotdesk does not notice if only an agent in another project can change the link. It also forgets the state of
+a profile that was removed, and the usual folder of the agent once every profile that uses it is disabled.
+Links that an agent has left there before are followed again.
 
 A link that leads into the Nix store in the end is always possible, for example one of Home Manager in the
 agent's state. An agent that changes it can only choose another file from the store, and those
