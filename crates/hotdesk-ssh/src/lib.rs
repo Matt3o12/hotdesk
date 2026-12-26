@@ -148,6 +148,9 @@ impl Connection {
             .args(["-o", "LogLevel=ERROR"])
             // Otherwise "~." at the start of a line would end the session.
             .args(["-o", "EscapeChar=none"])
+            // Otherwise ssh holds back key presses, to hide from a network how someone types. This
+            // connection never leaves the computer.
+            .args(["-o", "ObscureKeystrokeTiming=no"])
             .args(["-o", "ProxyUseFdpass=yes"])
             .arg("-o")
             .arg(connect)
@@ -297,6 +300,7 @@ mod tests {
         let arguments: Vec<_> = command.get_args().filter_map(OsStr::to_str).collect();
         assert!(arguments.contains(&"SendEnv=TOKEN"));
         assert!(!arguments.iter().any(|a| a.contains("secret")));
+        assert!(arguments.contains(&"ObscureKeystrokeTiming=no"));
         assert!(arguments.contains(&"ProxyCommand='connect' '/50%% off/it'\\''s.sock' 'HELLO 1'"));
     }
 
