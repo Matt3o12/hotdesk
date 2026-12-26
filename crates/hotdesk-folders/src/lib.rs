@@ -116,12 +116,9 @@ pub struct Folders {
     pub rules: Vec<Rule>,
     /// What does not work as the user may expect.
     pub warnings: Vec<String>,
-}
-
-/// Fails if the path leads through a link that the VM could have changed. Then an agent would decide
-/// which folder the next VM gets.
-pub fn check_links(path: &Path, rules: &[Rule]) -> Result<()> {
-    check_links_in(path, &writable(rules))
+    limits: Limits,
+    /// hotdesk's own folders, as the user has named them
+    own: Vec<PathBuf>,
 }
 
 fn writable(rules: &[Rule]) -> Vec<&Path> {
@@ -136,12 +133,8 @@ fn writable(rules: &[Rule]) -> Vec<&Path> {
     sources.collect()
 }
 
-fn check_links_in(path: &Path, writable: &[&Path]) -> Result<()> {
-    follow_in(path, writable).map(|_| ())
-}
-
 /// Resolves the links. Fails if one of them is in a folder that a VM can write to, or if this cannot be found
-/// out.
+/// out. A host that ignores upper and lower case can call the result something else, see [`usual_name`].
 fn follow_in(path: &Path, writable: &[&Path]) -> Result<PathBuf> {
     let (links, end) = links(path)?;
     for place in links.iter().chain([&real(&end)]) {
@@ -161,6 +154,35 @@ fn follow_in(path: &Path, writable: &[&Path]) -> Result<PathBuf> {
         );
     }
     Ok(end)
+}
+
+/// The path that the host itself uses for a path without links. On a host that ignores upper and lower case, only this
+/// one can be compared with others. Neither has to exist. A VM can put a link there at any moment, and resolving that
+/// one would let it choose the folder. So this fails unless both are the same without that.
+fn usual_name(path: PathBuf) -> Result<PathBuf> {
+    for parent in path.ancestors() {
+        // Whatever the reason is, it stays a path without links.
+        let Ok(usual) = fs::canonicalize(parent) else {
+            continue;
+        };
+        if usual == parent {
+            break;
+        }
+        let is_same = match (number(parent), number(&usual)) {
+            (Ok(number), Ok(other)) => number == other,
+            _ => false,
+        };
+        ensure!(is_same, "{} is changing at the moment", path.display());
+        let rest = path.strip_prefix(parent)?;
+        return Ok(usual.components().chain(rest.components()).collect());
+    }
+    Ok(path)
+}
+
+/// Stands for a file or folder on this host. Fails if any part of the path is a link.
+fn number(path: &Path) -> Result<(u64, u64)> {
+    let metadata = open_plain(path)?.metadata()?;
+    Ok((metadata.dev(), metadata.ino()))
 }
 
 /// Whether this is a place where macOS shows every file a second time. Links to it stay as they are when they
@@ -197,15 +219,6 @@ pub fn check_current(current: &Path, home: &Path) -> Result<()> {
     fs::canonicalize(current).map_or(Ok(()), |current| {
         limits.check(project(&current, &limits.home))
     })
-}
-
-/// Whether a VM may see a folder that neither is the project nor was added by the user, such as an
-/// agent's state. Returns it without links. It does not have to exist.
-pub fn check(folder: &Path, home: &Path, own: &[&Path]) -> Result<PathBuf> {
-    let folder = real(folder);
-    let limits = Limits::new(SYSTEM, home, own);
-    limits.check(&folder)?;
-    Ok(folder)
 }
 
 /// Fails if no VM on any computer may see this folder. Looks at nothing, so this is only certain for some folders.
@@ -250,6 +263,8 @@ fn find_for(
         related: Vec::new(),
         rules: Vec::new(),
         warnings,
+        limits: limits.clone(),
+        own: request.own.iter().map(|&own| own.to_owned()).collect(),
     };
     // Folders that have to be writable, and what needs them.
     let mut writable = vec![(project.to_owned(), project.to_owned())];
@@ -336,6 +351,7 @@ fn find_for(
             )),
         }
     }
+    found.check_own(None)?;
     Ok(found)
 }
 
@@ -382,8 +398,7 @@ impl Folders {
     /// the VM can write to, if there is one.
     pub fn check_out_of_reach(&self, file: &Path, state: Option<&Path>) -> Result<()> {
         let folders = self.within_reach(state);
-        check_links_in(file, &folders)?;
-        let real = real(file);
+        let real = usual_name(follow_in(file, &folders)?)?;
         for folder in folders {
             ensure!(
                 !real.starts_with(folder),
@@ -401,6 +416,34 @@ impl Folders {
         follow_in(file, &self.within_reach(state))
     }
 
+    /// Returns the folder of a dev shell without links, or fails if a VM must not see it, or if an agent could have
+    /// chosen it. `state` is the same as for the other checks. This must not be resolved again: another session can
+    /// put a link there at any moment.
+    pub fn usable(&self, folder: &Path, state: Option<&Path>) -> Result<PathBuf> {
+        let folder = usual_name(self.follow(folder, state)?)?;
+        self.limits.check(&folder)?;
+        Ok(folder)
+    }
+
+    /// The same for the folder with an agent's state, which every VM with this state can write to. It does not have to
+    /// exist. What this returns is the `state` for the other checks.
+    pub fn state(&self, folder: &Path) -> Result<PathBuf> {
+        let real = self.usable(folder, None)?;
+        // A link in the folder itself can also lead to it.
+        self.follow(folder, Some(&real))?;
+        self.check_own(Some(&real))?;
+        Ok(real)
+    }
+
+    /// Fails if an agent could move hotdesk's own data.
+    fn check_own(&self, state: Option<&Path>) -> Result<()> {
+        for own in &self.own {
+            self.follow(own, state)
+                .context("cannot use the folder for hotdesk's own data")?;
+        }
+        Ok(())
+    }
+
     /// Fails if an agent could have chosen a folder that a file with settings names, through a link that it can
     /// change. Somebody who writes an option looks at the folder now, but such a file stays the same.
     pub fn check_added(&self, added: &[Added], state: Option<&Path>) -> Result<()> {
@@ -409,10 +452,6 @@ impl Folders {
                 // An agent has no influence on this path. Another session can put a link there at any moment, so
                 // it must not be resolved again: what is mounted has to be the same folder without that.
                 let wanted = self.follow(&folder.path, state)?;
-                let number = |path: &Path| {
-                    let metadata = open_plain(path)?.metadata()?;
-                    Ok::<_, anyhow::Error>((metadata.dev(), metadata.ino()))
-                };
                 let wanted = number(&wanted)
                     .with_context(|| format!("cannot open {}", folder.path.display()))?;
                 let is_wanted = |rule: &Rule| match rule {
@@ -511,6 +550,7 @@ fn needs_git_dir(
 }
 
 /// What no VM may see.
+#[derive(Debug, Clone)]
 struct Limits {
     system: &'static [&'static str],
     home: PathBuf,
@@ -740,7 +780,7 @@ mod tests {
             Rule::Mount(Mount::same_path(&root.join("project"), Access::Writable)),
             Rule::Mount(Mount::same_path(&root.join("read-only"), Access::ReadOnly)),
         ];
-        let check = |path: &str| check_links(&root.join(path), &rules);
+        let check = |path: &str| follow_in(&root.join(path), &writable(&rules));
         for path in [
             "real/state",
             "direct",
@@ -802,6 +842,82 @@ mod tests {
         }
         // This leads nowhere.
         assert!(follow("own/loop").is_err());
+    }
+
+    #[test]
+    fn only_the_user_chooses_a_folder() {
+        let host = Host::new();
+        for folder in ["own", "state/inner", "tree/sub", "Case"] {
+            fs::create_dir_all(host.path(folder)).unwrap();
+        }
+        for link in ["main/link", "tree/link", "state/link", "links"] {
+            symlink(host.path("own"), host.path(link)).unwrap();
+        }
+        symlink(host.path("tree/sub"), host.path("to-tree")).unwrap();
+        symlink(host.path("state"), host.path("to-state")).unwrap();
+        symlink(".", host.path("state/itself")).unwrap();
+        for other_worktrees in [true, false] {
+            let folders = host.find("main", &[], other_worktrees).unwrap();
+            let state = folders.state(&host.path("to-state")).unwrap();
+            assert_eq!(state, host.path("state"));
+            assert!(folders.state(&host.path("state/itself")).is_err());
+            assert!(folders.state(&host.path("tree/link")).is_err());
+            assert_eq!(
+                folders.state(&host.path("links/new/state")).unwrap(),
+                host.path("own/new/state")
+            );
+            let usable = |path: &str| folders.usable(&host.path(path), Some(&state));
+            for (path, real) in [
+                ("own", "own"),
+                ("links", "own"),
+                ("main/sub", "main/sub"),
+                ("tree/sub", "tree/sub"),
+                ("to-tree", "tree/sub"),
+                ("state/inner", "state/inner"),
+            ] {
+                assert_eq!(usable(path).unwrap(), host.path(real), "{path}");
+            }
+            for path in ["main/link", "tree/link", "state/link"] {
+                let error = usable(path).unwrap_err().to_string();
+                assert!(error.contains("an agent can change"), "{path}: {error}");
+            }
+            assert!(usable(".cache/hotdesk/a").is_err());
+            // Only on a host that ignores upper and lower case
+            if host.path("case").exists() {
+                assert_eq!(usable("case").unwrap(), host.path("Case"));
+                assert_eq!(usable("case/New").unwrap(), host.path("Case/New"));
+                fs::create_dir_all(host.path(".cache/hotdesk")).unwrap();
+                assert!(usable(".CACHE/hotdesk").is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn an_agent_cannot_move_the_own_data() {
+        let host = Host::new();
+        fs::create_dir_all(host.path("state")).unwrap();
+        fs::create_dir_all(host.path("own")).unwrap();
+        for link in ["main/link", "tree/link", "state/link"] {
+            symlink(host.path("own"), host.path(link)).unwrap();
+        }
+        let find = |own: &str| {
+            let request = Request {
+                current: &host.path("main"),
+                added: &[],
+                other_worktrees: true,
+                home: &host.path(""),
+                own: &[&host.path(own)],
+            };
+            find_outside(&[], &request, &Git::new("false".into()))
+        };
+        find("own").unwrap().state(&host.path("state")).unwrap();
+        for own in ["main/link/hotdesk", "tree/link/hotdesk"] {
+            let error = format!("{:#}", find(own).unwrap_err());
+            assert!(error.contains("hotdesk's own data: "), "{error}");
+        }
+        let folders = find("state/link/hotdesk").unwrap();
+        assert!(folders.state(&host.path("state")).is_err());
+        folders.state(&host.path("other")).unwrap();
     }
 
     #[test]
@@ -960,6 +1076,20 @@ mod tests {
                     let _ = fs::rename(&aside, &data);
                 }
             });
+            // The folder of a dev shell is not mounted, so nothing else would notice this.
+            let request = Request {
+                current: &host.path("main"),
+                added: &[],
+                other_worktrees: false,
+                home: &host.path(""),
+                own: &[],
+            };
+            let folders = find_outside(&[], &request, &git).unwrap();
+            for _ in 0..20_000 {
+                // It can also have the name that the other thread gives it in between.
+                let found = folders.usable(&data, None);
+                wrong += usize::from(found.is_ok_and(|found| found == secret));
+            }
             let start = std::time::Instant::now();
             while reached < 50 && start.elapsed().as_secs() < 20 {
                 let request = Request {

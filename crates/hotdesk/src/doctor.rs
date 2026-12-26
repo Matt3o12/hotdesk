@@ -30,7 +30,7 @@ use hotdesk_variables::Wanted;
 use hotdesk_vm::{Backend, check_devices};
 
 use crate::{
-    backend, caches, check_dev_shell,
+    backend, caches,
     cli::Cli,
     configuration::{ANY_HOME, Configuration, check_global, check_project, read_any_global},
     dev_shell::WITHOUT,
@@ -453,7 +453,7 @@ impl Session<'_> {
             report.warnings("folders", mentions(&folders));
             let state = profile.and_then(|_| session.state(&folders, &topic, report));
             session.check_reach(&folders, &added, state.as_ref(), report);
-            let dev_shell = session.has_dev_shell(&folders);
+            let dev_shell = session.has_dev_shell(&folders, state.as_ref());
             match &dev_shell {
                 Ok(_) if !session.has_project => {}
                 Ok(_) => match projects::preview(configuration, settings, &folders) {
@@ -578,7 +578,7 @@ impl Session<'_> {
         }
     }
 
-    fn has_dev_shell(&self, folders: &Folders) -> Result<DevShell> {
+    fn has_dev_shell(&self, folders: &Folders, state: Option<&ClaudeState>) -> Result<DevShell> {
         let Self {
             configuration: Configuration { dev_shell, .. },
             settings,
@@ -596,7 +596,8 @@ impl Session<'_> {
         if !has_project && !is_elsewhere {
             return Ok(DevShell::Unchecked);
         }
-        let check = |folder: &Path| check_dev_shell(folder, folders, settings);
+        let state = state.map(|state| state.folder.as_path());
+        let check = |folder: &Path| folders.usable(folder, state);
         let found = hotdesk_dev_shell::find(
             dev_shell,
             &folders.project,

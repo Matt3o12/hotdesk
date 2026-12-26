@@ -1677,6 +1677,12 @@ class Folders(ProjectTest):
         env = environment(cache=project / "cache/hotdesk")
         self.assert_refused("leads through the link", cwd=project, env=env)
 
+    def test_links_in_other_worktrees_cannot_move_the_cache(self):
+        main = self.repository()
+        (self.worktree(main, "tree") / "cache").symlink_to(self.folder("target"))
+        env = environment(cache=self.root / "tree/cache/hotdesk")
+        self.assert_refused("leads through the link", cwd=main, env=env)
+
     def test_everything_written_is_on_the_host_at_the_end(self):
         project = self.folder("project")
         for name, end, status in (
@@ -2383,6 +2389,22 @@ class ClaudeState(ClaudeTest):
             with self.subTest(folder):
                 env = self.environment(CLAUDE_CONFIG_DIR=folder)
                 self.assert_refused(message, cwd=self.project, env=env)
+
+    def test_an_agent_cannot_move_it(self):
+        """Another session can write to the other worktrees, and every session to the folder itself."""
+        main = self.repository()
+        tree = self.worktree(main, "tree")
+        (tree / "link").symlink_to(self.folder("elsewhere"))
+        (self.state / "itself").symlink_to(".")
+        (self.state / "cache").symlink_to(self.folder("cache"))
+        for variables in (
+            {"CLAUDE_CONFIG_DIR": tree / "link"},
+            {"CLAUDE_CONFIG_DIR": self.state / "itself"},
+            {"HOTDESK_CACHE_DIR": self.state / "cache/hotdesk"},
+        ):
+            with self.subTest(variables):
+                env = self.environment(**variables)
+                self.assert_refused("which an agent can change", cwd=main, env=env)
 
 
 class ClaudeSettings(ClaudeTest):
@@ -4399,6 +4421,31 @@ class DevShells(DevShellTest):
                 env=self.environment(),
             )
 
+    def test_an_agent_cannot_choose_the_folder(self):
+        """A link that it can change could lead to any folder of the user."""
+        private = self.folder("home/documents/private")
+        self.write_flake(private)
+        (private / "version").write_text("secret")
+        self.git("commit", "-qm", "flake", cwd=self.project)
+        tree = self.worktree(self.project, "tree")
+        config = self.root / "hotdesk.toml"
+        for folder in self.project, tree, self.state:
+            (folder / "link").symlink_to(private)
+            config.write_text(f'dev-shell = "{quoted(folder)}/link"')
+            for options, variables in (
+                (("--dev-shell", f"{folder}/link"), {}),
+                ((), {"HOTDESK_PROJECT_CONFIG": config}),
+            ):
+                with self.subTest(folder=folder, options=options):
+                    result = run(
+                        *(*ClaudeTest.PROFILE, *options, "shell", "-c", "tool"),
+                        cwd=self.project,
+                        env=self.environment(**variables),
+                    )
+                    self.assertEqual((result.returncode, result.stdout), (1, b""))
+                    message = result.stderr.decode()
+                    self.assertIn("which an agent can change", message)
+
     def test_a_forged_list_of_files_is_refused(self):
         """Files must not be written through a link, whatever an agent does to the repository."""
         target = self.folder("target")
@@ -5922,6 +5969,51 @@ class Doctor(ConfigurationTest):
         self.git("add", ".", cwd=self.main)
         found = self.doctor("doctor", status=0)
         self.assertEqual(found["warning"], [])
+
+    def test_where_a_dev_shell_can_be(self):
+        state = self.home / ".claude"
+        state.mkdir()
+        flake = self.folder("flake")
+        tree = self.worktree(self.main, "tree")
+        shells = self.folder("home/shells")
+        other = self.folder("home/other")
+        for folder in flake, self.main / "sub", tree / "sub", state / "sub":
+            folder.mkdir(exist_ok=True)
+            (folder / "flake.nix").write_text("this is no flake")
+        for folder in self.main, tree:
+            self.git("add", ".", cwd=folder)
+        for folder in self.main, tree, state, other, shells:
+            (folder / "link").symlink_to(flake)
+        (shells / "tree").symlink_to(tree / "sub")
+
+        profile = "[profiles.other]\ninherits = 'claude'\nstate = '~/other'\n"
+        for profiles in "", profile:
+            self.global_file.write_text(profiles)
+            for folder in (
+                flake,
+                self.main / "sub",
+                tree / "sub",
+                state / "sub",
+                shells / "link",
+                shells / "tree",
+            ):
+                with self.subTest(folder=folder, profiles=profiles):
+                    self.file.write_text(f'dev-shell = "{quoted(folder)}"')
+                    self.doctor("doctor", status=0)
+            for folder in self.main, tree, state, *([other] if profiles else []):
+                with self.subTest(folder=folder, profiles=profiles):
+                    self.file.write_text(f'dev-shell = "{quoted(folder)}/link"')
+                    found = self.doctor("doctor", status=1)
+                    self.assertTrue(found["problem"])
+                    for problem in found["problem"]:
+                        self.assertIn("which an agent can change", problem)
+
+        # Without a project, nothing but the state is in reach.
+        self.global_file.write_text("")
+        for folder, status in (flake, 0), (shells / "link", 0), (state / "link", 1):
+            with self.subTest(folder=folder):
+                self.file.write_text(f'dev-shell = "{quoted(folder)}"')
+                self.doctor("doctor", status=status, cwd=self.home)
 
     def test_the_hypervisor_and_kvm(self):
         (self.home / ".claude").mkdir()

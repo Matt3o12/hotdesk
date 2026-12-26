@@ -178,9 +178,8 @@ pub fn claude_state(
     uses_host: bool,
 ) -> Result<ClaudeState> {
     let state = hotdesk_claude::State::locate(&settings.home, named, uses_host)?;
-    hotdesk_folders::check_links(&state.folder, &folders.rules)
-        .context("cannot use the folder with Claude's state")?;
-    let folder = hotdesk_folders::check(&state.folder, &settings.home, &settings.own())
+    let folder = folders
+        .state(&state.folder)
         .context("cannot use the folder with Claude's state")?;
     let warning = (folder != state.folder).then(|| {
         format!(

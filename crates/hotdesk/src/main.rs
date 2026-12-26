@@ -20,7 +20,6 @@ use std::{
     env,
     ffi::OsString,
     io::{Write, stdout},
-    path::{Path, PathBuf},
     process::ExitCode,
     thread,
 };
@@ -138,7 +137,7 @@ fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
         refresh: cli.refresh_dev_shell,
         project: &folders.project,
         nix: &extensions::nix(config, None),
-        check: &|folder| check_dev_shell(folder, &folders, settings),
+        check: &|folder| folders.usable(folder, state.map(|state| state.folder.as_path())),
     };
     loop {
         let shell = dev_shell::get(&wish, &settings.home, &settings.git, &setup, &signals)?;
@@ -273,22 +272,11 @@ fn folders(
         home: &settings.home,
         own: &settings.own(),
     };
-    let folders = if has_project {
-        hotdesk_folders::find(&request, &settings.git)?
+    if has_project {
+        hotdesk_folders::find(&request, &settings.git)
     } else {
-        hotdesk_folders::find_without_project(&request, &settings.git)?
-    };
-    for own in settings.own() {
-        hotdesk_folders::check_links(own, &folders.rules)
-            .context("cannot use the folder for hotdesk's own data")?;
+        hotdesk_folders::find_without_project(&request, &settings.git)
     }
-    Ok(folders)
-}
-
-/// Returns the folder of a dev shell without links, or fails if a VM must not see it.
-fn check_dev_shell(folder: &Path, folders: &Folders, settings: &Settings) -> Result<PathBuf> {
-    hotdesk_folders::check_links(folder, &folders.rules)?;
-    hotdesk_folders::check(folder, &settings.home, &settings.own())
 }
 
 /// What all VMs have in common.
