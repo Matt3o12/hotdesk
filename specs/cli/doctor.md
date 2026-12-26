@@ -30,6 +30,8 @@ Some issues do not prevent startup but can make a session unusable or require cl
 - unresponsive sessions and leftover state from crashed ones
 - configured ports that are already in use, and [browser names](../networking/forwarding/browser-names.md) that
   do not resolve to their session
+- a terminal that cannot show [dialogs](dialogs.md#during-a-session) during a session (planned; this only
+  checks the terminal running `doctor`)
 - [caches](../storage/cleanup.md) and
   [saved project group assignments](../configuration/project-groups.md#changing-an-answer) for folders that no
   longer exist

@@ -51,6 +51,10 @@ not count as a project.
 Command-line options apply to a single session and take precedence over all
 [configuration sources](../configuration/overview.md#sources).
 
+## Dialogs
+
+When hotdesk needs a decision from you, it asks in the terminal. [Dialogs](dialogs.md) describes how.
+
 ## Exit status
 
 hotdesk exits with the agent's exit status. If hotdesk itself fails, it reports the error and exits with `1`,

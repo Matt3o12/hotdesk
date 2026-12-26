@@ -1,0 +1,98 @@
+# Dialogs
+
+Sometimes hotdesk needs a decision from you, such as whether to start a profile in a project. Every prompt
+follows the same rules, so you know what you are agreeing to and never agree by accident.
+
+hotdesk asks as rarely as possible. Anything you can decide in advance belongs in the
+[configuration](../configuration/overview.md) instead.
+
+## Rules
+
+- A prompt states what will happen if you agree and names the exact target (such as the file or profile).
+- Ignoring a prompt or pressing Enter without an answer always declines.
+- Names and paths may have been chosen by an agent. Characters that could hide or rearrange text are made visible.
+- hotdesk never asks for a password or any other secret.
+- If hotdesk cannot ask (for example, in a script), it treats the answer as no, explains why, and says what to do
+  instead where possible.
+
+## Outside a session
+
+Before a session starts, and in commands such as `hotdesk forward`, a question is a normal line in the terminal.
+You type the answer and press Enter:
+
+```
+hotdesk: ~/code/shop belongs to the project group 'work'. Start claude-second anyway? [y/N]
+```
+
+When there are multiple choices, each is numbered.
+
+## During a session
+
+**Planned, not yet implemented.**
+
+While a session is running, the program in the VM uses the whole terminal. hotdesk temporarily clears the screen
+and shows a centred box:
+
+```
+╭─ hotdesk ────────────────────────────────────╮
+│                                              │
+│  Paste this file into the VM?                │
+│                                              │
+│  /Users/you/Documents/report.pdf             │
+│  1.2 MB                                      │
+│                                              │
+│  The agent will be able to read it.          │
+│                                              │
+│  y  paste          any other key  cancel     │
+│                                              │
+╰──────────────────────────────────────────────╯
+```
+
+The first use will be [pasting](../vm/pasting.md#which-files-can-be-pasted).
+
+The dialog is always visible, whether the program scrolls normally (like a shell) or uses the full screen (like
+Vim), and restores the screen when it closes.
+
+### Answering
+
+You answer with a single keypress, without pressing Enter. Only the keys listed in the dialog confirm; any other
+key cancels. This includes Ctrl+C, which only closes the dialog and does not reach the VM.
+
+The key hints appear after a short delay, once you stop typing. Until then, keypresses are ignored so a key you
+were already about to press cannot accidentally answer the dialog. Once the options appear, your next keypress
+counts. You can change the delay:
+
+```toml
+[dialogs]
+delay = 1.5  # in seconds
+```
+
+Only keys you actually type count. Terminals also send replies to programs in the same way as typed text, and a
+program in the VM can influence what they contain. hotdesk ignores those replies, as well as pasted text.
+
+If you do not answer, the dialog closes automatically and cancels the request. hotdesk then tells you that
+nothing was done, in case you were away.
+
+### When a dialog is not possible
+
+Long names and paths wrap across lines and are never truncated. If the terminal window is too small to fit the
+entire dialog, confirmation is disabled.
+
+Some terminals do not tell hotdesk enough to restore the screen afterwards. In those terminals, hotdesk declines
+without asking and explains why. [`hotdesk doctor`](doctor.md) tells you in advance whether your terminal is one
+of them.
+
+### Limits
+
+- While a dialog is open, VM output is paused, and its network connections may stall.
+- A program in the VM can draw something that looks like a dialog. Answering it has no effect on the host.
+- A program in the VM can influence what a dialog is about, for example by placing a file on the clipboard. Only
+  confirm actions you just triggered yourself.
+- If a program prints a lot right as a dialog opens, a few stray characters may remain on the screen.
+
+## Later
+
+- Prompts triggered by a program in the VM rather than by you, such as approving a host that the
+  [network sandbox](../networking/sandbox.md) has blocked. An agent must not be able to interrupt you while you
+  type, or keep asking until you give in. An approval that outlasts the session also needs special care, because
+  it expands what later VMs are allowed to do.
