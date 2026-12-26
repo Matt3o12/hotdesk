@@ -29,6 +29,7 @@ pub enum Rule {
     Placeholder(PathBuf),
     Link(Link),
     Cache(Cache),
+    ServiceData(ServiceData),
     /// An environment variable. ssh passes it on, so it cannot be one that means something to ssh
     /// itself, such as `HOME`.
     Variable(String, OsString),
@@ -99,6 +100,32 @@ pub struct Cache {
     pub within: PathBuf,
 }
 
+/// What a service in the VM has stored, and later sessions get again. It has a disk of its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServiceData {
+    /// Tells it apart from that of other services. A short word
+    pub name: &'static str,
+    /// What the user calls it, as in "saving the Docker images"
+    pub title: &'static str,
+    /// Where the service stores everything. It belongs to root.
+    pub folder: PathBuf,
+    /// The names of the folders in there that later sessions get. Everything else is deleted before the service can
+    /// start, whatever an earlier VM has put on the disk.
+    pub kept: &'static [&'static str],
+    /// A shell script for the VM's root, which runs at the end, in the folder of the service. It stops the
+    /// service. If nothing worth saving has changed, it prints "unchanged". If it fails, nothing is saved, and the last
+    /// line that it prints is the reason.
+    pub finish: &'static str,
+}
+
+/// What is on a disk that later sessions get again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kept<'a> {
+    /// All caches with this key
+    Caches(&'a str),
+    ServiceData(&'a ServiceData),
+}
+
 impl Mount {
     /// A folder that has the same path on both sides.
     pub fn same_path(folder: &Path, access: Access) -> Self {
@@ -139,6 +166,7 @@ pub struct Plan {
     pub links: Vec<Link>,
     /// None of them contains anything else in this plan, or another one.
     pub caches: Vec<Cache>,
+    pub service_data: Vec<ServiceData>,
     pub variables: Vec<(String, OsString)>,
     /// In the order of the rules
     pub scripts: Vec<String>,
@@ -147,8 +175,8 @@ pub struct Plan {
 }
 
 impl Plan {
-    /// The keys of all caches, each one once. There is a disk for each of them, in this order.
-    pub fn cache_keys(&self) -> Vec<&str> {
+    /// The keys of all caches, each one once.
+    fn cache_keys(&self) -> Vec<&str> {
         let mut keys = Vec::new();
         for cache in &self.caches {
             if !keys.contains(&cache.key.as_str()) {
@@ -156,6 +184,13 @@ impl Plan {
             }
         }
         keys
+    }
+
+    /// There is a disk for each of these, in this order.
+    pub fn kept(&self) -> Vec<Kept<'_>> {
+        let caches = self.cache_keys().into_iter().map(Kept::Caches);
+        let data = self.service_data.iter().map(Kept::ServiceData);
+        caches.chain(data).collect()
     }
 
     /// Of several files or variables with the same name, the last one counts.
@@ -178,6 +213,7 @@ impl Plan {
                 Rule::Placeholder(path) => placeholders.push(path),
                 Rule::Link(link) => links.push(link),
                 Rule::Cache(cache) => caches.push(cache),
+                Rule::ServiceData(data) => plan.service_data.push(data),
                 Rule::Script(script) => plan.scripts.push(script),
                 Rule::Variable(name, value) => {
                     plan.variables.retain(|(other, _)| *other != name);

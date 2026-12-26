@@ -45,6 +45,9 @@ shells are not included.
 _Milestone "Nix builds"_ adds [what Nix has built](storage.md#nix-builds) to all of these commands. It belongs to the
 project, so `hotdesk cache delete` deletes it as well. Sessions that still run can add to it again.
 
+_Milestone "Containers"_ adds the [Docker images](storage.md#docker-images) of projects to all of these commands, on a line
+of their own. They belong to the project too.
+
 _Milestone "Better caches"_ adds the [keys](configuration.md#who-shares-a-cache):
 
 - `hotdesk cache list` shows all caches with the space they take: those with a common key, those of projects, and
@@ -98,8 +101,8 @@ with the first problem.
 - **A profile that is not allowed in the current folder is no problem**, because the user wants it that way. Neither is
   a setting of that profile that only conflicts with this folder. The same goes for a computer without
   [KVM in the VM](extensions.md#kvm) or [Rosetta](extensions.md#rosetta), unless the configuration requires it.
-- **It says if something can be cleaned up**, how much space that would free at most, and with which command: caches of
-  projects and worktrees that no longer exist, and answers about such projects. Caches can share space with each other.
+- **It says if something can be cleaned up**, how much space that would free at most, and with which command: caches and Docker
+  images of projects and worktrees that no longer exist, and answers about such projects. Caches can share space with each other.
   This is only a hint, neither a problem nor a warning.
 - **It finds what is left of sessions that have crashed.** If only files are left, this is a hint. If a VM still runs without
   its hotdesk, this is a warning, because it uses memory. The next start of any session removes both. A VM that the

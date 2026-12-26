@@ -178,8 +178,8 @@ fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
                     answer: &remember,
                 }),
                 caches: Some(hotdesk_session::Caches {
-                    open: &|key, disk| cache_disks.open(key, disk),
-                    keep: &|key, disk| cache_disks.keep(key, disk),
+                    open: &|kept, disk| cache_disks.open(kept, disk),
+                    keep: &|kept, disk| cache_disks.keep(kept, disk),
                 }),
                 ..setup.clone()
             },

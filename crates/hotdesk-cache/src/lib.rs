@@ -6,6 +6,7 @@
 //!   lock                     held for a moment by whoever uses the rest
 //!   <owner>/project          the project's path. Missing if several projects can share the disk
 //!   <owner>/worktree         the path of the worktree, if it belongs to a single one
+//!   <owner>/service          the name of the service, if it has stored what is on the disk
 //!   <owner>/key              what the projects that share the disk have in common
 //!   <owner>/generation       changes when the caches are deleted
 //!   <owner>/copy.img         the disk, missing until a session has saved one

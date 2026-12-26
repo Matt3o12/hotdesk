@@ -15,7 +15,7 @@ use hotdesk_config::{Cache, Config, Key, Kind, Section, Source};
 use hotdesk_folders::{Folders, NOWHERE, real};
 use hotdesk_notice::{notice, printable};
 use hotdesk_repository::Repository;
-use hotdesk_rules::{HOME, Plan, Rule};
+use hotdesk_rules::{HOME, Kept, Plan, Rule};
 use hotdesk_vm::check_devices;
 use unicode_normalization::UnicodeNormalization;
 
@@ -60,9 +60,9 @@ pub fn rules(config: &Config, folders: &Folders, others: &[Rule]) -> Result<Vec<
     // The session does this again with everything that it gets, but only after preparing a dev shell. Most
     // mistakes show here already.
     let plan = Plan::new([&folders.rules, others, &rules].concat())?;
-    let keys = plan.cache_keys().len();
-    if keys > 1 {
-        check_devices(plan.mounts.len(), keys)?;
+    let disks = plan.kept().len();
+    if disks > 1 {
+        check_devices(plan.mounts.len(), disks)?;
     }
     Ok(rules)
 }
@@ -116,13 +116,12 @@ fn caches_in(cache: &Path) -> Caches {
     Caches::new(cache.join("caches"))
 }
 
-/// The disks with the caches for one session.
+/// The disks with the caches for one session, and those with what services have stored.
 pub struct Disks<'a> {
     caches: Caches,
     folders: &'a Folders,
     mke2fs: &'a Path,
-    /// By the key
-    tickets: RefCell<BTreeMap<String, Ticket>>,
+    tickets: RefCell<BTreeMap<Owner, Ticket>>,
 }
 
 impl<'a> Disks<'a> {
@@ -135,38 +134,51 @@ impl<'a> Disks<'a> {
         }
     }
 
-    /// `key` comes from [`rules`].
-    pub fn open(&self, key: &str, disk: &Path) -> Result<()> {
+    /// The key of caches comes from [`rules`].
+    fn owner(&self, kept: Kept) -> Result<Owner> {
         // An agent cannot make a project pass for another one.
         let project = self.folders.identity().to_owned();
-        let owner = match key.parse().map_err(Error::msg)? {
+        let key = match kept {
+            Kept::Caches(key) => key,
+            Kept::ServiceData(data) => {
+                let name = data.name.to_owned();
+                return Ok(Owner::Service { project, name });
+            }
+        };
+        Ok(match key.parse().map_err(Error::msg)? {
             Key::Repo => Owner::Project(project),
             Key::Worktree => Owner::Worktree {
                 project,
                 folder: self.folders.project.clone(),
             },
             key @ (Key::Global | Key::Own(_)) => Owner::Key(key.to_string()),
-        };
+        })
+    }
+
+    pub fn open(&self, kept: Kept, disk: &Path) -> Result<()> {
+        let owner = self.owner(kept)?;
         let ticket = self
             .caches
             .open(&owner, disk, self.mke2fs)
             .context("cannot provide the caches")?;
-        self.tickets.borrow_mut().insert(key.to_owned(), ticket);
+        self.tickets.borrow_mut().insert(owner, ticket);
         Ok(())
     }
 
-    pub fn keep(&self, key: &str, disk: &Path) -> Result<()> {
+    pub fn keep(&self, kept: Kept, disk: &Path) -> Result<()> {
         let tickets = self.tickets.borrow();
-        if let Some(ticket) = tickets.get(key)
+        if let Some(ticket) = tickets.get(&self.owner(kept)?)
             && !self.caches.save(ticket, disk)?
         {
-            let which = if tickets.len() > 1 {
-                format!(" with the key '{key}'")
-            } else {
-                String::new()
+            let which = match kept {
+                Kept::ServiceData(data) => data.title.to_owned(),
+                Kept::Caches(key) if tickets.len() > 1 => {
+                    format!("the caches with the key '{key}'")
+                }
+                Kept::Caches(_) => "the caches".to_owned(),
             };
             notice(format!(
-                "the caches{which} were deleted during this session, so its copy is not kept"
+                "{which} were deleted during this session, so its copy is not kept"
             ));
         }
         Ok(())
@@ -299,6 +311,12 @@ fn describe(owner: &Owner, lists: &mut Lists) -> String {
         Owner::Worktree { project, folder } => {
             format!("{}  worktree {}", path(project), path(folder))
         }
+        Owner::Service { project, name } if name == hotdesk_docker::NAME => {
+            format!("{}  Docker images", path(project))
+        }
+        Owner::Service { project, name } => {
+            format!("{}  service {}", path(project), printable(name))
+        }
     };
     let remark = match missing(owner) {
         None => return name,
@@ -334,7 +352,7 @@ pub fn shared_keys(cache: &Path) -> Result<Vec<String>> {
     let owners = caches_in(cache).list()?.into_iter();
     let keys = owners.filter_map(|saved| match saved.owner {
         Owner::Key(key) => Some(key),
-        Owner::Project(_) | Owner::Worktree { .. } => None,
+        Owner::Project(_) | Owner::Worktree { .. } | Owner::Service { .. } => None,
     });
     Ok(keys.collect())
 }
@@ -367,12 +385,13 @@ fn delete(caches: &Caches, folder: Option<&Path>, home: &Path) -> Result<()> {
         all if all.iter().all(|saved| is_worktree(&saved.owner)) => {
             format!("the worktree {}", folder.display())
         }
-        [first, others @ ..] => {
+        [first, ..] => {
             let project = first.owner.project().unwrap_or(&folder).display();
-            if others.is_empty() {
-                project.to_string()
-            } else {
+            let is_other = |saved: &Saved| matches!(saved.owner, Owner::Worktree { .. });
+            if deleted.len() > 1 && deleted.iter().any(is_other) {
                 format!("{project} and its worktrees")
+            } else {
+                project.to_string()
             }
         }
     };

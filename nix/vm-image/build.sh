@@ -24,6 +24,9 @@ echo 'agent::20000:0:99999:7:::' >> etc/shadow
 edit etc/shadow 's/^\([^:]*:[^:]*\):[0-9]*:/\1:20000:/'
 rm -f etc/{passwd,group,shadow,gshadow}-
 cp -r etc/skel home/agent
+# Buildx would invent an ID for each VM, and the build cache would get another copy of the same project each time.
+mkdir -p home/agent/.docker/buildx
+printf 0123456789abcdef > home/agent/.docker/buildx/.buildNodeID
 chown -R 1000:1000 home/agent
 chmod 700 home/agent
 # Only the host may use the empty passwords, and its sshd does not use PAM.

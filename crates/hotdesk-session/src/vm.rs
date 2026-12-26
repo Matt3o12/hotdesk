@@ -85,9 +85,8 @@ impl From<Error> for End {
     }
 }
 
-/// A disk of this session with all caches that have the same key
+/// A disk of this session that later ones get again
 pub struct CacheDisk {
-    pub key: String,
     pub path: PathBuf,
 }
 
@@ -277,16 +276,19 @@ impl Vm<'_> {
     }
 
     /// Stops everything in the VM, and then the VM itself. `keep` receives each of the disks with caches that has
-    /// changed. Returns those that are lost, because they are not complete, or because the user does not want to wait.
-    pub fn save_caches<'a>(
+    /// changed, with its position. Returns those that are lost, because they are not complete, or because the user does
+    /// not want to wait. `title` is what the user calls all of them.
+    pub fn save_caches(
         &mut self,
+        plan: &Plan,
         root: &Connection,
-        disks: &'a [CacheDisk],
-        keep: &dyn Fn(&CacheDisk) -> Result<()>,
-    ) -> Result<Vec<(&'a CacheDisk, Error)>> {
-        let mut slow = Slow::new();
-        let script = hotdesk_setup::SAVE_CACHES.as_ref();
-        let result = self.finish(script, root, SAVE_TIMEOUT, Some(&mut slow))?;
+        disks: &[CacheDisk],
+        title: &str,
+        keep: &dyn Fn(usize, &Path) -> Result<()>,
+    ) -> Result<Vec<(usize, Error)>> {
+        let mut slow = Slow::new(title);
+        let script = hotdesk_setup::save_caches(plan);
+        let result = self.finish(&script, root, SAVE_TIMEOUT, Some(&mut slow))?;
         let output = String::from_utf8_lossy(&result.output);
         let mut ready = Vec::new();
         let mut lost = Vec::new();
@@ -295,7 +297,7 @@ impl Vm<'_> {
                 Some(Saved::Unchanged) => continue,
                 // Nothing in the VM uses it any more, so this still holds if something else has failed after that.
                 Some(Saved::Ready) => {
-                    ready.push(disk);
+                    ready.push((position, disk));
                     continue;
                 }
                 Some(Saved::Failed(reason)) => {
@@ -306,7 +308,7 @@ impl Vm<'_> {
                     Ok(_) => anyhow!("the VM could not finish them"),
                 },
             };
-            lost.push((disk, reason));
+            lost.push((position, reason));
         }
         if ready.is_empty() {
             return Ok(lost);
@@ -317,10 +319,14 @@ impl Vm<'_> {
             self.signals.is_over()
         });
         if let Err(error) = stopped {
-            lost.extend(ready.into_iter().map(|disk| (disk, anyhow!("{error:#}"))));
+            lost.extend(
+                ready
+                    .into_iter()
+                    .map(|(position, _)| (position, anyhow!("{error:#}"))),
+            );
             return Ok(lost);
         }
-        for disk in ready {
+        for (position, disk) in ready {
             let stored = store_disk(&disk.path, self.signals, || {
                 slow.check();
                 self.signals.check_over()
@@ -330,9 +336,9 @@ impl Vm<'_> {
                     hotdesk_disk::is_clean(&disk.path)?,
                     "the VM has left their disk in a bad state"
                 );
-                keep(disk)
+                keep(position, &disk.path)
             });
-            lost.extend(kept.err().map(|error| (disk, error)));
+            lost.extend(kept.err().map(|error| (position, error)));
         }
         Ok(lost)
     }
@@ -476,13 +482,15 @@ struct Finished {
 
 /// Tells the user once if saving the caches takes long.
 struct Slow {
+    title: String,
     start: Instant,
     is_mentioned: bool,
 }
 
 impl Slow {
-    fn new() -> Self {
+    fn new(title: &str) -> Self {
         Self {
+            title: title.to_owned(),
             start: Instant::now(),
             is_mentioned: false,
         }
@@ -498,7 +506,10 @@ impl Slow {
             return Some(time);
         }
         self.is_mentioned = true;
-        notice("saving the caches takes a moment. Ctrl-C shows what is lost by quitting");
+        notice(format!(
+            "saving {} takes a moment. Ctrl-C shows what is lost by quitting",
+            self.title
+        ));
         None
     }
 }

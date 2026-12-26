@@ -2874,13 +2874,13 @@ class CacheTest(ProjectTest):
 
     # A busy host can take longer than usual, and hotdesk says so then.
     SAVING = (
-        "hotdesk: saving the caches takes a moment. Ctrl-C shows what is lost by "
-        "quitting\n"
+        r"hotdesk: saving the [\w ]+ takes a moment\. Ctrl-C shows what is lost by "
+        r"quitting\n"
     )
 
     def messages(self, stderr):
         """What hotdesk says, except that saving takes a moment."""
-        return stderr.decode().replace(self.SAVING, "", 1)
+        return re.sub(self.SAVING, "", stderr.decode(), count=1)
 
     def use(self, script, cwd=None):
         """Runs a script in a VM with the caches. Neither may complain."""
@@ -2910,6 +2910,13 @@ class CacheTest(ProjectTest):
         result = run("cache", *arguments, env=environment(), cwd=cwd or self.main)
         self.assertEqual(result.returncode, status, result.stderr)
         return result.stdout.decode(), result.stderr.decode()
+
+    def doctor(self):
+        """The status, and what it says about caches that can be cleaned up."""
+        result = run("doctor", env=environment())
+        text = re.sub(r"\n +", " ", result.stdout.decode())
+        lines = [line for line in text.splitlines() if "cache cleanup" in line]
+        return result.returncode, lines
 
     def space(self):
         """The space on the host that the caches of the project use."""
@@ -3130,6 +3137,20 @@ class ForcedExit(CacheTest):
                 self.assertIn("are not saved: a further signal", self.force(process))
                 self.assertEqual(self.use("cat rust/target/file"), "old\n")
 
+    def test_while_docker_images_are_saved(self):
+        self.configure(f"{self.TWO}\n[docker]\nenable = true")
+        images = DockerImages.IMAGES
+        self.assertEqual(self.use(f"{Docker.PREPARE}{images}"), "small\n")
+        process = self.start(f"docker tag small new\n{self.HANG}")
+        process.stdin.write(b"\n")
+        process.stdin.flush()
+        doing = "saving the caches and the Docker images"
+        self.assertIn(doing.encode(), process.stderr.readline())
+        self.interrupt(process, doing, "stay as they were")
+        self.assertIn("are not saved: a further signal", self.force(process))
+        output = self.use(f"{images}; cat rust/target/file")
+        self.assertEqual(output, "small\nold\n")
+
     def test_with_the_keyboard(self):
         variables = {"HOTDESK_PROJECT_CONFIG": self.file}
         command = ("shell", "-ec", self.HANG)
@@ -3193,7 +3214,7 @@ class ForcedExit(CacheTest):
                 begin = time.monotonic()
                 process.stdin.write(b"\n")
                 process.stdin.flush()
-                self.assertEqual(process.stderr.readline().decode(), self.SAVING)
+                self.assertRegex(process.stderr.readline().decode(), self.SAVING)
                 if case == "forced":
                     self.interrupt(process, "saving the caches", "stay as they were")
                     process.send_signal(signal.SIGINT)
@@ -3332,12 +3353,12 @@ class CacheLimits(CacheTest):
         self.assertNotIn(str(self.main), self.cache()[0])
 
     def test_the_number_of_keys_is_limited(self):
-        def configure(count):
+        def configure(count, more=""):
             lines = (
                 f'c{n} = {{ path = "~/c/{n}", key = "limit-{n}" }}'
                 for n in range(count)
             )
-            self.configure("\n".join(["[caches]", *lines]))
+            self.configure("\n".join(["[caches]", *lines, more]))
 
         # The project is the only folder of the host.
         configure(20)
@@ -3355,11 +3376,13 @@ class CacheLimits(CacheTest):
                 env = self.variables()
                 result = run("--rosetta", *options, *script, cwd=self.main, env=env)
                 self.assertEqual(result.stdout, b"/run/rosetta\n", result.stderr)
-        configure(21)
-        self.refuse("this one needs 1 and 21")
-        result = run("doctor", cwd=self.main, env=self.variables())
-        self.assertEqual(result.returncode, 1)
-        self.assertIn(b"this one needs 1 and 21", result.stdout)
+        # The images of Docker need a disk too.
+        for count, more in (21, ""), (20, "[docker]\nenable = true"):
+            configure(count, more)
+            self.refuse("this one needs 1 and 21")
+            result = run("doctor", cwd=self.main, env=self.variables())
+            self.assertEqual(result.returncode, 1)
+            self.assertIn(b"this one needs 1 and 21", result.stdout)
         for number in range(20):
             self.cache("delete", "--key", f"limit-{number}")
 
@@ -3691,14 +3714,7 @@ class CacheCommand(CacheTest):
         _, stderr = self.cache("cleanup", "--dry")
         self.assertIn("there are no caches of projects or worktrees that", stderr)
 
-        def doctor():
-            """The status, and what it says about caches that can be cleaned up."""
-            result = run("doctor", env=environment())
-            text = re.sub(r"\n +", " ", result.stdout.decode())
-            lines = [line for line in text.splitlines() if "cache cleanup" in line]
-            return result.returncode, lines
-
-        self.assertEqual(doctor(), (0, []))
+        self.assertEqual(self.doctor(), (0, []))
         shutil.rmtree(tree)
         shutil.rmtree(other)
         before = self.cache()[0]
@@ -3708,7 +3724,7 @@ class CacheCommand(CacheTest):
         gone, project = output.splitlines()
         self.assertIn(f"worktree {tree}  (the worktree no longer exists, but", gone)
         self.assertRegex(project, r"\[2J  \(the project no longer exists\)$")
-        status, lines = doctor()
+        status, lines = self.doctor()
         self.assertEqual((status, len(lines)), (0, 1), lines)
         self.assertRegex(lines[0], "^info +caches +those of projects and worktrees")
         self.assertEqual(self.cache("list")[0], before)
@@ -3716,7 +3732,7 @@ class CacheCommand(CacheTest):
         output, stderr = self.cache("cleanup", "--force")
         self.assertEqual(output.splitlines(), [gone, project])
         self.assertIn("these caches were deleted", stderr)
-        self.assertEqual(doctor(), (0, []))
+        self.assertEqual(self.doctor(), (0, []))
         # What still exists stays.
         lines = [
             line for line in self.cache()[0].splitlines() if str(self.main) in line
@@ -5975,6 +5991,234 @@ class Docker(CacheTest):
         self.assertEqual(list((self.main / "rust/target").iterdir()), [])
 
 
+class DockerImages(CacheTest):
+    """Images and the build cache are kept like a cache, and nothing else of Docker is."""
+
+    IMAGES = "docker images --format '{{ .Repository }}' | sort | xargs"
+
+    def setUp(self):
+        super().setUp()
+        self.configure("[docker]\nenable = true")
+        self.use(f"{Docker.PREPARE}{self.IMAGES}")
+
+    def saved(self):
+        """The space that the images of the project use, if any are saved."""
+        for line in self.cache()[0].splitlines():
+            if line.endswith(f"  {self.main}  Docker images"):
+                number, unit = line.split()[:2]
+                return float(number) * {"kB": 1e3, "MB": 1e6, "GB": 1e9}[unit]
+        return None
+
+    def test_only_images_and_builds_come_back(self):
+        (self.main / "Dockerfile").write_text(
+            "FROM small\nRUN date +%s%N > /built\nCMD cat /built\n"
+        )
+        build = "docker build -q -t built . > /dev/null; docker run --rm built"
+        settings = """
+            docker info --format '{{ .Labels }} {{ .Swarm.LocalNodeState }}'
+            docker ps -aq | wc -l
+            docker volume ls -q | wc -l
+            docker network ls -q | wc -l
+            sudo ls /var/lib/docker/image/overlay2/layerdb/mounts | wc -l
+            cat ~/.docker/config.json /etc/docker/daemon.json 2> /dev/null | wc -l
+        """
+        before = self.use(f"""{build}
+            {settings}
+            mkdir -p ~/.docker
+            echo '{{"psFormat": "table"}}' > ~/.docker/config.json
+            sudo mkdir -p /etc/docker
+            echo '{{"labels": ["own=1"]}}' | sudo tee /etc/docker/daemon.json > /dev/null
+            sudo systemctl restart docker
+            docker volume create volume > /dev/null
+            docker network create network > /dev/null
+            docker swarm init --advertise-addr 127.0.0.1 > /dev/null
+            # It ignores requests to end, and Docker starts it again when it is gone.
+            docker run -d --name old --restart always -v volume:/v -v "$PWD:/work" small sh -c '
+                trap "" TERM; touch /v/file /work/started; while :; do sleep 0.1; done' > /dev/null
+            until [ -e started ]; do sleep 0.05; done
+        """)
+        after = self.use(f"""{build}
+            {settings}
+            docker run --name old -v volume:/v small ls /v
+        """)
+        # The same layer, so nothing was built again
+        self.assertEqual(after, before)
+        self.assertEqual(before.splitlines()[1:], ["[] inactive", *"00300"])
+
+    def test_who_wins(self):
+        tree = self.worktree(self.main, "tree")
+        other = self.repository("other")
+        wait = "docker info > /dev/null; echo ready; read -r _; docker tag small"
+        one, two = self.start(f"{wait} one"), self.start(f"{wait} two", cwd=tree)
+        # It runs containers, but changes no image.
+        reader = self.start(
+            "docker run -d small sleep 100 > /dev/null; echo ready; read -r _"
+        )
+        self.assertEqual(self.end(two), "")
+        self.assertEqual(self.end(one), "")
+        self.assertEqual(self.end(reader), "")
+        # Sessions without Docker have nothing to do with them.
+        self.configure(self.TWO)
+        self.use("touch rust/target/file; [ ! -e /var/lib/docker/image ]")
+        self.configure("[docker]\nenable = true")
+        self.assertEqual(self.use(self.IMAGES, cwd=tree), "one small\n")
+        self.assertEqual(self.use(self.IMAGES, cwd=other), "\n")
+
+    def test_space_is_given_back(self):
+        before = self.saved()
+        self.use("""
+            head -c 300M /dev/urandom > /tmp/large
+            tar -C /tmp -c large | docker import - large > /dev/null
+        """)
+        self.assertGreater(self.saved(), before + 300e6)
+        # Only an image that nobody uses can be deleted, which includes containers that are gone.
+        self.use("docker run -d large nothing > /dev/null 2>&1 || true")
+        self.use("docker rmi small > /dev/null; docker image prune -af > /dev/null")
+        self.assertLess(self.saved(), 100e6)
+
+    def test_the_command(self):
+        self.assertIsNotNone(self.saved())
+        # One that still runs does not bring them back.
+        process = self.start(
+            "docker tag small new; echo ready; read -r _",
+        )
+        _, message = self.cache("delete")
+        self.assertIn(f"deleted the caches of {self.main} (", message)
+        self.assertIn("the Docker images were deleted during this", self.end(process))
+        self.assertIsNone(self.saved())
+        # Without an image, there is nothing to save.
+        self.use("docker info > /dev/null")
+        self.assertIsNone(self.saved())
+        self.use("docker volume create volume > /dev/null")
+        self.assertIsNone(self.saved())
+
+    def test_a_link_at_the_end(self):
+        process = self.start("""
+            docker tag small new
+            sudo systemctl stop docker.socket docker
+            mkdir -p ~/outside/folder
+            sudo sh -c 'cd /var/lib/docker/image/overlay2/layerdb; rm -r mounts; ln -s "$0" mounts' ~/outside
+            echo ready; read -r _
+        """)
+        self.assertIn("there is a link instead of Docker's folder", self.end(process))
+        self.assertEqual(self.use(self.IMAGES), "small\n")
+
+    def test_which_builds_are_changes(self):
+        def build(name, *lines):
+            (self.main / name).write_text("\n".join(["FROM small", *lines]))
+            return f"docker build -q -t {name} -f {name} . > /dev/null 2>&1 || true"
+
+        def is_saved(script):
+            def disks():
+                return {file.stat().st_ino for file in CACHE.glob("caches/*/copy.img")}
+
+            before = disks()
+            self.assertNotEqual(before, set())
+            self.use(script)
+            return disks() != before
+
+        (self.main / "file").write_text("a")
+        mount = "RUN --mount=type=cache,target=/c"
+        good = build("good", "COPY file /file", f"{mount} echo a > /c/a")
+        self.assertTrue(is_saved(good))
+        self.assertFalse(is_saved(good))
+        self.assertFalse(is_saved(f"touch file; {good}; docker run --rm good ls"))
+        # It fails after it has filled a cache that was there before.
+        self.assertTrue(is_saved(build("bad", f"{mount} echo b > /c/b; false")))
+        self.assertTrue(
+            is_saved(build("other", f"{mount},id=new echo b > /c/b; false"))
+        )
+        self.assertTrue(is_saved(build("layer", "RUN echo > /new", "RUN false")))
+        self.assertTrue(is_saved(build("label", "LABEL a=b")))
+        # Docker only remembers the last Dockerfile of a folder, which can count once.
+        is_saved(good)
+        self.assertFalse(is_saved(good))
+
+    def test_a_vm_that_cannot_be_ended(self):
+        tools, end = self.tools_with_a_stuck_vm()
+        self.configure(f"{self.TWO}\n[docker]\nenable = true")
+        self.use("echo old > rust/target/file")
+        both = "the caches and the Docker images"
+        cases = {both: "; echo new > rust/target/file", "the Docker images": ""}
+        started = {}
+        for lost, change in cases.items():
+            script = f"docker tag small new{change}; echo ready; read -r _"
+            started[lost] = start(
+                *("shell", "-ec", script),
+                cwd=self.main,
+                env=self.variables(HOTDESK_TOOLS=tools),
+            )
+            self.assertEqual(started[lost].stdout.readline(), b"ready\n")
+        for process in started.values():
+            process.stdin.write(b"\n")
+            process.stdin.flush()
+        for lost, process in started.items():
+            with self.subTest(lost):
+                message = process.communicate(timeout=TIMEOUT)[1].decode()
+                self.assertEqual(process.returncode, 0)
+                self.assertIn("cannot end the VM's process", message)
+                line = f"hotdesk: {lost} of this session are not saved: "
+                self.assertEqual(message.count(line), 1, message)
+                self.assertEqual(message.count("not saved"), 1, message)
+        end()
+        output = self.use(f"{self.IMAGES}; cat rust/target/file")
+        self.assertEqual(output, "small\nold\n")
+
+    def test_containers_in_other_groups(self):
+        process = self.start("""
+            docker tag small new
+            docker run -d --cgroup-parent my.slice small sh -c '
+                trap "" TERM; while :; do sleep 0.1; done' > /dev/null
+            echo ready; read -r _
+        """)
+        begin = time.monotonic()
+        self.assertEqual(self.end(process), "")
+        self.assertLess(time.monotonic() - begin, 8)
+        self.assertEqual(self.use(self.IMAGES), "new small\n")
+
+    def test_cleanup(self):
+        other = self.repository("other")
+        self.use(
+            "tar -C /etc -c hostname | docker import - other > /dev/null", cwd=other
+        )
+        # What other tests have left behind
+        self.cache("cleanup", "--force")
+        self.assertEqual(self.doctor(), (0, []))
+        shutil.rmtree(other)
+        status, lines = self.doctor()
+        self.assertEqual((status, len(lines)), (0, 1), lines)
+        self.assertRegex(lines[0], r"[1-9][0-9.]* MB")
+        for how in "--dry", "--force":
+            (line,) = self.cache("cleanup", how)[0].splitlines()
+            gone = f"  {other}  Docker images  (the project no longer exists)"
+            self.assertTrue(line.endswith(gone), line)
+        self.assertEqual(self.doctor(), (0, []))
+        self.assertNotIn(str(other), self.cache()[0])
+        self.assertIsNotNone(self.saved())
+
+    def test_docker_that_does_not_stop_properly(self):
+        self.configure(f"{self.TWO}\n[docker]\nenable = true")
+        process = self.start("""
+            docker tag small new
+            echo new > rust/target/file
+            sudo mkdir -p /run/systemd/system/docker.service.d
+            printf '[Service]\\nRestart=no\\n' | sudo tee /run/systemd/system/docker.service.d/a.conf > /dev/null
+            sudo systemctl daemon-reload
+            sudo pkill -KILL dockerd
+            echo ready; read -r _
+        """)
+        stderr = self.end(process)
+        self.assertIn(
+            "hotdesk: the Docker images of this session are not saved: the VM could not "
+            "finish them (Docker has not stopped properly). The next one starts with "
+            "those from before\n",
+            stderr,
+        )
+        self.assertEqual(stderr.count("\n"), 1, stderr)
+        output = self.use(f"{self.IMAGES}; cat rust/target/file")
+        self.assertEqual(output, "small\nnew\n")
+
+
 class DockerInDevShell(DevShellTest):
     def test_only_the_session_and_all_of_its_programs_have_it(self):
         (self.project / "build.sh").write_text(f"{self.BUILD}\nls /run > $out/seen\n")
@@ -6229,6 +6473,36 @@ class Sessions(ConfigurationTest):
         self.end(self.begin())
         self.assertEqual(self.sessions_in_doctor(), [])
         self.end(session)
+
+    def test_while_docker_images_are_saved(self):
+        script = f"""{Docker.PREPARE}
+            printf '#!/bin/sh\\nsleep 100\\n' | sudo tee /usr/local/bin/fstrim > /dev/null
+            sudo chmod +x /usr/local/bin/fstrim
+            echo ready; read -r _
+        """
+        command = ("--docker", "shell", "-ec", script)
+        process = start(*command, cwd=self.main, env=self.variables())
+        self.assertEqual(process.stdout.readline(), b"ready\n")
+        process.stdin.write(b"\n")
+        process.stdin.flush()
+        self.assertIn(b"saving the Docker images", process.stderr.readline())
+        self.assertEqual(self.list(), [["main", str(self.main), "shell"]])
+        self.assertEqual(self.sessions_in_doctor(), [])
+        process.kill()
+        process.wait()
+        self.assert_no_session()
+        # On Linux, the VM ends by itself, and doctor does not mention what is just changing.
+        wait_until(lambda: len(self.sessions_in_doctor()) == 1, "no hint")
+        # Nothing was saved, and the next start removes the rest.
+        result = run(
+            *("--docker", "shell", "-c", "docker images -q | wc -l"),
+            cwd=self.main,
+            env=self.variables(),
+        )
+        self.assertEqual((result.stdout, result.stderr), (b"0\n", b""))
+        self.assertEqual(self.sessions_in_doctor(), [])
+        self.assertEqual(runs(self.cache), [])
+        process.communicate(timeout=TIMEOUT)
 
     def assert_starts(self, found, expected):
         self.assertEqual(len(found), len(expected), found)

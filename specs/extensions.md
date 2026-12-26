@@ -138,11 +138,14 @@ enable = true   # default: false
 - **Everywhere else in the VM, also in [caches](storage.md), files belong to the user of the container.** The agent
   may need `sudo` to change or delete them.
 - **A session does not wait for containers when it ends.** They are stopped without a warning, like a computer that loses
-  power. Caches that they use are still saved, with everything that was written until then.
+  power. Caches that they use are still saved, with everything that was written until then. Docker itself gets the time to
+  stop properly, because its images would not be complete otherwise.
 - **A dev shell is the wrong place for it.** An engine needs a system service, user ID ranges
   and network rules, which a dev shell cannot set up.
-- **At first, everything disappears with the VM.** Later, downloaded images are kept between the sessions of a
-  project. Containers and volumes always start fresh.
+- **Images and the build cache are kept** for later sessions, see [storage](storage.md#docker-images). This needs no
+  setting.
+- **Everything else starts fresh:** containers, volumes, networks, logins and settings of Docker, whatever was running at
+  the end. A new session therefore never runs something that an earlier one has left behind.
 - **Only sessions have it.** The VM that prepares a dev shell does not.
 - **There is no login for private registries.** It will come from the host's side of the network, so that the VM never sees
   it.

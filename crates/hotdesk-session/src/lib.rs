@@ -20,7 +20,7 @@ use std::{
 use anyhow::{Context, Error, Result, anyhow, ensure};
 use hotdesk_disk::{Progress, Template};
 use hotdesk_notice::notice;
-use hotdesk_rules::{Access, Mount, Plan, USER};
+use hotdesk_rules::{Access, Kept, Mount, Plan, USER};
 use hotdesk_run::{Run, State as RunState, descriptions, find, remove_dead};
 use hotdesk_running::{Newcomer, PREPARING, Session};
 use hotdesk_ssh::{Connection, Program};
@@ -78,18 +78,18 @@ pub struct Setup<'a> {
     pub plan: &'a Plan,
     /// Something to find out at the end.
     pub question: Option<Question<'a>>,
-    /// The disks for the caches in the plan. They are not used if there are none.
+    /// The disks for what the plan keeps. They are not used if there are none.
     pub caches: Option<Caches<'a>>,
 }
 
-/// Where the disks with caches come from and go to. There is one for each key.
+/// Where the disks come from and go to that later sessions get again. There is one for each [`Kept`] of the plan.
 #[derive(Clone)]
 pub struct Caches<'a> {
-    /// Creates the disk for this key at this path.
-    pub open: &'a dyn Fn(&str, &Path) -> Result<()>,
-    /// Receives the disk for this key at the end and moves it, if the session has changed something on it. The VM is
+    /// Creates this disk at this path.
+    pub open: &'a dyn Fn(Kept, &Path) -> Result<()>,
+    /// Receives this disk at the end and moves it, if the session has changed something on it. The VM is
     /// gone by then, and the disk is complete and stored for certain. It is deleted if it is not moved.
-    pub keep: &'a dyn Fn(&str, &Path) -> Result<()>,
+    pub keep: &'a dyn Fn(Kept, &Path) -> Result<()>,
 }
 
 /// A script that runs in the VM after the program has ended. The agent has controlled the VM until then,
@@ -141,8 +141,8 @@ struct State {
     /// What the VM says to the question at the end.
     /// It is an error if the user did not want to wait.
     answer: Option<Result<Vec<u8>>>,
-    /// The keys of caches that are lost, and why
-    lost_caches: Vec<(String, String)>,
+    /// Which disks of [`Plan::kept`] are lost, and why
+    lost: Vec<(usize, String)>,
     /// The terminal belongs to hotdesk again.
     has_left: bool,
 }
@@ -213,9 +213,9 @@ pub fn run(setup: &Setup, signals: &Signals) -> Result<Outcome> {
     if let Some(Err(_)) = state.answer {
         notice("what the next session should remember is lost, because you did not want to wait");
     }
-    for (caches, reason) in summarize(&state.lost_caches, setup.plan.cache_keys().len()) {
+    for (what, reason) in summarize(&state.lost, &setup.plan.kept()) {
         notice(format!(
-            "{caches} are not saved: {reason}. The next one starts with those from before"
+            "{what} are not saved: {reason}. The next one starts with those from before"
         ));
     }
     // Otherwise, there is another start.
@@ -228,18 +228,40 @@ pub fn run(setup: &Setup, signals: &Signals) -> Result<Outcome> {
     outcome(result, signals)
 }
 
-/// Which caches are lost, and why. Says it only once if that is the same for all disks of the session.
-fn summarize(lost: &[(String, String)], disks: usize) -> Vec<(String, &str)> {
+/// What the user calls the content of these disks.
+fn title(kept: &[Kept]) -> String {
+    let mut titles: Vec<_> = kept
+        .iter()
+        .map(|kept| match kept {
+            Kept::Caches(_) => "the caches",
+            Kept::ServiceData(data) => data.title,
+        })
+        .collect();
+    titles.dedup();
+    titles.join(" and ")
+}
+
+/// What is lost, and why. Says it only once if that is the same for all disks of the session.
+fn summarize<'a>(lost: &'a [(usize, String)], kept: &[Kept]) -> Vec<(String, &'a str)> {
     if let [(_, reason), others @ ..] = lost
-        && lost.len() == disks
+        && lost.len() == kept.len()
         && others.iter().all(|(_, other)| other == reason)
     {
-        return vec![("the caches of this session".to_owned(), reason)];
+        return vec![(format!("{} of this session", title(kept)), reason)];
     }
+    let keys = kept.iter().filter(|kept| matches!(kept, Kept::Caches(_)));
+    let has_keys = keys.count() > 1;
     lost.iter()
-        .map(|(key, reason)| {
-            let caches = format!("the caches of this session with the key '{key}'");
-            (caches, reason.as_str())
+        .filter_map(|(position, reason)| {
+            let kept = *kept.get(*position)?;
+            let what = title(&[kept]);
+            let what = match kept {
+                Kept::Caches(key) if has_keys => {
+                    format!("{what} of this session with the key '{key}'")
+                }
+                _ => format!("{what} of this session"),
+            };
+            Some((what, reason.as_str()))
         })
         .collect()
 }
@@ -497,29 +519,28 @@ fn run_in_vm(
     terminal: &Terminal,
     state: &mut State,
 ) -> Result<End> {
-    let caches = setup
-        .caches
-        .as_ref()
-        .filter(|_| !setup.plan.caches.is_empty());
+    let kept = setup.plan.kept();
+    let caches = setup.caches.as_ref().filter(|_| !kept.is_empty());
     ensure!(
-        caches.is_some() || setup.plan.caches.is_empty(),
+        caches.is_some() || kept.is_empty(),
         "there is no disk for the caches"
     );
+    let title = caches.map(|_| title(&kept));
+    let title = title.as_deref();
     let mut extra = Vec::new();
     if let Some(caches) = caches {
-        for (position, key) in setup.plan.cache_keys().into_iter().enumerate() {
+        for (position, &kept) in kept.iter().enumerate() {
             extra.push(Extra {
                 file: format!("caches-{position}.img"),
                 serial: Some(hotdesk_setup::cache_disk(position)),
-                create: Box::new(move |disk| (caches.open)(key, disk)),
+                create: Box::new(move |disk| (caches.open)(kept, disk)),
             });
         }
     }
     let prestart = Prestart::new(setup, &extra, signals)?;
-    let cache_disks = extra.iter().zip(setup.plan.cache_keys());
-    let cache_disks: Vec<_> = cache_disks
-        .map(|(extra, key)| CacheDisk {
-            key: key.to_owned(),
+    let cache_disks: Vec<_> = extra
+        .iter()
+        .map(|extra| CacheDisk {
             path: prestart.run.path().join(&extra.file),
         })
         .collect();
@@ -550,10 +571,10 @@ fn run_in_vm(
         .unwrap_or_else(|end| end);
     state.connected = login.exists();
     signals.set_vm(vm.run.vm_process()?);
-    signals.begin_step(match (state.connected, caches) {
-        (false, _) => Step::CLEANING_UP,
-        (true, None) => Step::STORING,
-        (true, Some(_)) => Step::STORING_BEFORE_CACHES,
+    signals.begin_step(if state.connected {
+        Step::storing(title)
+    } else {
+        Step::CLEANING_UP
     });
     // The program can write until its connection ends.
     drop(client);
@@ -571,33 +592,31 @@ fn run_in_vm(
     // Otherwise, the VM does not answer.
     if !state.unsaved {
         if let Some(question) = &setup.question {
-            signals.begin_step(match caches {
-                Some(_) => Step::ASKING_BEFORE_CACHES,
-                None => Step::ASKING,
-            });
+            signals.begin_step(Step::asking(title));
             state.answer = vm.answer(question.script, &root);
         }
-        signals.begin_step(match caches {
-            Some(_) => Step::SAVING_CACHES,
-            None => Step::CLEANING_UP,
-        });
+        signals.begin_step(title.map_or(Step::CLEANING_UP, Step::saving));
     }
     // This stops everything in the VM, so it comes last.
     if let Some(caches) = caches {
-        let keep = |disk: &CacheDisk| (caches.keep)(&disk.key, &disk.path);
-        let lost = flushed.and_then(|()| vm.save_caches(&root, &cache_disks, &keep));
-        state.lost_caches = match lost {
+        let keep = |position: usize, disk: &Path| match kept.get(position) {
+            Some(kept) => (caches.keep)(*kept, disk),
+            None => Ok(()),
+        };
+        let what = title.unwrap_or_default();
+        let lost =
+            flushed.and_then(|()| vm.save_caches(setup.plan, &root, &cache_disks, what, &keep));
+        state.lost = match lost {
             Ok(lost) => lost
                 .into_iter()
-                .map(|(disk, reason)| (disk.key.clone(), format!("{reason:#}")))
+                .map(|(position, reason)| (position, format!("{reason:#}")))
                 .collect(),
-            Err(reason) => cache_disks
-                .into_iter()
-                .map(|disk| (disk.key, format!("{reason:#}")))
+            Err(reason) => (0..kept.len())
+                .map(|position| (position, format!("{reason:#}")))
                 .collect(),
         };
         // Otherwise, nobody has said yet what is lost.
-        if !state.unsaved && state.lost_caches.is_empty() {
+        if !state.unsaved && state.lost.is_empty() {
             signals.begin_step(Step::CLEANING_UP);
         }
     }
@@ -606,7 +625,7 @@ fn run_in_vm(
 
 fn prepare_in_vm(setup: &Setup, preparation: &Preparation, signals: &Signals) -> Result<End> {
     ensure!(
-        setup.plan.caches.is_empty(),
+        setup.plan.kept().is_empty(),
         "a VM that prepares its disk must not see caches"
     );
     let clone_other = |original: &PathBuf| Extra {
@@ -696,27 +715,51 @@ fn read_cmdline(image: &Path) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hotdesk_rules::ServiceData;
     use std::fs::File;
 
     #[test]
     fn the_same_reason_is_only_given_once() {
-        let lost = |list: &[(&str, &str)], disks| {
-            let own = |(key, reason): &(&str, &str)| ((*key).to_owned(), (*reason).to_owned());
+        let data = ServiceData {
+            name: "service",
+            title: "the data",
+            folder: "/data".into(),
+            kept: &[],
+            finish: "",
+        };
+        let all = [
+            Kept::Caches(":repo"),
+            Kept::Caches("a"),
+            Kept::ServiceData(&data),
+        ];
+        let lost = |kept: &[Kept], list: &[(usize, &str)]| {
+            let own = |(position, reason): &(usize, &str)| (*position, (*reason).to_owned());
             let lost: Vec<_> = list.iter().map(own).collect();
-            let summary = summarize(&lost, disks).into_iter();
+            let summary = summarize(&lost, kept).into_iter();
             summary
-                .map(|(caches, reason)| format!("{caches}: {reason}"))
+                .map(|(what, reason)| format!("{what}: {reason}"))
                 .collect::<Vec<_>>()
         };
-        assert_eq!(lost(&[], 1), [""; 0]);
-        let all = ["the caches of this session: full"];
-        assert_eq!(lost(&[(":repo", "full")], 1), all);
-        assert_eq!(lost(&[(":repo", "full"), ("a", "full")], 2), all);
+        assert_eq!(lost(&all[..1], &[]), [""; 0]);
+        let caches = "the caches of this session: full";
+        assert_eq!(lost(&all[..1], &[(0, "full")]), [caches]);
+        assert_eq!(lost(&all[..2], &[(0, "full"), (1, "full")]), [caches]);
         let a = "the caches of this session with the key 'a': full";
-        assert_eq!(lost(&[("a", "full")], 2), [a]);
+        assert_eq!(lost(&all[..2], &[(1, "full")]), [a]);
         assert_eq!(
-            lost(&[("a", "full"), (":repo", "gone")], 2),
+            lost(&all[..2], &[(1, "full"), (0, "gone")]),
             [a, "the caches of this session with the key ':repo': gone"]
+        );
+        assert_eq!(
+            lost(&all, &[(0, "full"), (1, "full"), (2, "full")]),
+            ["the caches and the data of this session: full"]
+        );
+        // With a single key, nobody has to know it.
+        let two = [all[0], all[2]];
+        assert_eq!(lost(&two, &[(0, "full")]), [caches]);
+        assert_eq!(
+            lost(&two, &[(1, "full")]),
+            ["the data of this session: full"]
         );
     }
 

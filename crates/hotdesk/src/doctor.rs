@@ -624,7 +624,9 @@ impl Session<'_> {
         };
         let check = |config: &Config| {
             let git = git.clone();
-            let inputs = Inputs::new(config, self.settings, folders, state, git, Vec::new())?;
+            // The other extensions make no difference here.
+            let docker = hotdesk_docker::rules(config.docker.enable.value);
+            let inputs = Inputs::new(config, self.settings, folders, state, git, docker)?;
             inputs.plan(&[])
         };
         let mut config = self.configuration.config.clone();
@@ -640,7 +642,7 @@ impl Session<'_> {
             claude,
             ..
         } = planned;
-        if let Err(error) = check_devices(plan.mounts.len(), plan.cache_keys().len()) {
+        if let Err(error) = check_devices(plan.mounts.len(), plan.kept().len()) {
             report.problem("folders", &error);
         }
         report.warnings(topic, warnings);
@@ -767,10 +769,11 @@ fn check_config(config: &Config, claude: &[Rule]) -> Result<()> {
         variables.combine(Vec::new()).rules,
         files::places(config, Path::new(ANY_HOME), claude.to_vec())?,
         caches::places(config)?,
+        hotdesk_docker::rules(config.docker.enable.value),
     ];
     let plan = Plan::new(rules.concat())?;
     // Every session sees at least the project.
-    check_devices(1, plan.cache_keys().len())?;
+    check_devices(1, plan.kept().len())?;
     hotdesk_ssh::check_variables(&plan.variables)
 }
 

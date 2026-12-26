@@ -1,6 +1,7 @@
 //! What happens when the user does not want to wait for the end of a session.
 
 use std::{
+    borrow::Cow,
     io::{ErrorKind, Read, Write},
     os::unix::net::UnixStream,
     sync::{
@@ -39,43 +40,51 @@ const GRACE: Duration = Duration::from_secs(1);
 const MESSAGE: Duration = Duration::from_millis(200);
 
 /// What hotdesk does at the end of a session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Step {
-    pub doing: &'static str,
+    doing: Cow<'static, str>,
     /// What is lost without the rest of it
-    pub loss: Option<&'static str>,
+    loss: Option<Cow<'static, str>>,
 }
 
 impl Step {
-    pub const STORING: Self = Self {
-        doing: "making sure that your folders contain everything",
-        loss: Some("what programs have written last may be missing in your folders"),
-    };
-    pub const STORING_BEFORE_CACHES: Self = Self {
-        loss: Some(
-            "the caches of this session are lost, and what programs have written last may be missing in your folders",
-        ),
-        ..Self::STORING
-    };
-    pub const ASKING: Self = Self {
-        doing: "reading what to remember for the next session",
-        loss: Some("it is not remembered"),
-    };
-    pub const ASKING_BEFORE_CACHES: Self = Self {
-        loss: Some("it is not remembered, and the caches of this session are lost"),
-        ..Self::ASKING
-    };
-    pub const SAVING_CACHES: Self = Self {
-        doing: "saving the caches",
-        loss: Some("those that are not saved yet stay as they were before this session"),
-    };
     pub const CLEANING_UP: Self = Self {
-        doing: "cleaning up",
+        doing: Cow::Borrowed("cleaning up"),
         loss: None,
     };
 
-    fn warning(self) -> String {
-        let loss = self.loss.map(|loss| format!(", but then {loss}"));
+    /// `kept` is what the session saves after this, such as "the caches", if anything.
+    pub fn storing(kept: Option<&str>) -> Self {
+        let loss = "what programs have written last may be missing in your folders";
+        Self {
+            doing: "making sure that your folders contain everything".into(),
+            loss: Some(match kept {
+                Some(kept) => format!("{kept} of this session are lost, and {loss}").into(),
+                None => loss.into(),
+            }),
+        }
+    }
+
+    pub fn asking(kept: Option<&str>) -> Self {
+        let loss = "it is not remembered";
+        Self {
+            doing: "reading what to remember for the next session".into(),
+            loss: Some(match kept {
+                Some(kept) => format!("{loss}, and {kept} of this session are lost").into(),
+                None => loss.into(),
+            }),
+        }
+    }
+
+    pub fn saving(kept: &str) -> Self {
+        Self {
+            doing: format!("saving {kept}").into(),
+            loss: Some("those that are not saved yet stay as they were before this session".into()),
+        }
+    }
+
+    fn warning(&self) -> String {
+        let loss = self.loss.as_ref().map(|loss| format!(", but then {loss}"));
         format!(
             "still {}. Pressing Ctrl-C again quits at once{}",
             self.doing,
@@ -83,8 +92,8 @@ impl Step {
         )
     }
 
-    fn farewell(self) -> String {
-        let loss = self.loss.map(|loss| format!(". Now {loss}"));
+    fn farewell(&self) -> String {
+        let loss = self.loss.as_ref().map(|loss| format!(". Now {loss}"));
         format!(
             "quitting while still {}{}",
             self.doing,
@@ -132,7 +141,7 @@ impl Ending {
 
     fn step(&self) -> Step {
         let step = self.step.lock().unwrap_or_else(PoisonError::into_inner);
-        step.unwrap_or(Step::CLEANING_UP)
+        step.clone().unwrap_or(Step::CLEANING_UP)
     }
 
     /// Waits for the user in the background, whatever the rest of hotdesk does. Each signal makes `requests` readable.
@@ -238,8 +247,8 @@ mod tests {
         // This one has ended the session.
         sender.write_all(&[0]).unwrap();
         let ending = Arc::new(Ending::new());
-        assert!(ending.set_step(Step::STORING));
-        assert!(!ending.set_step(Step::SAVING_CACHES));
+        assert!(ending.set_step(Step::storing(None)));
+        assert!(!ending.set_step(Step::saving("the caches")));
         let (messages, shown) = channel();
         let work = spawn({
             let ending = Arc::clone(&ending);
@@ -301,12 +310,12 @@ mod tests {
             "still cleaning up. Pressing Ctrl-C again quits at once"
         );
         assert_eq!(
-            Step::STORING.warning(),
+            Step::storing(None).warning(),
             "still making sure that your folders contain everything. Pressing Ctrl-C again quits at once, but then \
              what programs have written last may be missing in your folders"
         );
         assert_eq!(
-            Step::SAVING_CACHES.farewell(),
+            Step::saving("the caches").farewell(),
             "quitting while still saving the caches. Now those that are not saved yet stay as they were before this \
              session"
         );

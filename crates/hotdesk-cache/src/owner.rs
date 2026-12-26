@@ -13,6 +13,7 @@ use sha2::{Digest, Sha256};
 const KEY: &str = "key";
 const PROJECT: &str = "project";
 const WORKTREE: &str = "worktree";
+const SERVICE: &str = "service";
 
 /// All sessions with the same one share the disk.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -23,6 +24,8 @@ pub enum Owner {
     Project(PathBuf),
     /// A single worktree
     Worktree { project: PathBuf, folder: PathBuf },
+    /// What a service has stored in the VMs of a project, for all of its worktrees
+    Service { project: PathBuf, name: String },
 }
 
 impl Owner {
@@ -30,7 +33,9 @@ impl Owner {
     pub fn project(&self) -> Option<&Path> {
         match self {
             Self::Key(_) => None,
-            Self::Project(project) | Self::Worktree { project, .. } => Some(project),
+            Self::Project(project)
+            | Self::Worktree { project, .. }
+            | Self::Service { project, .. } => Some(project),
         }
     }
 
@@ -45,6 +50,13 @@ impl Owner {
                 project.as_os_str().as_bytes(),
                 b"\0",
                 folder.as_os_str().as_bytes(),
+            ]
+            .concat(),
+            Self::Service { project, name } => [
+                b"\0service\0",
+                project.as_os_str().as_bytes(),
+                b"\0",
+                name.as_bytes(),
             ]
             .concat(),
         };
@@ -65,6 +77,10 @@ impl Owner {
                 fs::write(folder.join(WORKTREE), worktree.as_os_str().as_bytes())?;
                 fs::write(folder.join(PROJECT), project.as_os_str().as_bytes())?;
             }
+            Self::Service { project, name } => {
+                fs::write(folder.join(SERVICE), name)?;
+                fs::write(folder.join(PROJECT), project.as_os_str().as_bytes())?;
+            }
         }
         Ok(())
     }
@@ -79,6 +95,9 @@ impl Owner {
             return Some(Self::Key(key));
         }
         let project = path(PROJECT)?;
+        if let Ok(name) = fs::read_to_string(folder.join(SERVICE)) {
+            return Some(Self::Service { project, name });
+        }
         Some(match path(WORKTREE) {
             Some(folder) => Self::Worktree { project, folder },
             None => Self::Project(project),
@@ -96,6 +115,10 @@ mod tests {
             project: project.into(),
             folder: folder.into(),
         };
+        let service = |project: &str, name: &str| Owner::Service {
+            project: project.into(),
+            name: name.into(),
+        };
         let owners = [
             Owner::Key("a".into()),
             Owner::Key(":global".into()),
@@ -104,6 +127,8 @@ mod tests {
             worktree("/a", "/a"),
             worktree("/a", "/b"),
             worktree("/b", "/a"),
+            service("/a", "/b"),
+            service("/a", "b"),
         ];
         for (position, owner) in owners.iter().enumerate() {
             let folder = tempfile::tempdir().unwrap();

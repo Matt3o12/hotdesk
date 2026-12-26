@@ -20,6 +20,7 @@
 #     marker, and earlier connections are closed.
 #   - Docker does not run. Starting docker.socket is enough: the first program that connects to it starts the
 #     rest. The user agent may use it. All data is in /var/lib/docker.
+#     It can be used in another VM.
 {
   lib,
   buildEnv,

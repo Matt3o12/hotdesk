@@ -1,5 +1,5 @@
 # Functions for the setup script. They show the caches at their places. All caches with the same key are folders on
-# one disk, which is mounted once.
+# one disk, which is mounted once. What a service has stored works in the same way.
 #
 # An agent may have put links on the disk or into the project. That is why every path has to be the real
 # one, before and after something is mounted there.
@@ -11,14 +11,25 @@ fail() {
   exit 1
 }
 
-# $1: the number of the disk, $2: the key of its caches. What follows is about this disk, until start_caches. The host
-# has given it a name, because its place among the disks can change.
+# $1: the number of the disk, $2: the key of its caches. What follows is about this disk, until start_caches.
 open_caches() {
-  number=$1
   case $2 in
     :repo | :worktree) remedy="'hotdesk cache delete'" ;;
     *) remedy="'hotdesk cache delete --key $2'" ;;
   esac
+  open_disk "$1" "the caches with the key '$2'"
+}
+
+# $1: the number of the disk, $2: what the user calls its content
+open_service_data() {
+  remedy="'hotdesk cache delete'"
+  open_disk "$1" "$2"
+}
+
+# $1: the number of the disk, $2: what is on it. The host has given it a name, because its place among the disks can
+# change.
+open_disk() {
+  number=$1
   disk=
   for serial in /sys/block/*/serial; do
     id=
@@ -29,12 +40,12 @@ open_caches() {
       disk=${disk##*/}
     fi
   done
-  [ -n "$disk" ] || fail "the disk with the caches is missing"
+  [ -n "$disk" ] || fail "the disk with $2 is missing"
   mkdir -p "$caches/$number"
   # Reading should not count as a change. The host stores the disk only after the VM is gone, so nothing
   # in here has to wait until something is stored for certain.
   mount -t ext4 -o noatime,noinit_itable,nobarrier "/dev/$disk" "$caches/$number" ||
-    fail "the caches with the key '$2' are damaged. $remedy deletes them"
+    fail "$2 are damaged. $remedy deletes them"
 }
 
 # $1: name, $2: where it should appear. Runs before this folder is created.
@@ -67,6 +78,19 @@ show_cache() {
   if [ "$(realpath -e -- "$2")" != "$2" ] || [ ! "$2" -ef "$folder" ]; then
     fail "the cache '$1' cannot be at $2, because something else has changed this folder"
   fi
+}
+
+# $1: the folder of the service, others: what stays in there. It is on the VM's own disk, where no agent has been yet.
+show_service_data() {
+  target=$1
+  shift
+  folder=$caches/$number/data
+  if [ -L "$folder" ] || [ ! -d "$folder" ]; then
+    rm -rf -- "$folder"
+  fi
+  mkdir -p -- "$folder" "$target"
+  keep_only "$folder" "$@"
+  mount --bind -- "$folder" "$target"
 }
 
 # Remembers how much was written up to now. Everything after that is a change.

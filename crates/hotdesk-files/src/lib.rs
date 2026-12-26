@@ -79,7 +79,7 @@ pub fn check_place(place: &Path, others: &[Rule]) -> Result<()> {
             Rule::Placeholder(path) => (path, "is needed for another file"),
             Rule::Link(link) => (&link.path, "leads to a folder of the host"),
             Rule::Cache(cache) => (&cache.target, "is a cache"),
-            Rule::Variable(..) | Rule::Script(_) => continue,
+            Rule::Variable(..) | Rule::Script(_) | Rule::ServiceData(_) => continue,
         };
         ensure!(
             !place.starts_with(other) && !other.starts_with(place),

@@ -4,7 +4,7 @@ VMs are thrown away, so everything that should be reused is kept on the host. Al
 can be deleted at any time, at the cost of a slower next start. Nothing here is the only copy of
 the user's work.
 
-Of a session itself, only [caches](#simple-cache), [what Nix has built](#nix-builds) and mounted folders, such as the
+Of a session itself, only [caches](#simple-cache), [Docker images](#docker-images), [what Nix has built](#nix-builds) and mounted folders, such as the
 project and the agent's state, survive.
 
 ## Decisions of the user
@@ -136,6 +136,29 @@ a repository.
 - **Shared caches suit downloads**, which are the same for all projects.
 - **Deleting the caches of a project includes those of its worktrees**, but not those that other projects can use. These
   are deleted by naming their key, see [cli](cli.md#commands).
+
+## Docker images
+
+_Milestone "Containers"._ Each session with [Docker](extensions.md#docker) keeps its images and its build cache for later
+ones. They are handled like a cache with the key `:repo`: all worktrees of a repository share them, each session starts
+with its own copy, and the one that ends last wins. Two sessions that download images at the same time therefore only
+keep those of one.
+
+- **They are on a disk of their own**, because they can take many GB. A session without Docker neither needs nor changes
+  them, and a problem with one disk does not affect the other. It counts for the limit of keys and folders.
+- **Only images, their names and the results of builds stay.** This is a list of what stays, not of what is removed. The
+  VM deletes everything else from its copy before Docker can start, whatever an earlier session has put there. No
+  container, volume or network comes back, nothing starts by itself, and Docker always has the settings of a new VM.
+- **Worktrees are not protected from each other**, as with the shared Git folder. An earlier session can change what is in
+  the images. It can also make Docker change or delete whatever the next session may write to, also in another worktree.
+- **A session that has not changed them does not save**, even if it has run containers, or builds whose results were all
+  there before. A build that fails counts if it has stored something for the next one.
+- **They are only saved once Docker has stopped properly.** If it does not do that in time, they stay as they were, and
+  hotdesk says so.
+- **There is no size limit.** `docker image prune` and `docker builder prune` in a session make them smaller. The host
+  gets the space back when this session ends, unless one that still runs has a copy.
+- `hotdesk cache` [shows and deletes them](cli.md#commands). If Docker cannot read them and does not start in any session,
+  `hotdesk cache delete` helps.
 
 ## Nix builds
 

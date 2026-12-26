@@ -5,11 +5,12 @@
 use std::{
     collections::BTreeSet,
     ffi::{OsStr, OsString},
+    iter,
     os::unix::ffi::OsStringExt,
     path::Path,
 };
 
-use hotdesk_rules::{Access, HOME, Plan, USER};
+use hotdesk_rules::{Access, HOME, Kept, Plan, USER};
 use hotdesk_ssh::quote;
 
 /// The name of a mount for the VM and the platform. It depends on the position in the plan.
@@ -30,12 +31,14 @@ const TUNNEL: &str = "hotdesk-tunnel.service";
 /// Holds the files that cover others.
 const COVERS: &str = "/etc/hotdesk/covers";
 
-/// How the VM recognises a disk with caches: by its position in [`Plan::cache_keys`]. The platform has to pass this on as
+/// How the VM recognises a disk with caches: by its position in [`Plan::kept`]. The platform has to pass this on as
 /// its name, for which there are 20 bytes.
 pub fn cache_disk(position: usize) -> String {
     format!("hotdesk-cache-{position}")
 }
 
+/// A function for both scripts
+const KEEP_ONLY: &str = include_str!("keep-only.sh");
 const MOUNT_CACHES: &str = include_str!("mount-caches.sh");
 
 /// `mkdir` gets this many folders at once. All arguments together must not be too long.
@@ -177,7 +180,22 @@ pub fn flush(plan: &Plan) -> OsString {
 
 /// A script for the end of a session with caches. It stops everything that still runs. [`Saved`] understands what it
 /// prints.
-pub const SAVE_CACHES: &str = include_str!("save-caches.sh");
+pub fn save_caches(plan: &Plan) -> OsString {
+    let mut script = Script(OsString::new());
+    for (position, kept) in plan.kept().into_iter().enumerate() {
+        if let Kept::ServiceData(data) = kept {
+            script.0.push(format!("finish_{position}="));
+            script.line(&[data.finish.as_ref()]);
+            script.0.push(format!("kept_{position}="));
+            script.line(&[data.kept.join(" ").as_ref()]);
+        }
+    }
+    script.0.push(KEEP_ONLY);
+    script.0.push(SAVE_CACHES);
+    script.0
+}
+
+const SAVE_CACHES: &str = include_str!("save-caches.sh");
 
 /// What the VM says about a disk with caches at the end
 #[derive(Debug, PartialEq, Eq)]
@@ -189,7 +207,7 @@ pub enum Saved {
 }
 
 impl Saved {
-    /// `output` is what [`SAVE_CACHES`] has printed so far, and `position` that of the disk. Nothing if it does not say
+    /// `output` is what the script of [`save_caches`] has printed so far, and `position` that of the disk. Nothing if it does not say
     /// anything about this one.
     pub fn find(output: &str, position: usize) -> Option<Self> {
         // The last line can be incomplete.
@@ -218,23 +236,41 @@ impl Script {
 
     /// Comes after everything else, because a cache can be in a shared folder.
     fn show_caches(&mut self, plan: &Plan) {
-        if !plan.caches.is_empty() {
+        let disks = plan.kept();
+        if !disks.is_empty() {
+            self.0.push(KEEP_ONLY);
             self.0.push(MOUNT_CACHES);
         }
-        for (position, key) in plan.cache_keys().into_iter().enumerate() {
-            self.0.push(format!("open_caches {position} "));
-            self.line(&[key.as_ref()]);
-            for cache in plan.caches.iter().filter(|cache| cache.key == key) {
-                let words = [OsStr::new(&cache.name), cache.target.as_os_str()];
-                self.0.push("check_place ");
-                self.line(&words);
-                self.0.push("create_place ");
-                self.line(&[cache.target.as_os_str(), USER.as_ref()]);
-                self.0.push("show_cache ");
-                self.line(&[&words[..], &[USER.as_ref()]].concat());
+        for (position, kept) in disks.into_iter().enumerate() {
+            match kept {
+                Kept::Caches(key) => {
+                    self.0.push(format!("open_caches {position} "));
+                    self.line(&[key.as_ref()]);
+                    for cache in plan.caches.iter().filter(|cache| cache.key == key) {
+                        self.show_cache(&cache.name, &cache.target);
+                    }
+                }
+                Kept::ServiceData(data) => {
+                    self.0.push(format!("open_service_data {position} "));
+                    self.line(&[data.title.as_ref()]);
+                    self.0.push("show_service_data ");
+                    let kept = data.kept.iter().map(OsStr::new);
+                    let words: Vec<_> = iter::once(data.folder.as_os_str()).chain(kept).collect();
+                    self.line(&words);
+                }
             }
             self.0.push("start_caches\n");
         }
+    }
+
+    fn show_cache(&mut self, name: &str, target: &Path) {
+        let words = [OsStr::new(name), target.as_os_str()];
+        self.0.push("check_place ");
+        self.line(&words);
+        self.0.push("create_place ");
+        self.line(&[target.as_os_str(), USER.as_ref()]);
+        self.0.push("show_cache ");
+        self.line(&[&words[..], &[USER.as_ref()]].concat());
     }
 
     /// Creates folders with their parents. Those in the home folder belong to the user.
@@ -264,7 +300,7 @@ impl Script {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hotdesk_rules::{Cache, File, Link, Mount};
+    use hotdesk_rules::{Cache, File, Link, Mount, ServiceData};
     use std::{
         fs,
         os::unix::fs::{PermissionsExt, symlink},
@@ -640,6 +676,107 @@ mod tests {
         let (success, output) = run_in(&root, &script);
         let log = fs::read_to_string(root.join("log")).unwrap();
         (success, output, log)
+    }
+
+    /// Runs the script for a service that ends like this, and for another disk.
+    fn finish(script: &'static str) -> String {
+        let (_folder, root) = temporary();
+        for (number, disk) in [(0, "vdb"), (1, "vdc")] {
+            fs::create_dir_all(root.join(format!("run/hotdesk/caches/{number}/data"))).unwrap();
+            write(
+                &root,
+                &format!("sys/block/{disk}/stat"),
+                "1 2 3 4 5 6 9 8\n",
+            );
+        }
+        write(&root, "run/hotdesk/caches/start", "0 vdb 1\n1 vdc 1\n");
+        write(&root, "proc/self/cgroup", "0::/own\n");
+        let plan = Plan {
+            caches: vec![Cache {
+                name: "a".into(),
+                key: ":repo".into(),
+                target: "/p/a".into(),
+                within: "/p".into(),
+            }],
+            service_data: vec![ServiceData {
+                name: "it",
+                title: "the data",
+                folder: "/var/lib/it".into(),
+                kept: &["one", "two"],
+                finish: script,
+            }],
+            ..Plan::default()
+        };
+        assert_eq!(
+            lines(&plan)[lines(&plan).len() - 3..],
+            [
+                "open_service_data 1 'the data' ",
+                "show_service_data '/var/lib/it' 'one' 'two' ",
+                "start_caches"
+            ]
+        );
+        let (success, output) = run_in(
+            &root,
+            &format!(
+                "sync() {{ :; }}; fstrim() {{ :; }}; perl() {{ :; }}\n\
+                 timeout() {{ shift; command timeout 1 \"$@\"; }}\n{}",
+                save_caches(&plan).into_string().unwrap()
+            ),
+        );
+        assert!(success, "{output}");
+        // Both disks are saved at the same time.
+        let mut lines: Vec<_> = output.lines().collect();
+        lines.sort_unstable();
+        lines.join("\n")
+    }
+
+    #[test]
+    fn only_listed_folders_of_a_service_stay() {
+        let (_folder, root) = temporary();
+        for path in [
+            "one/a",
+            "two b/a",
+            "one two/a",
+            "three/one/a",
+            ".hidden/a",
+            "..x/a",
+            "file",
+        ] {
+            write(&root, &format!("data/{path}"), "");
+        }
+        write(&root, "outside/a", "");
+        symlink("../outside", root.join("data/two")).unwrap();
+        let folder = root.join("data");
+        let script = format!(
+            "set -eu\n{KEEP_ONLY}\nkeep_only {} one two file",
+            folder.display()
+        );
+        // Also if there is nothing to do
+        for _ in 0..2 {
+            assert_eq!(run_in(&root, &script), (true, String::new()));
+            let left = fs::read_dir(&folder).unwrap();
+            let left: Vec<_> = left.map(|entry| entry.unwrap().file_name()).collect();
+            assert_eq!(left, ["one"]);
+        }
+        assert!(folder.join("one/a").exists() && root.join("outside/a").exists());
+    }
+
+    #[test]
+    fn a_service_decides_whether_its_data_is_saved() {
+        assert_eq!(
+            finish("echo \"it's\" done; basename \"$PWD\""),
+            "0 ready\n1 ready"
+        );
+        assert_eq!(finish("echo unchanged"), "0 ready\n1 unchanged");
+        assert_eq!(finish("echo a; echo stuck; exit 1"), "0 ready\n1 stuck");
+        assert_eq!(
+            finish("mkfifo pipe; echo a; cat pipe"),
+            "0 ready\n1 it took too long"
+        );
+        assert_eq!(
+            finish("false; echo b"),
+            "0 ready\n1 the service has not stopped"
+        );
     }
 
     #[test]

@@ -91,7 +91,11 @@ impl<'a> Inputs<'a> {
             hotdesk_ssh::check_variables(&plan.variables)?;
         }
         let files = Files::new(config, reader, &settings.home, others)?;
-        let caches = caches::rules(config, folders, &[git.clone(), files.places()].concat())?;
+        let caches = caches::rules(
+            config,
+            folders,
+            &[git.clone(), files.places(), extensions.clone()].concat(),
+        )?;
         Ok(Self {
             settings,
             folders,

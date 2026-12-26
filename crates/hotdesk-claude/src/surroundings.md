@@ -35,6 +35,10 @@ https://HOST:PORT` shows the reason in the answer of the proxy, whatever the por
   in the same way, with `hotdesk --docker` or the section `[docker]`. With it, `docker`, Compose and Buildx
   work without `sudo`. If it does not start, `sudo journalctl -u docker` shows the reason. After that is corrected,
   `sudo systemctl reset-failed docker.service docker.socket` and `sudo systemctl start docker.socket` help.
+- Images and the build cache of Docker are kept for later sessions of the project. Containers, volumes, networks and
+  logins are not. Tell the user if data in a volume matters. `docker image prune` frees space.
+  If Docker cannot read them and does not start, `sudo find /var/lib/docker -mindepth 1 -delete` deletes them. After
+  that, the two commands above help. They are only saved again after a session that has changed something in Docker.
 - Containers reach the network without a proxy. Do not pass `HTTPS_PROXY` to them: its address only exists
   outside of containers.
 - A container that does not run seems to exist as well, and connections to its name succeed. So do not wait for an
