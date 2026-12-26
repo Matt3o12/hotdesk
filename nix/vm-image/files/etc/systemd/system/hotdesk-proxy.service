@@ -1,6 +1,8 @@
 [Unit]
 Description=Pass on connections to the proxy on the host, over vsock
 DefaultDependencies=no
+# However often it crashes, the VM needs it.
+StartLimitIntervalSec=0
 
 [Service]
 # It gets the socket on which programs connect as its standard input.
