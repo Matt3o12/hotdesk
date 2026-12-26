@@ -281,6 +281,17 @@ fn look_at_sessions(cache: &Path, report: &mut Report) {
                     name(session)
                 ),
             ),
+            Oddity::Stuck(session, pid, folder) => (
+                Status::Warning,
+                format!(
+                    "the VM of {} was killed, but the system cannot end its process {pid}, which can still use memory. \
+                     Once it is gone, the next start of any session deletes its files. If it stays, only a restart of \
+                     the computer helps. If {pid} is another program by now, which can happen after a restart, you can \
+                     delete {} yourself",
+                    name(session),
+                    printable(&folder.display().to_string())
+                ),
+            ),
             Oddity::OnlyFiles(session) => (
                 Status::Info,
                 format!(

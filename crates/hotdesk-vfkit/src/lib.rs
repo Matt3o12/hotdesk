@@ -4,7 +4,7 @@ mod shared;
 
 use std::{
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
 };
 
 use anyhow::{Context, Result, bail, ensure};
@@ -123,14 +123,13 @@ impl Backend for Vfkit {
     /// Only vfkit can ask Apple's framework. It does so before it looks at the option for the clock, which is wrong
     /// here, so there is never a VM.
     fn check_nesting(&self) -> Result<()> {
-        let output = Command::new(&self.program)
-            .args(["--log-level", "error"])
-            .args(["--kernel", "/dev/null", "--initrd", "/dev/null"])
-            .args(["--kernel-cmdline", "none", "--nested"])
-            .args(["--timesync", WRONG_OPTION])
-            .stdin(Stdio::null())
-            .output()
-            .with_context(|| format!("cannot run {}", self.program.display()))?;
+        let output = hotdesk_vm::output(
+            Command::new(&self.program)
+                .args(["--log-level", "error"])
+                .args(["--kernel", "/dev/null", "--initrd", "/dev/null"])
+                .args(["--kernel-cmdline", "none", "--nested"])
+                .args(["--timesync", WRONG_OPTION]),
+        )?;
         let errors = String::from_utf8_lossy(&output.stderr);
         // The rest is its usage text.
         let reason = errors.lines().next().unwrap_or("no reason given");
@@ -148,18 +147,17 @@ impl Backend for Vfkit {
     /// so there is never a VM.
     fn check_translator(&self) -> Result<()> {
         check_macos(macos_version())?;
-        let output = Command::new(&self.program)
-            .args(["--log-level", "error"])
-            // A Linux kernel would have to be a real one.
-            .args(["--bootloader", "efi,variable-store=/dev/null"])
-            .args(["--device", "rosetta,mountTag=rosetta"])
-            .arg("--device")
-            .arg(format!(
-                "virtio-fs,sharedDir={MISSING_FOLDER},mountTag=missing"
-            ))
-            .stdin(Stdio::null())
-            .output()
-            .with_context(|| format!("cannot run {}", self.program.display()))?;
+        let output = hotdesk_vm::output(
+            Command::new(&self.program)
+                .args(["--log-level", "error"])
+                // A Linux kernel would have to be a real one.
+                .args(["--bootloader", "efi,variable-store=/dev/null"])
+                .args(["--device", "rosetta,mountTag=rosetta"])
+                .arg("--device")
+                .arg(format!(
+                    "virtio-fs,sharedDir={MISSING_FOLDER},mountTag=missing"
+                )),
+        )?;
         let errors = String::from_utf8_lossy(&output.stderr);
         // The rest is its usage text.
         let reason = errors.lines().next().unwrap_or("no reason given");

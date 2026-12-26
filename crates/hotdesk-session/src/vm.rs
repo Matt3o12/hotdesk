@@ -27,6 +27,9 @@ const SSH_ERROR: u8 = 255;
 /// How long to look for the reason when the connection is lost.
 const LOST_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// How long to wait for the end of what a VM has written whose process is gone.
+const LAST_OUTPUT_TIMEOUT: Duration = Duration::from_secs(1);
+
 /// How long the VM may take to finish writing to folders of the host. Usually this is a matter of
 /// milliseconds.
 const FLUSH_TIMEOUT: Duration = Duration::from_secs(10);
@@ -34,6 +37,10 @@ const FLUSH_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long the VM may take to stop everything that still runs and to finish writing to the disk with the
 /// caches. After a large build, that can be a lot.
 const SAVE_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// How long the process of a killed VM may take to end if there are caches to save. On a busy computer, one with much
+/// memory can need a while, and giving up loses them.
+const CACHES_KILL_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The user is told if saving the caches takes longer.
 const NOTICEABLE: Duration = Duration::from_secs(1);
@@ -107,9 +114,12 @@ impl Vm<'_> {
             return Err(End::Stopped);
         }
         if let Some(status) = self.run.vm_exit()? {
-            // The process is gone, so this ends.
-            while self.console.reader().is_some() {
-                self.console.read();
+            // The process is gone, so this ends, unless the system cannot end one of its helpers.
+            let end = Instant::now() + LAST_OUTPUT_TIMEOUT;
+            while self.console.reader().is_some() && Instant::now() < end {
+                if self.signals.wait(self.console.reader(), Some(end))? {
+                    self.console.read();
+                }
             }
             if !self.console.is_crashed() {
                 return Err(self.lost(&format!("the VM has stopped ({status})")));
@@ -301,7 +311,15 @@ impl Vm<'_> {
         if ready.is_empty() {
             return Ok(lost);
         }
-        self.run.stop_vm();
+        // Otherwise, it could still write to them.
+        let stopped = self.run.stop_vm_within(CACHES_KILL_TIMEOUT, &mut || {
+            slow.check();
+            self.signals.is_over()
+        });
+        if let Err(error) = stopped {
+            lost.extend(ready.into_iter().map(|disk| (disk, anyhow!("{error:#}"))));
+            return Ok(lost);
+        }
         for disk in ready {
             let stored = store_disk(&disk.path, self.signals, || {
                 slow.check();

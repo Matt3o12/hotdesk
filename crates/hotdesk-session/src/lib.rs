@@ -291,6 +291,9 @@ pub fn running(cache: &Path) -> Running {
 pub enum Oddity {
     /// Its hotdesk is gone, but its VM still runs. The next start ends it.
     OnlyVm(Option<Session>),
+    /// Its hotdesk is gone, but the system cannot end the process of its VM, which has this ID. Its files stay as long,
+    /// in this folder.
+    Stuck(Option<Session>, u32, PathBuf),
     /// Its hotdesk is gone, and only files are left. The next start deletes them.
     OnlyFiles(Option<Session>),
     /// It runs, but [`running`] does not contain it.
@@ -328,6 +331,7 @@ fn look_for_oddities(cache: &Path) -> Vec<(Option<PathBuf>, Oddity)> {
         let session = description.and_then(Session::read);
         let oddity = match run.state {
             RunState::OnlyVm => Oddity::OnlyVm(session),
+            RunState::Stuck(pid) => Oddity::Stuck(session, pid, run.folder.clone()),
             RunState::Dead => Oddity::OnlyFiles(session),
             RunState::Alive if session.is_some() || description == Some(PREPARING) => return None,
             RunState::Alive => Oddity::Unknown,

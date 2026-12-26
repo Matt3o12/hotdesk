@@ -102,7 +102,8 @@ with the first problem.
   projects and worktrees that no longer exist, and answers about such projects. Caches can share space with each other.
   This is only a hint, neither a problem nor a warning.
 - **It finds what is left of sessions that have crashed.** If only files are left, this is a hint. If a VM still runs without
-  its hotdesk, this is a warning, because it uses memory. The next start of any session removes both. It also mentions
+  its hotdesk, this is a warning, because it uses memory. The next start of any session removes both. A VM that the
+  operating system [cannot end](vm-runtime.md#the-end-of-a-session) is a warning of its own. It also mentions
   sessions that run but do not appear in the [list](#running-sessions), such as those of an older hotdesk,
   and what it cannot read.
 - **It changes nothing and asks nothing**, and shows no secrets.

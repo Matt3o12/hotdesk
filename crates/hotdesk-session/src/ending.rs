@@ -153,7 +153,7 @@ impl Ending {
             let step = self.step();
             // Before anything that could fail. Nothing else stops it on a Mac.
             if let Some(vm) = &*self.vm.lock().unwrap_or_else(PoisonError::into_inner)
-                && let Err(error) = vm.kill()
+                && let Err(error) = vm.kill(&|| false)
             {
                 say(format!("cannot stop the VM: {error:#}"));
             }

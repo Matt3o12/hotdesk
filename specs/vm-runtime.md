@@ -89,6 +89,12 @@ Usually, nobody notices that. If it takes longer, the same rule applies to all o
 
 During the session, Ctrl-C belongs to the program in the VM. While a VM starts, one is enough.
 
+Sometimes, the operating system cannot end the process of a VM, even if it is killed. hotdesk waits a few seconds, says
+which process it is, and goes on or ends without it. If there are caches to save, it waits longer, because they are lost
+if the VM does not end. The files of the VM stay until the process is gone, and the next start after that removes them.
+Other starts do not wait for it. Another program can get the same process ID later, above all after a restart of the
+computer. hotdesk leaves it alone, and the files stay. `hotdesk doctor` says which folder the user can delete then.
+
 ## Terminal
 
 The session behaves like a local one: colours, resizing, Ctrl-C, clipboard and piped

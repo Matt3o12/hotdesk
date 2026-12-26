@@ -3,11 +3,14 @@
 use std::{
     os::fd::OwnedFd,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
-    thread::available_parallelism,
+    process::{Command, Output, Stdio},
+    sync::mpsc::channel,
+    thread::{available_parallelism, spawn},
+    time::Duration,
 };
 
-use anyhow::{Context, ensure};
+use anyhow::{Context, bail, ensure};
+use rustix::process::{Pid, Signal, kill_process};
 
 /// A VM as the rest of hotdesk sees it.
 #[derive(Debug, Clone)]
@@ -71,13 +74,42 @@ pub fn check_devices(shares: usize, disks: usize) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// How long a program may take that only answers a question
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Runs a program that ends by itself, and returns its result and what it says. Fails if it does not end.
+pub fn output(command: &mut Command) -> anyhow::Result<Output> {
+    output_within(command, ANSWER_TIMEOUT)
+}
+
+fn output_within(command: &mut Command, timeout: Duration) -> anyhow::Result<Output> {
+    let name = command.get_program().display().to_string();
+    let child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("cannot run {name}"))?;
+    let pid = child.id();
+    let (sender, receiver) = channel();
+    // Not even killing it helps for certain, so nobody waits for this thread.
+    spawn(move || sender.send(child.wait_with_output()));
+    if let Ok(output) = receiver.recv_timeout(timeout) {
+        return output.with_context(|| format!("cannot run {name}"));
+    }
+    // It has only just not ended, so this is still its ID.
+    if let Some(pid) = i32::try_from(pid).ok().and_then(Pid::from_raw) {
+        let _ = kill_process(pid, Signal::KILL);
+    }
+    bail!(
+        "{name} (process {pid}) did not end within {} seconds",
+        timeout.as_secs()
+    )
+}
+
 /// Fails if a program that a backend needs does not run. It has to know the option `--version`.
 pub fn check_program(program: &Path) -> anyhow::Result<()> {
-    let output = Command::new(program)
-        .arg("--version")
-        .stdin(Stdio::null())
-        .output()
-        .with_context(|| format!("cannot run {}", program.display()))?;
+    let output = output(Command::new(program).arg("--version"))?;
     ensure!(
         output.status.success(),
         "{} does not work ({}): {}",
@@ -210,5 +242,19 @@ mod tests {
         // It fails with every argument.
         assert!(check("false").is_err());
         assert!(check("true").is_ok());
+    }
+
+    #[test]
+    fn a_program_that_does_not_end_is_given_up() {
+        let script = |script| {
+            let mut command = Command::new("sh");
+            command.args(["-c", script]);
+            output_within(&mut command, Duration::from_millis(300))
+        };
+        assert_eq!(script("echo error >&2").unwrap().stderr, b"error\n");
+        let error = script("exec sleep 60").unwrap_err().to_string();
+        assert!(error.contains("did not end within"), "{error}");
+        // The process that is left keeps the output open.
+        assert!(script("sleep 5 & exec sleep 60").is_err());
     }
 }

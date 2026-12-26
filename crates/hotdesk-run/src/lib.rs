@@ -8,6 +8,9 @@
 //!   killed, the VM goes on. The process ID is only used while the lock is held: its owner is
 //!   alive then, so the ID cannot belong to another process by now.
 //!
+//! Sometimes, the system cannot end a process that was killed. Then `vm` says so after the process ID. The folder stays
+//! until that process is gone, but nobody waits for it a second time.
+//!
 //! Whoever only wants to know whether somebody holds one of them tries a shared lock. Several can do this at once and
 //! never take each other for the owner.
 
@@ -24,14 +27,18 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, Error, Result, ensure};
-use rustix::process::{Pid, Signal, kill_process};
+use anyhow::{Context, Error, Result, anyhow, ensure};
+use hotdesk_notice::notice;
+use rustix::process::{Pid, Signal, kill_process, test_kill_process};
 
 const RUN_LOCK: &str = "lock";
 const VM_LOCK: &str = "vm";
 
 /// What a run says about itself. Runs of older versions do not have it.
 const DESCRIPTION: &str = "session.json";
+
+/// What the file of the VM's process says after the process ID if the system could not end it
+const STUCK: &str = "stuck\n";
 
 /// A file that is not ready
 const NEW: &str = "new";
@@ -50,6 +57,8 @@ const KILL_TIMEOUT: Duration = Duration::from_secs(5);
 pub struct Run {
     path: PathBuf,
     vm: Option<Child>,
+    /// The system cannot end the VM's process.
+    is_stuck: bool,
     _lock: File,
 }
 
@@ -70,6 +79,7 @@ impl Run {
         let run = Self {
             path,
             vm: None,
+            is_stuck: false,
             _lock: lock,
         };
         let described = run.describe(runs, describe);
@@ -127,46 +137,140 @@ impl Run {
 
     /// For somebody who has to stop the VM without this run, if it has been started.
     pub fn vm_process(&self) -> Result<VmProcess> {
-        Ok(VmProcess(File::open(self.path.join(VM_LOCK))?))
+        Ok(VmProcess::open(&self.path)?)
     }
 
     /// Stops the VM and waits until its process is gone. The folder stays, with what the VM has written.
-    pub fn stop_vm(&mut self) {
+    ///
+    /// If the system cannot end the process, this fails and tells the user, both after a moment. From then on, it fails
+    /// at once.
+    pub fn stop_vm(&mut self) -> Result<()> {
+        self.stop_vm_within(KILL_TIMEOUT, &mut || false)
+    }
+
+    /// The same for somebody who needs the VM to be gone, and has the patience to wait longer for that. Waits no longer
+    /// than usual once `hurry` returns true.
+    pub fn stop_vm_within(
+        &mut self,
+        patience: Duration,
+        hurry: &mut dyn FnMut() -> bool,
+    ) -> Result<()> {
+        // Missing if somebody has deleted the folder. The VM still has to end.
+        let process = self.vm_process().ok();
+        let is_locked = || {
+            let process = process.as_ref();
+            process.is_some_and(|process| is_held(&process.0).unwrap_or(false))
+        };
+        let start = Instant::now();
         if let Some(vm) = &mut self.vm {
             // Fails if it has already ended.
             let _ = vm.kill();
-            let _ = vm.wait();
+            // It can release its lock and still not end, or the other way round if a part of it is left.
+            while matches!(vm.try_wait(), Ok(None)) || is_locked() {
+                let limit = if hurry() { KILL_TIMEOUT } else { patience };
+                if self.is_stuck || start.elapsed() > limit {
+                    let error = cannot_end(Some(vm.id()));
+                    if !self.is_stuck {
+                        self.is_stuck = true;
+                        let _ = process.as_ref().map(VmProcess::mark_as_stuck);
+                        notice(format!(
+                            "{error:#}. Its files stay in {} until a later start finds that it is gone",
+                            self.path.display()
+                        ));
+                    }
+                    return Err(error);
+                }
+                sleep(Duration::from_millis(1));
+            }
         }
+        self.is_stuck = false;
+        Ok(())
     }
+}
+
+fn cannot_end(pid: Option<u32>) -> Error {
+    let pid = pid.map(|pid| format!(" {pid}")).unwrap_or_default();
+    anyhow!("the system cannot end the VM's process{pid}, although hotdesk has killed it")
 }
 
 /// The process of a VM. Its lock stays the same, also if another run uses the name of the folder again.
 #[derive(Debug)]
 pub struct VmProcess(File);
 
+/// What the file of a VM's process says
+struct Written {
+    /// Missing for a moment after the process has started
+    pid: Option<Pid>,
+    is_stuck: bool,
+}
+
 impl VmProcess {
-    /// Kills the process if it still runs, and waits until it is gone.
-    pub fn kill(&self) -> Result<()> {
+    /// The process of the run in this folder. Fails with "not found" if it has never started.
+    fn open(run: &Path) -> io::Result<Self> {
+        let mut options = File::options();
+        options.read(true).write(true);
+        options.open(run.join(VM_LOCK)).map(Self)
+    }
+
+    fn read(&self) -> io::Result<Written> {
+        let mut content = [0; 32];
+        let length = self.0.read_at(&mut content, 0)?;
+        let content = content.get(..length).unwrap_or_default();
+        // The newline shows that the number is complete.
+        let (pid, rest) = str::from_utf8(content)
+            .ok()
+            .and_then(|text| text.split_once('\n'))
+            .unwrap_or_default();
+        Ok(Written {
+            pid: pid.parse().ok().and_then(Pid::from_raw),
+            is_stuck: rest == STUCK,
+        })
+    }
+
+    /// Lets nobody wait for it again.
+    fn mark_as_stuck(&self) -> io::Result<()> {
+        let written = self.read()?;
+        if let Some(pid) = written.pid
+            && !written.is_stuck
+        {
+            let text = format!("{}\n{STUCK}", pid.as_raw_nonzero());
+            self.0.write_all_at(text.as_bytes(), 0)?;
+        }
+        Ok(())
+    }
+
+    /// The process ID if the system could not end the process, and it still exists. It may have released its lock. In
+    /// that case, the ID can belong to another process of the user by now, so this must not be a reason to kill it.
+    fn stuck(&self) -> io::Result<Option<u32>> {
+        let Written { pid, is_stuck } = self.read()?;
+        let exists =
+            |pid: &Pid| is_held(&self.0).map(|held| held || test_kill_process(*pid).is_ok());
+        match pid.filter(|_| is_stuck) {
+            Some(pid) if exists(&pid)? => Ok(Some(pid.as_raw_nonzero().get().unsigned_abs())),
+            _ => Ok(None),
+        }
+    }
+
+    /// Kills the process if it still runs, and waits until it is gone. Gives up soon after `stopped` returns true, and
+    /// at once if somebody has already waited in vain.
+    pub fn kill(&self, stopped: &dyn Fn() -> bool) -> Result<()> {
         let start = Instant::now();
         loop {
             // Somebody who only looks must not count as the owner, because the process ID could be another one's by now.
             if !is_held(&self.0)? {
                 return Ok(());
             }
-            // Empty for a moment after the process has started. The newline shows that the number is
-            // complete.
-            let mut content = [0; 32];
-            let length = self.0.read_at(&mut content, 0)?;
-            if let Some(pid) = content
-                .get(..length)
-                .and_then(|content| str::from_utf8(content).ok()?.strip_suffix('\n'))
-                .and_then(|text| text.parse().ok())
-                .and_then(Pid::from_raw)
-            {
+            let Written { pid, is_stuck } = self.read()?;
+            if let Some(pid) = pid {
                 // Fails if it has just ended, and then the lock is free.
                 let _ = kill_process(pid, Signal::KILL);
             }
-            ensure!(start.elapsed() < KILL_TIMEOUT, "its VM does not stop");
+            if is_stuck || start.elapsed() > KILL_TIMEOUT {
+                self.mark_as_stuck()?;
+                let pid = pid.map(|pid| pid.as_raw_nonzero().get().unsigned_abs());
+                return Err(cannot_end(pid));
+            }
+            ensure!(!stopped(), "its VM has not ended yet");
             sleep(Duration::from_millis(5));
         }
     }
@@ -174,7 +278,10 @@ impl VmProcess {
 
 impl Drop for Run {
     fn drop(&mut self) {
-        self.stop_vm();
+        // What still belongs to a process has to stay. A later start deletes it.
+        if self.stop_vm().is_err() {
+            return;
+        }
         // Without the lock, another start could take the half-deleted folder for a dead run,
         // remove it, and use its name again. This would then delete the folder of a live run.
         //
@@ -194,6 +301,8 @@ pub enum State {
     Alive,
     /// hotdesk is gone, but its VM still runs.
     OnlyVm,
+    /// hotdesk is gone, but the system cannot end the VM's process with this ID.
+    Stuck(u32),
     /// Only files are left.
     Dead,
 }
@@ -272,11 +381,13 @@ fn look_at(run: &Path) -> io::Result<Found> {
     // Another run can get the same folder in the meantime. In this order, the first lock is still that of the run before,
     // which is dead, so nobody takes the description for one of a run that is alive. The rest can be from the new one.
     let lock = File::open(run.join(RUN_LOCK))?;
-    let vm = if_exists(File::open(run.join(VM_LOCK)))?;
+    let vm = if_exists(VmProcess::open(run))?;
     let description = if_exists(fs::read(run.join(DESCRIPTION)))?;
     let state = if is_held(&lock)? {
         State::Alive
-    } else if vm.is_some_and(|vm| is_held(&vm).unwrap_or(false)) {
+    } else if let Some(pid) = vm.as_ref().and_then(|vm| vm.stuck().ok()?) {
+        State::Stuck(pid)
+    } else if vm.is_some_and(|vm| is_held(&vm.0).unwrap_or(false)) {
         State::OnlyVm
     } else {
         State::Dead
@@ -304,7 +415,8 @@ fn if_exists<T>(result: io::Result<T>) -> io::Result<Option<T>> {
     }
 }
 
-/// Stops the VMs of runs whose hotdesk is gone, and deletes their folders.
+/// Stops the VMs of runs whose hotdesk is gone, and deletes their folders. Leaves those alone whose VM the system could not
+/// end before.
 /// Gives up waiting for others soon after `stopped` returns true.
 pub fn remove_dead(runs: &Path, stopped: &dyn Fn() -> bool) -> Result<()> {
     let _guard = lock_all(runs, stopped)?;
@@ -313,7 +425,7 @@ pub fn remove_dead(runs: &Path, stopped: &dyn Fn() -> bool) -> Result<()> {
         let entry = entry?;
         if is_run(&entry.file_name()) && entry.file_type()?.is_dir() {
             let path = entry.path();
-            let removed = remove_if_dead(&path).with_context(|| {
+            let removed = remove_if_dead(&path, stopped).with_context(|| {
                 format!("cannot remove what is left of a run in {}", path.display())
             });
             // The others can still be removed.
@@ -374,25 +486,21 @@ fn is_run(name: &std::ffi::OsStr) -> bool {
         .is_some_and(|name| name.parse::<u32>().is_ok())
 }
 
-fn remove_if_dead(run: &Path) -> Result<()> {
+fn remove_if_dead(run: &Path, stopped: &dyn Fn() -> bool) -> Result<()> {
     // Nobody else removes it, because the caller holds the lock on all runs.
     if let Some(lock) = if_exists(File::open(run.join(RUN_LOCK)))?
         && is_held(&lock)?
     {
         return Ok(());
     }
-    stop_vm(&run.join(VM_LOCK))?;
+    if let Some(vm) = if_exists(VmProcess::open(run))? {
+        if vm.stuck()?.is_some() {
+            return Ok(());
+        }
+        vm.kill(stopped)?;
+    }
     remove_folder(run)?;
     Ok(())
-}
-
-/// Kills the process that holds the lock on this file, if there is one.
-fn stop_vm(path: &Path) -> Result<()> {
-    match File::open(path) {
-        Ok(file) => VmProcess(file).kill(),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error.into()),
-    }
 }
 
 fn remove_folder(path: &Path) -> io::Result<()> {
@@ -464,6 +572,15 @@ mod tests {
         }
     }
 
+    /// Waits until the only run is in this state. See [`remove_dead_run`].
+    fn wait_for_state(runs: &Path, state: State) {
+        let start = Instant::now();
+        while find(runs).runs[0].state != state {
+            assert!(start.elapsed() < KILL_TIMEOUT, "not {state:?}");
+            sleep(Duration::from_millis(5));
+        }
+    }
+
     #[test]
     fn dropping_a_run_stops_the_vm_and_leaves_nothing() {
         let runs = tempfile::tempdir().unwrap();
@@ -471,7 +588,7 @@ mod tests {
         let mut output = run.start_vm(&sleeper()).unwrap();
         assert!(run.vm_exit().unwrap().is_none());
         let path = run.path().to_owned();
-        run.stop_vm();
+        run.stop_vm().unwrap();
         assert!(run.vm_exit().unwrap().is_some());
         assert!(path.exists());
         drop(run);
@@ -517,14 +634,124 @@ mod tests {
         let (path, vm) = kill_hotdesk(run);
         let mut vm = vm.unwrap();
         assert!(is_running(&mut vm));
-        let start = Instant::now();
-        // See remove_dead_run().
-        while find(runs.path()).runs[0].state != State::OnlyVm {
-            assert!(start.elapsed() < KILL_TIMEOUT, "still alive");
-        }
+        wait_for_state(runs.path(), State::OnlyVm);
 
         remove_dead_run(runs.path(), &path);
         wait_for_end(&mut vm);
+    }
+
+    /// A VM that cannot be ended for a while. Nothing can resist a real attempt, so this is a part of it that nobody
+    /// kills, and that holds the lock like a process that the system cannot end.
+    fn stuck_vm(seconds: u32) -> Command {
+        let mut command = Command::new("sh");
+        let script = format!(
+            "exec 3<&0; sleep {seconds} <&3 >/dev/null 2>&1 & exec 3<&-; echo ready; exec sleep 60"
+        );
+        command.args(["-c", &script]);
+        command
+    }
+
+    fn start_stuck_vm(runs: &Path, seconds: u32) -> Run {
+        let mut run = Run::create(runs, &never, &count).unwrap();
+        let mut output = run.start_vm(&stuck_vm(seconds)).unwrap();
+        output.read_exact(&mut [0; 6]).unwrap();
+        run
+    }
+
+    #[test]
+    fn a_vm_that_cannot_be_ended_keeps_its_folder_until_it_is_gone() {
+        let runs = tempfile::tempdir().unwrap();
+        let mut run = start_stuck_vm(runs.path(), 8);
+        let path = run.path().to_owned();
+        let pid = run.vm.as_ref().unwrap().id();
+        let start = Instant::now();
+        let error = run.stop_vm().unwrap_err().to_string();
+        assert!(error.contains(&format!("process {pid},")), "{error}");
+        // Nobody waits for it again.
+        let marked = Instant::now();
+        assert!(run.vm_process().unwrap().kill(&never).is_err());
+        drop(run);
+        remove_dead(runs.path(), &never).unwrap();
+        assert!(marked.elapsed() < Duration::from_secs(1));
+        assert!(path.exists());
+        wait_for_state(runs.path(), State::Stuck(pid));
+        let other = Run::create(runs.path(), &never, &count).unwrap();
+        assert_ne!(other.path(), path);
+        assert_eq!(sorted_descriptions(runs.path()), [[0]]);
+
+        // It ends late, but it ends.
+        while path.exists() {
+            assert!(start.elapsed() < Duration::from_secs(20), "not removed");
+            remove_dead(runs.path(), &never).unwrap();
+            sleep(Duration::from_millis(50));
+        }
+        assert!(start.elapsed() > Duration::from_secs(6));
+    }
+
+    #[test]
+    fn patience_helps_with_a_slow_vm_and_ends_in_a_hurry() {
+        let runs = tempfile::tempdir().unwrap();
+        let patience = Duration::from_secs(60);
+        let mut slow = start_stuck_vm(runs.path(), 8);
+        slow.stop_vm_within(patience, &mut || false).unwrap();
+        let path = slow.path().to_owned();
+        drop(slow);
+        assert!(!path.exists());
+
+        let mut stuck = start_stuck_vm(runs.path(), 30);
+        let start = Instant::now();
+        let mut hurry = || start.elapsed() > Duration::from_secs(1);
+        assert!(stuck.stop_vm_within(patience, &mut hurry).is_err());
+        assert!(start.elapsed() >= KILL_TIMEOUT);
+        assert!(start.elapsed() < Duration::from_secs(20));
+    }
+
+    #[test]
+    fn only_the_first_start_waits_for_a_vm_that_cannot_be_ended() {
+        let runs = tempfile::tempdir().unwrap();
+        let (path, vm) = kill_hotdesk(start_stuck_vm(runs.path(), 20));
+        wait_for_state(runs.path(), State::OnlyVm);
+        let start = Instant::now();
+        // Who does not want to wait has not found out anything.
+        assert!(remove_dead(runs.path(), &|| true).is_err());
+        assert!(start.elapsed() < Duration::from_secs(1));
+        assert_eq!(find(runs.path()).runs[0].state, State::OnlyVm);
+
+        let error = remove_dead(runs.path(), &never).unwrap_err();
+        assert!(format!("{error:#}").contains("cannot end the VM's process"));
+        assert!(start.elapsed() >= KILL_TIMEOUT);
+        let start = Instant::now();
+        remove_dead(runs.path(), &never).unwrap();
+        assert!(start.elapsed() < Duration::from_secs(1));
+        assert!(path.exists());
+        vm.unwrap().wait().unwrap();
+    }
+
+    #[test]
+    fn a_stuck_process_counts_without_its_lock() {
+        let runs = tempfile::tempdir().unwrap();
+        let (path, _) = kill_hotdesk(Run::create(runs.path(), &never, &count).unwrap());
+        let mut process = sleeper().spawn().unwrap();
+        let pid = process.id();
+        fs::write(path.join(VM_LOCK), format!("{pid}\n{STUCK}")).unwrap();
+        for _ in 0..10 {
+            remove_dead(runs.path(), &never).unwrap();
+        }
+        assert!(path.exists());
+        assert!(is_running(&mut process));
+        process.kill().unwrap();
+        process.wait().unwrap();
+        remove_dead_run(runs.path(), &path);
+    }
+
+    #[test]
+    fn a_vm_ends_even_if_its_folder_was_deleted() {
+        let runs = tempfile::tempdir().unwrap();
+        let mut run = Run::create(runs.path(), &never, &count).unwrap();
+        let mut output = run.start_vm(&sleeper()).unwrap();
+        fs::remove_dir_all(run.path()).unwrap();
+        drop(run);
+        assert_eq!(output.read_to_end(&mut Vec::new()).unwrap(), 0);
     }
 
     #[test]

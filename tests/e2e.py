@@ -15,6 +15,7 @@ import platform
 import pty
 import re
 import select
+import shlex
 import shutil
 import signal
 import socket
@@ -1122,6 +1123,35 @@ class ProjectTest(Test):
             if tool.name != HYPERVISOR:
                 (tools / tool.name).symlink_to(tool)
         return tools
+
+    def tools_with_a_stuck_vm(self):
+        """Tools whose VMs seem to survive when they are killed, and a function that ends what is left of them.
+
+        No program can resist that, so this leaves a process behind that hotdesk does not know. It holds the VM's lock,
+        like a process that the system cannot end."""
+        tools = self.tools_without_hypervisor()
+        original = Path(os.environ["HOTDESK_E2E_TOOLS"]) / HYPERVISOR
+        left = self.root / "left"
+        (tools / HYPERVISOR).write_text(f"""#!/bin/sh
+            case " $* " in *"/runs/"*)
+                # Some shells replace the input of what runs in the background.
+                exec 3<&0
+                sleep 1000 <&3 > /dev/null 2>&1 &
+                exec 3<&-
+                echo $! >> {shlex.quote(str(left))}
+            esac
+            exec {original} "$@"
+        """)
+        (tools / HYPERVISOR).chmod(0o755)
+
+        def end():
+            if left.exists():
+                for pid in left.read_text().split():
+                    os.kill(int(pid), signal.SIGKILL)
+                left.unlink()
+
+        self.addCleanup(end)
+        return tools, end
 
     def tools_without_rosetta(self):
         """The tools of hotdesk on a computer without Rosetta, which every Linux computer is."""
@@ -2961,6 +2991,50 @@ class ForcedExit(CacheTest):
         self.assertTrue(processes())
         self.force(process)
         self.assertEqual(self.use("cat rust/target/file"), "old\n")
+
+    def test_caches_of_a_vm_that_cannot_be_ended(self):
+        tools, end = self.tools_with_a_stuck_vm()
+        env = self.variables(HOTDESK_TOOLS=tools)
+        self.configure("""
+            [caches]
+            downloads = { path = "~/.tool/downloads", key = "other" }
+            build = { path = "rust/target", type = "copy" }
+        """)
+        self.use("echo old > ~/.tool/downloads/file")
+        script = "echo new > rust/target/file; echo ready; read -r _"
+        for case in "stuck", "forced", "slow":
+            with self.subTest(case):
+                process = start("shell", "-ec", script, cwd=self.main, env=env)
+                self.assertEqual(process.stdout.readline(), b"ready\n")
+                begin = time.monotonic()
+                process.stdin.write(b"\n")
+                process.stdin.flush()
+                self.assertEqual(process.stderr.readline().decode(), self.SAVING)
+                if case == "forced":
+                    self.interrupt(process, "saving the caches", "stay as they were")
+                    process.send_signal(signal.SIGINT)
+                elif case == "slow":
+                    # Longer than hotdesk waits without caches
+                    time.sleep(8)
+                    self.assertIsNone(process.poll())
+                    end()
+                message = process.communicate(timeout=TIMEOUT)[1].decode()
+                time_taken = time.monotonic() - begin
+                status = -signal.SIGINT if case == "forced" else 0
+                self.assertEqual(process.returncode, status, message)
+                if case == "slow":
+                    self.assertEqual(message, "")
+                    self.assertEqual(self.use("cat rust/target/file"), "new\n")
+                    continue
+                if case == "stuck":
+                    self.assertGreater(time_taken, 29)
+                self.assertLess(time_taken, 40 if case == "stuck" else 12)
+                self.assertIn("cannot end the VM's process", message)
+                # The other one has not changed.
+                self.assertEqual(message.count("are not saved"), 1, message)
+                self.assertNotIn("'other'", message)
+                end()
+                self.assertEqual(self.use("cat rust/target/file"), "old\n")
 
     def test_during_the_cleanup(self):
         self.configure('[caches]\nbuild = { path = "build", key = ":worktree" }')
@@ -5986,6 +6060,63 @@ class Sessions(ConfigurationTest):
         self.assertEqual(self.sessions_in_doctor(), [])
         self.assertEqual(processes(self.cache), [])
         killed.communicate(timeout=TIMEOUT)
+
+    STUCK = "the system cannot end the VM's process"
+
+    def test_a_vm_that_cannot_be_ended(self):
+        tools, end = self.tools_with_a_stuck_vm()
+        stuck = {**self.variables(), "HOTDESK_TOOLS": str(tools)}
+        script = "echo ready; read -r _"
+        for case in "start", "end", "crash":
+            with self.subTest(case):
+                process = start("shell", "-c", script, cwd=self.main, env=stuck)
+                if case == "start":
+                    wait_until((self.root / "left").exists, "no VM")
+                    begin = time.monotonic()
+                    process.send_signal(signal.SIGINT)
+                    status = -signal.SIGINT
+                else:
+                    self.assertEqual(process.stdout.readline(), b"ready\n")
+                    begin = time.monotonic()
+                    if case == "crash":
+                        process.kill()
+                    status = -signal.SIGKILL if case == "crash" else 0
+                if case == "crash":
+                    process.wait()
+                    # Nobody has tried to end this VM yet.
+                    result = run(
+                        "shell", "-c", "true", cwd=self.main, env=self.variables()
+                    )
+                    self.assertEqual(result.returncode, 0)
+                    message = result.stderr.decode()
+                    process.communicate(timeout=TIMEOUT)
+                else:
+                    message = process.communicate(b"\n", timeout=TIMEOUT)[1].decode()
+                self.assertLess(time.monotonic() - begin, 10)
+                self.assertEqual(process.returncode, status)
+                self.assertEqual(message.count(self.STUCK), 1, message)
+                self.assertEqual(message.count("\n"), 1, message)
+
+                self.assert_no_session()
+                who = f"the VM of the session 'main' in {self.main} was killed, but"
+                found = self.sessions_in_doctor()
+                self.assert_starts(found, [("warning", who)])
+                self.assertIn(f"delete {runs(self.cache)[0]} yourself", found[0][1])
+                # The next one neither waits nor uses the folder.
+                begin = time.monotonic()
+                session = self.begin()
+                self.assertLess(time.monotonic() - begin, 4)
+                self.assertEqual(self.list()[0][0], "main")
+                self.assertEqual(len(runs(self.cache)), 2)
+                _, message = session.communicate(b"\n", timeout=TIMEOUT)
+                self.assertEqual((session.returncode, message), (0, b""))
+                self.assertEqual(len(runs(self.cache)), 1)
+
+                # It ends late.
+                end()
+                self.end(self.begin())
+                self.assertEqual(runs(self.cache), [])
+                self.assertEqual(self.sessions_in_doctor(), [])
 
     def test_doctor_shows_names_on_one_line(self):
         folder = self.cache / "runs/1"

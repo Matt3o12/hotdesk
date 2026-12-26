@@ -460,6 +460,7 @@ name = "hotdesk-run"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "hotdesk-notice",
  "rustix",
  "tempfile",
 ]
@@ -552,6 +553,7 @@ name = "hotdesk-vm"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "rustix",
 ]
 
 [[package]]

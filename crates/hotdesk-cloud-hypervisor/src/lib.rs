@@ -13,7 +13,7 @@ use std::{
     io::ErrorKind,
     os::{fd::AsRawFd, unix::fs::symlink},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
 };
 
 use anyhow::{Context, Result, bail, ensure};
@@ -121,19 +121,18 @@ impl Backend for CloudHypervisor {
     /// The hypervisor creates a VM before it looks at the kernel, which is empty here, so nothing ever runs.
     fn check_nesting(&self) -> Result<()> {
         check_kvm(Path::new(KVM))?;
-        let output = Command::new(&self.program)
-            .args(["--cpus", "boot=1,nested=on", "--memory", "size=64M"])
-            .args([
-                "--kernel",
-                "/dev/null",
-                "--console",
-                "off",
-                "--serial",
-                "off",
-            ])
-            .stdin(Stdio::null())
-            .output()
-            .with_context(|| format!("cannot run {}", self.program.display()))?;
+        let output = hotdesk_vm::output(
+            Command::new(&self.program)
+                .args(["--cpus", "boot=1,nested=on", "--memory", "size=64M"])
+                .args([
+                    "--kernel",
+                    "/dev/null",
+                    "--console",
+                    "off",
+                    "--serial",
+                    "off",
+                ]),
+        )?;
         explain_nesting(&String::from_utf8_lossy(&output.stderr))
     }
 
