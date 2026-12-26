@@ -34,7 +34,9 @@ impl Page {
             if left.is_zero() {
                 return Ok(());
             }
-            client.set_read_timeout(Some(left))?;
+            // On macOS, this fails once both sides have finished. What the client has sent before still has to be read,
+            // and without having to wait for it.
+            let _ = client.set_read_timeout(Some(left));
             if client.read(&mut buffer)? == 0 {
                 return Ok(());
             }
@@ -107,6 +109,24 @@ mod tests {
         assert!(head.contains(&length), "{head}");
         assert!(body.contains("no &lt;session&gt;</p>"), "{body}");
         assert!(body.contains("<a href=\"http://a\">http://a</a>"), "{body}");
+    }
+
+    #[test]
+    fn a_client_that_has_finished_gets_the_whole_answer() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        client.write_all(&[b'a'; 10_000]).unwrap();
+        client.shutdown(Shutdown::Write).unwrap();
+        // Until the other side knows
+        std::thread::sleep(Duration::from_millis(50));
+        page(&[]).send(&server).unwrap();
+        drop(server);
+        // Otherwise, it would already have the answer when the reset comes.
+        std::thread::sleep(Duration::from_millis(50));
+        let mut answer = String::new();
+        client.read_to_string(&mut answer).unwrap();
+        assert!(answer.ends_with("</p>\n"), "{answer}");
     }
 
     #[test]
