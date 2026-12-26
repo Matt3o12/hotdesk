@@ -8,7 +8,7 @@ use std::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc::{Receiver, Sender, channel},
     },
-    thread::{Builder, scope},
+    thread::{Builder, scope, sleep},
     time::{Duration, Instant},
 };
 
@@ -30,6 +30,8 @@ struct Limits {
     tick: Duration,
     /// How long the other side may take to notice that nobody wants its data.
     grace: Duration,
+    /// How long the peer has at least to read the last data before a reset.
+    reading: Duration,
     /// Size of the stack of the second thread.
     stack: usize,
 }
@@ -37,6 +39,7 @@ struct Limits {
 const LIMITS: Limits = Limits {
     tick: Duration::from_secs(60),
     grace: Duration::from_secs(10),
+    reading: Duration::from_millis(200),
     stack: STACK,
 };
 
@@ -204,7 +207,8 @@ impl Connection<'_> {
 
     /// Fails if the tunnel is broken, or silent for too long.
     fn receive(&self, mut chunks: Reader<&UnixStream>, result: Sender<bool>) -> io::Result<()> {
-        let is_delivered = self.copy_to_peer(&mut chunks)?;
+        let mut last_data = None;
+        let is_delivered = self.copy_to_peer(&mut chunks, &mut last_data)?;
         self.has_received_all.store(true, Ordering::Relaxed);
         // The other direction may have failed.
         let _ = result.send(is_delivered);
@@ -216,7 +220,7 @@ impl Connection<'_> {
             let _ = self.tunnel.set_read_timeout(Some(self.limits.tick));
         }
         if chunks.is_broken() {
-            self.breaker.break_peer(self.peer);
+            self.break_peer_after(last_data);
         }
         let mut silence = Silence::default();
         loop {
@@ -226,15 +230,29 @@ impl Connection<'_> {
                 }
                 // It was closed while we were sending.
                 Ok(()) => return Err(ErrorKind::UnexpectedEof.into()),
-                Err(_) if chunks.is_broken() => self.breaker.break_peer(self.peer),
+                Err(_) if chunks.is_broken() => self.break_peer_after(last_data),
                 Err(error) if is_temporary(&error) => silence.check(error, &self.has_sent_all)?,
                 Err(error) => return Err(error),
             }
         }
     }
 
+    /// Passes on a reset, but not right after data. A reset throws away what is still on the way. And
+    /// programs that pass on both directions themselves, like the tunnel in the VM, often give up both as soon
+    /// as they cannot send any more, also what they have not read yet.
+    fn break_peer_after(&self, last_data: Option<Instant>) {
+        if let Some(last_data) = last_data {
+            sleep(self.limits.reading.saturating_sub(last_data.elapsed()));
+        }
+        self.breaker.break_peer(self.peer);
+    }
+
     /// Returns whether the peer got everything until the end, or until the other side broke off.
-    fn copy_to_peer(&self, chunks: &mut Reader<&UnixStream>) -> io::Result<bool> {
+    fn copy_to_peer(
+        &self,
+        chunks: &mut Reader<&UnixStream>,
+        last_data: &mut Option<Instant>,
+    ) -> io::Result<bool> {
         let mut silence = Silence::default();
         loop {
             let error = match chunks.fill_buf() {
@@ -246,6 +264,7 @@ impl Connection<'_> {
                     if self.write_to_peer(data).is_err() {
                         return Ok(false);
                     }
+                    *last_data = Some(Instant::now());
                     let length = data.len();
                     chunks.consume(length);
                     silence = Silence::default();
@@ -336,7 +355,7 @@ mod tests {
     use super::*;
     use std::{
         net::TcpListener,
-        thread::{self, JoinHandle, sleep},
+        thread::{self, JoinHandle},
     };
 
     fn tcp_pair() -> (TcpStream, TcpStream) {
@@ -355,6 +374,7 @@ mod tests {
     const SHORT: Limits = Limits {
         tick: Duration::from_secs(10),
         grace: Duration::from_secs(1),
+        reading: Duration::from_millis(200),
         stack: STACK,
     };
 
@@ -471,6 +491,29 @@ mod tests {
             sleep(Duration::from_millis(100));
             reset(tunnel.server);
             assert_eq!(read_until_reset(&tunnel.program), b"some");
+        }
+    }
+
+    #[test]
+    fn there_is_time_to_read_before_a_reset() {
+        for has_ended in [false, true] {
+            let (program, inside) = tcp_pair();
+            let (vm, host) = UnixStream::pair().unwrap();
+            let _thread = start(inside, vm, SHORT);
+            let mut chunks = Writer::new(&host);
+            chunks.write_all(b"last").unwrap();
+            if has_ended {
+                chunks.end().unwrap();
+            }
+            chunks.break_off().unwrap();
+            host.shutdown(Shutdown::Write).unwrap();
+            (&program).read_exact(&mut [0; 4]).unwrap();
+            let begin = Instant::now();
+            // This is what makes some programs give up.
+            while (&program).write_all(b"more").is_ok() {
+                sleep(Duration::from_millis(1));
+            }
+            assert!(begin.elapsed() > SHORT.reading / 2);
         }
     }
 
