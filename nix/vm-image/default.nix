@@ -14,7 +14,7 @@
 #     milliseconds later. If the line appears again, the VM was restarted.
 #   - vsock port 22 is an SSH server. The users root and agent need no password or key.
 #   - The VM connects to vsock port 1080 of the host, where a proxy has to accept HTTP CONNECT and
-#     SOCKS5. What the VM sends is in chunks, see crates/hotdesk-chunks. Programs have a
+#     SOCKS5. Both sides send everything in chunks, see crates/hotdesk-chunks. Programs have a
 #     network once the file /run/hotdesk/network exists.
 #   - vsock port 1024 is a QEMU guest agent that can only set the clock. It starts after the
 #     marker, and earlier connections are closed.

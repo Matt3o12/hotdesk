@@ -13,6 +13,7 @@ import json
 import os
 import platform
 import pty
+import queue
 import re
 import select
 import shlex
@@ -856,9 +857,11 @@ class Network(Test):
             def log_message(self, *_):
                 pass
 
-        server = ThreadingHTTPServer(
-            ("127.0.0.1", 0), partial(Handler, directory=folder)
-        )
+        class Server(ThreadingHTTPServer):
+            # Otherwise, only 5 connections can wait.
+            request_queue_size = 128
+
+        server = Server(("127.0.0.1", 0), partial(Handler, directory=folder))
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -1022,6 +1025,104 @@ class Network(Test):
             self.server(count),
         )
         self.assertEqual(output, "".join(f"{size}\n" * 2 for size in sizes))
+
+    # Connects to servers on the host through the proxy.
+    CONNECT = r"""
+        use IO::Socket::INET;
+        $| = 1;
+        sub connection {
+            my $s = IO::Socket::INET->new("127.0.0.1:1080") or die "connect: $@";
+            syswrite $s, "CONNECT localhost:$_[0] HTTP/1.1\r\n\r\n";
+            my $header = "";
+            until ($header =~ /\r\n\r\n/) { sysread $s, $header, 1, length $header or die }
+            $s
+        }
+    """
+
+    def test_everything_arrives_after_the_other_side_has_finished(self):
+        """The last one to send closes the connection at once. macOS can drop what is still on the way."""
+
+        # They run at the same time, so a small upload can overtake a large one.
+        sizes = sorted([1, 20_000, 1_000_000, 20_000_000] * 5)
+        uploads = queue.Queue()
+
+        def count(connection):
+            connection.shutdown(socket.SHUT_WR)
+            size = 0
+            while part := connection.recv(1 << 16):
+                size += len(part)
+            uploads.put(size)
+            connection.close()
+
+        def send(connection):
+            size = b""
+            while part := connection.recv(100):
+                size += part
+            connection.sendall(bytes(int(size)))
+            connection.close()
+
+        upload = r"""
+            my ($port, @sizes) = @ARGV;
+            for my $size (@sizes) {
+                my $s = connection($port);
+                sysread $s, my $data, 1 and die "not the end";
+                print $s "x" x $size or die "write: $!";
+                close $s or die "close: $!";
+            }
+        """
+        download = r"""
+            my ($port, @sizes) = @ARGV;
+            for my $size (@sizes) {
+                my $s = connection($port);
+                syswrite $s, $size;
+                $s->shutdown(1);
+                # Until the server has finished
+                select undef, undef, undef, 0.1;
+                my ($sum, $length) = 0;
+                $sum += $length while $length = sysread $s, my $data, 65536;
+                print defined $length ? "$sum\n" : "$sum and $!\n";
+            }
+        """
+        run_perl = 'perl -e "$@"'
+        self.script(run_perl, self.CONNECT + upload, self.server(count), *sizes)
+        self.assertEqual(sorted(uploads.get(timeout=30) for _ in sizes), sizes)
+        output = self.script(
+            run_perl, self.CONNECT + download, self.server(send), *sizes
+        )
+        self.assertEqual(output.split("\n"), [*map(str, sizes), ""])
+
+    def test_a_connection_that_is_cut_off_does_not_look_complete(self):
+        """The program that passes on connections crashes, more often than systemd allows by default."""
+        ends = queue.Queue()
+
+        def receive(connection):
+            connection.sendall(b"some")
+            try:
+                while connection.recv(100):
+                    pass
+                ends.put("complete")
+            except ConnectionResetError:
+                ends.put("reset")
+            connection.close()
+
+        crash = r"""
+            for (1 .. 12) {
+                my $s = connection($ARGV[0]);
+                sysread $s, my $data, 4;
+                syswrite $s, "some";
+                system "sudo", "pkill", "-9", "-f", "^/usr/lib/hotdesk/bridge" and die;
+            }
+        """
+        output = self.script(
+            f"""perl -e "$1" "$2"
+            {self.PROXY} "http://127.0.0.1:$3/file"
+            """,
+            self.CONNECT + crash,
+            self.server(receive),
+            self.files(self.folder()),
+        )
+        self.assertEqual(output, "from the host\n")
+        self.assertEqual([ends.get(timeout=30) for _ in range(12)], ["reset"] * 12)
 
     def test_a_server_that_is_gone_ends_an_upload(self):
         def reset(connection):

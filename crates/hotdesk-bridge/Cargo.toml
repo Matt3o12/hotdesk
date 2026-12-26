@@ -11,7 +11,7 @@ publish.workspace = true
 hotdesk-chunks.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-socket2 = { version = "0.6", features = ["all"] }
+socket2 = { workspace = true, features = ["all"] }
 
 [lints]
 workspace = true

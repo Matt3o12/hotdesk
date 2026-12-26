@@ -15,15 +15,16 @@ _Milestone "Network"._ Before it, VMs have no network at all.
 - **Host names are resolved outside the VM**, as the host does it for itself. This includes names that
   only its VPN or its local network knows.
 - Only TCP works. UDP and ping do not.
-- **Connections behave like those of the host.** They can be idle for as long as both sides want, and
-  one side can finish sending before the other. After that, half an hour of silence ends them. If a host has IPv6 and IPv4 addresses, the VM reaches
-  it over whichever works.
-- **A connection that breaks looks like one that ended.** Programs in the VM do not see the reset by the
-  server, only that nothing more arrives. Those that know how much to expect notice that something is
-  missing. A program that is still sending may learn of it only some seconds later. In return, it
-  still gets a short answer that the server gave before it closed the connection. A long one can be cut
+- **Connections behave like those of the host.** They can be idle for as long as both sides want. Either
+  side can finish sending first, and what the other one sends after that still arrives completely, even if
+  it closes the connection right away. Once one side has finished, half an hour of silence ends them. If a
+  host has IPv6 and IPv4 addresses, the VM reaches it over whichever works.
+- **A connection that breaks does not look complete.** If it is reset on one side, or something in between
+  fails, the other side sees a reset too, after the data that came before. So a program that is still
+  sending gets a short answer that the server gave before it closed the connection. A long one can be cut
   off, as on the host. On macOS, a program that leaves megabytes of an answer unread while it sends does
-  not learn of it before it reads them or closes the connection.
+  not learn of the reset before it reads them or closes the connection.
+  Only for programs that do not use the proxy, a reset still looks like a normal end, in both directions.
 - **Programs that use the proxy learn why a connection fails.** For others, every name seems to exist,
   and a connection that fails is closed right after it was opened.
 - **The VM's DNS only knows addresses.** Other questions, for example for mail servers, have no answer.
