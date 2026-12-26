@@ -3,6 +3,8 @@
 //! Where this is stored, and which sessions are still alive, is not known here.
 
 use std::{
+    fs::File,
+    io::{self, Read},
     path::{Path, PathBuf},
     str::FromStr,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -46,6 +48,9 @@ impl FromStr for Name {
 /// not know, and a new field has to be optional. Never contains arguments, because they can be secret.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Session {
+    /// Different for each session that there ever was, unlike the name. Empty for older versions.
+    #[serde(default)]
+    pub id: String,
     pub name: String,
     /// Only to show it. Not every path is valid text.
     pub project: String,
@@ -61,6 +66,11 @@ impl Session {
         serde_json::from_slice(description).ok()
     }
 
+    /// To sort them, the oldest one first
+    pub fn order(&self) -> (u64, &str) {
+        (self.since, &self.name)
+    }
+
     /// For how long it runs. Zero if the clock was set back.
     pub fn age(&self) -> Duration {
         now().saturating_sub(Duration::from_secs(self.since))
@@ -71,8 +81,15 @@ impl Session {
 pub fn sessions(descriptions: &[Vec<u8>]) -> Vec<Session> {
     let read = descriptions.iter().filter_map(|text| Session::read(text));
     let mut sessions: Vec<_> = read.collect();
-    sessions.sort_by(|a, b| (a.since, &a.name).cmp(&(b.since, &b.name)));
+    sessions.sort_by(|a, b| a.order().cmp(&b.order()));
     sessions
+}
+
+/// An ID for a new session
+pub fn new_id() -> io::Result<String> {
+    let mut bytes = [0; 16];
+    File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    Ok(format!("{:032x}", u128::from_ne_bytes(bytes)))
 }
 
 /// What a VM says about itself that only prepares something. No version takes this for a session.
@@ -89,9 +106,10 @@ pub struct Newcomer {
 }
 
 impl Newcomer {
-    /// The description for this session, given those of the others. No other session may start in the meantime.
-    pub fn describe(&self, others: &[Vec<u8>]) -> Result<Vec<u8>> {
+    /// The description for this session with this ID, given those of the others. No other session may start in the meantime.
+    pub fn describe(&self, id: &str, others: &[Vec<u8>]) -> Result<Vec<u8>> {
         let session = Session {
+            id: id.to_owned(),
             name: self.choose_name(&sessions(others))?,
             project: self.project.to_string_lossy().into_owned(),
             runs: self.runs.clone(),
@@ -170,11 +188,22 @@ mod tests {
     fn names(projects: &[&str]) -> Vec<String> {
         let mut descriptions = Vec::new();
         for project in projects {
-            let new = newcomer(None, project).describe(&descriptions).unwrap();
+            let new = newcomer(None, project)
+                .describe("id", &descriptions)
+                .unwrap();
             descriptions.push(new);
         }
         let name = |description: &Vec<u8>| Session::read(description).unwrap().name;
         descriptions.iter().map(name).collect()
+    }
+
+    #[test]
+    fn each_id_is_new() {
+        let ids = [new_id().unwrap(), new_id().unwrap()];
+        assert_ne!(ids[0], ids[1]);
+        let description = newcomer(None, "/a").describe(&ids[0], &[]).unwrap();
+        assert_eq!(Session::read(&description).unwrap().id, ids[0]);
+        assert_eq!(ids[0].len(), 32);
     }
 
     #[test]
@@ -211,8 +240,8 @@ mod tests {
 
     #[test]
     fn a_name_is_free_after_the_end() {
-        let first = newcomer(None, "/a").describe(&[]).unwrap();
-        let second = newcomer(None, "/a").describe(&[first]).unwrap();
+        let first = newcomer(None, "/a").describe("id", &[]).unwrap();
+        let second = newcomer(None, "/a").describe("id", &[first]).unwrap();
         // The second one keeps its name.
         let others = sessions(&[second]);
         assert_eq!(others[0].name, "a-2");
@@ -221,7 +250,9 @@ mod tests {
 
     #[test]
     fn a_chosen_name_must_be_free() {
-        let other = newcomer(Some("api"), "/work/app").describe(&[]).unwrap();
+        let other = newcomer(Some("api"), "/work/app")
+            .describe("id", &[])
+            .unwrap();
         let others = sessions(&[other]);
         let choose = |name, project| newcomer(name, project).choose_name(&others);
         let error = choose(Some("api"), "/b").unwrap_err().to_string();
@@ -229,7 +260,7 @@ mod tests {
         assert_eq!(choose(Some("b"), "/work/app").unwrap(), "b");
 
         // The name of a folder must not look like a message of hotdesk.
-        let other = newcomer(Some("api"), "/a\nhotdesk: b").describe(&[]);
+        let other = newcomer(Some("api"), "/a\nhotdesk: b").describe("id", &[]);
         let others = sessions(&[other.unwrap()]);
         let chosen = newcomer(Some("api"), "/b").choose_name(&others);
         let error = chosen.unwrap_err().to_string();
@@ -238,7 +269,9 @@ mod tests {
 
     #[test]
     fn a_folder_with_the_name_of_a_session_gets_a_number() {
-        let other = newcomer(Some("api"), "/work/app").describe(&[]).unwrap();
+        let other = newcomer(Some("api"), "/work/app")
+            .describe("id", &[])
+            .unwrap();
         let others = sessions(&[other]);
         let choose = |name, project| newcomer(name, project).choose_name(&others);
         assert_eq!(choose(None, "/api").unwrap(), "api-2");

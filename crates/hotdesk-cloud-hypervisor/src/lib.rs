@@ -145,21 +145,28 @@ impl Backend for CloudHypervisor {
     }
 }
 
-/// The hypervisor has one socket for all connections to the VM. For those of the VM to the host, it uses a socket
-/// next to it, with the port in its name. Returns the first one.
+/// The hypervisor has one socket for all connections to the VM, and the greeting says to which port. So all other sockets
+/// for them are links to the first. For those of the VM to the host, it uses a socket next to it, with the port in its
+/// name. Returns the first one.
 fn connect_channels(machine: &Machine) -> Result<String> {
     let mut to_vm = machine
         .channels
         .iter()
         .filter(|channel| channel.direction == Direction::ToVm);
-    let (Some(channel), None) = (to_vm.next(), to_vm.next()) else {
-        bail!("a VM needs exactly one socket for connections to it");
+    let first = to_vm
+        .next()
+        .context("a VM needs a socket for connections to it")?;
+    let socket = socket_path(option_value(&first.socket)?, "")?;
+    let link = |original: &Path, link: &Path| {
+        symlink(original, link).with_context(|| format!("cannot create {}", link.display()))
     };
-    let socket = socket_path(option_value(&channel.socket)?, "")?;
+    for channel in to_vm {
+        link(&first.socket, &channel.socket)?;
+    }
     for channel in &machine.channels {
         if channel.direction == Direction::ToHost {
             let path = socket_path(&socket, &format!("_{}", channel.port))?;
-            symlink(&channel.socket, &path).with_context(|| format!("cannot create {path}"))?;
+            link(&channel.socket, Path::new(&path))?;
         }
     }
     Ok(socket)
@@ -255,6 +262,11 @@ mod tests {
                     socket: folder.join("ssh.sock"),
                 },
                 Channel {
+                    direction: Direction::ToVm,
+                    port: 1081,
+                    socket: folder.join("fwd.sock"),
+                },
+                Channel {
                     direction: Direction::ToHost,
                     port: 1080,
                     socket: folder.join("net.sock"),
@@ -268,12 +280,14 @@ mod tests {
     }
 
     #[test]
-    fn the_vm_finds_servers_of_the_host() {
+    fn each_channel_has_a_socket() {
         let folder = tempfile::tempdir().unwrap();
         let socket = connect_channels(&machine(folder.path())).unwrap();
         assert_eq!(Path::new(&socket), folder.path().join("ssh.sock"));
         let link = fs::read_link(format!("{socket}_1080")).unwrap();
         assert_eq!(link, folder.path().join("net.sock"));
+        let link = fs::read_link(folder.path().join("fwd.sock")).unwrap();
+        assert_eq!(link, Path::new(&socket));
     }
 
     #[test]

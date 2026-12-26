@@ -1,5 +1,5 @@
-# The program in the VM that passes on connections to the proxy on the host. It is linked statically, so
-# that the image needs nothing else for it.
+# The program in the VM that passes on connections between its programs and the host. It is linked
+# statically, so that the image needs nothing else for it.
 #
 # It becomes a part of the image, which is large. So this only depends on what matters for it: other
 # crates and their dependencies can change without a new image.

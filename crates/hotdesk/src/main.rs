@@ -7,6 +7,7 @@ mod dev_shell;
 mod doctor;
 mod extensions;
 mod files;
+mod forward;
 mod inputs;
 mod list;
 mod projects;
@@ -15,6 +16,7 @@ mod settings;
 mod trust;
 
 use std::{
+    collections::BTreeMap,
     env,
     ffi::OsString,
     io::{Write, stdout},
@@ -79,6 +81,10 @@ fn start(cli: &Cli) -> Result<Outcome> {
         Task::List => {
             let home = settings::home()?;
             list::command(&settings::cache(&home)?, &home)?;
+        }
+        Task::Forward(port, session) => {
+            let home = settings::home()?;
+            forward::command(port, session, &settings::cache(&home)?, &home)?;
         }
         Task::Doctor(file) => {
             let is_healthy = match file {
@@ -205,6 +211,12 @@ fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
     }
 }
 
+/// The ports in the configuration, each with one of its names. Several can have the same number.
+fn ports(config: &Config) -> BTreeMap<u16, &str> {
+    let ports = config.ports.active();
+    ports.map(|(name, port, _)| (port.0.get(), name)).collect()
+}
+
 /// How the session introduces itself to others. Fails if the user has chosen a name that is in use. The VM's start
 /// checks that again, but a dev shell can take minutes before that.
 fn newcomer(cli: &Cli, folders: &Folders, settings: &Settings) -> Result<Newcomer> {
@@ -218,7 +230,9 @@ fn newcomer(cli: &Cli, folders: &Folders, settings: &Settings) -> Result<Newcome
         runs,
     };
     if newcomer.name.is_some() {
-        newcomer.choose_name(&hotdesk_session::running(&settings.cache).sessions)?;
+        let others = hotdesk_session::running(&settings.cache).sessions;
+        let others: Vec<_> = others.into_iter().map(|other| other.session).collect();
+        newcomer.choose_name(&others)?;
     }
     Ok(newcomer)
 }
@@ -272,6 +286,7 @@ fn setup<'a>(
         prepared: None,
         cpus: config.cpus.value.get(),
         memory_mib: config.memory.value.mib(),
+        ports: ports(config).into_keys().collect(),
         // Only the session needs these.
         newcomer: None,
         nested: false,

@@ -120,6 +120,8 @@ def main():
             ("hotdesk --do", "--docker"),
             ("hotdesk do", "doctor"),
             ("hotdesk li", "list"),
+            ("hotdesk for", "forward"),
+            ("hotdesk forward --v", "--vm"),
             ("hotdesk --na", "--name"),
             ("hotdesk doctor --c", "--config"),
             ("hotdesk cache cl", "cleanup"),

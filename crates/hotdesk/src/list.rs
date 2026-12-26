@@ -3,13 +3,15 @@
 use std::{
     io::{Write, stdout},
     path::Path,
+    thread::{self, ScopedJoinHandle},
     time::Duration,
 };
 
 use anyhow::Result;
+use hotdesk_control::{Answer, Failure, Port, Request};
 use hotdesk_folders::real;
 use hotdesk_notice::{notice, printable};
-use hotdesk_session::Running;
+use hotdesk_session::{Contact, Running};
 
 pub fn command(cache: &Path, home: &Path) -> Result<()> {
     let Running { sessions, errors } = hotdesk_session::running(cache);
@@ -22,17 +24,59 @@ pub fn command(cache: &Path, home: &Path) -> Result<()> {
     }
     // The paths of projects contain no links.
     let home = real(home);
-    let mut rows = vec![["NAME", "PROJECT", "RUNS", "SINCE"].map(ToOwned::to_owned)];
-    rows.extend(sessions.iter().map(|session| {
-        [
-            printable(&session.name),
-            printable(&short(&session.project, &home)),
-            printable(&session.runs),
-            duration(session.age()),
-        ]
-    }));
+    let mut rows = vec![["NAME", "PROJECT", "RUNS", "SINCE", "PORTS"].map(ToOwned::to_owned)];
+    // One that does not answer takes a while, but only once.
+    let ports: Vec<_> = thread::scope(|scope| {
+        let ask = |one| scope.spawn(move || ports(one));
+        let threads: Vec<_> = sessions.iter().map(ask).collect();
+        let ports = threads.into_iter().map(ScopedJoinHandle::join);
+        ports
+            .map(|ports| ports.unwrap_or_else(|_| UNKNOWN.to_owned()))
+            .collect()
+    });
+    rows.extend(
+        sessions
+            .iter()
+            .zip(ports)
+            .map(|(Contact { session, .. }, ports)| {
+                [
+                    printable(&session.name),
+                    printable(&short(&session.project, &home)),
+                    printable(&session.runs),
+                    duration(session.age()),
+                    ports,
+                ]
+            }),
+    );
     stdout().write_all(table(&rows).as_bytes())?;
     Ok(())
+}
+
+/// The session does not say it.
+const UNKNOWN: &str = "?";
+
+fn ports(contact: &Contact) -> String {
+    match contact.ask(Request::Ports).map(|answered| answered.answer) {
+        Ok(Answer::Ports(ports)) => show(&ports),
+        Ok(_) | Err(Failure::Silent | Failure::OtherVersion) => UNKNOWN.to_owned(),
+        // It has none yet, or no longer. An older hotdesk never has any.
+        Err(Failure::Missing | Failure::Ended) => show(&[]),
+    }
+}
+
+/// In the form that 'hotdesk forward' understands
+fn show(ports: &[Port]) -> String {
+    if ports.is_empty() {
+        return "-".to_owned();
+    }
+    let show = |Port { vm, host }: &Port| {
+        if vm == host {
+            vm.to_string()
+        } else {
+            format!("{host}:{vm}")
+        }
+    };
+    ports.iter().map(show).collect::<Vec<_>>().join(", ")
 }
 
 /// The path as a person would write it.
@@ -92,6 +136,17 @@ mod tests {
         ] {
             assert_eq!(duration(Duration::from_secs(seconds)), expected);
         }
+    }
+
+    #[test]
+    fn ports_look_like_on_the_command_line() {
+        let port = |vm, host| Port { vm, host };
+        assert_eq!(show(&[]), "-");
+        assert_eq!(show(&[port(3000, 3000)]), "3000");
+        assert_eq!(
+            show(&[port(80, 8080), port(3000, 3001)]),
+            "8080:80, 3001:3000"
+        );
     }
 
     #[test]

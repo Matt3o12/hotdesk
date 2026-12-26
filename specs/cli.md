@@ -83,6 +83,8 @@ their [ports](networking.md#ports-on-the-host).
   browser](networking.md#names-in-the-browser). The name of a folder is converted.
 - **It never shows the arguments of a command.** They can contain prompts or secrets.
 - **It changes nothing**, and shows no sessions that have crashed.
+- **Ports look like on the command line** of `hotdesk forward`: `3000`, or `8080:3000` if the host uses another one. A
+  question mark means that the session does not say it.
 - **What cannot be read is no obstacle**, neither for the list, which mentions it, nor for a start.
 - **A session appears when its VM starts.** The VM that prepares a dev shell is no session.
 
@@ -109,6 +111,8 @@ with the first problem.
   operating system [cannot end](vm-runtime.md#the-end-of-a-session) is a warning of its own. It also mentions
   sessions that run but do not appear in the [list](#running-sessions), such as those of an older hotdesk,
   and what it cannot read.
+- **It says if a session runs but does not answer**, which is a warning, and if a port in the configuration is already used,
+  by which session or that it is another program, and which port the next session would get instead. That is only a hint.
 - **It changes nothing and asks nothing**, and shows no secrets.
 - **It looks at what makes a session useless although it starts:** too little disk space for hotdesk's own data, and a server
   for the agent's API that cannot be reached. These are warnings, because both can change at any time, for example on a

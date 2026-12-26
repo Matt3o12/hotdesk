@@ -1,0 +1,18 @@
+[Unit]
+Description=Pass on connections of the host to programs in the VM, over vsock
+DefaultDependencies=no
+# However often it crashes, the next connection works.
+StartLimitIntervalSec=0
+
+[Service]
+# A process of its own, so that a busy server does not take anything away from the network of the VM. It gets the
+# socket on which the host connects as its standard input.
+ExecStart=/usr/lib/hotdesk/bridge ports
+StandardInput=socket
+StandardOutput=journal
+# Two for each connection, and it accepts 400 at once.
+LimitNOFILE=4096
+Restart=on-failure
+RestartSec=50ms
+OOMPolicy=continue
+TasksMax=infinity

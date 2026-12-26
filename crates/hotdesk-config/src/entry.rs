@@ -1,10 +1,13 @@
 //! What a named entry can be: a short form, a table, or `false`.
 
-use std::{fmt, marker::PhantomData, path::PathBuf};
+use std::{fmt, marker::PhantomData, num::NonZeroU16, path::PathBuf};
 
 use serde::{
     Deserialize, Deserializer,
-    de::{DeserializeOwned, Error, MapAccess, Visitor, value::MapAccessDeserializer},
+    de::{
+        DeserializeOwned, Error, IgnoredAny, MapAccess, Unexpected, Visitor,
+        value::MapAccessDeserializer,
+    },
 };
 
 use crate::{Key, host_path};
@@ -18,8 +21,12 @@ pub trait Entry: Sized {
     const EXPECTED: &str;
     type Table: DeserializeOwned;
 
-    /// Both fail with a message.
+    /// All of them fail with a message.
     fn short(text: &str) -> Result<Self, String>;
+    /// Nothing if a number is never possible.
+    fn number(_number: i64) -> Option<Result<Self, String>> {
+        None
+    }
     fn long(table: Self::Table) -> Result<Self, String>;
 }
 
@@ -50,6 +57,13 @@ impl<'de, T: Entry> Visitor<'de> for EntryVisitor<T> {
 
     fn visit_str<E: Error>(self, text: &str) -> Result<Switch<T>, E> {
         T::short(text).map(Some).map(Switch).map_err(E::custom)
+    }
+
+    fn visit_i64<E: Error>(self, number: i64) -> Result<Switch<T>, E> {
+        match T::number(number) {
+            Some(value) => value.map(Some).map(Switch).map_err(E::custom),
+            None => Err(E::invalid_type(Unexpected::Signed(number), &self)),
+        }
     }
 
     fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Switch<T>, A::Error> {
@@ -194,5 +208,29 @@ impl Entry for Cache {
 
     fn long(table: Self) -> Result<Self, String> {
         Ok(table)
+    }
+}
+
+/// A port in the VM that is available on the host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Port(pub NonZeroU16);
+
+const PORT_IS_NO_NUMBER: &str = "a port is a number from 1 to 65535, without quotes";
+
+impl Entry for Port {
+    const EXPECTED: &str = "the number of a port";
+    type Table = IgnoredAny;
+
+    fn short(_text: &str) -> Result<Self, String> {
+        Err(PORT_IS_NO_NUMBER.to_owned())
+    }
+
+    fn number(number: i64) -> Option<Result<Self, String>> {
+        let port = u16::try_from(number).ok().and_then(NonZeroU16::new);
+        Some(port.map(Self).ok_or_else(|| PORT_IS_NO_NUMBER.to_owned()))
+    }
+
+    fn long(_table: IgnoredAny) -> Result<Self, String> {
+        Err(PORT_IS_NO_NUMBER.to_owned())
     }
 }

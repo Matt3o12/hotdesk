@@ -36,7 +36,7 @@ pub fn is_root(folder: &Path, home: &Path) -> bool {
 }
 
 /// The folder must be free of links.
-fn root<'a>(folder: &'a Path, home: &Path) -> &'a Path {
+pub fn root<'a>(folder: &'a Path, home: &Path) -> &'a Path {
     hotdesk_repository::project(folder, &real(home))
 }
 

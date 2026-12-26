@@ -16,6 +16,8 @@
 #   - The VM connects to vsock port 1080 of the host, where a proxy has to accept HTTP CONNECT and
 #     SOCKS5. Both sides send everything in chunks, see crates/hotdesk-chunks. Programs have a
 #     network once the file /run/hotdesk/network exists.
+#   - On vsock port 1081, the host can ask for a connection to a port of a program in the VM. The VM then
+#     connects to port 1082 of the host, see crates/hotdesk-bridge/src/ports.rs.
 #   - vsock port 1024 is a QEMU guest agent that can only set the clock. It starts after the
 #     marker, and earlier connections are closed.
 #   - Docker does not run. Starting docker.socket is enough: the first program that connects to it starts the

@@ -32,11 +32,21 @@ pub fn answer() -> clap::error::Result<bool> {
         let cache = settings::cache(&settings::home().ok()?).ok()?;
         caches::shared_keys(&cache).ok()
     };
+    let sessions = || {
+        let cache = settings::cache(&settings::home().ok()?).ok()?;
+        let sessions = hotdesk_session::running(&cache).sessions.into_iter();
+        Some(
+            sessions
+                .map(|contact| contact.session.name)
+                .collect::<Vec<_>>(),
+        )
+    };
     CompleteEnv::with_factory(|| {
-        let (global, keys) = (global(), keys());
+        let (global, keys, sessions) = (global(), keys(), sessions());
         command(
             &global.unwrap_or_default(),
             &keys.unwrap_or_default(),
+            &sessions.unwrap_or_default(),
             &words,
         )
     })
@@ -47,8 +57,9 @@ pub fn answer() -> clap::error::Result<bool> {
     .try_complete(words.clone(), env::current_dir().ok().as_deref())
 }
 
-/// The command line with everything that is possible for this user. `keys` are those that several projects share.
-fn command(global: &Global, keys: &[String], words: &[OsString]) -> Command {
+/// The command line with everything that is possible for this user. `keys` are those that several projects share, and
+/// `sessions` the names of those that run.
+fn command(global: &Global, keys: &[String], sessions: &[String], words: &[OsString]) -> Command {
     // hotdesk refuses a profile with the name of a command when it is used.
     let profiles = global.profiles.enabled().filter(|name| !is_command(name));
     let profiles: Vec<_> = profiles.map(ToOwned::to_owned).collect();
@@ -73,6 +84,9 @@ fn command(global: &Global, keys: &[String], words: &[OsString]) -> Command {
         .mut_subcommand("projects", |projects| {
             projects.mut_subcommand("set", |set| set.mut_args(one_of("group", &groups)))
         })
+        .mut_subcommand("forward", |forward| {
+            forward.mut_args(one_of("vm", sessions))
+        })
         .mut_subcommand("cache", |cache| {
             cache.mut_subcommand("delete", |delete| delete.mut_args(one_of("key", keys)))
         })
@@ -83,6 +97,7 @@ fn command(global: &Global, keys: &[String], words: &[OsString]) -> Command {
         // It is only for these.
         command = command
             .mut_subcommand("list", |list| list.hide(true))
+            .mut_subcommand("forward", |forward| forward.hide(true))
             .mut_subcommand("cache", |cache| cache.hide(true))
             .mut_subcommand("projects", |projects| projects.hide(true))
             .mut_subcommand("doctor", |doctor| doctor.hide(true));
@@ -132,7 +147,8 @@ mod tests {
             .map(OsString::from)
             .collect();
         let keys = [":global".to_owned(), "team".to_owned()];
-        let mut command = command(&global, &keys, &words);
+        let sessions = ["api".to_owned(), "main".to_owned()];
+        let mut command = command(&global, &keys, &sessions, &words);
         let last = words.len() - 1;
         let found = complete(&mut command, words, last, Some(folder.path())).unwrap();
         let mut found: Vec<_> = found
@@ -147,14 +163,14 @@ mod tests {
     #[test]
     fn the_definition_is_valid() {
         for words in [&[] as &[OsString], &["--profile".into()]] {
-            command(&Global::default(), &[], words).debug_assert();
+            command(&Global::default(), &[], &[], words).debug_assert();
         }
     }
 
     #[test]
     fn profiles_and_commands_come_first() {
         let commands = [
-            "cache", "config", "doctor", "list", "private", "projects", "shell", "work",
+            "cache", "config", "doctor", "forward", "list", "private", "projects", "shell", "work",
         ];
         assert_eq!(completed(&[""]), commands);
         assert_eq!(completed(&["--memory", "2G", ""]), commands);
@@ -184,6 +200,7 @@ mod tests {
         assert_eq!(completed(&["projects", "f"]), ["forget"]);
         assert_eq!(completed(&["cache", ""]), ["cleanup", "delete", "list"]);
         assert_eq!(completed(&["projects", "l"]), ["list"]);
+        assert_eq!(completed(&["forward", "--vm", ""]), ["api", "main"]);
         assert_eq!(
             completed(&["cache", "delete", "--key", ""]),
             [":global", "team"]

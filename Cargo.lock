@@ -252,6 +252,7 @@ dependencies = [
  "hotdesk-claude",
  "hotdesk-cloud-hypervisor",
  "hotdesk-config",
+ "hotdesk-control",
  "hotdesk-dev-shell",
  "hotdesk-docker",
  "hotdesk-files",
@@ -259,6 +260,7 @@ dependencies = [
  "hotdesk-git",
  "hotdesk-kvm",
  "hotdesk-notice",
+ "hotdesk-ports",
  "hotdesk-prepared",
  "hotdesk-projects",
  "hotdesk-proxy",
@@ -344,7 +346,18 @@ name = "hotdesk-connect"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "hotdesk-vm",
  "rustix",
+]
+
+[[package]]
+name = "hotdesk-control"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -418,6 +431,18 @@ dependencies = [
 [[package]]
 name = "hotdesk-notice"
 version = "0.1.0"
+
+[[package]]
+name = "hotdesk-ports"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "hotdesk-chunks",
+ "libc",
+ "rustix",
+ "socket2",
+ "tempfile",
+]
 
 [[package]]
 name = "hotdesk-prepared"
@@ -498,8 +523,10 @@ name = "hotdesk-session"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "hotdesk-control",
  "hotdesk-disk",
  "hotdesk-notice",
+ "hotdesk-ports",
  "hotdesk-proxy",
  "hotdesk-rules",
  "hotdesk-run",

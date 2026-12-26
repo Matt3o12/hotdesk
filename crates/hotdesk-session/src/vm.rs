@@ -19,7 +19,7 @@ use hotdesk_setup::Saved;
 use hotdesk_ssh::Connection;
 use rustix::process::{Pid, Signal, kill_process};
 
-use crate::{START_TIMEOUT, console::Console, signals::Signals};
+use crate::{START_TIMEOUT, console::Console, ports::Open, signals::Signals};
 
 /// How ssh reports its own errors.
 const SSH_ERROR: u8 = 255;
@@ -95,6 +95,8 @@ pub struct Vm<'a> {
     pub console: Console,
     pub run: Run,
     pub signals: &'a Signals,
+    /// Closed when the VM is no longer used
+    pub _ports: Option<Open>,
     /// What the VM's process needs to stay open
     pub _open: Vec<OwnedFd>,
 }

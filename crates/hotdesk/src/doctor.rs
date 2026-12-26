@@ -3,6 +3,7 @@
 //! The checks themselves belong to those who need them at the start. This only changes nothing, asks nothing, and
 //! goes on after a problem.
 
+mod ports;
 mod surroundings;
 
 use std::{
@@ -181,6 +182,11 @@ pub fn everything(cli: &Cli) -> Result<bool> {
         surroundings::check_space(&settings.cache, &mut report);
     }
     let configurations = configurations(cli, &home, &mut report);
+    let mut wanted_ports = BTreeMap::new();
+    for (configuration, _) in &configurations {
+        let ports = crate::ports(&configuration.config).into_iter();
+        wanted_ports.extend(ports.map(|(port, name)| (port, name.to_owned())));
+    }
 
     if let Some(Abilities { kvm, rosetta }) = &abilities {
         let is_wanted = |enable: fn(&Config) -> bool| {
@@ -235,6 +241,7 @@ pub fn everything(cli: &Cli) -> Result<bool> {
     if let Some(settings) = &settings {
         look_for_leftovers(settings, &mut report);
         look_at_sessions(&settings.cache, &mut report);
+        ports::check(&settings.cache, &wanted_ports, &mut report);
     }
     report.finish()
 }

@@ -104,6 +104,7 @@ ln -s "$tools"/lib/systemd/system/nix-daemon.{service,socket} "$units/"
 enable sysinit.target hotdesk-ready.service
 enable sysinit.target hotdesk-ssh.socket
 enable sysinit.target hotdesk-proxy.socket
+enable sysinit.target hotdesk-ports.socket
 enable sysinit.target hotdesk-tunnel.service
 enable multi-user.target hotdesk-settle.service
 enable multi-user.target hotdesk-time.service

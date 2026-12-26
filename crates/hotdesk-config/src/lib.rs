@@ -22,7 +22,7 @@ use std::{
 
 pub use crate::{
     document::Global,
-    entry::{Cache, File, Kind, Mount, Switch, Variable},
+    entry::{Cache, File, Kind, Mount, Port, Switch, Variable},
     entry_error::{EntryError, Section},
     host_path::resolve,
     key::Key,
@@ -123,6 +123,7 @@ pub struct Config {
     /// By the name of the variable, which can contain `*`
     pub env: Entries<Variable>,
     pub caches: Entries<Cache>,
+    pub ports: Entries<Port>,
     pub git: Git,
     pub kvm: Kvm,
     pub rosetta: Rosetta,
@@ -169,6 +170,7 @@ impl Default for Config {
             files: Entries::default(),
             env: Entries::default(),
             caches: Entries::default(),
+            ports: Entries::default(),
             git: Git {
                 copy_ignore: Setting::default(true),
                 other_worktrees: Setting::default(true),
@@ -199,6 +201,7 @@ impl Config {
             files,
             env,
             caches,
+            ports,
             git,
             kvm,
             rosetta,
@@ -211,6 +214,7 @@ impl Config {
         self.files.replace(files, source);
         self.env.replace(env, source);
         self.caches.replace(caches, source);
+        self.ports.replace(ports, source);
         self.git.copy_ignore.replace(git.copy_ignore, source);
         self.git
             .other_worktrees

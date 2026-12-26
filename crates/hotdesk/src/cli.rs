@@ -1,9 +1,10 @@
 use std::{
     borrow::Cow,
     ffi::{OsStr, OsString},
-    num::NonZeroU32,
+    num::{NonZeroU16, NonZeroU32},
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
+    str::FromStr,
 };
 
 use anyhow::{Result, ensure};
@@ -16,13 +17,13 @@ use hotdesk_running::Name;
 pub const SHELL: &str = "shell";
 
 /// All commands. A profile cannot have the same name.
-pub const COMMANDS: &[&str] = &[SHELL, "list", "config", "cache", "projects", "doctor"];
-/// They do not exist yet, but profiles should not be in their way later.
-const LATER: &[&str] = &["forward"];
+pub const COMMANDS: &[&str] = &[
+    SHELL, "list", "forward", "config", "cache", "projects", "doctor",
+];
 
 /// Whether a profile could not be started, because the name means something else.
 pub fn is_command(name: &str) -> bool {
-    [COMMANDS, LATER].concat().contains(&name)
+    COMMANDS.contains(&name)
 }
 
 /// Start a coding agent in a disposable Linux VM
@@ -34,6 +35,7 @@ pub fn is_command(name: &str) -> bool {
     after_help = "Profiles:\n  claude  Claude Code. The global file can change or disable it, and add others\n\n\
                   Commands:\n  shell     Open a shell instead of an agent. Its arguments go to Bash\n  \
                   list      Show the running sessions\n  \
+                  forward   Make a port of a running session available on this computer\n  \
                   config    Print the settings for a session here, and where each one comes from\n  \
                   cache     Show all caches, or delete some of them\n  \
                   projects  Show or change which project group a project belongs to\n  \
@@ -94,6 +96,16 @@ enum Start {
     /// Show the running sessions
     #[command(hide = true)]
     List,
+    /// Make a port of a running session available on this computer, until Ctrl-C or the end of the session
+    #[command(hide = true)]
+    Forward {
+        /// The port in the VM. Without one for this computer, it is the same there, or the next free one
+        #[arg(value_name = "[PORT:]PORT_IN_VM", value_hint = ValueHint::Other)]
+        port: Forwarding,
+        /// Name of the session, as 'hotdesk list' shows it [default: that of the current project]
+        #[arg(long, value_name = "NAME", value_hint = ValueHint::Other)]
+        vm: Option<String>,
+    },
     /// Print the settings for a session here, and where each one comes from
     #[command(hide = true)]
     Config,
@@ -150,6 +162,32 @@ pub struct How {
     force: bool,
 }
 
+/// A port in the VM, and the one that the user has chosen on the host
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Forwarding {
+    pub vm: NonZeroU16,
+    pub host: Option<NonZeroU16>,
+}
+
+impl FromStr for Forwarding {
+    type Err = &'static str;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let (host, vm) = match text.split_once(':') {
+            Some((host, vm)) => (Some(host), vm),
+            None => (None, text),
+        };
+        let port = |text: &str| {
+            text.parse()
+                .map_err(|_| "a port is a number from 1 to 65535, for example 3000 or 8080:3000")
+        };
+        Ok(Self {
+            vm: port(vm)?,
+            host: host.map(port).transpose()?,
+        })
+    }
+}
+
 /// A key that does not belong to a project.
 fn shared_key(text: &str) -> Result<String, String> {
     match text.parse()? {
@@ -195,6 +233,8 @@ pub enum Task<'a> {
     Run(Program),
     /// Show the running sessions.
     List,
+    /// Make a port available. The text is the name of the session.
+    Forward(Forwarding, Option<&'a str>),
     /// Show the settings.
     Config,
     /// Look after the caches. Without an action, show them.
@@ -243,6 +283,10 @@ impl Cli {
             Start::List => {
                 self.refuse_profile("list")?;
                 return Ok(Task::List);
+            }
+            Start::Forward { port, vm } => {
+                self.refuse_profile("forward")?;
+                return Ok(Task::Forward(*port, vm.as_deref()));
             }
             Start::Config => return Ok(Task::Config),
             Start::Cache { action } => {
@@ -458,6 +502,48 @@ mod tests {
             let cli = parse(&["--name", "a", command]).unwrap();
             assert!(cli.task().is_err(), "{command}");
         }
+        let cli = parse(&["--name", "a", "forward", "1"]).unwrap();
+        assert!(cli.task().is_err());
+    }
+
+    #[test]
+    fn a_port_can_have_another_number_on_the_host() {
+        let port = |number: u16| NonZeroU16::new(number).unwrap();
+        for (text, host, vm) in [
+            ("3000", None, 3000),
+            ("8080:3000", Some(8080), 3000),
+            ("3000:3000", Some(3000), 3000),
+        ] {
+            for (args, name) in [
+                (&["forward", text][..], None),
+                (&["forward", "--vm", "a", text], Some("a")),
+                (&["forward", text, "--vm", "a"], Some("a")),
+            ] {
+                let cli = parse(args).unwrap();
+                let Task::Forward(found, session) = cli.task().unwrap() else {
+                    panic!("{args:?}");
+                };
+                assert_eq!((found.vm, found.host), (port(vm), host.map(port)));
+                assert_eq!(session, name);
+            }
+        }
+        for wrong in [
+            "",
+            "0",
+            "65536",
+            "a",
+            "1:",
+            ":1",
+            "1:2:3",
+            "0:1",
+            "-1",
+            "127.0.0.1:1:2",
+        ] {
+            assert!(parse(&["forward", wrong]).is_err(), "{wrong}");
+        }
+        assert!(parse(&["forward"]).is_err());
+        let cli = parse(&["--profile", "a", "forward", "1"]).unwrap();
+        assert!(cli.task().is_err());
     }
 
     #[test]

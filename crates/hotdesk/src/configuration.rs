@@ -799,7 +799,7 @@ mod tests {
         let error = |args: &[&str]| load(args).err().unwrap().to_string();
         assert_eq!(
             error(&["claude"]),
-            "the profile 'claude' is disabled. Available are: work. Commands are: shell, list, config, cache, projects, doctor"
+            "the profile 'claude' is disabled. Available are: work. Commands are: shell, list, forward, config, cache, projects, doctor"
         );
         assert!(error(&["--profile", "a", "shell"]).ends_with("Available are: work"));
         fs::write(&global, "[profiles.list]\ninherits = \"claude\"").unwrap();

@@ -11,7 +11,6 @@ BLOCK = re.compile(r"^```toml\n(.*?)^```$", re.MULTILINE | re.DOTALL)
 EXPECTED = {
     "[cargo]": "unknown field `cargo`",
     "[nix.caches": "unknown field `nix`",
-    "[ports]": "unknown field `ports`",
 }
 
 hotdesk, *names = sys.argv[1:]

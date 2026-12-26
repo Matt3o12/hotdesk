@@ -169,6 +169,7 @@ fn preparing<'a>(session: &Setup<'a>, command: Vec<OsString>, plan: &'a Plan) ->
         current: PathBuf::new(),
         plan,
         question: None,
+        ports: Vec::new(),
         // The project's code runs before the session, and nobody would notice what it does there.
         caches: None,
         ..session.clone()
@@ -298,6 +299,7 @@ mod tests {
             current: "/project".into(),
             plan: &session,
             question: None,
+            ports: vec![3000],
             caches: Some(Caches {
                 open: &|_, _| bail!("this is only for the session"),
                 keep: &|_, _| bail!("this is only for the session"),
@@ -307,6 +309,7 @@ mod tests {
         let setup = preparing(&session, vec!["prepare".into()], &plan);
         assert!(setup.newcomer.is_none());
         assert!(setup.caches.is_none());
+        assert_eq!(setup.ports, [0; 0]);
         assert_eq!(setup.plan.caches, []);
         assert_eq!(setup.prepared, None);
         assert_eq!(setup.command, ["prepare"]);

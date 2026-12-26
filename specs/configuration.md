@@ -188,6 +188,9 @@ MY_TOKEN = { file = "~/.secrets/token" }
 [caches]
 downloads = "~/.cache/some-tool"
 
+[ports]
+web = 3000
+
 [git]
 copy-ignore = true      # the default
 other-worktrees = true  # the default
@@ -202,7 +205,7 @@ enable = true
 enable = true
 ```
 
-Mounts, files, variables and caches are the generic rules. Sections such as `[git]` produce them for
+Mounts, files, variables, caches and ports are the generic rules. Sections such as `[git]` produce them for
 a certain tool, see [host-configuration](host-configuration.md). `[kvm]`, `[rosetta]` and `[docker]` are
 [extensions](extensions.md).
 
@@ -215,6 +218,8 @@ a certain tool, see [host-configuration](host-configuration.md). `[kvm]`, `[rose
   agent can change is an error, like for [files](#files-of-the-host).
 - **Files** are copied at the start. Without a `target`, a file appears at the same place, relative to the home
   folder if it is in there. See [below](#files-of-the-host).
+- **Ports** of the VM are available on the host, see [networking](networking.md#ports-on-the-host). If the same port has
+  several names, it is still only one.
 - **Variables** have a fixed value, are read from a file when the VM starts, or are passed on from the host. If
   they are passed on, a name can end with `*`, which stands for everything that starts like this.
 - **A file for a variable contains only its value.** A line break at the end does not count.

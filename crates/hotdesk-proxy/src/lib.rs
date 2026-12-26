@@ -24,7 +24,6 @@ use std::{
 
 use anyhow::{Context, Result};
 use hotdesk_chunks::{Place, Places, Reader, Writer, pass_on, refuse};
-use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 
 pub use crate::check::{Unreachable, check};
 
@@ -34,8 +33,8 @@ const MAX_CONNECTIONS: usize = 1000;
 /// Open files that one connection can need, while it tries several addresses.
 const FILES_PER_CONNECTION: usize = 2 + connect::MAX_ADDRESSES;
 
-/// Open files that are left for the rest of hotdesk.
-const OTHER_FILES: usize = 200;
+/// How many files the proxy has open at most
+pub const FILES: usize = MAX_CONNECTIONS * FILES_PER_CONNECTION;
 
 /// Enough for looking up a name, which needs the most. Buffers are not on the stack.
 const STACK: usize = 256 << 10;
@@ -46,31 +45,12 @@ const TIMEOUT: Duration = Duration::from_secs(60);
 /// Accepts connections on a new Unix socket, in threads of its own, until this process ends. Whoever
 /// can open the socket can use the proxy.
 ///
-/// Raises the number of files that this process may open, if necessary.
-pub fn start(socket: &Path) -> Result<()> {
+/// With fewer `files` than [`FILES`], there can be fewer connections at once.
+pub fn start(socket: &Path, files: usize) -> Result<()> {
+    let max_connections = (files / FILES_PER_CONNECTION).clamp(1, MAX_CONNECTIONS);
     let listener = UnixListener::bind(socket)
         .with_context(|| format!("cannot create the socket {}", socket.display()))?;
-    serve(listener, max_connections()).context("cannot start a thread for the network")
-}
-
-/// As many as the limit for open files allows.
-fn max_connections() -> usize {
-    let wanted = (MAX_CONNECTIONS * FILES_PER_CONNECTION + OTHER_FILES) as u64;
-    let limit = getrlimit(Resource::Nofile);
-    // Without a value, there is no limit.
-    let mut files = limit.current.unwrap_or(wanted);
-    if files < wanted {
-        let raised = limit.maximum.unwrap_or(wanted).min(wanted);
-        let new = Rlimit {
-            current: Some(raised),
-            maximum: limit.maximum,
-        };
-        if setrlimit(Resource::Nofile, new).is_ok() {
-            files = raised;
-        }
-    }
-    let files = usize::try_from(files).unwrap_or(usize::MAX);
-    (files.saturating_sub(OTHER_FILES) / FILES_PER_CONNECTION).clamp(1, MAX_CONNECTIONS)
+    serve(listener, max_connections).context("cannot start a thread for the network")
 }
 
 /// Accepts connections in a thread that does nothing else. macOS refuses further ones as soon as 128 wait,
@@ -148,9 +128,13 @@ mod tests {
 
     impl Network {
         fn new() -> Self {
+            Self::with(FILES)
+        }
+
+        fn with(files: usize) -> Self {
             let folder = tempfile::tempdir().unwrap();
             let socket = folder.path().join("sock");
-            start(&socket).unwrap();
+            start(&socket, files).unwrap();
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let bridge = listener.local_addr().unwrap();
             thread::spawn(move || {
@@ -303,6 +287,23 @@ mod tests {
             let _ = client.read_to_end(&mut Vec::new());
         }
         network.connect();
+    }
+
+    #[test]
+    fn fewer_files_allow_fewer_connections() {
+        let network = Network::with(3 * FILES_PER_CONNECTION);
+        let mut open: Vec<_> = (0..3).map(|_| network.connect()).collect();
+        let request = format!("CONNECT 127.0.0.1:{} HTTP/1.1\r\n\r\n", network.port());
+        let mut waiting = network.ask(request.as_bytes(), 0).0;
+        waiting
+            .set_read_timeout(Some(Duration::from_millis(200)))
+            .unwrap();
+        assert!(waiting.read(&mut [0]).is_err());
+        open.pop();
+        waiting
+            .set_read_timeout(Some(Duration::from_secs(20)))
+            .unwrap();
+        waiting.read_exact(&mut [0]).unwrap();
     }
 
     #[test]

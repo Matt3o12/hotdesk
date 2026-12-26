@@ -1,7 +1,8 @@
 //! What hotdesk wants from a VM, without saying how a platform provides it.
 
 use std::{
-    os::fd::OwnedFd,
+    io::{Read, Write},
+    os::{fd::OwnedFd, unix::net::UnixStream},
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
     sync::mpsc::channel,
@@ -148,6 +149,23 @@ pub enum Direction {
     ToHost,
 }
 
+/// More than an answer needs.
+const LONGEST_ANSWER: usize = 100;
+
+/// Sends the [`Backend::greeting`] and reads the line that comes back. What follows is from the server.
+pub fn greet(connection: &mut UnixStream, greeting: &[u8]) -> anyhow::Result<()> {
+    connection.write_all(&[greeting, b"\n"].concat())?;
+    let mut answer = Vec::new();
+    while !answer.ends_with(b"\n") {
+        ensure!(answer.len() < LONGEST_ANSWER, "its answer is too long");
+        let mut byte = [0];
+        connection.read_exact(&mut byte)?;
+        answer.extend(byte);
+    }
+    ensure!(answer.starts_with(b"OK "), "it refuses the connection");
+    Ok(())
+}
+
 /// A folder of the host that the VM can mount.
 #[derive(Debug, Clone)]
 pub struct Share {
@@ -256,5 +274,30 @@ mod tests {
         assert!(error.contains("did not end within"), "{error}");
         // The process that is left keeps the output open.
         assert!(script("sleep 5 & exec sleep 60").is_err());
+    }
+
+    #[test]
+    fn only_the_answer_to_the_greeting_is_read() {
+        let (mut connection, mut other_end) = UnixStream::pair().unwrap();
+        other_end.write_all(b"OK 5\nSSH-2.0").unwrap();
+        greet(&mut connection, b"CONNECT 22").unwrap();
+        let mut found = [0; 11];
+        other_end.read_exact(&mut found).unwrap();
+        assert_eq!(&found, b"CONNECT 22\n");
+        drop(other_end);
+        let mut rest = String::new();
+        connection.read_to_string(&mut rest).unwrap();
+        assert_eq!(rest, "SSH-2.0");
+
+        for answer in ["SSH-2.0\n".into(), "OK\n".into(), "OK ".repeat(100)] {
+            let (mut connection, mut other_end) = UnixStream::pair().unwrap();
+            other_end.write_all(answer.as_bytes()).unwrap();
+            assert!(greet(&mut connection, b"CONNECT 22").is_err(), "{answer}");
+        }
+
+        // Nobody listens.
+        let (mut connection, other_end) = UnixStream::pair().unwrap();
+        drop(other_end);
+        assert!(greet(&mut connection, b"CONNECT 23").is_err());
     }
 }

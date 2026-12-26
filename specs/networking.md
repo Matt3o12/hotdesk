@@ -66,18 +66,32 @@ web = 3000
 ```
 
 - **Only the host itself can reach it**, no other computer. From elsewhere, SSH to the host can forward it further.
+- **`localhost` never leads to two programs.** hotdesk takes a port only if nothing else on the host uses it, for IPv4 or for
+  IPv6. As long as it is open, no other program can listen there for `localhost` or for all addresses, and on macOS
+  possibly not for the computer's network address either.
 - **The first session gets the port.** If it is taken, by another session or any other program, hotdesk uses the next
-  free one and says which. `hotdesk list` shows them all.
+  free one and says which. `hotdesk list` shows them all. A port in the configuration never takes the place of another
+  one there that is free.
+- **A port that is not possible does not prevent a session.** hotdesk only says why. That is so for most ports below 1024,
+  which need special rights on the host. `hotdesk forward 8080:80` works.
 - **`hotdesk forward 8080:3000` chooses the port on the host.** If that one is taken, it is an error, because somebody
   relies on it.
 - **`hotdesk forward` means the session of the current project.** If there are several, it asks which one, and `--vm NAME`
-  answers that in advance. It runs until Ctrl-C or until the session ends.
+  answers that in advance. It runs until Ctrl-C or until the session ends. If the chosen session has ended in the
+  meantime, it is an error, also if another one has the same name by then.
 - **It works for everything that uses TCP**, such as databases, and also if the server in the VM only listens on the VM's own
-  `localhost` or starts later.
-- **Only the user can open a port.** Nothing in a VM can ask for it.
-- **Forwarding ends with the session.**
+  `localhost` or starts later. Until then, connections fail at once.
+- **Only the user can open a port**, with a command or with the configuration, which
+  [no VM can change](configuration.md#out-of-reach-of-every-vm). Nothing in a VM can ask for it.
+- **An open port is open for every program on the host.** As long as VMs have an [open network](#open-network), this
+  includes programs in other VMs.
+- **Forwarded connections do not take places away from the network of the VM.** Their number has its own limit, and further
+  ones wait.
+- **Forwarding ends with the command or the session**, together with all connections that are still open or
+  just being opened.
 
-There is no service in the background. Each session can be reached by commands of the same user, and by nobody else. The
+There is no service in the background. Each session can be reached by commands of the same user, and by nobody else. If it
+belongs to another version of hotdesk that does not understand a command, the command says so. The
 [network sandbox](#network-sandbox) can use the same way.
 
 ### Names in the browser

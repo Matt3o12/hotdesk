@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, num::NonZeroU32, path::Path};
 use anyhow::Result;
 use serde::Deserialize;
 
-use crate::{Cache, File, Memory, Mount, Switch, Variable, host_path};
+use crate::{Cache, File, Memory, Mount, Port, Switch, Variable, host_path};
 
 /// What one source says. Everything is optional.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -16,6 +16,7 @@ pub struct Layer {
     pub files: BTreeMap<String, Switch<File>>,
     pub env: BTreeMap<String, Switch<Variable>>,
     pub caches: BTreeMap<String, Switch<Cache>>,
+    pub ports: BTreeMap<String, Switch<Port>>,
     pub git: Git,
     pub kvm: Kvm,
     pub rosetta: Rosetta,
@@ -63,6 +64,7 @@ macro_rules! table {
             files: std::collections::BTreeMap<String, $crate::Switch<$crate::File>>,
             env: std::collections::BTreeMap<String, $crate::Switch<$crate::Variable>>,
             caches: std::collections::BTreeMap<String, $crate::Switch<$crate::Cache>>,
+            ports: std::collections::BTreeMap<String, $crate::Switch<$crate::Port>>,
             git: $crate::layer::Git,
             kvm: $crate::layer::Kvm,
             rosetta: $crate::layer::Rosetta,
@@ -81,6 +83,7 @@ macro_rules! table {
                     files: self.files,
                     env: self.env,
                     caches: self.caches,
+                    ports: self.ports,
                     git: self.git,
                     kvm: self.kvm,
                     rosetta: self.rosetta,
@@ -159,6 +162,14 @@ mod tests {
         );
         assert_eq!(Layer::parse("").unwrap(), Layer::default());
         assert_eq!(Layer::parse("[caches]").unwrap(), Layer::default());
+    }
+
+    #[test]
+    fn ports_are_numbers() {
+        let layer = Layer::parse("[ports]\nweb = 3000\noff = false").unwrap();
+        let port = Switch(Some(Port(3000.try_into().unwrap())));
+        let expected = [("off".to_owned(), Switch(None)), ("web".to_owned(), port)];
+        assert_eq!(layer.ports, expected.into());
     }
 
     #[test]

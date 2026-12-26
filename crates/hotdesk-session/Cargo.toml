@@ -9,8 +9,10 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+hotdesk-control.workspace = true
 hotdesk-disk.workspace = true
 hotdesk-notice.workspace = true
+hotdesk-ports.workspace = true
 hotdesk-proxy.workspace = true
 hotdesk-rules.workspace = true
 hotdesk-run.workspace = true

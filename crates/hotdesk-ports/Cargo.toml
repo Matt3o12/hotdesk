@@ -1,0 +1,23 @@
+[package]
+name = "hotdesk-ports"
+description = "Ports of the host that lead to a VM"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+hotdesk-chunks.workspace = true
+rustix.workspace = true
+socket2 = { workspace = true, features = ["all"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

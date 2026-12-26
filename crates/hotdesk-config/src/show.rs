@@ -6,7 +6,7 @@ use std::fmt::Write;
 
 use hotdesk_notice::{is_visible, printable};
 
-use crate::{Cache, Config, Entries, File, Kind, Mount, Source, Switch, Variable};
+use crate::{Cache, Config, Entries, File, Kind, Mount, Port, Source, Switch, Variable};
 
 impl Config {
     /// Can be used as a file again. Contains no secrets, only where they are.
@@ -24,6 +24,7 @@ impl Config {
             files,
             env,
             caches,
+            ports,
             git,
             kvm,
             rosetta,
@@ -56,6 +57,7 @@ impl Config {
             let (path, key) = (quote(path), quote(&key.to_string()));
             format!("{{ path = {path}, type = \"copy\", key = {key} }}")
         });
+        section(&mut text, "ports", ports, |Port(port)| port.to_string());
         for (section, settings) in [
             (
                 "git",
@@ -144,6 +146,9 @@ mod tests {
         [caches]
         build = "target"
         shared = { path = "~/.a", key = "work" }
+        [ports]
+        web = 3000
+        db = false
         [git]
         copy-ignore = false
         [kvm]
@@ -185,6 +190,10 @@ TOKEN = { file = "/token" }  # /x.toml
 build = { path = "target", type = "copy", key = ":repo" }  # /x.toml
 shared = { path = "~/.a", type = "copy", key = "work" }  # /x.toml
 
+[ports]
+db = false  # /x.toml
+web = 3000  # /x.toml
+
 [git]
 copy-ignore = false  # /x.toml
 other-worktrees = true  # default
@@ -223,6 +232,7 @@ enable = true  # /x.toml
             assert_eq!(second.files, first.files);
             assert_eq!(second.env, first.env);
             assert_eq!(second.caches, first.caches);
+            assert_eq!(second.ports, first.ports);
             assert_eq!(second.show().lines().count(), shown.lines().count());
         }
     }

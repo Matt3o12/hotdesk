@@ -1,17 +1,22 @@
-//! Passes on connections of programs in the VM to the proxy on the host, see [`hotdesk_chunks`].
+//! Passes on connections between programs in the VM and the host, see [`hotdesk_chunks`]: those of the programs to the
+//! proxy on the host, and those of the host to ports in the VM.
 //!
 //! Every connection has threads of its own, so one that is slow, broken or even panics does not affect
 //! the others.
 
+mod ports;
+
 use std::{
     io,
-    net::TcpListener,
+    net::{TcpListener, TcpStream},
     os::unix::net::UnixStream,
     thread::{Builder, scope, sleep},
     time::Duration,
 };
 
 use hotdesk_chunks::{Places, Reader, STACK, pass_on};
+
+pub use crate::ports::serve_ports;
 
 /// Further ones wait until another has ended. The host accepts 1000 at once.
 const MAX_CONNECTIONS: usize = 900;
@@ -26,20 +31,32 @@ fn serve_with(
     connect: &(impl Fn() -> io::Result<UnixStream> + Sync),
     max_connections: usize,
 ) {
+    let accept = || Ok(listener.accept()?.0);
+    let handle = |program: TcpStream| {
+        // The program only learns that the connection is closed.
+        let _ = connect().and_then(|host| pass_on(&program, &host, Reader::new(&host)));
+    };
+    accept_all(accept, &handle, max_connections);
+}
+
+/// Handles each connection in a thread of its own. Never returns.
+fn accept_all<C: Send>(
+    accept: impl Fn() -> io::Result<C>,
+    handle: &(impl Fn(C) + Sync),
+    max_connections: usize,
+) {
     let places = Places::new(max_connections);
     scope(|scope| {
         loop {
             let place = places.take();
-            match listener.accept() {
-                Ok((program, _)) => {
+            match accept() {
+                Ok(connection) => {
                     // If there cannot be another thread, this closes the connection.
                     let _ = Builder::new()
                         .stack_size(STACK)
                         .spawn_scoped(scope, move || {
                             let _place = place;
-                            // The program only learns that the connection is closed.
-                            let _ = connect()
-                                .and_then(|host| pass_on(&program, &host, Reader::new(&host)));
+                            handle(connection);
                         });
                 }
                 // Probably, there are too many open files.

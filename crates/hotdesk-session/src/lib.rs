@@ -3,6 +3,8 @@
 
 mod console;
 mod ending;
+mod files;
+mod ports;
 mod signals;
 mod vm;
 
@@ -20,25 +22,36 @@ use std::{
 use anyhow::{Context, Error, Result, anyhow, ensure};
 use hotdesk_disk::{Progress, Template};
 use hotdesk_notice::notice;
+use hotdesk_ports::Tunnels;
 use hotdesk_rules::{Access, Kept, Mount, Plan, USER};
-use hotdesk_run::{Run, State as RunState, descriptions, find, remove_dead};
-use hotdesk_running::{Newcomer, PREPARING, Session};
+use hotdesk_run::{Run, State as RunState, find, remove_dead};
+use hotdesk_running::{Newcomer, PREPARING, Session, new_id};
 use hotdesk_ssh::{Connection, Program};
 use hotdesk_terminal::Terminal;
 use hotdesk_vm::{Backend, Channel, Direction, Disk, Launch, Machine, Share, check_devices};
 use rustix::termios::tcgetwinsize;
 
 use crate::ending::Step;
-pub use crate::signals::Signals;
+use crate::files::Files;
+use crate::ports::Way;
 use crate::{
     console::Console,
     vm::{CacheDisk, Client, End, Vm, store_disk},
 };
+pub use crate::{ports::Contact, signals::Signals};
 
 // What the image promises, see nix/vm-image/default.nix.
 const SSH_PORT: u32 = 22;
 const CLOCK_PORT: u32 = 1024;
 const PROXY_PORT: u32 = 1080;
+const PORTS_PORT: u32 = 1081;
+const TUNNELS_PORT: u32 = 1082;
+
+/// Asks the VM for connections to ports of its programs. Not longer than the names of the other sockets.
+const PORTS_SOCKET: &str = "fwd.sock";
+
+/// Where the VM opens them
+const TUNNELS_SOCKET: &str = "tun.sock";
 /// With less, the system in the VM does not start reliably.
 const MIN_MEMORY_MIB: u64 = 128;
 
@@ -78,6 +91,9 @@ pub struct Setup<'a> {
     pub plan: &'a Plan,
     /// Something to find out at the end.
     pub question: Option<Question<'a>>,
+    /// The ports of the VM that are available on the host from the start, each of them once. A VM that only prepares its
+    /// disk has none.
+    pub ports: Vec<u16>,
     /// The disks for what the plan keeps. They are not used if there are none.
     pub caches: Option<Caches<'a>>,
 }
@@ -291,19 +307,29 @@ fn runs(cache: &Path) -> PathBuf {
     cache.join("runs")
 }
 
-/// All sessions that run now
+/// All sessions that run now, the oldest one first
 #[derive(Debug)]
 pub struct Running {
-    pub sessions: Vec<Session>,
+    pub sessions: Vec<Contact>,
     /// Folders of runs that cannot be read. There could be more sessions.
     pub errors: Vec<Error>,
 }
 
 /// `cache` is the folder for everything that hotdesk stores. No other hotdesk has to wait for this.
 pub fn running(cache: &Path) -> Running {
-    let seen = descriptions(&runs(cache));
+    let seen = find(&runs(cache));
+    let alive = seen.runs.into_iter();
+    let alive = alive.filter(|run| run.state == RunState::Alive);
+    let contact = |run: hotdesk_run::Found| {
+        Some(Contact {
+            session: Session::read(&run.description?)?,
+            folder: run.folder,
+        })
+    };
+    let mut sessions: Vec<_> = alive.filter_map(contact).collect();
+    sessions.sort_by(|a, b| a.session.order().cmp(&b.session.order()));
     Running {
-        sessions: hotdesk_running::sessions(&seen.runs),
+        sessions,
         errors: seen.errors,
     }
 }
@@ -385,6 +411,8 @@ pub fn check_memory(mib: u64) -> Result<()> {
 
 /// A VM that is about to start, with everything that can fail before that.
 struct Prestart {
+    /// Of the session
+    id: String,
     run: Run,
     launch: Launch,
     connection: Connection,
@@ -403,8 +431,9 @@ impl Prestart {
             // This does not affect a new VM.
             notice(format!("{error:#}"));
         }
+        let id = new_id().context("cannot choose an ID for the session")?;
         let describe = |others: &[Vec<u8>]| match &setup.newcomer {
-            Some(newcomer) => newcomer.describe(others),
+            Some(newcomer) => newcomer.describe(&id, others),
             None => Ok(PREPARING.to_vec()),
         };
         let run = Run::create(&runs, &stopped, &describe)?;
@@ -431,6 +460,16 @@ impl Prestart {
                     socket: folder.join("ssh.sock"),
                 },
                 Channel {
+                    direction: Direction::ToVm,
+                    port: PORTS_PORT,
+                    socket: folder.join(PORTS_SOCKET),
+                },
+                Channel {
+                    direction: Direction::ToHost,
+                    port: TUNNELS_PORT,
+                    socket: folder.join(TUNNELS_SOCKET),
+                },
+                Channel {
                     direction: Direction::ToHost,
                     port: PROXY_PORT,
                     // Only the user can open the folder, so nothing but this VM uses the proxy.
@@ -455,6 +494,7 @@ impl Prestart {
         };
         let launch = setup.backend.command(&machine)?;
         Ok(Self {
+            id,
             run,
             launch,
             connection,
@@ -486,14 +526,28 @@ impl Prestart {
         for extra in extra {
             (extra.create)(&folder.join(&extra.file))?;
         }
-        hotdesk_proxy::start(&folder.join("net.sock"))
+        let files = Files::new();
+        hotdesk_proxy::start(&folder.join("net.sock"), files.proxy)
             .context("cannot provide a network for the VM")?;
+        let tunnels = Tunnels::listen(&folder.join(TUNNELS_SOCKET), files.ports)?;
         *deadline = Instant::now() + START_TIMEOUT;
         let mut run = self.run;
+        let console = Console::new(run.start_vm(&self.launch.command)?);
+        let ports = match setup.newcomer {
+            Some(_) => {
+                let way = Way {
+                    socket: folder.join(PORTS_SOCKET),
+                    greeting: setup.backend.greeting(PORTS_PORT),
+                };
+                Some(ports::start(&folder, self.id, tunnels, way, &setup.ports)?)
+            }
+            None => None,
+        };
         let mut vm = Vm {
-            console: Console::new(run.start_vm(&self.launch.command)?),
+            console,
             run,
             signals,
+            _ports: ports,
             _open: self.launch.open,
         };
         vm.wait_until_ready(*deadline)?;

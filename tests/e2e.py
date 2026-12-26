@@ -7,6 +7,7 @@ serves as the home folder.
 """
 
 import base64
+import errno
 import fcntl
 import hashlib
 import json
@@ -14,7 +15,9 @@ import os
 import platform
 import pty
 import queue
+import random
 import re
+import resource
 import select
 import shlex
 import shutil
@@ -1189,7 +1192,9 @@ class Network(Test):
                 ! curl -s --noproxy "*" --connect-timeout 2 http://192.0.2.1 || echo reached'
             """
         )
-        self.assertEqual(output, "127.0.0.1:1080\n1080\n")
+        # The proxy, and where the host waits for connections to ports of the VM that it has asked for. It closes
+        # all others, see PortsWithServers.test_the_vm_cannot_use_it.
+        self.assertEqual(output, "127.0.0.1:1080\n1080\n1082\n")
 
     LOCAL = """
         perl -MIO::Socket::INET -e '
@@ -4407,7 +4412,7 @@ class ConfigurationLimits(ConfigurationTest):
             message += ". Available are: work"
             with self.subTest(name):
                 refuse(
-                    f"{message}. Commands are: shell, list, config, cache, projects, doctor",
+                    f"{message}. Commands are: shell, list, forward, config, cache, projects, doctor",
                     name,
                 )
                 refuse(message, "--profile", name, "shell")
@@ -6321,8 +6326,18 @@ class ConfiguredDevShell(DevShellTest):
         self.assertTrue(after.endswith("copy\nsecret\nnano off default host\n"), after)
 
 
-class Sessions(ConfigurationTest):
-    """The list of the running sessions, and their names. Each test has a cache folder of its own."""
+def free_ports(count):
+    """Not from the system: it would soon give the same ones to other programs, for connections that they open."""
+    ports = set()
+    while len(ports) < count:
+        port = random.randrange(20_000, 32_000)
+        with suppress(OSError), socket.create_server(("127.0.0.1", port)):
+            ports.add(port)
+    return list(ports)
+
+
+class SessionTest(ConfigurationTest):
+    """Sessions that run at the same time. Each test has a cache folder of its own."""
 
     def setUp(self):
         super().setUp()
@@ -6351,14 +6366,19 @@ class Sessions(ConfigurationTest):
         self.assertEqual(process.returncode, 0)
 
     def list(self):
-        """The columns of each session, without the times."""
+        """The columns of each session, without the times and the ports."""
+        rows = self.list_with_ports()
+        self.assertEqual({row.pop() for row in rows}, {"-"})
+        return rows
+
+    def list_with_ports(self):
         result = run("list", cwd=ROOT, env=self.variables())
         self.assertEqual((result.returncode, result.stderr), (0, b""))
         title, *rows = result.stdout.decode().splitlines()
-        self.assertEqual(title.split(), ["NAME", "PROJECT", "RUNS", "SINCE"])
+        self.assertEqual(title.split(), ["NAME", "PROJECT", "RUNS", "SINCE", "PORTS"])
         rows = [re.split("  +", row) for row in rows]
         for row in rows:
-            self.assertRegex(row.pop(), r"^\d+ (second|minute)s?$")
+            self.assertRegex(row.pop(3), r"^\d+ (second|minute)s?$")
         return rows
 
     def assert_no_session(self):
@@ -6367,6 +6387,24 @@ class Sessions(ConfigurationTest):
             (result.returncode, result.stdout, result.stderr),
             (0, b"", b"hotdesk: there are no running sessions\n"),
         )
+
+    def sessions_in_doctor(self, topic="sessions"):
+        """What doctor says about sessions, or about another topic."""
+        result = run("doctor", cwd=self.main, env=self.variables())
+        self.assertEqual((result.returncode, result.stderr), (0, b""))
+        lines = result.stdout.decode().splitlines()
+        found = [re.split("  +", line, maxsplit=2) for line in lines]
+        return [(line[0], line[2]) for line in found if line[1:2] == [topic]]
+
+    def assert_starts(self, found, expected):
+        self.assertEqual(len(found), len(expected), found)
+        for (kind, text), (expected_kind, start) in zip(found, expected, strict=True):
+            self.assertEqual(kind, expected_kind)
+            self.assertTrue(text.startswith(start), text)
+
+
+class Sessions(SessionTest):
+    """The list of the running sessions, and their names."""
 
     def test_two_sessions_in_one_folder(self):
         self.assert_no_session()
@@ -6438,14 +6476,6 @@ class Sessions(ConfigurationTest):
         self.assertEqual(session.returncode, 0)
         killed.communicate(timeout=TIMEOUT)
 
-    def sessions_in_doctor(self):
-        """What doctor says about sessions."""
-        result = run("doctor", cwd=self.main, env=self.variables())
-        self.assertEqual((result.returncode, result.stderr), (0, b""))
-        lines = result.stdout.decode().splitlines()
-        found = [re.split("  +", line, maxsplit=2) for line in lines]
-        return [(line[0], line[2]) for line in found if line[1:2] == ["sessions"]]
-
     def test_doctor_explains_what_is_left(self):
         session, killed = self.begin(), self.begin()
         self.assertEqual(self.sessions_in_doctor(), [])
@@ -6503,12 +6533,6 @@ class Sessions(ConfigurationTest):
         self.assertEqual(self.sessions_in_doctor(), [])
         self.assertEqual(runs(self.cache), [])
         process.communicate(timeout=TIMEOUT)
-
-    def assert_starts(self, found, expected):
-        self.assertEqual(len(found), len(expected), found)
-        for (kind, text), (expected_kind, start) in zip(found, expected, strict=True):
-            self.assertEqual(kind, expected_kind)
-            self.assertTrue(text.startswith(start), text)
 
     def test_a_vm_without_hotdesk_ends_with_the_next_start(self):
         killed = self.begin()
@@ -6636,6 +6660,765 @@ class Sessions(ConfigurationTest):
         script = "sudo find / -xdev -name session.json; sudo grep -c runs /proc/mounts"
         result = run("shell", "-c", script, cwd=self.main, env=self.variables())
         self.assertEqual(result.stdout, b"0\n")
+
+
+class Ports(SessionTest):
+    """Ports of the VM on this computer."""
+
+    def free(self):
+        """A port that nothing uses."""
+        return free_ports(1)[0]
+
+    def takes(self, address, port=0):
+        """A program of the user that listens here. Returns it with its port."""
+        family = socket.AF_INET6 if ":" in address else socket.AF_INET
+        server = socket.create_server((address, port), family=family)
+        self.addCleanup(server.close)
+        return server, server.getsockname()[1]
+
+    def is_open(self, port):
+        """Whether somebody listens, on both addresses or on none."""
+        found = set()
+        for address in "127.0.0.1", "::1":
+            try:
+                socket.create_connection((address, port), timeout=TIMEOUT).close()
+                found.add(True)
+            except ConnectionRefusedError:
+                found.add(False)
+        self.assertEqual(len(found), 1)
+        return found.pop()
+
+    def forward(self, *arguments, cwd=None):
+        """Starts the command, and returns it with what it says at first."""
+        process = start(
+            "forward", *arguments, cwd=cwd or self.main, env=self.variables()
+        )
+        return process, process.stderr.readline().decode()
+
+    def refused(self, *arguments, cwd=None):
+        """What the command says that does not succeed."""
+        result = run("forward", *arguments, cwd=cwd or self.main, env=self.variables())
+        self.assertEqual((result.returncode, result.stdout), (1, b""))
+        return result.stderr.decode()
+
+    def ports(self):
+        """What the list says about the ports of each session."""
+        return {row[0]: row[3] for row in self.list_with_ports()}
+
+    def test_ports_in_the_configuration(self):
+        port, off = self.free(), self.free()
+        self.global_file.write_text(f"[ports]\nweb = {port}\noff = {off}")
+        self.file.write_text(f"[ports]\noff = false\nagain = {port}")
+        shown = run("config", cwd=self.main, env=self.variables()).stdout.decode()
+        self.assertIn(f"web = {port}  # {self.global_file}\n", shown)
+        self.assertIn(f"off = false  # {self.file}\n", shown)
+        self.assertFalse(self.is_open(port))
+
+        first = self.begin()
+        self.assertEqual(self.ports(), {"main": str(port)})
+        self.assertTrue(self.is_open(port))
+        self.assertFalse(self.is_open(off))
+        # Not under the address that other computers use. Asking for it sends nothing.
+        address = None
+        probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        # Without a network, there is none.
+        with probe, suppress(OSError):
+            probe.connect(("192.0.2.1", 9))
+            address = probe.getsockname()[0]
+        if address:
+            # macOS does not answer at all.
+            with self.assertRaises((ConnectionRefusedError, TimeoutError)):
+                socket.create_connection((address, port), timeout=2).close()
+        # The next one cannot have the same.
+        second = self.begin()
+        other = self.ports()["main-2"]
+        self.assertRegex(other, rf"^\d+:{port}$")
+        other = int(other.split(":")[0])
+        self.assertGreater(other, port)
+        self.assertTrue(self.is_open(other))
+        ((status, text),) = self.sessions_in_doctor("ports")
+        self.assertEqual(status, "info")
+        self.assertRegex(text, rf"^port {port} .* is used by the session 'main'\. ")
+
+        output, errors = second.communicate(b"\n", timeout=TIMEOUT)
+        self.assertEqual((second.returncode, output), (0, b""))
+        self.assertEqual(
+            errors.decode(),
+            f"hotdesk: port {port} is in use on this computer, so port {port} of the VM is available as "
+            f"localhost:{other}\n",
+        )
+        self.assertFalse(self.is_open(other))
+        self.assertTrue(self.is_open(port))
+        _, errors = first.communicate(b"\n", timeout=TIMEOUT)
+        self.assertEqual((first.returncode, errors), (0, b""))
+        self.assertFalse(self.is_open(port))
+
+    def test_programs_of_the_user_keep_their_ports(self):
+        for address in "127.0.0.1", "::1", "0.0.0.0", "::":
+            with self.subTest(address):
+                server, port = self.takes(address)
+                self.file.write_text(f"[ports]\nweb = {port}")
+                ((status, text),) = self.sessions_in_doctor("ports")
+                self.assertEqual(status, "info")
+                self.assertIn("is used by another program", text)
+                session = self.begin()
+                self.assertNotEqual(self.ports()["main"], str(port))
+                message = f"hotdesk: port {port} is in use on this computer\n"
+                self.assertEqual(self.refused(f"{port}:1"), message)
+                self.end(session)
+                server.close()
+        # Also a program that starts later cannot get half of a port.
+        self.file.write_text(f"[ports]\nweb = {port}")
+        session = self.begin()
+        self.assertEqual(self.ports()["main"], str(port))
+        for address in "127.0.0.1", "::1", "0.0.0.0", "::":
+            with self.subTest(later=address), self.assertRaises(OSError) as caught:
+                self.takes(address, port)
+            self.assertEqual(caught.exception.errno, errno.EADDRINUSE)
+        self.end(session)
+        self.takes("0.0.0.0", port)
+
+    def needs_rights(self):
+        with suppress(PermissionError):
+            socket.create_server(("127.0.0.1", 81)).close()
+            self.skipTest("this computer allows it")
+
+    def test_a_port_that_needs_rights(self):
+        self.needs_rights()
+        self.file.write_text("[ports]\nweb = 81")
+        ((status, text),) = self.sessions_in_doctor("ports")
+        self.assertEqual(status, "warning")
+        self.assertIn("need special rights", text)
+        session = self.begin()
+        self.assertEqual(self.ports(), {"main": "-"})
+        self.assertIn("'hotdesk forward 8081:81'", self.refused("81"))
+        self.assertIn("'hotdesk forward 8081:3000'", self.refused("81:3000"))
+        _, errors = session.communicate(b"\n", timeout=TIMEOUT)
+        self.assertEqual(session.returncode, 0)
+        self.assertRegex(
+            errors.decode(),
+            "^hotdesk: port 81 of the VM is not available: .*special rights",
+        )
+
+    def test_a_port_that_needs_rights_and_is_in_use(self):
+        self.needs_rights()
+        try:
+            # macOS allows this without special rights.
+            _, port = self.takes("0.0.0.0", 881)
+        except OSError:
+            self.skipTest("this computer does not allow it")
+        self.file.write_text(f"[ports]\nweb = {port}")
+        reason = "port 881 is in use on this computer"
+        ((status, text),) = self.sessions_in_doctor("ports")
+        self.assertEqual(status, "warning")
+        self.assertIn(reason, text)
+        session = self.begin()
+        self.assertTrue(self.refused("881").startswith(f"hotdesk: {reason}"))
+        _, errors = session.communicate(b"\n", timeout=TIMEOUT)
+        self.assertEqual(session.returncode, 0)
+        self.assertIn(reason, errors.decode())
+
+    def test_forward_until_ctrl_c(self):
+        # Otherwise, each folder is a project of its own.
+        self.git("init", cwd=self.main)
+        session = self.begin()
+        port = self.free()
+        command, text = self.forward(str(port), cwd=self.folder("dev/main/deep/in it"))
+        self.assertEqual(
+            text,
+            f"hotdesk: port {port} of the session 'main' is available as localhost:{port}. "
+            "Ctrl-C ends this\n",
+        )
+        self.assertTrue(self.is_open(port))
+        self.assertEqual(self.ports(), {"main": str(port)})
+        # Once more changes nothing, also when only one of them is left.
+        again, same = self.forward(str(port))
+        self.assertEqual(same, text)
+        self.assertEqual(self.ports(), {"main": str(port)})
+        again.send_signal(signal.SIGINT)
+        again.communicate(timeout=TIMEOUT)
+        self.assertTrue(self.is_open(port))
+
+        command.send_signal(signal.SIGINT)
+        command.communicate(timeout=TIMEOUT)
+        self.assertEqual(command.returncode, -signal.SIGINT)
+        wait_until(lambda: self.ports() == {"main": "-"}, "still open")
+        self.assertFalse(self.is_open(port))
+        # Also if nothing can end in an orderly way
+        command, text = self.forward(f"{port}:80")
+        self.assertIn(f" is available as localhost:{port}. Ctrl-C", text)
+        self.assertEqual(self.ports(), {"main": f"{port}:80"})
+        command.kill()
+        command.communicate(timeout=TIMEOUT)
+        wait_until(lambda: self.ports() == {"main": "-"}, "still open")
+        self.end(session)
+
+    def test_forward_ends_with_the_session(self):
+        for end in self.end, lambda session: (session.kill(), session.communicate()):
+            session = self.begin()
+            port = self.free()
+            command, _ = self.forward(str(port))
+            end(session)
+            output, errors = command.communicate(timeout=TIMEOUT)
+            self.assertEqual((command.returncode, output), (0, b""))
+            self.assertIn(b"hotdesk: the session '", errors)
+            self.assertIn(b"' has ended\n", errors)
+            self.assertFalse(self.is_open(port))
+        self.end(self.begin())
+
+    def test_forward_needs_one_session(self):
+        port = str(self.free())
+        other = self.folder("other")
+        self.assertRegex(
+            self.refused(port), "^hotdesk: no session of .*/main is running"
+        )
+        self.assertIn("no other one runs either", self.refused("--vm", "main", port))
+        first, second = self.begin(), self.begin()
+        self.assertEqual(
+            self.refused(port),
+            "hotdesk: several sessions of this project are running, and --vm chooses one of them: "
+            "main, main-2\n",
+        )
+        self.assertRegex(
+            self.refused(port, cwd=other), "^hotdesk: no session of .*/other is running"
+        )
+        self.assertEqual(
+            self.refused("--vm", "wrong", port),
+            "hotdesk: there is no session 'wrong'. Running are: main, main-2\n",
+        )
+        command, text = self.forward("--vm", "main-2", port, cwd=other)
+        self.assertIn("of the session 'main-2'", text)
+        self.assertEqual(self.ports(), {"main": "-", "main-2": port})
+        # The other one gets the next one.
+        next_one, text = self.forward(port, "--vm", "main")
+        self.assertIn(f", not as localhost:{port}. ", text)
+        self.assertRegex(self.ports()["main"], rf"^\d+:{port}$")
+        for process in command, next_one:
+            process.terminate()
+            process.communicate(timeout=TIMEOUT)
+
+        variables = {
+            "HOME": self.home,
+            "HOTDESK_PROJECT_CONFIG": self.file,
+            "cache": self.cache,
+        }
+        with Terminal("forward", port, cwd=self.main, **variables) as terminal:
+            terminal.expect("Which one?\n  1  main\n  2  main-2\nNumber:")
+            terminal.send("2\r")
+            terminal.expect("of the session 'main-2'")
+            terminal.send("\x03")
+            terminal.expect_end(130)
+        self.end(first)
+        self.end(second)
+
+    def test_a_session_that_ends_during_the_question(self):
+        first, second = self.begin(), self.begin()
+        folders = sorted(runs(self.cache))
+        variables = {
+            "HOME": self.home,
+            "HOTDESK_PROJECT_CONFIG": self.file,
+            "cache": self.cache,
+        }
+        port = str(self.free())
+        with Terminal("forward", port, cwd=self.main, **variables) as terminal:
+            terminal.expect("Which one?\n  1  main\n  2  main-2\nNumber:")
+            self.end(first)
+            # Another project gets the same name, and the folder of the first one.
+            other = self.begin("--name", "main", cwd=self.folder("other"))
+            self.assertEqual(sorted(runs(self.cache)), folders)
+            terminal.send("1\r")
+            terminal.expect("the session 'main' has ended")
+            terminal.expect_end(1)
+        self.assertEqual(self.ports(), {"main": "-", "main-2": "-"})
+        self.end(second)
+        self.end(other)
+
+    def test_a_session_that_does_not_answer(self):
+        session = self.begin()
+        session.send_signal(signal.SIGSTOP)
+        try:
+            self.assertEqual(self.ports(), {"main": "?"})
+            self.assertEqual(
+                self.refused("3000"), "hotdesk: the session 'main' does not answer\n"
+            )
+            who = f"the session 'main' in {self.main} runs, but does not answer"
+            self.assert_starts(self.sessions_in_doctor(), [("warning", who)])
+        finally:
+            session.send_signal(signal.SIGCONT)
+        self.assertEqual(self.ports(), {"main": "-"})
+        self.end(session)
+
+    def test_a_session_of_another_version(self):
+        session = self.begin()
+        (run_folder,) = runs(self.cache)
+        control = run_folder / "ctl.sock"
+        control.unlink()
+        self.assertEqual(self.ports(), {"main": "-"})
+        self.assertIn("it runs with an older hotdesk", self.refused("3000"))
+        self.assertEqual(self.sessions_in_doctor(), [])
+
+        def answer(server):
+            for _ in range(3):
+                client = server.accept()[0]
+                client.makefile("r").readline()
+                client.sendall(b'{"version":2,"something":"else"}\n')
+                client.close()
+
+        with socket.socket(socket.AF_UNIX) as server:
+            server.bind(str(control))
+            server.listen()
+            thread = threading.Thread(target=answer, args=(server,))
+            thread.start()
+            self.assertEqual(self.ports(), {"main": "?"})
+            self.assertIn("another version of hotdesk", self.refused("3000"))
+            self.assertEqual(self.sessions_in_doctor(), [])
+            thread.join(TIMEOUT)
+        self.end(session)
+
+    def test_only_the_user_reaches_a_session(self):
+        session = self.begin()
+        (run_folder,) = runs(self.cache)
+        self.assertTrue((run_folder / "ctl.sock").is_socket())
+        for folder in run_folder, run_folder.parent:
+            self.assertEqual(folder.stat().st_mode & 0o777, 0o700)
+        self.end(session)
+        # No VM can get the folder.
+        for folder in self.cache, self.cache / "runs":
+            result = run(
+                *("--add-dir", str(folder), "shell", "-c", "true"),
+                cwd=self.main,
+                env=self.variables(),
+            )
+            self.assertEqual(result.returncode, 1)
+            self.assertIn(b"hotdesk keeps its own data", result.stderr)
+
+
+class PortsWithServers(SessionTest):
+    """Servers in the VM that programs on this computer use."""
+
+    # Answers a connection, whose first line says what to do. The connection is its input and output.
+    SERVER = """
+        cat > /tmp/server <<'END'
+#!/bin/bash
+read -r what size
+case $what in
+    name) cat /tmp/name ;;
+    send) yes 0123456789 | head -c "$size" ;;
+    endless) exec yes endless ;;
+    hash) sha256sum | cut -c 1-64 ;;
+    echo) cat ;;
+    reset) perl -MSocket -e '
+        setsockopt(STDOUT, SOL_SOCKET, SO_LINGER, pack("ii", 1, 0)) or die;
+        print "x" x 100000' ;;
+esac
+END
+        chmod +x /tmp/server
+        serve() {
+            # Otherwise, the session would wait for its output.
+            socat "$2-LISTEN:$1,fork,reuseaddr,backlog=1000$3" EXEC:/tmp/server,nofork \\
+                < /dev/null > /dev/null 2>&1 &
+            until ss -Hltn "sport = :$1" | grep -q .; do sleep 0.01; done
+        }
+    """
+
+    def free(self, count):
+        """Ports that nothing uses."""
+        return free_ports(count)
+
+    def configure(self, *ports):
+        lines = [f"p{port} = {port}\n" for port in ports]
+        self.file.write_text("[ports]\n" + "".join(lines))
+
+    def serve(self, script, *ports, options=()):
+        """A session that runs a script with these arguments, and waits for a line."""
+        script = f"{self.SERVER}\n{script}\necho ready; read -r _"
+        process = start(
+            *(*options, "shell", "-c", script, "sh", *map(str, ports)),
+            cwd=self.main,
+            env=self.variables(),
+        )
+        line = process.stdout.readline()
+        if line != b"ready\n":
+            self.fail(process.communicate(b"\n", timeout=TIMEOUT))
+        return process
+
+    def connect(self, port, address="127.0.0.1"):
+        try:
+            client = socket.create_connection((address, port), timeout=TIMEOUT)
+        except ConnectionRefusedError as error:
+            error.add_note(str(self.list_with_ports()))
+            raise
+        self.addCleanup(client.close)
+        return client
+
+    def read(self, client):
+        """Everything until the end. Fails after a reset."""
+        found = bytearray()
+        while data := client.recv(1 << 20):
+            found += data
+        return bytes(found)
+
+    def ask(self, port, question, data=b"", address="127.0.0.1"):
+        """Finishes the question before it reads the answer."""
+        with self.connect(port, address) as client:
+            client.sendall(f"{question}\n".encode())
+            sender = threading.Thread(
+                target=lambda: (client.sendall(data), client.shutdown(socket.SHUT_WR))
+            )
+            sender.start()
+            answer = self.read(client)
+            sender.join()
+            return answer
+
+    def test_a_server_can_use_any_address(self):
+        ports = self.free(4)
+        self.configure(*ports)
+        session = self.serve(
+            """
+            serve "$1" TCP4 ,bind=127.0.0.1
+            serve "$2" TCP6 ',bind=[::1]'
+            serve "$3" TCP4
+            serve "$4" TCP6 ,ipv6only=0
+            """,
+            *ports,
+        )
+        for port in ports:
+            for address in "127.0.0.1", "::1":
+                with self.subTest(position=ports.index(port), address=address):
+                    self.assertEqual(self.ask(port, "echo", b"hi", address), b"hi")
+        self.end(session)
+
+    def test_a_server_that_starts_later(self):
+        (port,) = self.free(1)
+        self.configure(port)
+        session = self.serve('echo ready; read -r _; serve "$1" TCP4', port)
+        begin = time.monotonic()
+        for _ in range(3):
+            # An empty answer would look as if the server had sent it.
+            with self.assertRaises(ConnectionResetError):
+                self.connect(port).recv(100)
+        self.assertLess(time.monotonic() - begin, 5)
+        session.stdin.write(b"\n")
+        session.stdin.flush()
+        self.assertEqual(session.stdout.readline(), b"ready\n")
+        self.assertEqual(self.ask(port, "echo", b"hi"), b"hi")
+        self.end(session)
+
+    def test_everything_arrives(self):
+        (port,) = self.free(1)
+        self.configure(port)
+        session = self.serve('serve "$1" TCP4', port)
+        size = 20_000_000
+        expected = (b"0123456789\n" * (size // 11 + 1))[:size]
+        for _ in range(3):
+            # The client has finished, and the server closes the connection right after the last byte.
+            self.assertEqual(self.ask(port, f"send {size}") == expected, True)
+        data = os.urandom(size)
+        found = self.ask(port, "hash", data).decode().strip()
+        self.assertEqual(found, hashlib.sha256(data).hexdigest())
+        # Both directions are busy at the same time.
+        self.assertEqual(self.ask(port, "echo", data) == data, True)
+        self.end(session)
+
+    def test_an_answer_that_is_cut_off_is_an_error(self):
+        (port, chosen) = self.free(2)
+        self.configure(port)
+        session = self.serve('serve "$1" TCP4', port)
+        with self.assertRaises(ConnectionResetError):
+            self.ask(port, "reset")
+
+        command = start(
+            "forward", f"{chosen}:{port}", cwd=self.main, env=self.variables()
+        )
+        self.assertIn(f"localhost:{chosen}", command.stderr.readline().decode())
+
+        def download(host):
+            client = self.connect(host)
+            client.sendall(b"endless\n")
+            self.assertNotEqual(client.recv(100), b"")
+            return client
+
+        def read_slowly(client):
+            while client.recv(1 << 20):
+                time.sleep(0.001)
+
+        def downloads(host):
+            """One that is read fast, one slowly, and one not at all"""
+            fast = pool.submit(self.read, download(host))
+            return fast, pool.submit(read_slowly, download(host)), download(host)
+
+        def assert_cut_off(fast, slow, waiting):
+            for reader in fast, slow:
+                with self.assertRaises(ConnectionResetError):
+                    reader.result(TIMEOUT)
+            # If the buffer of a client is full, macOS can lose the reset, no matter which program sends it. The client
+            # then waits until it gives up. At least, it never looks like a normal end.
+            waiting.settimeout(3)
+            errors = (
+                (ConnectionResetError, TimeoutError) if IS_MAC else ConnectionResetError
+            )
+            with self.assertRaises(errors):
+                self.read(waiting)
+
+        with ThreadPoolExecutor() as pool:
+            clients = downloads(chosen)
+            command.send_signal(signal.SIGINT)
+            command.communicate(timeout=TIMEOUT)
+            assert_cut_off(*clients)
+
+            # Now the session ends.
+            clients = downloads(port)
+            begin = time.monotonic()
+            self.end(session)
+            self.assertLess(time.monotonic() - begin, 5)
+            assert_cut_off(*clients)
+
+    def test_downloads_that_nobody_reads(self):
+        """Like a paused one in a browser. Nothing else may notice them."""
+        (port,) = self.free(1)
+        self.configure(port)
+        here = socket.create_server(("127.0.0.1", 0))
+        here.settimeout(TIMEOUT)
+        self.addCleanup(here.close)
+        session = self.serve(
+            """
+            serve "$1" TCP4
+            while echo ready; read -r _; do
+                curl -sS --noproxy "" --proxytunnel --proxy "$HTTPS_PROXY" "http://localhost:$2/"
+            done
+            """,
+            port,
+            here.getsockname()[1],
+        )
+        clients = []
+        for count in 1, 20, 150:
+            while len(clients) < count:
+                clients.append(self.connect(port))
+                clients[-1].sendall(b"endless\n")
+                self.assertNotEqual(clients[-1].recv(100), b"")
+            # Until everything on the way is full
+            time.sleep(1)
+            with self.subTest(count=count):
+                begin = time.monotonic()
+                self.assertEqual(self.ask(port, "echo", b"hi"), b"hi")
+                # The proxy, and SSH
+                session.stdin.write(b"\n")
+                session.stdin.flush()
+                with here.accept()[0] as client:
+                    client.recv(1000)
+                    client.sendall(b"HTTP/1.0 200 OK\r\n\r\nfrom the host\n")
+                self.assertEqual(session.stdout.readline(), b"from the host\n")
+                self.assertEqual(session.stdout.readline(), b"ready\n")
+                self.assertLess(time.monotonic() - begin, 5)
+            # It continues where it stopped. If much more than 60 are paused, macOS can take a while until it passes on
+            # their data again.
+            if count == 20:
+                found = bytearray()
+                while len(found) < 20_000_000:
+                    found += clients[0].recv(1 << 20)
+                self.assertEqual(set(found), set(b"endless\n"))
+        begin = time.monotonic()
+        session.terminate()
+        session.communicate(timeout=TIMEOUT)
+        self.assertLess(time.monotonic() - begin, 5)
+
+    def test_a_program_in_the_vm_sees_the_end(self):
+        (port,) = self.free(1)
+        self.configure(port)
+        session = self.serve(
+            """
+            serve "$1" TCP4
+            echo ready; read -r _
+            pgrep -x yes > /dev/null || echo it does not run
+            echo ready; read -r _
+            for _ in $(seq 500); do pgrep -x yes > /dev/null || break; sleep 0.01; done
+            pgrep -x yes || true
+            """,
+            port,
+        )
+        client = self.connect(port)
+        client.sendall(b"endless\n")
+        client.recv(100)
+        session.stdin.write(b"\n")
+        session.stdin.flush()
+        self.assertEqual(session.stdout.readline(), b"ready\n")
+        client.close()
+        session.stdin.write(b"\n")
+        session.stdin.flush()
+        self.assertEqual(session.stdout.readline(), b"ready\n")
+        self.end(session)
+
+    def test_a_long_connection(self):
+        (port,) = self.free(1)
+        self.configure(port)
+        session = self.serve('serve "$1" TCP4', port)
+        client = self.connect(port)
+        client.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        client.sendall(b"echo\n")
+        for pause in 0, 1, 3:
+            time.sleep(pause)
+            begin = time.monotonic()
+            for number in range(200):
+                message = b"%03d" % number
+                client.sendall(message)
+                self.assertEqual(client.recv(100), message)
+            # Small messages do not wait for others.
+            self.assertLess(time.monotonic() - begin, 4)
+        client.shutdown(socket.SHUT_WR)
+        self.assertEqual(self.read(client), b"")
+        self.end(session)
+
+    def test_many_connections(self):
+        (port,) = self.free(1)
+        self.configure(port)
+        here = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(here.close)
+        session = self.serve(
+            """
+            serve "$1" TCP4
+            echo ready; read -r _
+            curl -sS --noproxy "" --proxytunnel --proxy "$HTTPS_PROXY" "http://localhost:$2/"
+            """,
+            port,
+            here.getsockname()[1],
+        )
+        data = os.urandom(5000)
+        # 200 have a place, and the others wait. macOS lets only 128 wait, and resets further ones.
+        with ThreadPoolExecutor(300) as pool:
+            answers = pool.map(lambda _: self.ask(port, "echo", data), range(300))
+            self.assertEqual({answer == data for answer in answers}, {True})
+
+        # All places are taken, which does not affect the network of the VM.
+        clients = [self.connect(port) for _ in range(200)]
+        for client in clients:
+            client.sendall(b"echo\nhi")
+        for client in clients:
+            self.assertEqual(client.recv(100), b"hi")
+        further = self.connect(port)
+        further.sendall(b"echo\nhi")
+        further.settimeout(0.5)
+        with self.assertRaises(TimeoutError):
+            further.recv(100)
+        session.stdin.write(b"\n")
+        session.stdin.flush()
+        here.settimeout(TIMEOUT)
+        with here.accept()[0] as client:
+            client.recv(1000)
+            client.sendall(b"HTTP/1.0 200 OK\r\n\r\nfrom the host\n")
+        self.assertEqual(session.stdout.readline(), b"from the host\n")
+        self.assertEqual(session.stdout.readline(), b"ready\n")
+        clients.pop().close()
+        further.settimeout(TIMEOUT)
+        self.assertEqual(further.recv(100), b"hi")
+        begin = time.monotonic()
+        self.end(session)
+        self.assertLess(time.monotonic() - begin, 5)
+
+    def test_few_open_files(self):
+        (port,) = self.free(1)
+        self.configure(port)
+        host = socket.create_server(("127.0.0.1", 0), backlog=128)
+        self.addCleanup(host.close)
+        host.settimeout(TIMEOUT)
+        script = f"""{self.SERVER}
+            serve "$1" TCP4
+            # More than there can be at once
+            for _ in $(seq 150); do
+                socat -u "PROXY:127.0.0.1:localhost:$2,proxyport=1080" - \\
+                    < /dev/null > /dev/null 2>&1 &
+            done
+            echo ready; read -r _
+        """
+        limit = (1024, 1024)
+        session = start(
+            *("shell", "-c", script, "sh", str(port), str(host.getsockname()[1])),
+            cwd=self.main,
+            env=self.variables(),
+            preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_NOFILE, limit),
+        )
+        self.assertEqual(session.stdout.readline(), b"ready\n")
+        for _ in range(50):
+            self.addCleanup(host.accept()[0].close)
+        # The other direction has places of its own.
+        clients = [self.connect(port) for _ in range(30)]
+        for client in clients[:10]:
+            client.sendall(b"echo\nhi")
+            self.assertEqual(client.recv(2, socket.MSG_WAITALL), b"hi")
+        self.assertEqual(self.list_with_ports()[0][3], str(port))
+        begin = time.monotonic()
+        self.end(session)
+        self.assertLess(time.monotonic() - begin, 10)
+
+    def test_each_session_has_its_own_server(self):
+        (port,) = self.free(1)
+        self.configure(port)
+        script = 'echo "$2" > /tmp/name; serve "$1" TCP4'
+        sessions = [self.serve(script, port, name) for name in ("first", "second")]
+        ports = {row[0]: row[3] for row in self.list_with_ports()}
+        other = int(ports["main-2"].split(":")[0])
+        self.assertEqual(self.ask(port, "name"), b"first\n")
+        self.assertEqual(self.ask(other, "name"), b"second\n")
+        # The first is gone without a word, and the second is not affected.
+        sessions[0].kill()
+        sessions[0].wait()
+        with self.assertRaises(ConnectionRefusedError):
+            self.connect(port)
+        self.assertEqual(self.ask(other, "name"), b"second\n")
+        # The next one gets its port, and stops its VM.
+        third = self.serve(script, port, "third")
+        self.assertEqual(self.ask(port, "name"), b"third\n")
+        sessions[0].communicate(timeout=TIMEOUT)
+        self.end(third)
+        self.end(sessions[1])
+
+    def test_the_vm_cannot_use_it(self):
+        (port,) = self.free(1)
+        self.configure(port)
+        session = self.serve(
+            """
+            serve "$1" TCP4
+            for number in $(seq 0 9) 4294967295; do
+                ! sudo socat -T 1 -u /dev/null "VSOCK-CONNECT:$number:1081" 2> /dev/null ||
+                    echo "reached $number"
+            done
+            sudo find / -xdev -name "ctl.sock" -o -xdev -name "fwd.sock" -o -xdev -name "tun.sock"
+            # Nobody has asked for these tunnels, so the host closes them. Some have a secret, others wait.
+            tunnels=()
+            for number in $(seq 300); do
+                if ((number % 2)); then head -c 100 /dev/urandom; fi |
+                    sudo timeout 20 socat -t 20 - VSOCK-CONNECT:2:1082 > /tmp/tunnel 2> /dev/null &
+                tunnels+=($!)
+            done
+            begin=$SECONDS
+            wait "${tunnels[@]}"
+            ((SECONDS - begin < 15)) || echo "they stay open"
+            cat /tmp/tunnel
+            echo ready; read -r _
+            # Something else takes the place of the program.
+            sudo systemctl stop hotdesk-ports.socket hotdesk-ports.service
+            sudo socat VSOCK-LISTEN:1081,fork,reuseaddr "$2" < /dev/null > /dev/null 2>&1 &
+            sleep 0.5
+            echo ready; read -r _
+            # It says that there is a tunnel, but there is none.
+            sudo pkill -x socat
+            sudo socat VSOCK-LISTEN:1081,fork,reuseaddr "$3" < /dev/null > /dev/null 2>&1 &
+            sleep 0.5
+            """,
+            port,
+            "SYSTEM:cat /dev/zero",
+            "SYSTEM:printf '\\\\001'; sleep 60",
+        )
+        self.assertEqual(self.ask(port, "echo", b"hi"), b"hi")
+        for _ in range(2):
+            session.stdin.write(b"\n")
+            session.stdin.flush()
+            self.assertEqual(session.stdout.readline(), b"ready\n")
+            for _ in range(3):
+                with self.assertRaises(ConnectionResetError):
+                    self.connect(port).recv(100)
+        ports = [row[3] for row in self.list_with_ports()]
+        self.assertEqual(ports, [str(port)])
+        self.end(session)
 
 
 class StartTime(DevShellTest):

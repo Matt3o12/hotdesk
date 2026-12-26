@@ -1,6 +1,6 @@
 [package]
 name = "hotdesk-bridge"
-description = "Runs in the VM and passes on connections to the proxy on the host"
+description = "Runs in the VM and passes on connections between its programs and the host"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
