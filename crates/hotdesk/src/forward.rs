@@ -5,6 +5,7 @@ use std::{env, path::Path};
 use anyhow::{Context, Result, anyhow, bail};
 use hotdesk_control::{Answer, Failure, Request};
 use hotdesk_folders::real;
+use hotdesk_names::url;
 use hotdesk_notice::notice;
 use hotdesk_session::Contact;
 
@@ -41,9 +42,14 @@ pub fn command(port: Forwarding, name: Option<&str>, cache: &Path, home: &Path) 
             } else {
                 format!(", not as localhost:{}", port.vm)
             };
+            // Older versions have none.
+            let browsers = port.named.map(|named| url(name, named));
+            let browsers = browsers.map(|url| format!(", and for browsers as {url}"));
             notice(format!(
-                "port {} of the session '{name}' is available as localhost:{}{other}. Ctrl-C ends this",
-                port.vm, port.host
+                "port {} of the session '{name}' is available as localhost:{}{other}{}. Ctrl-C ends this",
+                port.vm,
+                port.host,
+                browsers.unwrap_or_default()
             ));
         }
         Answer::Refused(reason) => bail!("{reason}"),

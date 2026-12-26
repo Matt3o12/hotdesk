@@ -2,7 +2,11 @@
 
 use std::{
     io,
-    os::unix::net::UnixStream,
+    net::TcpStream,
+    os::{
+        fd::{BorrowedFd, OwnedFd},
+        unix::net::UnixStream,
+    },
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -10,16 +14,22 @@ use std::{
 
 use anyhow::{Context, Result};
 use hotdesk_control::{Answer, Answered, Failure, Request, ask, serve};
+use hotdesk_names::url;
 use hotdesk_notice::notice;
-use hotdesk_ports::{Port, Ports, Tunnels};
+use hotdesk_ports::{Port, Ports, Refusal, Tunnels};
 use hotdesk_running::Session;
 use hotdesk_vm::greet;
+
+use crate::names::Sessions;
 
 /// Next to the sockets that lead to the VM. Not longer than them, because the path must be short.
 const SOCKET: &str = "ctl.sock";
 
 /// How long the hypervisor may take to connect.
 const PATIENCE: Duration = Duration::from_secs(5);
+
+/// How long to wait until it is clear where the name of the session leads. Usually, this takes a few milliseconds.
+const MAX_ASKING: Duration = Duration::from_millis(100);
 
 /// The way to `hotdesk-bridge` in the VM
 pub struct Way {
@@ -49,7 +59,16 @@ pub struct Contact {
 impl Contact {
     /// Only waits for a short time.
     pub fn ask(&self, request: Request) -> Result<Answered, Failure> {
-        ask(&self.folder.join(SOCKET), &self.session.id, request)
+        self.ask_with(request, &[])
+    }
+
+    /// The same with files that belong to the request
+    pub(crate) fn ask_with(
+        &self,
+        request: Request,
+        files: &[BorrowedFd],
+    ) -> Result<Answered, Failure> {
+        ask(&self.folder.join(SOCKET), &self.session.id, request, files)
     }
 }
 
@@ -66,15 +85,22 @@ impl Drop for Open {
 }
 
 /// Makes these ports of the VM available, as long as the result is there. Commands can ask for more until this process
-/// ends, if they mean the session with this ID. A port that is not possible does not prevent the session.
+/// ends, if they mean this session. A port that is not possible does not prevent the session.
 pub fn start(
     folder: &Path,
-    id: String,
+    name: &str,
+    others: Sessions,
     tunnels: Tunnels,
     way: Way,
     wanted: &[u16],
 ) -> Result<Open> {
-    let ports = Arc::new(Ports::new(tunnels, move || way.connect()));
+    let id = others.id.clone();
+    let ports = Arc::new(Ports::new(
+        name.to_owned(),
+        tunnels,
+        move || way.connect(),
+        others,
+    ));
     let mut open = Vec::new();
     for (wanted, port) in wanted.iter().zip(ports.open_all(wanted)) {
         match port {
@@ -82,8 +108,9 @@ pub fn start(
                 if port.host != *wanted {
                     notice(format!(
                         "port {wanted} is in use on this computer, so port {wanted} of the VM is available as \
-                         localhost:{}",
-                        port.host
+                         localhost:{}, and for browsers as {}",
+                        port.host,
+                        url(name, port.settled_name(MAX_ASKING))
                     ));
                 }
                 open.push(port);
@@ -94,30 +121,62 @@ pub fn start(
         }
     }
     let for_commands = Arc::clone(&ports);
-    serve(&folder.join(SOCKET), id, move |request| {
-        answer(&for_commands, request)
+    serve(&folder.join(SOCKET), id, move |request, files| {
+        answer(&for_commands, request, files)
     })
     .context("cannot listen to other commands")?;
     Ok(Open { ports, _open: open })
 }
 
 /// The port has to be kept until whoever asks for it is gone.
-fn answer(ports: &Ports, request: &Request) -> (Answer, Option<Arc<Port>>) {
-    let describe = |(vm, host)| hotdesk_control::Port { vm, host };
-    match request {
-        Request::Ports => {
-            let list = ports.list().into_iter().map(describe);
-            (Answer::Ports(list.collect()), None)
-        }
+fn answer(
+    ports: &Ports,
+    request: &Request,
+    mut files: Vec<OwnedFd>,
+) -> (Answer, Vec<OwnedFd>, Option<Arc<Port>>) {
+    let describe = |port: &Port| hotdesk_control::Port {
+        vm: port.vm,
+        host: port.host,
+        named: Some(port.named()),
+    };
+    let refuse = |reason: &str| Answer::Refused(reason.to_owned());
+    let answer = match request {
+        Request::Ports => Answer::Ports(ports.list().iter().map(|p| describe(p)).collect()),
         Request::Forward { vm: 0, .. } | Request::Forward { host: Some(0), .. } => {
-            (Answer::Refused("there is no port 0".to_owned()), None)
+            refuse("there is no port 0")
         }
         Request::Forward { vm, host } => match ports.open(*vm, *host) {
             Ok(port) => {
-                let answer = Answer::Forwarded(describe((port.vm, port.host)));
-                (answer, Some(port))
+                // The command says it to the user.
+                port.settled_name(MAX_ASKING);
+                return (Answer::Forwarded(describe(&port)), Vec::new(), Some(port));
             }
-            Err(error) => (Answer::Refused(format!("{error:#}")), None),
+            Err(error) => refuse(&format!("{error:#}")),
         },
-    }
+        Request::Listeners { port } => match ports.share(*port) {
+            Some(shared) => match shared.send() {
+                Ok((files, number)) => {
+                    let owner = shared.owner_id.clone();
+                    return (Answer::Listeners { number, owner }, files, None);
+                }
+                Err(error) => refuse(&error.to_string()),
+            },
+            None => refuse("not here"),
+        },
+        Request::Connection { port } | Request::Return { port } => {
+            let Some(client) = files.pop().map(TcpStream::from) else {
+                return (refuse("there is no connection"), Vec::new(), None);
+            };
+            let taken = match request {
+                Request::Return { .. } => ports.take_back(*port, client),
+                _ => ports.take(*port, client),
+            };
+            match taken {
+                Ok(()) => Answer::Taken,
+                Err(Refusal::Full(_)) => Answer::Full,
+                Err(Refusal::Missing(reason) | Refusal::Unavailable(reason)) => refuse(&reason),
+            }
+        }
+    };
+    (answer, Vec::new(), None)
 }

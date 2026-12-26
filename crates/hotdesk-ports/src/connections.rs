@@ -5,7 +5,7 @@
 //! first. A client that does not read at all cannot be helped, and nobody waits for it for long.
 
 use std::{
-    net::TcpStream,
+    net::{Shutdown, TcpStream},
     sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
     thread::sleep,
     time::{Duration, Instant},
@@ -24,7 +24,7 @@ const PAUSE: Duration = Duration::from_millis(2);
 
 /// When this is dropped, and all copies of the client, it is closed.
 pub struct Connection {
-    /// Nothing after the port was closed
+    /// Nothing after the port was closed, or if the connection belongs somewhere else now
     client: Mutex<Option<Arc<TcpStream>>>,
     pub breaker: Breaker,
 }
@@ -34,6 +34,15 @@ impl Connection {
     /// port closes the connection at once, whatever its thread is waiting for.
     pub fn client(&self) -> Option<Arc<TcpStream>> {
         self.lock().clone()
+    }
+
+    /// Afterwards, closing the port does not end this connection any more.
+    pub fn release(&self) -> Option<Arc<TcpStream>> {
+        self.lock().take()
+    }
+
+    pub fn is_over(&self) -> bool {
+        self.lock().is_none()
     }
 
     fn lock(&self) -> MutexGuard<'_, Option<Arc<TcpStream>>> {
@@ -64,12 +73,12 @@ impl Default for Connections {
 
 impl Connections {
     /// Returns nothing if the port is already closed.
-    pub fn add(&self, client: TcpStream) -> Option<Arc<Connection>> {
+    pub fn add(&self, client: Arc<TcpStream>) -> Option<Arc<Connection>> {
         let mut open = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let open = open.as_mut()?;
         open.retain(|connection| connection.strong_count() > 0);
         let connection = Arc::new(Connection {
-            client: Mutex::new(Some(Arc::new(client))),
+            client: Mutex::new(Some(client)),
             breaker: Breaker::default(),
         });
         open.push(Arc::downgrade(&connection));
@@ -84,7 +93,11 @@ impl Connections {
         let mut clients = Vec::new();
         for connection in open.iter().filter_map(Weak::upgrade) {
             connection.breaker.break_off();
-            clients.extend(connection.lock().take().as_ref().map(Arc::downgrade));
+            if let Some(client) = connection.release() {
+                // Wakes whoever still waits for the first request.
+                let _ = client.shutdown(Shutdown::Read);
+                clients.push(Arc::downgrade(&client));
+            }
         }
         clients
     }

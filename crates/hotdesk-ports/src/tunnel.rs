@@ -17,7 +17,10 @@ use std::{
 
 use anyhow::{Context, Result};
 
-use crate::{FILES_PER_CONNECTION, MAX_CONNECTIONS, PAUSE, STACK, UNKNOWN_PER_CONNECTION};
+use crate::{
+    FILES, FILES_PER_WAITING, MAX_CONNECTIONS, MAX_WAITING, MIN_WAITING, PAUSE, STACK,
+    UNKNOWN_PER_CONNECTION,
+};
 
 /// How long the VM may take to say whether a program listens there. It has a shorter limit for the program.
 const PATIENCE: Duration = Duration::from_secs(15);
@@ -34,6 +37,8 @@ pub struct Tunnels {
     expected: Arc<Mutex<HashMap<Secret, Sender<UnixStream>>>>,
     /// How many connections there can be at once
     pub(crate) max_connections: usize,
+    /// How many further ones can wait
+    pub(crate) max_waiting: usize,
 }
 
 /// Is forgotten when this is dropped.
@@ -45,9 +50,11 @@ impl Tunnels {
     pub fn listen(socket: &Path, files: usize) -> Result<Self> {
         let listener = UnixListener::bind(socket)
             .with_context(|| format!("cannot create the socket {}", socket.display()))?;
+        let share = |max: usize| (files.min(FILES) * max / FILES).max(1);
         let tunnels = Self {
             expected: Arc::default(),
-            max_connections: (files / FILES_PER_CONNECTION).clamp(1, MAX_CONNECTIONS),
+            max_connections: share(MAX_CONNECTIONS),
+            max_waiting: share(MAX_WAITING).max(MIN_WAITING.min(files / FILES_PER_WAITING)),
         };
         let accepted = tunnels.clone();
         Builder::new()
@@ -63,7 +70,7 @@ impl Tunnels {
         // How many have not shown a secret yet. The VM is not trusted, so there has to be a limit. Further ones are closed,
         // so this is more than the host ever asks for at once.
         let unknown = Arc::new(());
-        let max_unknown = UNKNOWN_PER_CONNECTION * self.max_connections;
+        let max_unknown = UNKNOWN_PER_CONNECTION * (self.max_connections + self.max_waiting);
         loop {
             let Ok((tunnel, _)) = listener.accept() else {
                 // Probably, there are too many open files.
@@ -133,7 +140,22 @@ impl Drop for Expected<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::FILES;
+
+    #[test]
+    fn some_can_wait_even_with_few_files() {
+        let folder = tempfile::tempdir().unwrap();
+        for (files, waiting) in [
+            (0, 1),
+            (30, 6),
+            (190, 38),
+            (600, 50),
+            (FILES, MAX_WAITING),
+            (usize::MAX, MAX_WAITING),
+        ] {
+            let tunnels = Tunnels::listen(&folder.path().join(files.to_string()), files).unwrap();
+            assert_eq!(tunnels.max_waiting, waiting, "{files}");
+        }
+    }
 
     #[test]
     fn only_expected_tunnels_are_accepted() {

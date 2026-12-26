@@ -70,7 +70,7 @@ web = 3000
   IPv6. As long as it is open, no other program can listen there for `localhost` or for all addresses, and on macOS
   possibly not for the computer's network address either.
 - **The first session gets the port.** If it is taken, by another session or any other program, hotdesk uses the next
-  free one and says which. `hotdesk list` shows them all. A port in the configuration never takes the place of another
+  free one and says which, and under which [name](#names-in-the-browser) a browser finds it. `hotdesk list` shows them all. A port in the configuration never takes the place of another
   one there that is free.
 - **A port that is not possible does not prevent a session.** hotdesk only says why. That is so for most ports below 1024,
   which need special rights on the host. `hotdesk forward 8080:80` works.
@@ -86,7 +86,7 @@ web = 3000
 - **An open port is open for every program on the host.** As long as VMs have an [open network](#open-network), this
   includes programs in other VMs.
 - **Forwarded connections do not take places away from the network of the VM.** Their number has its own limit, and further
-  ones wait.
+  ones wait, as many as the system allows.
 - **Forwarding ends with the command or the session**, together with all connections that are still open or
   just being opened.
 
@@ -104,12 +104,34 @@ http://fix-login.hotdesk.localhost:3000
 http://fix-login-2.hotdesk.localhost:3000
 ```
 
-- **It works for each port that is forwarded**, also if the session got another one on the host.
-- **Browsers need no setup for such names**, and keep the cookies of each apart. Ports of `localhost` share theirs.
+- **It works for each port that is forwarded**, also if the session got another one on the host. `hotdesk list` shows the
+  addresses.
+- **Browsers need no setup for such names**, and keep the cookies of each apart. Ports of `localhost` share theirs. A website
+  can still set cookies for all names on purpose.
 - **Only websites have names.** Other programs do not say which name they mean, so they need the port.
 - **`localhost:3000` stays with the session that got the port.** When that session ends, the names of the others go on
-  working, but `localhost:3000` does not silently lead to another agent.
-- **An unknown name is answered with the names that exist.**
+  working, but `localhost:3000` does not silently lead to another agent. It says that no session has the port. The same
+  session can get it back with `hotdesk forward`, and nobody else can.
+- **The port stays taken as long as a session has a name there**, also if the first one crashes. No other program can get
+  the requests for these names. So a new session gets the next free port and a name.
+- **If another program has the port, the name works with the port that the session got instead**, such as
+  `http://fix-login.hotdesk.localhost:3001`. The same goes for a port that the user has chosen with `hotdesk forward`. A
+  hotdesk without names counts as another program.
+- **An unknown name is answered with the names that exist.** A request under the name of another website is not, because that
+  website could read the answer. Programs in a VM can learn the names of all sessions as long as the network is
+  [open](#open-network).
+- **Connections that say nothing do not block the names.** If there are too many, those that have been silent for the longest
+  time are broken off. If a session has too many connections of its own, or does not answer, a request with its name waits
+  a few seconds and then gets an error. The session does not carry it out later.
+- **Requests without a name wait for a place**, like all [forwarded connections](#ports-on-the-host). If there are far too
+  many, for example because a server hangs, the names of others on this port have to wait as well, but only for some
+  seconds. Then those that have waited for the longest time are broken off.
+- **The first request decides for the whole connection**, and then nothing looks into it any more. So everything works that
+  the server can do, such as WebSockets. Browsers never use a connection for two names. Requests that could be understood
+  in two ways are refused if they mention a name of hotdesk.
+- **A name only leads to ports that the user has opened** in that session.
+- **A name does not make a connection slower**, because each session serves its own connections. Only if the client waits for
+  the server to speak first, as with some databases, a connection takes a few milliseconds longer to open.
 - Websites with HTTPS may follow later.
 
 ### From the VM to the host

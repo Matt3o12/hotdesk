@@ -3,6 +3,7 @@
 use std::{
     io::{self, ErrorKind},
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener},
+    os::fd::OwnedFd,
 };
 
 use anyhow::{Error, Result, anyhow};
@@ -19,9 +20,9 @@ const BACKLOG: i32 = 128;
 pub struct Place {
     pub port: u16,
     pub listeners: Vec<TcpListener>,
-    /// Nobody can connect to these. They only keep other programs away. On macOS, whoever tries it under another address of
+    /// They only keep other programs away. On macOS, whoever tries it under another address of
     /// this computer is not refused, but waits in vain. Nobody but us having `localhost` is worth more.
-    _reserved: Vec<Socket>,
+    pub reserved: Vec<OwnedFd>,
 }
 
 /// Takes exactly this port, for this one of the VM.
@@ -80,8 +81,8 @@ fn listen(port: u16) -> io::Result<Place> {
     // A program that listens on all addresses gets connections to `localhost`, too. macOS would let us take them away
     // from it, also if it starts later. Linux refuses that by itself.
     if cfg!(target_os = "macos") {
-        reserved.push(bind(Ipv4Addr::UNSPECIFIED.into(), port)?);
-        reserved.extend(if_possible(bind(Ipv6Addr::UNSPECIFIED.into(), port))?);
+        reserved.push(bind(Ipv4Addr::UNSPECIFIED.into(), port)?.into());
+        reserved.extend(if_possible(bind(Ipv6Addr::UNSPECIFIED.into(), port))?.map(Into::into));
     }
     let mut sockets = vec![bind(Ipv4Addr::LOCALHOST.into(), port)?];
     sockets.extend(if_possible(bind(Ipv6Addr::LOCALHOST.into(), port))?);
@@ -94,7 +95,7 @@ fn listen(port: u16) -> io::Result<Place> {
     Ok(Place {
         port,
         listeners,
-        _reserved: reserved,
+        reserved,
     })
 }
 

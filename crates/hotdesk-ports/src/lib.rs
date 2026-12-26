@@ -2,34 +2,52 @@
 //!
 //! What arrives from the VM is not trusted. Every connection has threads of its own, so one that is slow, broken or
 //! even panics does not affect the others.
+//!
+//! Several sessions can have the same port in their VMs. The first one gets it on the host, too, and the others only get
+//! the connections that ask for their name. When the first one ends, the others go on with that, on the same sockets.
 
 mod address;
 mod connections;
+mod shared;
 mod tunnel;
+mod waiting;
+mod welcome;
 
 use std::{
+    collections::BTreeSet,
     io,
     net::{TcpListener, TcpStream},
-    os::unix::net::UnixStream,
-    sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
+    os::{
+        fd::{AsFd, BorrowedFd, OwnedFd},
+        unix::net::UnixStream,
+    },
+    sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak},
     thread::{Builder, JoinHandle, sleep},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result};
-use hotdesk_chunks::{Reader, pass_on_until};
-use rustix::event::{PollFd, PollFlags, Timespec, poll};
-use socket2::SockRef;
 
-pub use crate::{address::preview, tunnel::Tunnels};
+pub use crate::{address::preview, shared::Shared, tunnel::Tunnels};
 use crate::{
     address::{Place, take, take_all, take_next},
-    connections::{Connections, before_close, wait_until_closed},
+    connections::{Connections, wait_until_closed},
+    shared::{end, has_ended, wait},
+    waiting::{Places, Waiting},
+    welcome::Welcome,
 };
 
 /// For all ports of a session together. Further connections wait until another has ended. This has nothing to do with the
 /// connections that programs in the VM open, so a busy server does not take their places.
 const MAX_CONNECTIONS: usize = 200;
+
+/// Connections that have not shown yet which session they are for, or that wait for a place there. If there are more, the
+/// one that has been silent for the longest time is broken off. With the other ones, not more than the VM allows.
+const MAX_WAITING: usize = 200;
+
+/// If there are only few files, this many can still wait, because most of them need only one. If all needed more, they would
+/// use a part of what the session keeps for other things.
+const MIN_WAITING: usize = 40;
 
 /// Tunnels that have not shown yet what they belong to
 const UNKNOWN_PER_CONNECTION: usize = 2;
@@ -37,23 +55,79 @@ const UNKNOWN_PER_CONNECTION: usize = 2;
 /// Open files for one connection: the client and the tunnel, a copy of each, and the question to the VM
 const FILES_PER_CONNECTION: usize = 5 + UNKNOWN_PER_CONNECTION;
 
-/// How many files all connections of a session have open at most
-pub const FILES: usize = MAX_CONNECTIONS * FILES_PER_CONNECTION;
+/// The same as long as it waits: the client, the tunnel and the question to the VM
+const FILES_PER_WAITING: usize = 3 + UNKNOWN_PER_CONNECTION;
 
-/// How long to wait before looking again whether there is a free place.
+/// How many files all connections of a session have open at most
+pub const FILES: usize = MAX_CONNECTIONS * FILES_PER_CONNECTION + MAX_WAITING * FILES_PER_WAITING;
+
+/// After an error that probably comes from too many open files
 const PAUSE: Duration = Duration::from_millis(50);
+
+/// How long to wait before looking again whether there is a free place. Meanwhile, only a few more connections fit.
+const FULL_PAUSE: Duration = Duration::from_millis(2);
+
+/// When to ask the others for their sockets. The one that has them may only just be starting.
+const TRIES: [Duration; 5] = [
+    Duration::ZERO,
+    Duration::from_millis(500),
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+];
+
+/// How long the end waits for connections that are just being handed over. That takes a few milliseconds, unless the other
+/// session hangs.
+const MAX_HANDING_OVER: Duration = Duration::from_millis(300);
 
 const STACK: usize = 256 << 10;
 
 /// Opens a new connection to `hotdesk-bridge` in the VM.
 type Connect = dyn Fn() -> io::Result<UnixStream> + Send + Sync;
 
+/// Why a session does not take a connection, for the user. The connection then still belongs to whoever has asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    /// It leads nowhere.
+    Missing(String),
+    /// It could work later.
+    Unavailable(String),
+    /// There is no place at the moment.
+    Full(String),
+}
+
+/// The sessions that run at the same time. All of this can take a short time.
+pub trait Others: Send + Sync {
+    /// Of this session. No other one ever has the same.
+    fn id(&self) -> &str;
+
+    /// Lets the session with this name [take](Ports::take) a connection for this port of its VM.
+    fn hand_over(&self, name: &str, port: u16, client: BorrowedFd) -> Result<(), Refusal>;
+
+    /// Lets the session with this ID [take back](Ports::take_back) a connection that has arrived at this port of the host.
+    fn give_back(&self, id: &str, port: u16, client: BorrowedFd) -> Result<(), Refusal>;
+
+    /// What another session [shares](Ports::share) for this port of the host
+    fn share(&self, port: u16) -> Option<Shared>;
+
+    /// Where a browser finds all sessions, including this one
+    fn addresses(&self) -> Vec<String>;
+}
+
 /// All ports of the host that lead to one VM
-pub struct Ports {
-    connect: Arc<Connect>,
+pub struct Ports(Arc<Inner>);
+
+struct Inner {
+    /// Of the session
+    name: String,
+    connect: Box<Connect>,
     tunnels: Tunnels,
+    others: Box<dyn Others>,
     open: Mutex<Vec<Weak<Port>>>,
-    places: Arc<()>,
+    places: Arc<Places>,
+    waiting: Arc<Waiting>,
+    /// The ports of the host that this session has had
+    had: Mutex<BTreeSet<u16>>,
 }
 
 /// A port of the VM that is available on the host. When the last copy is dropped, it is closed, and with it all of its
@@ -62,52 +136,129 @@ pub struct Port {
     pub vm: u16,
     pub host: u16,
     connections: Arc<Connections>,
+    welcome: Arc<Welcome>,
+    shared: Arc<Shared>,
+    names: Mutex<Names>,
     /// Dropping it ends the thread.
-    stop: Option<UnixStream>,
+    stop: Mutex<Option<OwnedFd>>,
     thread: Option<JoinHandle<()>>,
 }
 
+/// Whether the name of the session leads to a port of the VM under the same number
+enum Names {
+    /// Not if the port of the host has another number. That one also has the name.
+    No,
+    /// The others are just being asked.
+    Trying,
+    /// Not yet. The others are asked again.
+    Later,
+    Yes(Arc<Shared>),
+}
+
+impl Port {
+    /// The port of the host under which a browser finds this one with the name of the session
+    pub fn named(&self) -> u16 {
+        match *self.names() {
+            Names::Yes(_) => self.vm,
+            _ => self.host,
+        }
+    }
+
+    /// The same, but waits a short time if the others are just being asked.
+    pub fn settled_name(&self, limit: Duration) -> u16 {
+        let start = Instant::now();
+        while matches!(*self.names(), Names::Trying) && start.elapsed() < limit {
+            sleep(Duration::from_millis(1));
+        }
+        self.named()
+    }
+
+    /// Accepts no further connections. If other sessions have a name here, they do it from now on.
+    fn stop(&self) {
+        drop(
+            self.stop
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take(),
+        );
+    }
+
+    fn names(&self) -> MutexGuard<'_, Names> {
+        self.names.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 impl Ports {
-    /// `connect` opens a new connection to `hotdesk-bridge` in the VM. It must not wait for long.
+    /// `connect` opens a new connection to `hotdesk-bridge` in the VM. It must not wait for long. `name` is that of the
+    /// session.
     pub fn new(
+        name: String,
         tunnels: Tunnels,
         connect: impl Fn() -> io::Result<UnixStream> + Send + Sync + 'static,
+        others: impl Others + 'static,
     ) -> Self {
-        Self {
-            connect: Arc::new(connect),
+        let (max, max_waiting) = (tunnels.max_connections, tunnels.max_waiting);
+        Self(Arc::new(Inner {
+            name,
+            connect: Box::new(connect),
             tunnels,
+            others: Box::new(others),
             open: Mutex::default(),
-            places: Arc::default(),
-        }
+            places: Places::new(max),
+            waiting: Waiting::new(max_waiting),
+            had: Mutex::default(),
+        }))
     }
 
     /// Makes a port available. Without a port of the host, it gets the one with the same number, or the next free one.
     /// If it is already available there, this only returns another copy.
+    ///
+    /// If this session has already had the port, and other sessions still have their names there, it gets it back. It never
+    /// gets one that belonged to another session.
     pub fn open(&self, vm: u16, host: Option<u16>) -> Result<Arc<Port>> {
-        let mut open = self.lock();
         let fits = |port: &Arc<Port>| port.vm == vm && host.is_none_or(|host| port.host == host);
+        if let Some(port) = self.0.ports().into_iter().find(fits) {
+            return Ok(port);
+        }
+        // This can take a moment, and the others can ask us at the same time.
+        let before = self.0.get_back(host.unwrap_or(vm));
+        let mut open = self.0.lock();
         if let Some(port) = open.iter().filter_map(Weak::upgrade).find(fits) {
             return Ok(port);
         }
-        let place = match host {
-            Some(host) => take(host, vm)?,
-            None => take_next(vm)?,
+        // Somebody else can have opened that one for another port of the VM in the meantime.
+        let is_open = |number| {
+            let mut ports = open.iter().filter_map(Weak::upgrade);
+            ports.any(|port| port.host == number)
         };
-        self.serve(vm, place, &mut open)
+        let before = before.filter(|place| !is_open(place.port));
+        let place = match (before, host) {
+            (Some(place), _) => place,
+            (None, Some(host)) => take(host, vm)?,
+            (None, None) => take_next(vm)?,
+        };
+        self.0.serve(vm, place, &mut open)
     }
 
     /// The same for several ports without a wish for the host, in the same order. Each of them must be there only once.
     pub fn open_all(&self, ports: &[u16]) -> Vec<Result<Arc<Port>>> {
-        let mut open = self.lock();
+        let mut open = self.0.lock();
         let places = ports.iter().zip(take_all(ports));
         places
-            .map(|(vm, place)| self.serve(*vm, place?, &mut open))
+            .map(|(vm, place)| self.0.serve(*vm, place?, &mut open))
             .collect()
     }
 
     /// Breaks off all connections, and waits a short time until the clients know it. Call this before the process ends.
     pub fn end(&self) {
-        let ports: Vec<_> = self.lock().iter().filter_map(Weak::upgrade).collect();
+        let ports = self.list();
+        for port in &ports {
+            port.stop();
+        }
+        let start = Instant::now();
+        while self.0.waiting.is_busy() && start.elapsed() < MAX_HANDING_OVER {
+            sleep(Duration::from_millis(1));
+        }
         let clients: Vec<_> = ports
             .iter()
             .flat_map(|port| port.connections.end())
@@ -115,52 +266,155 @@ impl Ports {
         wait_until_closed(&clients);
     }
 
-    /// Pairs of the port in the VM and that on the host
-    pub fn list(&self) -> Vec<(u16, u16)> {
-        let ports: Vec<_> = self.lock().iter().filter_map(Weak::upgrade).collect();
-        let mut ports: Vec<_> = ports.iter().map(|port| (port.vm, port.host)).collect();
-        ports.sort_unstable();
+    /// Sorted by their number in the VM
+    pub fn list(&self) -> Vec<Arc<Port>> {
+        let mut ports = self.0.ports();
+        ports.sort_by_key(|port| (port.vm, port.host));
         ports
     }
 
+    /// Serves a connection for this port of the VM that has arrived at another session.
+    pub fn take(&self, vm: u16, client: TcpStream) -> Result<(), Refusal> {
+        self.0.take(vm, client)
+    }
+
+    /// Treats a connection as if it had arrived at our port of the host. Another session has accepted it, because it still
+    /// has the sockets from before.
+    pub fn take_back(&self, port: u16, client: TcpStream) -> Result<(), Refusal> {
+        let ports = self.0.ports();
+        let Some(port) = ports.iter().find(|open| open.host == port) else {
+            return Err(Refusal::Missing(format!("port {port} is not open")));
+        };
+        if !self.0.waiting.has_room() {
+            return Err(Refusal::Full("there are too many connections".to_owned()));
+        }
+        port.welcome.start(client);
+        Ok(())
+    }
+
+    /// The sockets for this port of the host, if we have them
+    pub fn share(&self, port: u16) -> Option<Arc<Shared>> {
+        self.0.ports().iter().find_map(|open| {
+            if open.host == port {
+                return Some(Arc::clone(&open.shared));
+            }
+            match &*open.names() {
+                Names::Yes(shared) if open.vm == port => Some(Arc::clone(shared)),
+                _ => None,
+            }
+        })
+    }
+}
+
+impl Inner {
     fn lock(&self) -> MutexGuard<'_, Vec<Weak<Port>>> {
         self.open.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn serve(&self, vm: u16, place: Place, open: &mut Vec<Weak<Port>>) -> Result<Arc<Port>> {
-        let (stop, stopped) = UnixStream::pair().context("cannot open a port")?;
-        let connections = Arc::new(Connections::default());
+    fn ports(&self) -> Vec<Arc<Port>> {
+        self.lock().iter().filter_map(Weak::upgrade).collect()
+    }
+
+    /// This port of the VM
+    fn find(&self, vm: u16) -> Option<Arc<Port>> {
+        self.ports().into_iter().find(|port| port.vm == vm)
+    }
+
+    fn had(&self) -> MutexGuard<'_, BTreeSet<u16>> {
+        self.had.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The sockets of a port of the host that nobody has had after us
+    fn get_back(&self, port: u16) -> Option<Place> {
+        if !self.had().contains(&port) || self.ports().iter().any(|open| open.host == port) {
+            return None;
+        }
+        let shared = self.others.share(port)?;
+        (shared.owner_id == self.others.id()).then_some(Place {
+            port,
+            listeners: shared.listeners,
+            reserved: shared.reserved,
+        })
+    }
+
+    fn serve(
+        self: &Arc<Self>,
+        vm: u16,
+        place: Place,
+        open: &mut Vec<Weak<Port>>,
+    ) -> Result<Arc<Port>> {
+        let (stop, owner) = end().context("cannot open a port")?;
         let host = place.port;
-        let server = Server {
-            vm,
-            place,
-            stopped,
-            connect: Arc::clone(&self.connect),
-            tunnels: self.tunnels.clone(),
+        let shared = Arc::new(Shared {
+            owner_id: self.others.id().to_owned(),
+            owner,
+            listeners: place.listeners,
+            reserved: place.reserved,
+        });
+        let connections = Arc::new(Connections::default());
+        let welcome = Arc::new(Welcome {
+            inner: Arc::clone(self),
+            port: host,
+            vm: Some(vm),
+            owner: OnceLock::new(),
             connections: Arc::clone(&connections),
-            places: Arc::clone(&self.places),
-        };
+        });
+        let accepting = Arc::clone(&welcome);
+        let theirs = Arc::clone(&shared);
         let thread = Builder::new()
             .name("port".to_owned())
             .stack_size(STACK)
-            .spawn(move || server.run())
+            .spawn(move || accepting.run(&theirs.listeners, &theirs.owner))
             .context("cannot start a thread for a port")?;
         let port = Arc::new(Port {
             vm,
             host,
             connections,
-            stop: Some(stop),
+            welcome,
+            shared,
+            names: Mutex::new(Names::No),
+            stop: Mutex::new(Some(stop)),
             thread: Some(thread),
         });
+        self.join(&port);
+        self.had().insert(host);
         open.retain(|port| port.strong_count() > 0);
         open.push(Arc::downgrade(&port));
         Ok(port)
+    }
+
+    /// If this port has another number on the host, another session may have the right one. Then the name of ours also has
+    /// to work there. Does not wait for it.
+    fn join(self: &Arc<Self>, port: &Arc<Port>) {
+        if port.vm == port.host {
+            return;
+        }
+        let mut names = port.names();
+        if !matches!(*names, Names::No) {
+            return;
+        }
+        *names = Names::Trying;
+        let welcome = Welcome {
+            inner: Arc::clone(self),
+            port: port.vm,
+            vm: None,
+            owner: OnceLock::new(),
+            connections: Arc::clone(&port.connections),
+        };
+        let (weak, ours) = (Arc::downgrade(port), Arc::downgrade(&port.shared));
+        let thread = Builder::new()
+            .name("names".to_owned())
+            .stack_size(STACK)
+            .spawn(move || Arc::new(welcome).run_names(&weak, &ours));
+        if thread.is_err() {
+            *names = Names::No;
+        }
     }
 }
 
 impl Drop for Port {
     fn drop(&mut self) {
-        drop(self.stop.take());
+        self.stop();
         if let Some(thread) = self.thread.take() {
             // It never waits for a connection, so this takes no time.
             let _ = thread.join();
@@ -169,27 +423,33 @@ impl Drop for Port {
     }
 }
 
-/// Accepts connections to one port.
-struct Server {
-    vm: u16,
-    place: Place,
-    /// The other end is closed when it should stop.
-    stopped: UnixStream,
-    connect: Arc<Connect>,
-    tunnels: Tunnels,
-    connections: Arc<Connections>,
-    /// Every connection holds a weak copy.
-    places: Arc<()>,
-}
-
-impl Server {
-    /// Only starts a thread for each connection, because macOS refuses further ones as soon as 128 wait.
-    fn run(&self) {
-        while let Some(ready) = self.wait() {
-            for listener in ready {
+impl Welcome {
+    /// Accepts connections until the other end of `stopped` is closed. Only starts a thread for each, because macOS refuses
+    /// further ones as soon as 128 wait.
+    fn run(self: Arc<Self>, listeners: &[TcpListener], stopped: &OwnedFd) {
+        let mut is_full = false;
+        loop {
+            let listeners = if is_full { &[] } else { listeners };
+            let mut files = vec![stopped.as_fd()];
+            files.extend(listeners.iter().map(AsFd::as_fd));
+            let Ok(ready) = wait(&files, is_full.then_some(FULL_PAUSE)) else {
+                // There is no memory.
+                sleep(PAUSE);
+                continue;
+            };
+            let mut ready = ready.into_iter();
+            if ready.next() == Some(true) {
+                return;
+            }
+            is_full = false;
+            for (listener, _) in listeners.iter().zip(ready).filter(|(_, ready)| *ready) {
+                if !self.inner.waiting.has_room() {
+                    is_full = true;
+                    break;
+                }
                 match listener.accept() {
                     Ok((client, _)) => self.start(client),
-                    // It is gone already.
+                    // It is gone already, or another session was faster.
                     Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
                     // Probably, there are too many open files.
                     Err(_) => sleep(PAUSE),
@@ -198,61 +458,43 @@ impl Server {
         }
     }
 
-    /// Returns those that somebody waits for, or nothing at the end.
-    fn wait(&self) -> Option<Vec<&TcpListener>> {
-        let is_full = Arc::weak_count(&self.places) >= self.tunnels.max_connections;
-        let listeners = if is_full {
-            &[]
-        } else {
-            &self.place.listeners[..]
+    /// Gets the sockets for this port from another session, and accepts connections there once the owner of the port is
+    /// gone. Ends with our port.
+    fn run_names(self: Arc<Self>, port: &Weak<Port>, ours: &Weak<Shared>) {
+        // Holding our own sockets would keep the port open.
+        let stopped = ours.upgrade().and_then(|ours| ours.owner.try_clone().ok());
+        let Some(stopped) = stopped else {
+            return;
         };
-        let mut files = vec![PollFd::new(&self.stopped, PollFlags::IN)];
-        files.extend(listeners.iter().map(|one| PollFd::new(one, PollFlags::IN)));
-        let pause = Timespec::try_from(PAUSE).ok().filter(|_| is_full);
-        if poll(&mut files, pause.as_ref()).is_err() {
-            // A signal, or there is no memory
-            sleep(PAUSE);
-            return Some(Vec::new());
-        }
-        let mut ready = files.iter().map(|file| !file.revents().is_empty());
-        if ready.next() == Some(true) {
-            return None;
-        }
-        let ready = listeners.iter().zip(ready);
-        Some(
-            ready
-                .filter_map(|(one, ready)| ready.then_some(one))
-                .collect(),
-        )
-    }
-
-    fn start(&self, client: TcpStream) {
-        let vm = self.vm;
-        let place = Arc::downgrade(&self.places);
-        let connect = Arc::clone(&self.connect);
-        let tunnels = self.tunnels.clone();
-        let connections = Arc::clone(&self.connections);
-        // If there cannot be another thread, this closes the connection.
-        let _ = Builder::new().stack_size(STACK).spawn(move || {
-            let _place = place;
-            // macOS copies this from the listener.
-            if client.set_nonblocking(false).is_err() {
+        for pause in TRIES {
+            if has_ended(&stopped, pause) {
                 return;
             }
-            // Until there is a way into the VM, the client sees a reset whenever this ends, also if the port is closed in
-            // the meantime. An empty answer would look as if a program had sent it.
-            let _ = SockRef::from(&client).set_linger(Some(Duration::ZERO));
-            let Some(connection) = connections.add(client) else {
-                return;
+            let Some(shared) = self.inner.others.share(self.port) else {
+                if let Some(port) = port.upgrade() {
+                    *port.names() = Names::Later;
+                }
+                continue;
             };
-            if let Ok(tunnel) = connect().and_then(|bridge| tunnels.open(bridge, vm))
-                && let Some(client) = connection.client()
-            {
-                let _ = SockRef::from(&*client).set_linger(None);
-                let _ = pass_on_until(&client, &tunnel, Reader::new(&tunnel), &connection.breaker);
-                before_close(&client);
+            let _ = self.owner.set(shared.owner_id.clone());
+            let shared = Arc::new(shared);
+            match port.upgrade() {
+                Some(port) => *port.names() = Names::Yes(Arc::clone(&shared)),
+                None => return,
             }
-        });
+            let files = [stopped.as_fd(), shared.owner.as_fd()];
+            while let Ok(ready) = wait(&files, None) {
+                match ready[..] {
+                    [true, _] => return,
+                    [_, true] => return self.run(&shared.listeners, &stopped),
+                    _ => {}
+                }
+            }
+            return;
+        }
+        if let Some(port) = port.upgrade() {
+            *port.names() = Names::No;
+        }
     }
 }
 
@@ -266,13 +508,50 @@ mod tests {
         net::Shutdown,
         sync::mpsc::{Receiver, channel},
         thread::spawn,
-        time::Instant,
     };
 
-    const PATIENCE: Duration = Duration::from_secs(20);
+    pub const PATIENCE: Duration = Duration::from_secs(20);
+
+    /// There are none.
+    struct Nobody;
+
+    impl Others for Nobody {
+        fn id(&self) -> &'static str {
+            "me"
+        }
+
+        fn hand_over(&self, name: &str, _: u16, _: BorrowedFd) -> Result<(), Refusal> {
+            Err(Refusal::Missing(format!("there is no session '{name}'")))
+        }
+
+        fn give_back(&self, _: &str, _: u16, _: BorrowedFd) -> Result<(), Refusal> {
+            Err(Refusal::Missing(String::new()))
+        }
+
+        fn share(&self, _: u16) -> Option<Shared> {
+            None
+        }
+
+        fn addresses(&self) -> Vec<String> {
+            vec!["http://me.hotdesk.localhost:3000".to_owned()]
+        }
+    }
+
+    fn new(
+        tunnels: Tunnels,
+        connect: impl Fn() -> io::Result<UnixStream> + Send + Sync + 'static,
+    ) -> Ports {
+        Ports::new("me".to_owned(), tunnels, connect, Nobody)
+    }
+
+    /// Pairs of the port in the VM and that on the host
+    fn list(ports: &Ports) -> Vec<(u16, u16)> {
+        let ports = ports.list();
+        ports.iter().map(|port| (port.vm, port.host)).collect()
+    }
 
     /// Opens connections to a VM that is not there. `serve` is a program that listens on every port, except for 81.
-    fn vm(
+    pub fn vm(
         serve: impl Fn(u16, TcpStream) + Send + Sync + 'static,
     ) -> (
         Tunnels,
@@ -321,7 +600,7 @@ mod tests {
             // The test may be over.
             let _ = sender.send(port);
         });
-        (Ports::new(tunnels, connect), ended)
+        (new(tunnels, connect), ended)
     }
 
     fn connect(host: &str, port: u16) -> io::Result<(TcpStream, u16)> {
@@ -359,7 +638,7 @@ mod tests {
         let second = ports.open(3000, None).unwrap();
         let same = ports.open(3000, Some(host)).unwrap();
         assert_eq!((second.host, same.host), (host, host));
-        assert_eq!(ports.list(), [(3000, host)]);
+        assert_eq!(list(&ports), [(3000, host)]);
         let error = ports.open(4000, Some(host)).err().unwrap().to_string();
         assert!(error.ends_with("is in use on this computer"), "{error}");
 
@@ -369,7 +648,7 @@ mod tests {
         let start = Instant::now();
         drop(second);
         assert!(start.elapsed() < PATIENCE / 4);
-        assert_eq!(ports.list(), []);
+        assert_eq!(list(&ports), []);
         // It must not look like a normal end.
         let error = client.read(&mut [0]).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::ConnectionReset);
@@ -385,7 +664,7 @@ mod tests {
                 while client.write_all(&[0; 16384]).is_ok() {}
             },
         );
-        Ports::new(tunnels, connect)
+        new(tunnels, connect)
     }
 
     /// macOS often loses a reset if the client is behind. This is a matter of chance.
@@ -436,7 +715,7 @@ mod tests {
         let (ports, _ended) = ports();
         let hosts = [free(), free()];
         let open = hosts.map(|host| ports.open(3000, Some(host)).unwrap());
-        assert_eq!(ports.list().len(), 2);
+        assert_eq!(list(&ports).len(), 2);
         for port in &open {
             assert_eq!(connect("127.0.0.1", port.host).unwrap().1, 3000);
         }
@@ -481,7 +760,7 @@ mod tests {
     fn a_panic_only_concerns_one_connection() {
         let calls = Mutex::new(0);
         let (tunnels, open) = vm(|port, mut client| client.write_all(&port.to_be_bytes()).unwrap());
-        let ports = Ports::new(tunnels, move || {
+        let ports = new(tunnels, move || {
             let mut calls = calls.lock().unwrap_or_else(PoisonError::into_inner);
             *calls += 1;
             assert_ne!(*calls, 1, "expected by this test");
@@ -517,7 +796,7 @@ mod tests {
         // It says nothing, or that there is a tunnel, which is not true.
         for answer in [&[][..], &[1]] {
             let (sender, asked) = channel();
-            let ports = Ports::new(tunnels.clone(), move || {
+            let ports = new(tunnels.clone(), move || {
                 let (host, mut vm) = UnixStream::pair()?;
                 vm.write_all(answer)?;
                 sender.send(vm).map_err(io::Error::other)?;
@@ -549,6 +828,7 @@ mod tests {
             let socket = folder.path().join(files.to_string());
             let tunnels = Tunnels::listen(&socket, files).unwrap();
             assert_eq!(tunnels.max_connections, expected);
+            assert!((1..=MAX_WAITING).contains(&tunnels.max_waiting));
         }
     }
 
@@ -559,7 +839,7 @@ mod tests {
                 while client.write_all(&[0; 10_000]).is_ok() {}
             },
         );
-        let ports = Ports::new(tunnels, connect);
+        let ports = new(tunnels, connect);
         let port = ports.open(3000, Some(free())).unwrap();
         let mut client = TcpStream::connect(("127.0.0.1", port.host)).unwrap();
         client.set_read_timeout(Some(PATIENCE)).unwrap();
@@ -568,7 +848,7 @@ mod tests {
         sleep(Duration::from_millis(300));
         drop(port);
         let start = Instant::now();
-        while Arc::weak_count(&ports.places) > 0 {
+        while ports.0.places.used() > 0 {
             assert!(start.elapsed() < PATIENCE / 4);
             sleep(Duration::from_millis(10));
         }

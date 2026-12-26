@@ -6348,6 +6348,8 @@ class SessionTest(ConfigurationTest):
         self.addCleanup(self.assert_nothing_left, self.cache)
         self.addCleanup(stop_started)
         self.main = self.folder("dev/main")
+        # What the list has said last about the names in the browser
+        self.addresses = {}
 
     def variables(self):
         return {**super().variables(), "HOTDESK_CACHE_DIR": str(self.cache)}
@@ -6375,10 +6377,12 @@ class SessionTest(ConfigurationTest):
         result = run("list", cwd=ROOT, env=self.variables())
         self.assertEqual((result.returncode, result.stderr), (0, b""))
         title, *rows = result.stdout.decode().splitlines()
-        self.assertEqual(title.split(), ["NAME", "PROJECT", "RUNS", "SINCE", "PORTS"])
+        titles = ["NAME", "PROJECT", "RUNS", "SINCE", "PORTS", "BROWSER"]
+        self.assertEqual(title.split(), titles)
         rows = [re.split("  +", row) for row in rows]
         for row in rows:
             self.assertRegex(row.pop(3), r"^\d+ (second|minute)s?$")
+            self.addresses[row[0]] = row.pop()
         return rows
 
     def assert_no_session(self):
@@ -6745,7 +6749,7 @@ class Ports(SessionTest):
         self.assertEqual(
             errors.decode(),
             f"hotdesk: port {port} is in use on this computer, so port {port} of the VM is available as "
-            f"localhost:{other}\n",
+            f"localhost:{other}, and for browsers as http://main-2.hotdesk.localhost:{port}\n",
         )
         self.assertFalse(self.is_open(other))
         self.assertTrue(self.is_open(port))
@@ -6826,8 +6830,8 @@ class Ports(SessionTest):
         command, text = self.forward(str(port), cwd=self.folder("dev/main/deep/in it"))
         self.assertEqual(
             text,
-            f"hotdesk: port {port} of the session 'main' is available as localhost:{port}. "
-            "Ctrl-C ends this\n",
+            f"hotdesk: port {port} of the session 'main' is available as localhost:{port}, "
+            f"and for browsers as http://main.hotdesk.localhost:{port}. Ctrl-C ends this\n",
         )
         self.assertTrue(self.is_open(port))
         self.assertEqual(self.ports(), {"main": str(port)})
@@ -6846,7 +6850,10 @@ class Ports(SessionTest):
         self.assertFalse(self.is_open(port))
         # Also if nothing can end in an orderly way
         command, text = self.forward(f"{port}:80")
-        self.assertIn(f" is available as localhost:{port}. Ctrl-C", text)
+        address = f"http://main.hotdesk.localhost:{port}"
+        self.assertIn(
+            f" as localhost:{port}, and for browsers as {address}. Ctrl-C", text
+        )
         self.assertEqual(self.ports(), {"main": f"{port}:80"})
         command.kill()
         command.communicate(timeout=TIMEOUT)
@@ -6891,7 +6898,10 @@ class Ports(SessionTest):
         self.assertEqual(self.ports(), {"main": "-", "main-2": port})
         # The other one gets the next one.
         next_one, text = self.forward(port, "--vm", "main")
-        self.assertIn(f", not as localhost:{port}. ", text)
+        address = f"http://main.hotdesk.localhost:{port}"
+        self.assertIn(
+            f", not as localhost:{port}, and for browsers as {address}. ", text
+        )
         self.assertRegex(self.ports()["main"], rf"^\d+:{port}$")
         for process in command, next_one:
             process.terminate()
@@ -6993,8 +7003,8 @@ class Ports(SessionTest):
             self.assertIn(b"hotdesk keeps its own data", result.stderr)
 
 
-class PortsWithServers(SessionTest):
-    """Servers in the VM that programs on this computer use."""
+class ServerTest(SessionTest):
+    """Sessions with servers."""
 
     # Answers a connection, whose first line says what to do. The connection is its input and output.
     SERVER = """
@@ -7069,6 +7079,10 @@ END
             answer = self.read(client)
             sender.join()
             return answer
+
+
+class PortsWithServers(ServerTest):
+    """Servers in the VM that programs on this computer use."""
 
     def test_a_server_can_use_any_address(self):
         ports = self.free(4)
@@ -7361,15 +7375,27 @@ END
         # The first is gone without a word, and the second is not affected.
         sessions[0].kill()
         sessions[0].wait()
-        with self.assertRaises(ConnectionRefusedError):
-            self.connect(port)
+        self.assert_leads_nowhere(port)
         self.assertEqual(self.ask(other, "name"), b"second\n")
-        # The next one gets its port, and stops its VM.
+        # The second has its name there, so the next one does not get the port. It stops the VM of the first.
         third = self.serve(script, port, "third")
-        self.assertEqual(self.ask(port, "name"), b"third\n")
+        ports = {row[0]: row[3] for row in self.list_with_ports()}
+        self.assertEqual(self.ask(int(ports["main"].split(":")[0]), "name"), b"third\n")
+        self.assert_leads_nowhere(port)
         sessions[0].communicate(timeout=TIMEOUT)
         self.end(third)
         self.end(sessions[1])
+        # Nobody needs it any more.
+        fourth = self.serve(script, port, "fourth")
+        self.assertEqual(self.ask(port, "name"), b"fourth\n")
+        self.end(fourth)
+
+    def assert_leads_nowhere(self, port):
+        client = self.connect(port)
+        # Only once, because Linux reports a reset to whoever uses the connection first.
+        client.sendall(b"name\n")
+        with self.assertRaises(ConnectionResetError):
+            self.read(client)
 
     def test_the_vm_cannot_use_it(self):
         (port,) = self.free(1)
@@ -7419,6 +7445,310 @@ END
         ports = [row[3] for row in self.list_with_ports()]
         self.assertEqual(ports, [str(port)])
         self.end(session)
+
+
+class Names(ServerTest):
+    """Names of sessions in the browser."""
+
+    # Answers one request.
+    WEBSITE = """
+        cat > /tmp/website <<'END'
+#!/bin/bash
+read -r method path _
+echo "$method $path" >> /tmp/requests
+while read -r line && [ "$line" != $'\\r' ]; do
+    case $line in Host:*) host=$line ;; esac
+done
+answer() { printf 'HTTP/1.1 %s\\r\\n\\r\\n' "$1"; }
+case $path in
+    /upgrade) answer "101 Switching Protocols"; exec cat ;;
+    /events) answer "200 OK"; for i in $(seq 1000); do echo "data: $i"; sleep 0.1; done ;;
+    /large) answer "200 OK"; exec head -c 300000000 /dev/zero ;;
+    *) answer "200 OK"; echo "$(cat /tmp/name) got $host" ;;
+esac
+END
+        chmod +x /tmp/website
+        website() {
+            socat "TCP4-LISTEN:$1,fork,reuseaddr,backlog=1000" EXEC:/tmp/website,nofork \\
+                < /dev/null > /dev/null 2>&1 &
+            until ss -Hltn "sport = :$1" | grep -q .; do sleep 0.01; done
+        }
+    """
+
+    def website(self, name, *ports):
+        """A session with this name whose server says the name."""
+        lines = [f"echo {name} > /tmp/name", *(f"website {port}" for port in ports)]
+        lines.append("trap 'cat /tmp/requests' EXIT")
+        script = "\n".join([self.WEBSITE, *lines])
+        return self.serve(script, options=("--name", name))
+
+    def host(self, name):
+        return f"{name}.hotdesk.localhost"
+
+    def request(self, port, name, path="/", address="127.0.0.1", method="GET"):
+        client = self.connect(port, address)
+        head = f"{method} {path} HTTP/1.1\r\nHost: {self.host(name)}:{port}\r\n\r\n"
+        client.sendall(head.encode())
+        return client
+
+    def head(self, client):
+        found = b""
+        while not found.endswith(b"\r\n\r\n"):
+            found += client.recv(1, socket.MSG_WAITALL)
+        return found.decode()
+
+    def assert_leads(self, port, name, address="127.0.0.1"):
+        # Otherwise, it would keep its place.
+        with self.request(port, name, address=address) as client:
+            answer = self.read(client).decode()
+        expected = f"{name} got Host: {self.host(name)}:{port}"
+        self.assertEqual(answer.split("\r\n\r\n")[1].strip(), expected)
+
+    def wait_for_names(self, port, *names):
+        """Until the list says that these names lead to this port."""
+        expected = {name: f"http://{self.host(name)}:{port}" for name in names}
+
+        def is_there():
+            self.list_with_ports()
+            return expected.items() <= self.addresses.items()
+
+        wait_until(is_there, "no names")
+
+    def test_each_session_has_its_name(self):
+        (port,) = self.free(1)
+        self.configure(port)
+        first, second = self.website("first", port), self.website("second", port)
+        self.wait_for_names(port, "first", "second")
+        for address in "127.0.0.1", "::1":
+            for name in "first", "second":
+                self.assert_leads(port, name, address)
+        self.assertEqual(self.sessions_in_doctor()[1:], [])
+
+        # curl and browsers know what such a name means, without asking anybody.
+        command = [
+            "curl",
+            "-sS",
+            "--noproxy",
+            "*",
+            f"http://{self.host('second')}:{port}",
+        ]
+        if curl := shutil.which("curl", path="/usr/bin"):
+            result = subprocess.run(
+                [curl, *command[1:]], capture_output=True, check=True, env={}
+            )
+            self.assertTrue(result.stdout.startswith(b"second got"), result)
+
+        page = self.read(self.request(port, "third")).decode()
+        self.assertTrue(page.startswith("HTTP/1.1 404 "), page)
+        self.assertIn("there is no session 'third'", page)
+        for name in "first", "second":
+            self.assertIn(f'href="http://{self.host(name)}:{port}"', page)
+        # Everything without a name belongs to the first session.
+        client = self.connect(port)
+        client.sendall(f"GET / HTTP/1.1\r\nHost: localhost:{port}\r\n\r\n".encode())
+        self.assertIn(b"first got", self.read(client))
+        self.end(second)
+        page = self.read(self.request(port, "second")).decode()
+        self.assertIn("there is no session 'second'", page)
+        self.end(first)
+
+    def test_long_connections(self):
+        (port,) = self.free(1)
+        self.configure(port)
+        first, second = self.website("first", port), self.website("second", port)
+        self.wait_for_names(port, "second")
+        for name in "first", "second":
+            with self.subTest(name):
+                # As a WebSocket, in both directions
+                client = self.request(port, name, "/upgrade")
+                self.assertIn(" 101 ", self.head(client))
+                for data in b"\x81\x05hello", os.urandom(1000):
+                    client.sendall(data)
+                    self.assertEqual(client.recv(len(data), socket.MSG_WAITALL), data)
+                # Each event arrives at once.
+                events = self.request(port, name, "/events")
+                self.head(events)
+                begin = time.monotonic()
+                for number in range(1, 6):
+                    expected = f"data: {number}\n".encode()
+                    found = events.recv(len(expected), socket.MSG_WAITALL)
+                    self.assertEqual(found, expected)
+                self.assertLess(time.monotonic() - begin, 5)
+
+                before = [self.memory(session) for session in (first, second)]
+                large = self.request(port, name, "/large")
+                self.head(large)
+                length = 0
+                # A slow start, so that data could pile up
+                time.sleep(1)
+                while data := large.recv(1 << 20):
+                    length += len(data)
+                self.assertEqual(length, 300_000_000)
+                after = [self.memory(session) for session in (first, second)]
+                for old, new in zip(before, after, strict=True):
+                    self.assertLess(new - old, 30_000)
+        # Its own session serves it, so it does not need the first one.
+        client.sendall(b"before")
+        self.assertEqual(client.recv(6, socket.MSG_WAITALL), b"before")
+        self.end(first)
+        client.sendall(b"after")
+        self.assertEqual(client.recv(5, socket.MSG_WAITALL), b"after")
+        begin = time.monotonic()
+        self.end(second)
+        self.assertLess(time.monotonic() - begin, 5)
+        with self.assertRaises(ConnectionResetError):
+            self.read(client)
+
+    def memory(self, session):
+        """In KB"""
+        command = ["ps", "-o", "rss=", "-p", str(session.pid)]
+        return int(subprocess.run(command, capture_output=True, check=True).stdout)
+
+    def test_names_go_on_without_the_first_session(self):
+        crash = lambda session: (session.kill(), session.communicate())
+        for end in self.end, crash:
+            (port,) = self.free(1)
+            self.configure(port)
+            first, second = self.website("first", port), self.website("second", port)
+            self.wait_for_names(port, "second")
+            is_over = threading.Event()
+            counts, resets = [], []
+
+            def visit(port=port, is_over=is_over, counts=counts, resets=resets):
+                while not is_over.is_set():
+                    try:
+                        self.assert_leads(port, "second")
+                        counts.append(1)
+                    except ConnectionResetError:
+                        resets.append(1)
+
+            with ThreadPoolExecutor(1) as pool:
+                visits = pool.submit(visit)
+                end(first)
+                time.sleep(1)
+                is_over.set()
+                visits.result()
+            self.assertGreater(len(counts), 10)
+            # Only a crash can hit a request that is just arriving.
+            self.assertLessEqual(len(resets), 1 if end is crash else 0)
+            # Nobody else can have the port, and it leads nowhere else.
+            with self.assertRaises(OSError):
+                self.takes(port)
+            client = self.connect(port)
+            client.sendall(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            page = self.read(client).decode()
+            self.assertIn("no session has this port at the moment", page)
+            self.assertIn(self.host("second"), page)
+
+            first = self.website("first", port)
+            self.wait_for_names(port, "first", "second")
+            ((status, text),) = self.sessions_in_doctor("ports")
+            self.assertEqual(status, "info")
+            self.assertRegex(text, r"is used by the session '(first|second)'")
+            self.end(second)
+            self.assert_leads(port, "first")
+            first.communicate(b"\n", timeout=TIMEOUT)
+            self.assertEqual(first.returncode, 0)
+            self.takes(port).close()
+
+    def takes(self, port):
+        """A program of the user that listens here"""
+        server = socket.create_server(("127.0.0.1", port))
+        self.addCleanup(server.close)
+        return server
+
+    def test_a_program_that_has_the_port(self):
+        (port,) = self.free(1)
+        self.configure(port)
+        server = self.takes(port)
+        session = self.website("main", port)
+        # The name works with the other number.
+        other = int(self.list_with_ports()[0][3].split(":")[0])
+        self.wait_for_names(other, "main")
+        self.assert_leads(other, "main")
+        ((status, text), _) = self.sessions_in_doctor("ports")
+        self.assertEqual(status, "warning")
+        self.assertEqual(
+            text,
+            f"http://{self.host('main')}:{port} does not lead to the session 'main', because another "
+            f"program uses this port. http://{self.host('main')}:{other} does",
+        )
+        server.close()
+        self.end(session)
+
+    def test_a_session_that_does_not_answer(self):
+        (port,) = self.free(1)
+        self.configure(port)
+        first, second = self.website("first", port), self.website("second", port)
+        self.wait_for_names(port, "second")
+        second.send_signal(signal.SIGSTOP)
+        try:
+            begin = time.monotonic()
+            page = self.read(self.request(port, "second", "/late", method="POST"))
+            page = page.decode()
+            self.assertTrue(page.startswith("HTTP/1.1 503 "), page)
+            self.assertLess(time.monotonic() - begin, 8)
+            self.assertIn("the session 'second' does not answer", page)
+            self.assert_leads(port, "first")
+        finally:
+            second.send_signal(signal.SIGCONT)
+        self.assert_leads(port, "second")
+        time.sleep(1)
+        self.end(first)
+        # The client was told that it has failed.
+        requests, _ = second.communicate(b"\n", timeout=TIMEOUT)
+        self.assertEqual(set(requests.splitlines()), {b"GET /"})
+
+    def test_many_connections(self):
+        (port,) = self.free(1)
+        self.configure(port)
+        first, second = self.website("first", port), self.website("second", port)
+        self.wait_for_names(port, "second")
+        # They could belong to anybody, but they do not take the places of others.
+        silent = [self.connect(port) for _ in range(200)]
+        for name in "second", "first":
+            begin = time.monotonic()
+            self.assert_leads(port, name)
+            self.assertLess(time.monotonic() - begin, 5)
+        for client in silent:
+            client.close()
+        with ThreadPoolExecutor(100) as pool:
+            for result in [
+                pool.submit(self.assert_leads, port, "second") for _ in range(300)
+            ]:
+                result.result()
+        self.end(first)
+        self.end(second)
+
+    def test_a_session_gets_its_port_back(self):
+        (port,) = self.free(1)
+        first, second = self.website("first", port), self.website("second", port)
+
+        def forward(name):
+            command = start("forward", "--vm", name, str(port), env=self.variables())
+            return command, command.stderr.readline().decode()
+
+        command, _ = forward("first")
+        other, text = forward("second")
+        address = f"http://{self.host('second')}:{port}"
+        self.assertIn(f", and for browsers as {address}. ", text)
+        command.terminate()
+        command.communicate(timeout=TIMEOUT)
+        wait_until(
+            lambda: b" 404 " in self.read(self.request(port, "first")), "still there"
+        )
+        command, text = forward("first")
+        self.assertIn(f"is available as localhost:{port}, and", text)
+        for _ in range(10):
+            self.assert_leads(port, "first")
+            self.assert_leads(port, "second")
+            client = self.connect(port)
+            client.sendall(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            self.assertIn(b"first got", self.read(client))
+        self.end(first)
+        self.end(second)
+        for process in command, other:
+            process.communicate(timeout=TIMEOUT)
 
 
 class StartTime(DevShellTest):

@@ -73,8 +73,8 @@ have no effect because the configuration assigns the folder.
 
 ### Running sessions
 
-_Milestone "Port forwarding"._ `hotdesk list` shows the sessions that run: name, project, profile or `shell`, since when, and
-their [ports](networking.md#ports-on-the-host).
+_Milestone "Port forwarding"._ `hotdesk list` shows the sessions that run: name, project, profile or `shell`, since when,
+their [ports](networking.md#ports-on-the-host), and where a [browser](networking.md#names-in-the-browser) finds them.
 
 - **Every session has a name.** It comes from the folder of the project. If a running session already has it, a number is
   added, such as `fix-login-2`, also for a second session in the same project. A session keeps its name until it ends.
@@ -113,6 +113,8 @@ with the first problem.
   and what it cannot read.
 - **It says if a session runs but does not answer**, which is a warning, and if a port in the configuration is already used,
   by which session or that it is another program, and which port the next session would get instead. That is only a hint.
+- **It warns about names that do not lead to their session** with the port that the server has in the VM, because another
+  program or an older hotdesk has it, and says which address works.
 - **It changes nothing and asks nothing**, and shows no secrets.
 - **It looks at what makes a session useless although it starts:** too little disk space for hotdesk's own data, and a server
   for the agent's API that cannot be reached. These are warnings, because both can change at any time, for example on a

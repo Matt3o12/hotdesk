@@ -3,15 +3,15 @@
 use std::{
     io::{Write, stdout},
     path::Path,
-    thread::{self, ScopedJoinHandle},
     time::Duration,
 };
 
 use anyhow::Result;
-use hotdesk_control::{Answer, Failure, Port, Request};
+use hotdesk_control::{Failure, Port};
 use hotdesk_folders::real;
+use hotdesk_names::url;
 use hotdesk_notice::{notice, printable};
-use hotdesk_session::{Contact, Running};
+use hotdesk_session::{Contact, Running, ports};
 
 pub fn command(cache: &Path, home: &Path) -> Result<()> {
     let Running { sessions, errors } = hotdesk_session::running(cache);
@@ -24,15 +24,13 @@ pub fn command(cache: &Path, home: &Path) -> Result<()> {
     }
     // The paths of projects contain no links.
     let home = real(home);
-    let mut rows = vec![["NAME", "PROJECT", "RUNS", "SINCE", "PORTS"].map(ToOwned::to_owned)];
-    // One that does not answer takes a while, but only once.
-    let ports: Vec<_> = thread::scope(|scope| {
-        let ask = |one| scope.spawn(move || ports(one));
-        let threads: Vec<_> = sessions.iter().map(ask).collect();
-        let ports = threads.into_iter().map(ScopedJoinHandle::join);
-        ports
-            .map(|ports| ports.unwrap_or_else(|_| UNKNOWN.to_owned()))
-            .collect()
+    let mut rows =
+        vec![["NAME", "PROJECT", "RUNS", "SINCE", "PORTS", "BROWSER"].map(ToOwned::to_owned)];
+    let ports = ports(&sessions).into_iter().map(|ports| match ports {
+        Ok(ports) => Some(ports),
+        Err(Failure::Silent | Failure::OtherVersion) => None,
+        // It has none yet, or no longer. An older hotdesk never has any.
+        Err(Failure::Missing | Failure::Ended) => Some(Vec::new()),
     });
     rows.extend(
         sessions
@@ -44,7 +42,8 @@ pub fn command(cache: &Path, home: &Path) -> Result<()> {
                     printable(&short(&session.project, &home)),
                     printable(&session.runs),
                     duration(session.age()),
-                    ports,
+                    show(ports.as_deref(), in_command),
+                    show(ports.as_deref(), |port| in_browser(&session.name, port)),
                 ]
             }),
     );
@@ -52,31 +51,31 @@ pub fn command(cache: &Path, home: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The session does not say it.
-const UNKNOWN: &str = "?";
-
-fn ports(contact: &Contact) -> String {
-    match contact.ask(Request::Ports).map(|answered| answered.answer) {
-        Ok(Answer::Ports(ports)) => show(&ports),
-        Ok(_) | Err(Failure::Silent | Failure::OtherVersion) => UNKNOWN.to_owned(),
-        // It has none yet, or no longer. An older hotdesk never has any.
-        Err(Failure::Missing | Failure::Ended) => show(&[]),
+/// Something for each of these ports. If the session does not say which ones it has, there is a question mark.
+fn show(ports: Option<&[Port]>, show: impl Fn(Port) -> Option<String>) -> String {
+    let Some(ports) = ports else {
+        return "?".to_owned();
+    };
+    let shown: Vec<_> = ports.iter().copied().filter_map(show).collect();
+    if shown.is_empty() {
+        return "-".to_owned();
     }
+    shown.join(", ")
 }
 
 /// In the form that 'hotdesk forward' understands
-fn show(ports: &[Port]) -> String {
-    if ports.is_empty() {
-        return "-".to_owned();
-    }
-    let show = |Port { vm, host }: &Port| {
-        if vm == host {
-            vm.to_string()
-        } else {
-            format!("{host}:{vm}")
-        }
-    };
-    ports.iter().map(show).collect::<Vec<_>>().join(", ")
+#[allow(clippy::unnecessary_wraps, reason = "for `show`")]
+fn in_command(Port { vm, host, .. }: Port) -> Option<String> {
+    Some(if vm == host {
+        vm.to_string()
+    } else {
+        format!("{host}:{vm}")
+    })
+}
+
+/// Older versions have no names.
+fn in_browser(name: &str, port: Port) -> Option<String> {
+    port.named.map(|port| url(name, port))
 }
 
 /// The path as a person would write it.
@@ -140,13 +139,16 @@ mod tests {
 
     #[test]
     fn ports_look_like_on_the_command_line() {
-        let port = |vm, host| Port { vm, host };
-        assert_eq!(show(&[]), "-");
-        assert_eq!(show(&[port(3000, 3000)]), "3000");
-        assert_eq!(
-            show(&[port(80, 8080), port(3000, 3001)]),
-            "8080:80, 3001:3000"
-        );
+        let port = |vm, host, named| Port { vm, host, named };
+        let ports = [port(80, 8080, None), port(3000, 3001, Some(3000))];
+        let same = [port(3000, 3000, None)];
+        let shown = |ports| show(ports, in_command);
+        assert_eq!(shown(Some(&same)), "3000");
+        assert_eq!(shown(None), "?");
+        assert_eq!(shown(Some(&[])), "-");
+        assert_eq!(shown(Some(&ports)), "8080:80, 3001:3000");
+        let shown = show(Some(&ports), |port| in_browser("a", port));
+        assert_eq!(shown, "http://a.hotdesk.localhost:3000");
     }
 
     #[test]

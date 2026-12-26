@@ -4,11 +4,13 @@
 mod console;
 mod ending;
 mod files;
+mod names;
 mod ports;
 mod signals;
 mod vm;
 
 use std::{
+    cell::RefCell,
     ffi::{OsStr, OsString},
     fmt, fs,
     io::{IsTerminal, stderr},
@@ -33,12 +35,13 @@ use rustix::termios::tcgetwinsize;
 
 use crate::ending::Step;
 use crate::files::Files;
+use crate::names::Sessions;
 use crate::ports::Way;
 use crate::{
     console::Console,
     vm::{CacheDisk, Client, End, Vm, store_disk},
 };
-pub use crate::{ports::Contact, signals::Signals};
+pub use crate::{names::ports, ports::Contact, signals::Signals};
 
 // What the image promises, see nix/vm-image/default.nix.
 const SSH_PORT: u32 = 22;
@@ -413,6 +416,8 @@ pub fn check_memory(mib: u64) -> Result<()> {
 struct Prestart {
     /// Of the session
     id: String,
+    /// Empty if this only prepares something
+    name: String,
     run: Run,
     launch: Launch,
     connection: Connection,
@@ -435,6 +440,13 @@ impl Prestart {
         let describe = |others: &[Vec<u8>]| match &setup.newcomer {
             Some(newcomer) => newcomer.describe(&id, others),
             None => Ok(PREPARING.to_vec()),
+        };
+        let name = RefCell::default();
+        let describe = |others: &[Vec<u8>]| {
+            let description = describe(others)?;
+            let session = Session::read(&description);
+            name.replace(session.map(|session| session.name).unwrap_or_default());
+            Ok(description)
         };
         let run = Run::create(&runs, &stopped, &describe)?;
         let folder = run.path();
@@ -495,6 +507,7 @@ impl Prestart {
         let launch = setup.backend.command(&machine)?;
         Ok(Self {
             id,
+            name: name.into_inner(),
             run,
             launch,
             connection,
@@ -539,7 +552,12 @@ impl Prestart {
                     socket: folder.join(PORTS_SOCKET),
                     greeting: setup.backend.greeting(PORTS_PORT),
                 };
-                Some(ports::start(&folder, self.id, tunnels, way, &setup.ports)?)
+                let others = Sessions {
+                    cache: setup.cache.clone(),
+                    id: self.id,
+                };
+                let ports = ports::start(&folder, &self.name, others, tunnels, way, &setup.ports);
+                Some(ports?)
             }
             None => None,
         };
