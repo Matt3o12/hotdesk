@@ -239,7 +239,6 @@ fn socket_path(path: &Path) -> Result<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, os::unix::fs::PermissionsExt};
 
     #[cfg(target_os = "macos")]
     use hotdesk_vm::Share;
@@ -294,8 +293,15 @@ mod tests {
     fn failing(folder: &Path, message: &str) -> Vfkit {
         let program = folder.join("vfkit");
         let script = format!("#!/bin/sh\necho '{message}' >&2\necho Usage: >&2\nexit 1\n");
-        fs::write(&program, script).unwrap();
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        // Linux does not start a program that is still open for writing somewhere. If this process wrote it, a
+        // program that another test starts in the meantime could inherit the open file for a moment.
+        let write = r#"printf %s "$2" > "$1" && chmod +x "$1""#;
+        let status = Command::new("/bin/sh")
+            .args(["-c", write, "sh"])
+            .arg(&program)
+            .arg(script)
+            .status();
+        assert!(status.unwrap().success());
         Vfkit::new(program)
     }
 
