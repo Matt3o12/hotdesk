@@ -96,12 +96,13 @@ fn split_address(text: &str) -> Option<(&str, u16)> {
 }
 
 fn refuse_http(output: &mut impl Write, status: &str, reason: &str) -> io::Result<()> {
-    write!(
-        output,
+    // In one piece, because some programs only read once.
+    let answer = format!(
         "HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\n\
          Connection: close\r\n\r\n{reason}\n",
         reason.len() + 1
-    )
+    );
+    output.write_all(answer.as_bytes())
 }
 
 /// RFC 1928
