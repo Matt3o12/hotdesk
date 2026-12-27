@@ -13,5 +13,8 @@ hotdesk-files.workspace = true
 hotdesk-repository.workspace = true
 hotdesk-rules.workspace = true
 
+[dev-dependencies]
+tempfile.workspace = true
+
 [lints]
 workspace = true

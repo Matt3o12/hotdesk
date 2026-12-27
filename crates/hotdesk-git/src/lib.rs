@@ -386,4 +386,304 @@ mod tests {
     fn a_path_only_matches_itself() {
         assert_eq!(escape_pattern(b"/a b/[*]?\\\n"), b"/a b/\\[\\*\\]\\?\\\\?");
     }
+
+    #[test]
+    fn the_ignore_file_is_where_the_links_lead() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(folder.path()).unwrap();
+        let path = |name: &str| root.join(name);
+        fs::write(path("real"), "content").unwrap();
+        fs::create_dir(path("folder")).unwrap();
+        let ignore = |name: &str, real: Option<&str>| {
+            let setting = [b"core.excludesfile\n", path(name).as_os_str().as_bytes()].concat();
+            let reach = Reach {
+                follow: &|asked| {
+                    assert_eq!(asked, path(name));
+                    real.map(path).context("an agent can change it")
+                },
+                check_out_of_reach: &|_| Ok(()),
+            };
+            ignore_file(&[b"file:/config".to_vec(), setting], &reach)
+        };
+        let content = Some(b"content".to_vec());
+        assert_eq!(ignore("real", Some("real")).unwrap(), content);
+        assert_eq!(ignore("link", Some("real")).unwrap(), content);
+        assert_eq!(ignore("missing", Some("missing")).unwrap(), None);
+        assert_eq!(ignore("folder", Some("folder")).unwrap(), None);
+        assert!(ignore("real", None).is_err());
+    }
+}
+
+/// Runs the real Git, because these tests are about the files that it names for a setting. All files are temporary, and
+/// the user's own configuration is not read. Needs `git`.
+#[cfg(test)]
+mod integration {
+    use super::*;
+    use std::{os::unix::fs::symlink, process::Command};
+
+    /// An agent can change everything in these folders.
+    const WITHIN_REACH: [&str; 3] = ["main", "tree", "state"];
+
+    /// A user with a home folder and nothing else
+    struct Host {
+        root: PathBuf,
+    }
+
+    impl Host {
+        /// Runs the rest of `test` for this user. Git gets its environment from hotdesk, which is this process. So the
+        /// test starts itself again with another environment, and only that second process calls `run`.
+        fn run(test: &str, variables: &[(&str, &str)], run: impl FnOnce(&Self)) {
+            const IS_SECOND: &str = "HOTDESK_TEST_IS_SECOND";
+            if env::var_os(IS_SECOND).is_some() {
+                let root = env::home_dir().unwrap();
+                return run(&Self { root });
+            }
+            let folder = tempfile::tempdir().unwrap();
+            let output = Command::new(env::current_exe().unwrap())
+                .args(["--exact", &format!("integration::{test}")])
+                .env_clear()
+                .env("PATH", env::var_os("PATH").unwrap())
+                .env("HOME", fs::canonicalize(folder.path()).unwrap())
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env(IS_SECOND, "1")
+                .envs(variables.iter().copied())
+                .output()
+                .unwrap();
+            let report = String::from_utf8_lossy(&output.stdout);
+            // With a wrong name, no test would run.
+            let is_passed = output.status.success() && report.contains("1 passed");
+            assert!(
+                is_passed,
+                "{report}{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+
+        fn path(&self, path: &str) -> PathBuf {
+            self.root.join(path)
+        }
+
+        fn write(&self, path: &str, content: &str) {
+            let path = self.path(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, content).unwrap();
+        }
+
+        /// The user's own configuration
+        fn configure(&self, content: &str) {
+            // Otherwise, Git can still change a repository some time after a commit.
+            let quiet = "[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n";
+            self.write(".gitconfig", &format!("{quiet}{content}"));
+        }
+
+        fn repository(&self, name: &str) -> PathBuf {
+            let folder = self.path(name);
+            fs::create_dir(&folder).unwrap();
+            change(&folder, &["init", "-q"]);
+            change(&folder, &["commit", "-q", "--allow-empty", "-m", "first"]);
+            folder
+        }
+
+        fn worktree(&self, repository: &Path, name: &str) -> PathBuf {
+            let folder = self.path(name);
+            let path = folder.to_str().unwrap();
+            change(repository, &["worktree", "add", "-q", path]);
+            folder
+        }
+    }
+
+    fn section(repositories: &[Repository], copy_ignore: bool, reach: &Reach) -> Section {
+        rules(&Git::new("git".into()), repositories, copy_ignore, reach).unwrap()
+    }
+
+    /// What the VM gets as this file
+    fn content<'a>(section: &'a Section, path: &str) -> Option<&'a [u8]> {
+        section.rules.iter().find_map(|rule| match rule {
+            Rule::File(file) if file.target == Path::new(path) => Some(file.content.as_slice()),
+            _ => None,
+        })
+    }
+
+    /// Changes something in a folder.
+    fn change(folder: &Path, arguments: &[&str]) {
+        let mut git = Command::new("git");
+        let output = git.arg("-C").arg(folder).args(arguments).output().unwrap();
+        assert!(output.status.success(), "{arguments:?}: {output:?}");
+    }
+
+    fn include(path: &Path) -> String {
+        format!("[include]\n\tpath = \"{}\"\n", path.display())
+    }
+
+    /// It could name any file in a configuration that it can write to, without any link.
+    #[test]
+    fn an_agent_cannot_name_the_ignore_file() {
+        Host::run("an_agent_cannot_name_the_ignore_file", &[], |host| {
+            host.write("own/private", "secret");
+            let names = "[core]\n\texcludesFile = ~/own/private\n";
+            for folder in WITHIN_REACH.iter().chain(&["own"]) {
+                host.write(&format!("{folder}/config"), names);
+                host.write(&format!("{folder}/way"), &include(&host.path("own/config")));
+                host.write(&format!("{folder}/unrelated"), "[alias]\n\tx = y\n");
+            }
+            symlink(host.path("main/config"), host.path("own/link")).unwrap();
+            // Like those of Home Manager
+            symlink(host.path("own/config"), host.path("own/to-own")).unwrap();
+
+            let to = |path: &str| include(&host.path(path));
+            let condition = to("main/config").replace("[include]", "[includeIf \"gitdir:**/\"]");
+            let mut cases = vec![
+                (names.to_owned(), true),
+                (to("own/config"), true),
+                (include(Path::new("own/way")), true),
+                (to("own/to-own"), true),
+                (to("own/link"), false),
+                // Does not apply to the setting of the user, whatever is in it
+                (format!("{names}{condition}"), true),
+                // The last one counts, but an agent could change that.
+                (format!("{}{names}", to("main/config")), false),
+            ];
+            for folder in WITHIN_REACH {
+                let unrelated = to(&format!("{folder}/unrelated"));
+                cases.extend([
+                    (to(&format!("{folder}/config")), false),
+                    (to(&format!("{folder}/way")), false),
+                    (format!("{names}{unrelated}"), true),
+                ]);
+            }
+            for (text, is_copied) in cases {
+                host.configure(&text);
+                check_ignore_file(host, is_copied, &text);
+            }
+            fs::remove_file(host.path(".gitconfig")).unwrap();
+            symlink("main/config", host.path(".gitconfig")).unwrap();
+            check_ignore_file(host, false, "the file itself");
+        });
+    }
+
+    #[test]
+    fn a_variable_can_name_the_ignore_file() {
+        let variables = [
+            ("GIT_CONFIG_COUNT", "1"),
+            ("GIT_CONFIG_KEY_0", "core.excludesFile"),
+            ("GIT_CONFIG_VALUE_0", "~/own/private"),
+        ];
+        Host::run("a_variable_can_name_the_ignore_file", &variables, |host| {
+            host.write("own/private", "secret");
+            check_ignore_file(host, true, "a variable");
+        });
+    }
+
+    fn check_ignore_file(host: &Host, is_copied: bool, case: &str) {
+        let reach = Reach {
+            follow: &|path| Ok(fs::canonicalize(path)?),
+            check_out_of_reach: &|path| {
+                let real = fs::canonicalize(path)?;
+                let is_within = |folder: &&str| real.starts_with(host.path(folder));
+                ensure!(!WITHIN_REACH.iter().any(is_within), "it is within reach");
+                Ok(())
+            },
+        };
+        let section = section(&[], true, &reach);
+        let expected = is_copied.then_some(b"secret".as_slice());
+        assert_eq!(content(&section, IGNORE), expected, "{case}");
+        let warnings = section.warnings;
+        assert_eq!(
+            warnings.len(),
+            usize::from(!is_copied),
+            "{case}: {warnings:?}"
+        );
+        let is_expected = |warning: &String| warning.contains("can name any file");
+        assert!(warnings.iter().all(is_expected), "{case}: {warnings:?}");
+    }
+
+    /// Otherwise, the next VM would get a name from any file that looks like a configuration.
+    #[test]
+    fn an_agent_cannot_choose_who_the_user_is() {
+        Host::run("an_agent_cannot_choose_who_the_user_is", &[], |host| {
+            for name in ["private", "work"] {
+                let file = format!("own/{name}");
+                host.write(&file, &format!("[user]\n\tname = {name}\n"));
+            }
+            let condition = include(&host.path("own/work"));
+            let condition = condition.replace("[include]", "[includeIf \"gitdir:**/work/**\"]");
+            let user = "[user]\n\tname = Global\n\temail = global@example.com\n";
+            host.configure(&format!("{user}{condition}"));
+            let private = host.path("own/private");
+            let private = private.to_str().unwrap();
+
+            let reach = Reach {
+                follow: &|path| Ok(fs::canonicalize(path)?),
+                check_out_of_reach: &|_| Ok(()),
+            };
+            let check = |folder: &Path, name: &str, is_refused: bool| {
+                let repository = Repository::open(folder).unwrap().unwrap();
+                let section = section(&[repository], false, &reach);
+                let expected =
+                    format!("[user]\n\tname = \"{name}\"\n\temail = \"global@example.com\"\n");
+                let found = content(&section, &format!("{IDENTITY}-0")).unwrap();
+                assert_eq!(
+                    String::from_utf8_lossy(found),
+                    expected,
+                    "{}",
+                    folder.display()
+                );
+                let warnings = section.warnings;
+                assert_eq!(warnings.len(), usize::from(is_refused), "{warnings:?}");
+            };
+            let config = |folder: &Path, arguments: &[&str]| {
+                change(folder, &[&["config"], arguments].concat());
+            };
+            let include =
+                |folder: &Path, path: &str| config(folder, &["--add", "include.path", path]);
+            let link = |target: &str, link: PathBuf| {
+                symlink(target, link).unwrap();
+            };
+
+            let folder = host.repository("include");
+            include(&folder, private);
+            check(&folder, "Global", true);
+
+            let folder = host.repository("link");
+            link(private, folder.join("link"));
+            include(&folder, "../link");
+            check(&folder, "Global", true);
+
+            let folder = host.repository("file");
+            fs::remove_file(folder.join(".git/config")).unwrap();
+            link(private, folder.join(".git/config"));
+            check(&folder, "Global", true);
+
+            // Paths relative to the worktree would look as if they were in the project.
+            let folder = host.repository("moved");
+            config(&folder, &["core.worktree", host.root.to_str().unwrap()]);
+            include(&folder, "../../own/private");
+            fs::create_dir(folder.join("own")).unwrap();
+            fs::write(folder.join("own/private"), "").unwrap();
+            check(&folder, "Global", true);
+
+            // The user's own condition
+            let work = host.repository("work");
+            check(&work, "work", false);
+            check(&host.worktree(&work, "work-tree"), "work", false);
+            include(&work, private);
+            check(&work, "work", true);
+
+            // In the repository
+            let main = host.repository("main");
+            let tree = host.worktree(&main, "tree");
+            fs::write(main.join("names"), "[user]\n\tname = project\n").unwrap();
+            include(&main, "../names");
+            check(&main, "project", false);
+            config(&main, &["user.name", "last"]);
+            include(&main, private);
+            check(&main, "last", true);
+            config(&main, &["--unset-all", "include.path"]);
+            check(&tree, "last", false);
+            config(&main, &["extensions.worktreeConfig", "true"]);
+            config(&tree, &["--worktree", "user.name", "tree"]);
+            check(&tree, "tree", false);
+            check(&main, "last", false);
+        });
+    }
 }

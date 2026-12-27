@@ -3,6 +3,7 @@
   stdenv,
   rustPlatform,
   e2fsprogs,
+  gitMinimal,
   installShellFiles,
   jq,
 }:
@@ -41,6 +42,8 @@ rustPlatform.buildRustPackage {
   nativeCheckInputs = [
     # Creates disks. The finished command gets it with the other tools.
     e2fsprogs
+    # Also one of the other tools. The tests need to know how it names files.
+    gitMinimal
     # For a script that runs in the VM, which has it as well.
     jq
   ];

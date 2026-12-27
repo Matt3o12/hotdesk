@@ -854,15 +854,20 @@ mod tests {
     #[test]
     fn a_file_is_followed_unless_an_agent_can_change_the_way() {
         let host = Host::new();
-        fs::create_dir(host.path("own")).unwrap();
-        for file in ["own/file", "main/file", "tree/file"] {
+        for folder in ["own", "state"] {
+            fs::create_dir(host.path(folder)).unwrap();
+        }
+        for file in ["own/file", "main/file", "tree/file", "state/file"] {
             fs::write(host.path(file), "").unwrap();
         }
         symlink("file", host.path("own/link")).unwrap();
         symlink("../main/file", host.path("own/in")).unwrap();
-        symlink("../own/file", host.path("main/out")).unwrap();
-        symlink("../own", host.path("tree/folder")).unwrap();
+        symlink("../main/out", host.path("own/through")).unwrap();
         symlink("loop", host.path("own/loop")).unwrap();
+        for folder in ["main", "tree", "state"] {
+            symlink("../own/file", host.path(folder).join("out")).unwrap();
+            symlink("../own", host.path(folder).join("folder")).unwrap();
+        }
         let folders = host.find("main", &[], true).unwrap();
         let follow = |path: &str| folders.follow(&host.path(path), Some(&host.path("state")));
         for (path, real) in [
@@ -870,12 +875,22 @@ mod tests {
             ("own/link", "own/file"),
             // What an agent writes there is no secret for it.
             ("main/file", "main/file"),
+            ("tree/file", "tree/file"),
+            ("state/file", "state/file"),
             ("own/in", "main/file"),
             ("missing", "missing"),
         ] {
             assert_eq!(follow(path).unwrap(), host.path(real), "{path}");
         }
-        for path in ["main/out", "tree/folder/file"] {
+        for path in [
+            "main/out",
+            "main/folder/file",
+            "tree/out",
+            "tree/folder/file",
+            "state/out",
+            "state/folder/file",
+            "own/through",
+        ] {
             let error = follow(path).unwrap_err().to_string();
             assert!(error.contains("an agent can change"), "{path}: {error}");
         }
@@ -899,6 +914,7 @@ mod tests {
         for (link, destination) in [
             // As with Home Manager, where one package leads to another
             ("store/link", "store/package/file"),
+            ("own/link", "store/package/file"),
             ("store/out", "own"),
             ("store/back", "main/in"),
             ("main/in", "store/link"),
@@ -922,6 +938,7 @@ mod tests {
             // For everything else, such as a folder, the link still counts.
             assert!(folders.follow(&host.path(path), None).is_err(), "{path}");
         }
+        assert_eq!(follow("own/link").unwrap(), host.path("store/package/file"));
         for path in ["main/out", "main/similar", "main/up"] {
             let error = follow(path).unwrap_err().to_string();
             assert!(error.contains("an agent can change"), "{path}: {error}");

@@ -1620,7 +1620,8 @@ class Folders(ProjectTest):
         parent = self.folder("parent")
         folder = self.folder("parent/sub")
         (parent / "file").touch()
-        self.assertEqual(self.script("ls -A ..", cwd=folder), "sub\n")
+        script = "ls -A ..; git init -q; git commit -q --allow-empty -m new; git log --format=%an"
+        self.assertEqual(self.script(script, cwd=folder), "sub\nGlobal\n")
 
     def test_the_agent_owns_everything(self):
         project = self.repository()
@@ -2086,204 +2087,59 @@ class GitTest(ProjectTest):
             ],
         )
 
-    def test_an_agent_cannot_choose_the_ignore_file(self):
-        """It could be any file of the user, and the next VM would get a copy."""
-        main = self.repository()
-        tree = self.worktree(main, "tree")
-        state = self.folder("state")
-        own = self.folder("own")
-        (own / "private").write_text("secret\n")
-        for folder in main, tree, state:
-            (folder / "ignore").symlink_to(own / "private")
-            (folder / "folder").symlink_to(own)
-            (folder / "plain").write_text("plain\n")
-        (own / "link").symlink_to("private")
-        (own / "to-main").symlink_to(main / "plain")
-        (own / "to-link").symlink_to(main / "ignore")
-        store = Path(os.environ["HOTDESK_E2E_CLAUDE"]) / "CLAUDE.md"
-        (own / "store").symlink_to(store)
-        cases = [
-            (own / "private", "secret\n"),
-            (own / "link", "secret\n"),
-            (own / "store", store.read_text()),
-            (own / "to-main", "plain\n"),
-            (own / "to-link", None),
-            (own / "missing", ""),
-        ]
-        for folder in main, tree, state:
-            cases += [
-                (folder / "ignore", None),
-                (folder / "folder/private", None),
-                (folder / "plain", "plain\n"),
-            ]
-        config = self.root / "gitconfig"
-        script = 'file=$(git config core.excludesFile) || exit 0; cat "$file"'
-        for ignore, expected in cases:
-            with self.subTest(ignore):
-                self.git(
-                    "config", "--file", config, "core.excludesFile", ignore, cwd=ROOT
-                )
-                result = run(
-                    *("--profile", "claude", "shell", "-ec", script),
-                    cwd=main,
-                    env=environment(GIT_CONFIG_GLOBAL=config, CLAUDE_CONFIG_DIR=state),
-                )
-                self.assertEqual(
-                    (result.returncode, result.stdout.decode()), (0, expected or "")
-                )
-                is_refused = b"does not get your global ignore file" in result.stderr
-                self.assertEqual(is_refused, expected is None, result.stderr)
-
-    def test_an_agent_cannot_choose_who_the_user_is(self):
-        """Otherwise, the next VM would get a name from any file that looks like a configuration."""
-        own = self.folder("own")
-        for name in "private", "work", "client":
-            (own / name).write_text(f"[user]\n\tname = {name}\n")
-        config = self.root / "gitconfig"
-        self.git("config", "--file", config, "include.path", GIT_CONFIG, cwd=ROOT)
-        key = "includeIf.gitdir:**/work/**.path"
-        self.git("config", "--file", config, key, own / "work", cwd=ROOT)
-        env = environment(GIT_CONFIG_GLOBAL=config)
-
-        def check(name, folder, is_refused=False):
-            script = "git commit -q --allow-empty -m new; git log -1 --format='%an|%ae'"
-            result = run("shell", "-ec", script, cwd=folder, env=env)
-            self.assertEqual(
-                (result.returncode, result.stdout.decode()),
-                (0, f"{name}|global@example.com\n"),
-                result.stderr,
-            )
-            message = b"do not get the name or e-mail address"
-            self.assertEqual(message in result.stderr, is_refused, result.stderr)
-
-        def include(folder, path):
-            self.git("config", "--add", "include.path", path, cwd=folder)
-
-        def attack_with_a_link(folder):
-            (folder / "link").symlink_to(own / "private")
-            include(folder, "../link")
-
-        def attack_with_the_file(folder):
-            file = folder / ".git/config"
-            file.unlink()
-            file.symlink_to(own / "private")
-
-        def attack_with_the_worktree(folder):
-            """Paths relative to it would look as if they were in the project."""
-            self.git("config", "core.worktree", self.root, cwd=folder)
-            include(folder, f"../../{own.name}/private")
-            (folder / own.name).mkdir()
-            (folder / own.name / "private").touch()
-
-        for number, attack in enumerate(
-            (
-                lambda folder: include(folder, own / "private"),
-                attack_with_a_link,
-                attack_with_the_file,
-                attack_with_the_worktree,
-            )
-        ):
-            with self.subTest(attack=number):
-                folder = self.repository(f"attack-{number}")
-                attack(folder)
-                env["GIT_CONFIG_GLOBAL"] = str(config)
-                check("Global", folder, is_refused=True)
-
-        with self.subTest("the user's own condition"):
-            work = self.repository("work")
-            check("work", work)
-            check("work", self.worktree(work, "work-tree"))
-            include(work, own / "private")
-            check("work", work, is_refused=True)
-        with self.subTest("in the repository"):
-            main = self.repository()
-            tree = self.worktree(main, "tree")
-            (main / "names").write_text("[user]\n\tname = project\n")
-            include(main, "../names")
-            check("project", main)
-            self.git("config", "user.name", "last", cwd=main)
-            include(main, own / "private")
-            check("last", main, is_refused=True)
-            self.git("config", "--unset-all", "include.path", cwd=main)
-            check("last", tree)
-            self.git("config", "extensions.worktreeConfig", "true", cwd=main)
-            self.git("config", "--worktree", "user.name", "tree", cwd=tree)
-            check("tree", tree)
-            check("last", main)
-        with self.subTest("a link on the way to the project"):
-            (self.root / "to-main").symlink_to(main)
-            check("last", self.root / "to-main")
-        with self.subTest("a project without Git"):
-            script = (
-                "git init -q; git commit -q --allow-empty -m new; git log --format=%an"
-            )
-            result = run("shell", "-ec", script, cwd=self.folder("plain"), env=env)
-            self.assertEqual((result.stdout, result.stderr), (b"Global\n", b""))
-
-    def test_an_agent_cannot_name_the_ignore_file(self):
-        """It could name any file in a Git configuration that it can write to, without any link."""
-        main = self.repository()
-        tree = self.worktree(main, "tree")
+    def test_an_agent_cannot_choose_the_ignore_file_or_the_user(self):
+        """The next VM would get a copy of any file, or a name from any that looks like a configuration. The tests of
+        hotdesk-git and hotdesk-folders have more ways to try that."""
+        project = self.repository("work")
+        (self.root / "to-project").symlink_to(project)
         state, own = self.folder("state"), self.folder("own")
         (own / "private").write_text("secret\n")
-        (own / "empty").touch()
+        (own / "link").symlink_to("private")
         names = f'[core]\n\texcludesFile = "{quoted(own / "private")}"\n'
-
-        def include(path, condition=""):
-            key = f'includeIf "{condition}"' if condition else "include"
-            return f'[{key}]\n\tpath = "{quoted(path)}"\n'
-
-        for folder in main, tree, state, own:
-            (folder / "config").write_text(names)
-            (folder / "way").write_text(include(own / "config"))
-            (folder / "unrelated").write_text("[alias]\n\tx = y\n")
-        (own / "link").symlink_to(main / "config")
-        # Like those of Home Manager
-        (own / "to-own").symlink_to(own / "config")
+        for name in "user", "other":
+            (own / name).write_text(f"[user]\n\tname = {name}\n")
+        # What an agent can leave behind
+        (state / "ignore").symlink_to(own / "private")
+        (state / "names").write_text(names)
+        (project / "link").symlink_to(own / "other")
         config = self.root / "gitconfig"
-        cases = [
-            (names, True),
-            (include(own / "config"), True),
-            (include("own/way"), True),
-            (include(own / "to-own"), True),
-            (include(own / "link"), False),
-            # Does not apply to the setting of the user, whatever is in it
-            (names + include(main / "config", "gitdir:**/"), True),
-            # The last one counts, but an agent could change that.
-            (include(main / "config") + names, False),
-        ]
-        for folder in main, tree, state:
-            cases += [
-                (include(folder / "config"), False),
-                (include(folder / "way"), False),
-                (names + include(folder / "unrelated"), True),
-            ]
-        script = 'file=$(git config core.excludesFile) || exit 0; cat "$file"'
-        command = ("--profile", "claude", "shell", "-ec", script)
-        env = environment(GIT_CONFIG_GLOBAL=config, CLAUDE_CONFIG_DIR=state)
+        script = """
+            file=$(git config core.excludesFile) && cat "$file"
+            git commit -q --allow-empty -m new; git log -1 --format='%an|%ae'
+        """
 
-        def check(is_copied, env=env):
-            result = run(*command, cwd=main, env=env)
-            self.assertEqual(
-                (result.returncode, result.stdout), (0, b"secret\n" * is_copied)
+        def check(content, key, path, is_refused):
+            config.unlink(missing_ok=True)
+            for setting, value in (
+                ("include.path", GIT_CONFIG),
+                ("includeIf.gitdir:**/work/**.path", own / "user"),
+                (key, path),
+            ):
+                self.git("config", "--file", config, "--add", setting, value, cwd=ROOT)
+            result = run(
+                *("--profile", "claude", "shell", "-ec", script),
+                cwd=self.root / "to-project",
+                env=environment(GIT_CONFIG_GLOBAL=config, CLAUDE_CONFIG_DIR=state),
             )
-            is_refused = b"does not get your global ignore file" in result.stderr
-            self.assertEqual(is_refused, not is_copied, result.stderr)
+            self.assertEqual(
+                (result.returncode, result.stdout.decode()),
+                (0, f"{content}user|global@example.com\n"),
+                result.stderr,
+            )
+            for message in (
+                b"does not get your global ignore file",
+                b"do not get the name or e-mail address",
+            ):
+                self.assertEqual(message in result.stderr, is_refused, result.stderr)
 
-        for text, is_copied in cases:
-            with self.subTest(text):
-                config.write_text(text)
-                check(is_copied)
-        with self.subTest("the file itself"):
-            check(False, env | {"GIT_CONFIG_GLOBAL": str(main / "config")})
-        with self.subTest("a variable"):
-            config.write_text("")
-            variables = {
-                "GIT_CONFIG_COUNT": "1",
-                "GIT_CONFIG_KEY_0": "core.excludesFile",
-                "GIT_CONFIG_VALUE_0": str(own / "private"),
-            }
-            check(True, env | variables)
+        with self.subTest("allowed"):
+            check("secret\n", "core.excludesFile", own / "link", False)
+        with self.subTest("a link"):
+            self.git("config", "include.path", "../link", cwd=project)
+            check("", "core.excludesFile", state / "ignore", True)
+        with self.subTest("an include"):
+            self.git("config", "include.path", own / "other", cwd=project)
+            check("", "include.path", state / "names", True)
 
     def test_without_an_identity_commits_fail(self):
         result = run(

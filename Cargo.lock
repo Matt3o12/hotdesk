@@ -543,6 +543,7 @@ dependencies = [
  "hotdesk-files",
  "hotdesk-repository",
  "hotdesk-rules",
+ "tempfile",
 ]
 
 [[package]]
