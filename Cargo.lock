@@ -413,6 +413,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "hotdesk-dialog"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "rustix",
+ "unicode-normalization",
+]
+
+[[package]]
 name = "hotdesk-disk"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,16 @@
+[package]
+name = "hotdesk-dialog"
+description = "Asks the user something on their terminal while another program uses it"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+rustix = { workspace = true, features = ["pty", "stdio"] }
+unicode-normalization.workspace = true
+
+[lints]
+workspace = true
