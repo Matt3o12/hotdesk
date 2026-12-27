@@ -3,6 +3,7 @@
 use std::{
     env,
     ffi::OsString,
+    fmt::Write,
     fs, mem,
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
@@ -281,7 +282,10 @@ fn claude(
     };
     let home = fs::canonicalize(&settings.home).unwrap_or_else(|_| settings.home.clone());
     // An image from somewhere else may not have this list.
-    let of_image = fs::read_to_string(settings.image.join("programs")).unwrap_or_default();
+    let mut of_image = fs::read_to_string(settings.image.join("programs")).unwrap_or_default();
+    if !of_image.is_empty() {
+        let _ = writeln!(of_image, "/usr/local/bin/{}", hotdesk_claude::PROGRAM);
+    }
     let programs = format!("{}\n{of_image}", programs.join("\n"));
     hotdesk_claude::rules(
         state,

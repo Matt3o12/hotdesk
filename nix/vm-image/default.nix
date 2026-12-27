@@ -1,4 +1,4 @@
-# The system inside the VM: Debian with the agent, Nix and what connects it to the host.
+# The system inside the VM: Debian with Nix and what connects it to the host.
 #
 # The result is a folder with
 #
@@ -33,7 +33,6 @@
   lib,
   buildEnv,
   callPackage,
-  claude-code,
   closureInfo,
   e2fsprogs,
   fakeroot,
@@ -56,7 +55,6 @@ let
   tools = buildEnv {
     name = "hotdesk-tools";
     paths = [
-      claude-code
       nix
       sing-box
     ];

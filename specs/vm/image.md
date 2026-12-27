@@ -1,12 +1,13 @@
 # Image
 
 The VM image is a minimal Debian root filesystem containing what every session needs: standard CLI utilities,
-Git, Nix, and the agent.
+Git, and Nix.
 
 [Docker](../extensions/docker.md) is included in the image as well, since it requires system services that a
 dev shell cannot provide. It remains disabled unless enabled in configuration or on the command line.
 
-It is planned to [install the agent separately](../agents/installing.md), so that the image contains no agent.
+The image contains no agent. hotdesk [installs agents separately](../agents/installing.md), because new versions
+appear far more often than the rest of the VM needs to change.
 
 The image contains no credentials and nothing user-specific.
 

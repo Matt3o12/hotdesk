@@ -23,11 +23,7 @@
       vmPackages =
         system:
         let
-          pkgs = import nixpkgs {
-            inherit system;
-            # The agent is the only unfree package.
-            config.allowUnfreePredicate = package: lib.getName package == "claude-code";
-          };
+          pkgs = nixpkgs.legacyPackages.${system};
         in
         {
           vm-kernel = pkgs.callPackage ./nix/vm-kernel { };
@@ -59,7 +55,7 @@
             inherit vm-image;
             guestPkgs = import nixpkgs {
               system = guests.${system};
-              # The tests run the real one.
+              # The tests run the real one. Nothing else in this flake is unfree.
               config.allowUnfreePredicate = package: lib.getName package == "claude-code";
             };
           };
