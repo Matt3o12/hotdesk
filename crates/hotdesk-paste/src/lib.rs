@@ -4,8 +4,11 @@
 //! through here: ssh reads from a terminal of its own, while its output still goes to the user's terminal directly.
 
 mod delivery;
+#[cfg(test)]
+mod integration;
 mod keys;
 mod name;
+mod process;
 mod pump;
 
 use std::{
@@ -32,6 +35,7 @@ use signal_hook::{SigId, consts::SIGWINCH, low_level};
 use crate::{delivery::Delivery, pump::Pump};
 
 pub type IsFree = dyn Fn(&Path) -> bool + Send;
+pub type Run = dyn Fn(&OsStr) -> Command + Send;
 
 pub struct Setup {
     /// The program `hotdesk-clipboard`
@@ -46,7 +50,7 @@ pub struct Setup {
     /// How long the question is there before a key counts
     pub delay: Duration,
     /// A command that runs a script for a POSIX shell in the VM, as the user of the program there
-    pub run: Box<dyn Fn(&OsStr) -> Command + Send>,
+    pub run: Box<Run>,
 }
 
 /// The terminal that ssh reads from. When this is dropped, nothing reads from the user's terminal any more, whose settings

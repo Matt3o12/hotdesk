@@ -1,25 +1,22 @@
 //! What happens on Ctrl+V: copies what is in the clipboard, and gives it to the VM.
 
 use std::{
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fmt::Write,
     fs::{self, File},
-    io::{self, Read, Write as _},
-    os::unix::process::CommandExt,
     path::{Path, PathBuf},
-    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
-    sync::mpsc::{Sender, channel},
-    thread::spawn,
+    process::ChildStdout,
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use hotdesk_clipboard::{CONTENT, COPY, Copied, Message, OpenFile, Outcome};
 use hotdesk_dialog::{Choice, Dialog, Reply, Subject};
 
 use crate::{
-    Setup,
+    IsFree, Setup,
     name::{quoted, safe},
+    process::Processes,
     pump::Wait,
 };
 
@@ -36,9 +33,6 @@ const IMAGES: &str = "/tmp/.hotdesk-clipboard";
 /// How long a program can fetch an image, in seconds. A few milliseconds are enough for one that reacts to the key.
 const OFFER: u32 = 5;
 
-/// More than a program sends as an answer
-const MAX_ANSWER: usize = 1 << 20;
-
 const CANNOT_ASK: &str = "this terminal cannot show a dialog, so only files from folders that the VM can read, or \
                           that the configuration allows, can be pasted";
 
@@ -54,27 +48,79 @@ pub enum Reaction {
     Stop,
 }
 
-/// What the user does in the meantime
-pub trait User {
+/// Waits for the output of a program, and notices what the user does in the meantime.
+pub trait Waiter {
     fn wait(&mut self, output: &ChildStdout, deadline: Instant) -> Wait;
+}
+
+pub trait User: Waiter {
     /// False if it is already clear that this is not possible. Otherwise, [`User::ask`] finds out.
     fn can_be_asked(&self) -> bool;
     fn ask(&mut self, dialog: &Dialog) -> Reply;
 }
 
-pub struct Delivery {
-    setup: Setup,
+/// What a paste needs from the host and the VM
+pub trait Programs {
+    type Job: Job;
+    /// Starts the program that reads the clipboard. The folder for its copy is gone when the job is.
+    fn copy(&self, folder: PathBuf) -> Result<Self::Job>;
+    /// Runs a script in the VM, and gives it this content.
+    fn send(&self, script: &OsStr, content: File) -> Result<Self::Job>;
+}
+
+/// A program whose output matters. Dropping this ends it, without waiting. The input stays open, after the content if
+/// there is one.
+pub trait Job {
+    fn say(&mut self, line: &str) -> Result<()>;
+    /// After the content, if that is still on its way
+    fn close_input(&mut self);
+    /// The program notices this the next time that it says something.
+    fn ignore_output(&mut self);
+    fn line(&mut self, deadline: Instant, waiter: &mut impl Waiter) -> Line;
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Line {
+    Text(Vec<u8>),
+    /// The program has not said anything in time.
+    Late,
+    /// It has ended without another line.
+    End,
+    /// The user has pressed Ctrl+C.
+    Cancel,
+    /// The session ends.
+    Stop,
+}
+
+pub struct Delivery<P: Programs = Processes> {
+    programs: P,
+    folder: PathBuf,
+    is_free: Box<IsFree>,
+    delay: Duration,
     count: usize,
     /// macOS may still ask the user about it, and the answer would not count if it was gone.
-    late: Option<Job>,
+    late: Option<P::Job>,
     /// Images that may still be in the VM. These programs end when they are deleted.
-    offers: Vec<Job>,
+    offers: Vec<P::Job>,
 }
 
 impl Delivery {
     pub fn new(setup: Setup) -> Self {
+        let programs = Processes {
+            clipboard: setup.clipboard,
+            run: setup.run,
+        };
+        Self::with(programs, setup.folder, setup.is_free, setup.delay)
+    }
+}
+
+impl<P: Programs> Delivery<P> {
+    fn with(programs: P, folder: PathBuf, is_free: Box<IsFree>, delay: Duration) -> Self {
         Self {
-            setup,
+            programs,
+            folder,
+            is_free,
+            delay,
             count: 0,
             late: None,
             offers: Vec::new(),
@@ -93,7 +139,7 @@ impl Delivery {
 
     /// Deletes earlier images in the VM, because the program would take them for what is in the clipboard now.
     fn withdraw(&mut self, user: &mut impl User) -> Option<Reaction> {
-        self.offers.iter_mut().for_each(Job::close_input);
+        self.offers.iter_mut().for_each(P::Job::close_input);
         let deadline = Instant::now() + SEND_TIMEOUT;
         while let Some(offer) = self.offers.last_mut() {
             match offer.line(deadline, user) {
@@ -110,11 +156,9 @@ impl Delivery {
     }
 
     fn deliver(&mut self, user: &mut impl User) -> Result<Reaction> {
-        let folder = self.setup.folder.join(self.count.to_string());
+        let folder = self.folder.join(self.count.to_string());
         fs::create_dir_all(&folder)?;
-        let mut command = Command::new(&self.setup.clipboard);
-        command.arg(&folder);
-        let mut job = Job::start(command, None, Some(folder.clone()))?;
+        let mut job = self.programs.copy(folder.clone())?;
 
         let mut deadline = Instant::now() + COPY_TIMEOUT;
         // Whether the VM must not learn anything about the files, not even that they exist
@@ -136,7 +180,7 @@ impl Delivery {
                     }
                     Message::Open(files) => {
                         if !self.are_free(files.iter().map(|file| &file.path)) {
-                            match user.ask(&dialog(&files, self.setup.delay)) {
+                            match user.ask(&dialog(&files, self.delay)) {
                                 Reply::Chosen(_) => {}
                                 Reply::Declined => return Ok(Reaction::Cancel),
                                 Reply::Expired => {
@@ -204,12 +248,12 @@ impl Delivery {
     }
 
     fn are_free<'a>(&self, mut files: impl Iterator<Item = &'a String>) -> bool {
-        files.all(|file| (self.setup.is_free)(Path::new(file)))
+        files.all(|file| (self.is_free)(Path::new(file)))
     }
 
     fn send_image(&mut self, image: File, kind: &str, user: &mut impl User) -> Result<Reaction> {
         let script = offer(self.count, kind, image.metadata()?.len());
-        let mut job = Job::start((self.setup.run)(&script), Some(image), None)?;
+        let mut job = self.programs.send(&script, image)?;
         let reaction = match job.line(Instant::now() + SEND_TIMEOUT, user) {
             Line::Text(_) => {
                 self.offers.push(job);
@@ -233,7 +277,7 @@ impl Delivery {
         user: &mut impl User,
     ) -> Result<Reaction> {
         let (script, paths) = store(self.count, files);
-        let mut job = Job::start((self.setup.run)(&script), Some(content), None)?;
+        let mut job = self.programs.send(&script, content)?;
         job.close_input();
         Ok(match job.line(Instant::now() + SEND_TIMEOUT, user) {
             Line::Text(_) => Reaction::Paste(paths),
@@ -328,416 +372,399 @@ fn store(number: usize, files: &[Copied]) -> (OsString, String) {
     (script.into(), paths)
 }
 
-enum Line {
-    Text(Vec<u8>),
-    /// The program has not said anything in time.
-    Late,
-    /// It has ended without another line.
-    End,
-    /// The user has pressed Ctrl+C.
-    Cancel,
-    /// The session ends.
-    Stop,
-}
-
-/// A program whose output matters. Dropping this ends it, without waiting.
-struct Job {
-    /// Always there until this is dropped
-    child: Option<Child>,
-    output: Option<ChildStdout>,
-    text: Vec<u8>,
-    /// For [`Job::say`]
-    stdin: Option<ChildStdin>,
-    /// Another thread writes the content, and closes the input when this is gone.
-    content: Option<Sender<()>>,
-    /// Deleted at the end
-    folder: Option<PathBuf>,
-}
-
-impl Job {
-    /// The input stays open, after the content if there is one.
-    fn start(mut command: Command, content: Option<File>, folder: Option<PathBuf>) -> Result<Self> {
-        let mut child = command
-            // Signals of the terminal should not reach it.
-            .process_group(0)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .inspect_err(|_| {
-                let _ = folder.as_ref().map(fs::remove_dir_all);
-            })?;
-        let mut job = Self {
-            output: child.stdout.take(),
-            stdin: child.stdin.take(),
-            child: Some(child),
-            text: Vec::new(),
-            content: None,
-            folder,
-        };
-        if let Some(mut content) = content
-            && let Some(mut stdin) = job.stdin.take()
-        {
-            let (sender, is_closed) = channel::<()>();
-            job.content = Some(sender);
-            spawn(move || {
-                // It fails if the program has ended, which shows in its output.
-                let _ = io::copy(&mut content, &mut stdin);
-                let _ = is_closed.recv();
-            });
-        }
-        Ok(job)
-    }
-
-    fn say(&mut self, line: &str) -> Result<()> {
-        let stdin = self.stdin.as_mut().context("the input is closed")?;
-        Ok(writeln!(stdin, "{line}")?)
-    }
-
-    /// After the content, if that is still on its way
-    fn close_input(&mut self) {
-        self.stdin = None;
-        self.content = None;
-    }
-
-    /// The program notices this the next time that it says something.
-    fn ignore_output(&mut self) {
-        self.output = None;
-    }
-
-    fn line(&mut self, deadline: Instant, user: &mut impl User) -> Line {
-        loop {
-            // Also while there is always something to read, because the VM must not be able to block the keyboard.
-            if Instant::now() >= deadline {
-                return Line::Late;
-            }
-            if let Some(end) = self.text.iter().position(|byte| *byte == b'\n') {
-                let rest = self.text.split_off(end + 1);
-                return Line::Text(std::mem::replace(&mut self.text, rest));
-            }
-            let Some(output) = &mut self.output else {
-                return Line::End;
-            };
-            match user.wait(output, deadline) {
-                Wait::Ready => {}
-                Wait::Late => return Line::Late,
-                Wait::Cancel => return Line::Cancel,
-                Wait::Stop => return Line::Stop,
-            }
-            let mut buffer = [0; 4096];
-            match output.read(&mut buffer) {
-                Ok(count) if count > 0 && self.text.len() < MAX_ANSWER => {
-                    self.text.extend(buffer.iter().take(count));
-                }
-                _ => return Line::End,
-            }
-        }
-    }
-}
-
-impl Drop for Job {
-    fn drop(&mut self) {
-        if let Some(mut child) = self.child.take() {
-            let _ = child.kill();
-            // Even a killed program can take a while if it waits for a file from the network.
-            spawn(move || child.wait());
-        }
-        if let Some(folder) = &self.folder {
-            let _ = fs::remove_dir_all(folder);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    use hotdesk_clipboard::Kind;
+    use std::{cell::RefCell, collections::VecDeque, rc::Rc};
     use tempfile::TempDir;
 
-    fn wait(output: &ChildStdout, deadline: Instant) -> Wait {
-        let left = deadline.saturating_duration_since(Instant::now());
-        let left = Timespec::try_from(left).unwrap();
-        match poll(&mut [PollFd::new(output, PollFlags::IN)], Some(&left)) {
-            Ok(0) => Wait::Late,
-            _ => Wait::Ready,
+    /// What has happened, in this order
+    #[derive(Default)]
+    struct Log {
+        events: Vec<String>,
+        scripts: Vec<OsString>,
+        /// Until when somebody was willing to wait for each line
+        deadlines: Vec<Instant>,
+    }
+
+    /// Stands in for the program that reads the clipboard and for the VM. Each of the next jobs says these lines.
+    #[derive(Default)]
+    struct Fake {
+        content: &'static str,
+        copies: RefCell<VecDeque<Vec<Line>>>,
+        sent: RefCell<VecDeque<Vec<Line>>>,
+        log: Rc<RefCell<Log>>,
+    }
+
+    struct FakeJob {
+        name: &'static str,
+        lines: VecDeque<Line>,
+        log: Rc<RefCell<Log>>,
+    }
+
+    impl Fake {
+        fn start(&self, name: &'static str, jobs: &RefCell<VecDeque<Vec<Line>>>) -> FakeJob {
+            let lines = jobs
+                .borrow_mut()
+                .pop_front()
+                .expect("this job is unexpected");
+            let job = FakeJob {
+                name,
+                lines: lines.into(),
+                log: self.log.clone(),
+            };
+            job.note("starts");
+            job
         }
     }
 
-    /// Only waits
-    struct Patient<F>(F);
+    impl Programs for Fake {
+        type Job = FakeJob;
 
-    impl<F: FnMut(&ChildStdout, Instant) -> Wait> User for Patient<F> {
-        fn wait(&mut self, output: &ChildStdout, deadline: Instant) -> Wait {
-            (self.0)(output, deadline)
+        fn copy(&self, folder: PathBuf) -> Result<FakeJob> {
+            fs::write(folder.join(CONTENT), self.content)?;
+            Ok(self.start("copy", &self.copies))
         }
 
-        fn can_be_asked(&self) -> bool {
-            true
+        fn send(&self, script: &OsStr, content: File) -> Result<FakeJob> {
+            assert_eq!(std::io::read_to_string(content)?, self.content);
+            self.log.borrow_mut().scripts.push(script.to_owned());
+            Ok(self.start("vm", &self.sent))
+        }
+    }
+
+    impl FakeJob {
+        fn note(&self, event: &str) {
+            let event = format!("{} {event}", self.name);
+            self.log.borrow_mut().events.push(event);
+        }
+    }
+
+    impl Job for FakeJob {
+        fn say(&mut self, line: &str) -> Result<()> {
+            self.note(&format!("hears {line}"));
+            Ok(())
         }
 
-        fn ask(&mut self, dialog: &Dialog) -> Reply {
-            panic!("unexpected: {dialog:?}");
+        fn close_input(&mut self) {
+            self.note("hears the end");
+        }
+
+        fn ignore_output(&mut self) {
+            self.note("is ignored");
+        }
+
+        fn line(&mut self, deadline: Instant, _: &mut impl Waiter) -> Line {
+            self.log.borrow_mut().deadlines.push(deadline);
+            self.lines.pop_front().expect("nobody should ask any more")
+        }
+    }
+
+    impl Drop for FakeJob {
+        fn drop(&mut self) {
+            self.note("is dropped");
         }
     }
 
     /// Answers a dialog, and remembers it
     struct Asked {
         is_possible: bool,
-        reply: Reply,
-        /// How long the answer takes
-        thinks: Duration,
+        /// Nothing if there should be no dialog
+        reply: Option<Reply>,
         dialogs: Vec<Dialog>,
+        answered: Option<Instant>,
+    }
+
+    impl Asked {
+        fn new(is_possible: bool, reply: Option<Reply>) -> Self {
+            Self {
+                is_possible,
+                reply,
+                dialogs: Vec::new(),
+                answered: None,
+            }
+        }
+    }
+
+    impl Waiter for Asked {
+        fn wait(&mut self, _: &ChildStdout, _: Instant) -> Wait {
+            unreachable!("there is no real program")
+        }
     }
 
     impl User for Asked {
-        fn wait(&mut self, output: &ChildStdout, deadline: Instant) -> Wait {
-            wait(output, deadline)
-        }
-
         fn can_be_asked(&self) -> bool {
             self.is_possible
         }
 
         fn ask(&mut self, dialog: &Dialog) -> Reply {
             self.dialogs.push(dialog.clone());
-            std::thread::sleep(self.thinks);
-            self.reply
+            let reply = self.reply.expect("this dialog is unexpected");
+            // Later than everything before it
+            std::thread::sleep(Duration::from_millis(1));
+            self.answered = Some(Instant::now());
+            reply
         }
     }
 
-    /// A script stands for the program that reads the clipboard. The "VM" is this computer, with another folder for
-    /// what it gets.
-    struct Fake {
-        folder: TempDir,
-        delivery: Delivery,
+    struct Paste {
+        _folder: TempDir,
+        delivery: Delivery<Fake>,
+        log: Rc<RefCell<Log>>,
     }
 
-    impl Fake {
-        /// `change` is for the scripts in the VM.
-        fn new(change: impl Fn(String) -> String + Send + 'static) -> Self {
+    impl Paste {
+        /// `content` is what gets copied.
+        fn new(content: &'static str) -> Self {
             let folder = TempDir::new().unwrap();
-            let root = folder.path().join("vm").display().to_string();
-            let delivery = Delivery::new(Setup {
-                clipboard: folder.path().join("clipboard"),
-                folder: folder.path().join("copies"),
-                is_free: Box::new(|file| file.starts_with("/shared")),
-                delay: Duration::from_secs(7),
-                run: Box::new(move |script| {
-                    let script = script
-                        .to_str()
-                        .unwrap()
-                        .replace("/tmp/", &format!("{root}/"));
-                    // This option is only known to Linux.
-                    let script = change(script.replace("stat -c %s", "wc -c <"));
-                    let mut command = Command::new("sh");
-                    command.arg("-c").arg(script);
-                    command
-                }),
-            });
-            Self { folder, delivery }
+            let programs = Fake {
+                content,
+                ..Fake::default()
+            };
+            Self {
+                log: programs.log.clone(),
+                delivery: Delivery::with(
+                    programs,
+                    folder.path().join("copies"),
+                    Box::new(|file| file.starts_with("/shared")),
+                    Duration::from_secs(7),
+                ),
+                _folder: folder,
+            }
         }
 
-        fn react(&mut self, clipboard: &str) -> Reaction {
-            self.react_with(clipboard, &mut Patient(wait))
+        /// What the next job in the VM says
+        fn vm(&mut self, lines: impl Into<Vec<Line>>) -> &mut Self {
+            self.delivery
+                .programs
+                .sent
+                .get_mut()
+                .push_back(lines.into());
+            self
         }
 
-        fn react_with(&mut self, clipboard: &str, user: &mut impl User) -> Reaction {
-            let program = self.folder.path().join("clipboard");
-            // Another process writes it. Otherwise, a process that another test starts at the same time could still have
-            // it open for writing, and Linux does not run such a file.
-            let script = r#"printf '#!/bin/sh\n%s\n' "$2" > "$1" && chmod 700 "$1""#;
-            let mut writer = Command::new("sh");
-            writer
-                .args(["-c", script, "sh"])
-                .arg(&program)
-                .arg(clipboard);
-            assert!(writer.status().unwrap().success());
-            let reaction = self.delivery.react(user);
-            let copies = fs::read_dir(self.folder.path().join("copies"));
-            let left = copies.map_or(0, Iterator::count);
-            assert_eq!(left, usize::from(self.delivery.late.is_some()));
-            reaction
+        fn react(&mut self, copy: impl Into<Vec<Line>>) -> Reaction {
+            self.react_with(copy, &mut Asked::new(true, None))
         }
 
-        /// Everything that programs in the VM could take for an image
-        fn images(&self) -> Vec<String> {
-            let images = fs::read_dir(self.folder.path().join("vm/.hotdesk-clipboard"));
-            let names = images.into_iter().flatten().map(|image| {
-                let name = image.unwrap().file_name();
-                name.into_string().unwrap()
-            });
-            names.collect()
+        fn react_with(&mut self, copy: impl Into<Vec<Line>>, user: &mut Asked) -> Reaction {
+            self.delivery
+                .programs
+                .copies
+                .get_mut()
+                .push_back(copy.into());
+            self.delivery.react(user)
+        }
+
+        /// What has happened since the last time
+        fn events(&self) -> Vec<String> {
+            std::mem::take(&mut self.log.borrow_mut().events)
         }
     }
 
-    fn react(clipboard: &str) -> (Reaction, TempDir) {
-        let mut fake = Fake::new(|script| script);
-        let reaction = fake.react(clipboard);
-        (reaction, fake.folder)
+    fn say(message: &Message) -> Line {
+        Line::Text(serde_json::to_vec(message).unwrap())
     }
 
-    const NOTHING: &str = r#"echo '{"done":"nothing"}'"#;
+    fn done(outcome: Outcome) -> Line {
+        say(&Message::Done(outcome))
+    }
 
-    fn done(content: &str, outcome: &str) -> String {
-        format!("printf '{content}' > \"$1/content\"; echo '{{\"done\":{outcome}}}'")
+    fn image() -> [Line; 1] {
+        [done(Outcome::Image(Kind::Jpeg))]
+    }
+
+    fn copied(files: &[(&str, u64)]) -> Line {
+        let files = files.iter().map(|(name, size)| Copied {
+            name: (*name).to_owned(),
+            size: *size,
+        });
+        done(Outcome::Files(files.collect()))
+    }
+
+    fn refused(name: Option<&str>, reason: &str) -> Line {
+        done(Outcome::Refused {
+            name: name.map(ToOwned::to_owned),
+            reason: reason.to_owned(),
+        })
+    }
+
+    fn reading(name: &str) -> Line {
+        say(&Message::Reading(name.to_owned()))
+    }
+
+    fn ok() -> Line {
+        Line::Text(b"ok\n".into())
+    }
+
+    fn message(reaction: Reaction) -> String {
+        match reaction {
+            Reaction::Paste(message) => message,
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]
     fn text_or_a_broken_program_changes_nothing() {
-        for script in [
-            &done("", "\"nothing\""),
-            "exit 1",
-            "echo surprise",
-            "echo '{\"done\":\"nothing\"}'",
-            "echo '\"found\"'; echo '{\"done\":\"nothing\"}'",
+        for lines in [
+            vec![done(Outcome::Nothing)],
+            vec![say(&Message::Found), done(Outcome::Nothing)],
+            vec![Line::End],
+            vec![Line::Text(b"surprise\n".into())],
         ] {
-            assert_eq!(react(script).0, Reaction::PassOn, "{script}");
+            let description = format!("{lines:?}");
+            let reaction = Paste::new("").react(lines);
+            assert_eq!(reaction, Reaction::PassOn, "{description}");
         }
     }
 
     #[test]
     fn an_image_is_there_before_the_key_and_gone_before_the_next() {
-        let mut fake = Fake::new(|script| script);
-        let image = done("image", "{\"image\":\"jpeg\"}");
-        assert_eq!(fake.react(&image), Reaction::PassOn);
-        assert_eq!(fake.images(), ["1.jpeg"]);
-        let path = fake.folder.path().join("vm/.hotdesk-clipboard/1.jpeg");
-        assert_eq!(fs::read(path).unwrap(), b"image");
-        assert_eq!(fake.react(&image), Reaction::PassOn);
-        assert_eq!(fake.images(), ["2.jpeg"]);
-        assert_eq!(fake.react(NOTHING), Reaction::PassOn);
-        assert_eq!(fake.images(), [""; 0]);
+        let mut paste = Paste::new("image");
+        assert_eq!(paste.vm([ok(), Line::End]).react(image()), Reaction::PassOn);
+        assert_eq!(
+            paste.events(),
+            ["copy starts", "vm starts", "copy is dropped"]
+        );
+        assert_eq!(paste.vm([ok(), Line::End]).react(image()), Reaction::PassOn);
+        let ended = ["vm hears the end", "vm is dropped"];
+        assert_eq!(paste.events()[..3], [&ended[..], &["copy starts"]].concat());
+        assert_eq!(paste.react([done(Outcome::Nothing)]), Reaction::PassOn);
+        assert_eq!(paste.events()[..2], ended);
+        let scripts = [1, 2].map(|number| offer(number, "jpeg", 5));
+        assert_eq!(paste.log.borrow().scripts, scripts);
     }
 
     #[test]
     fn a_slow_vm_does_not_keep_an_image() {
-        let mut fake = Fake::new(|script| script.replace("&& mv", "&& sleep 7 && mv"));
-        let image = done("image", "{\"image\":\"jpeg\"}");
-        let Reaction::Paste(message) = fake.react(&image) else {
-            panic!("no message");
-        };
-        assert!(message.contains("too long"), "{message}");
-        // Now, the image gets its name, and is deleted at once.
-        assert_eq!(fake.react(NOTHING), Reaction::PassOn);
-        assert_eq!(fake.images(), [""; 0]);
-    }
-
-    #[test]
-    fn an_image_is_deleted_if_the_connection_ends() {
-        let mut fake = Fake::new(|script| format!("({script}); true"));
-        // Only the connection is killed, not the script.
-        fake.react(&done("image", "{\"image\":\"jpeg\"}"));
-        drop(std::mem::replace(
-            &mut fake.delivery,
-            Fake::new(|script| script).delivery,
-        ));
-        let end = Instant::now() + Duration::from_secs(2);
-        while !fake.images().is_empty() && Instant::now() < end {
-            std::thread::sleep(Duration::from_millis(5));
+        for (line, expected) in [
+            (
+                Line::Late,
+                refusal("it takes too long to copy the image into the VM"),
+            ),
+            (Line::Cancel, Reaction::Cancel),
+        ] {
+            let mut paste = Paste::new("image");
+            // Later, the image is there after all.
+            paste.vm([line, ok(), Line::End]);
+            assert_eq!(paste.react(image()), expected);
+            assert_eq!(paste.events()[2..], ["vm hears the end", "copy is dropped"]);
+            assert_eq!(paste.react([done(Outcome::Nothing)]), Reaction::PassOn);
+            let events = ["vm hears the end", "vm is dropped", "copy starts"];
+            assert_eq!(paste.events()[..3], events);
         }
-        assert_eq!(fake.images(), [""; 0]);
     }
 
     #[test]
-    fn a_vm_that_talks_without_an_end() {
-        let mut fake = Fake::new(|script| script.replace("&& mv", "&& yes && mv"));
-        let image = done("image", "{\"image\":\"jpeg\"}");
-        assert_eq!(fake.react(&image), Reaction::PassOn);
-        let start = Instant::now();
-        // Without a limit in the code, this test would have no end either.
-        let limited = |output: &ChildStdout, deadline| {
-            if start.elapsed() > SEND_TIMEOUT * 2 {
-                return Wait::Stop;
-            }
-            wait(output, deadline)
-        };
-        let reaction = fake.react_with(NOTHING, &mut Patient(limited));
-        let expected = refusal("the VM does not delete the image before this");
-        assert_eq!(reaction, expected, "after {:?}", start.elapsed());
+    fn nothing_is_pasted_while_the_last_image_is_still_there() {
+        for (line, expected) in [
+            (
+                Line::Late,
+                refusal("the VM does not delete the image before this"),
+            ),
+            (Line::Cancel, Reaction::Cancel),
+            (Line::Stop, Reaction::Stop),
+        ] {
+            let mut paste = Paste::new("image");
+            paste.vm([ok(), ok(), ok(), line, Line::End]).react(image());
+            // Nobody even looks at the clipboard.
+            assert_eq!(paste.delivery.react(&mut Asked::new(true, None)), expected);
+            assert_eq!(paste.react([done(Outcome::Nothing)]), Reaction::PassOn);
+        }
     }
 
     #[test]
-    fn half_an_image_is_never_there() {
-        let mut fake = Fake::new(|script| script.replace("head -c 5", "head -c 3"));
-        let reaction = fake.react(&done("image", "{\"image\":\"jpeg\"}"));
+    fn an_image_that_the_vm_cannot_store() {
+        let reaction = Paste::new("image").vm([Line::End]).react(image());
         let message = "'[hotdesk: the image cannot be stored in the VM]' ";
         assert_eq!(reaction, Reaction::Paste(message.to_owned()));
-        assert_eq!(fake.images(), [""; 0]);
     }
 
     #[test]
-    fn ctrl_c_ends_it() {
-        let mut fake = Fake::new(|script| script);
-        let reaction = fake.react_with("sleep 100", &mut Patient(|_: &_, _| Wait::Cancel));
-        assert_eq!(reaction, Reaction::Cancel);
-        assert!(fake.delivery.late.is_none());
+    fn ctrl_c_and_the_end_of_the_session_end_it() {
+        for (line, expected) in [
+            (|| Line::Cancel, Reaction::Cancel),
+            (|| Line::Stop, Reaction::Stop),
+        ] as [(fn() -> Line, Reaction); 2]
+        {
+            let mut paste = Paste::new("x");
+            assert_eq!(paste.react([line()]), expected);
+            assert!(paste.delivery.late.is_none());
+            let reaction = paste.vm([line()]).react([copied(&[("x", 1)])]);
+            assert_eq!(reaction, expected);
+            assert_eq!(paste.vm([line()]).react(image()), expected);
+        }
     }
 
     #[test]
     fn work_ends_but_a_question_stays() {
-        let mut fake = Fake::new(|script| script);
-        let slow = r#"echo '{"reading":"x"}'; echo '"converting"'; sleep 100"#;
-        let Reaction::Paste(message) = fake.react(slow) else {
-            panic!("no message");
-        };
-        assert!(message.contains("too long to convert"), "{message}");
-        assert!(fake.delivery.late.is_none());
-        // Later, it cannot go on with work either.
-        let program = r#"sleep 3.5; echo '"converting"' && touch "$0.worked""#;
-        assert_eq!(fake.react(program), Reaction::PassOn);
-        assert!(fake.delivery.late.is_some());
-        std::thread::sleep(Duration::from_secs(1));
-        assert!(!fake.folder.path().join("clipboard.worked").exists());
+        let mut paste = Paste::new("");
+        let converting = [reading("x"), say(&Message::Converting), Line::Late];
+        let text = message(paste.react(converting));
+        assert!(text.contains("too long to convert"), "{text}");
+        assert_eq!(paste.events(), ["copy starts", "copy is dropped"]);
+
+        assert_eq!(paste.react([Line::Late]), Reaction::PassOn);
+        assert_eq!(
+            paste.events(),
+            ["copy starts", "copy hears the end", "copy is ignored"]
+        );
+        // Until the next key
+        paste.react([done(Outcome::Nothing)]);
+        assert_eq!(paste.events()[..2], ["copy is dropped", "copy starts"]);
     }
 
     #[test]
     fn files() {
-        let one = r#"{"files":[{"name":"a b\u001b.pdf","size":5}]}"#;
-        let (reaction, folder) = react(&done("hello", one));
-        let path = "/tmp/pasted/1/a_b_.pdf ";
-        assert_eq!(reaction, Reaction::Paste(path.to_owned()));
-        let content = fs::read(folder.path().join("vm/pasted/1/a_b_.pdf"));
-        assert_eq!(content.unwrap(), b"hello");
-
-        let two = r#"{"files":[{"name":"x","size":2},{"name":"x","size":3}]}"#;
-        let (reaction, folder) = react(&done("hello", two));
-        let paths = "/tmp/pasted/1-1/x /tmp/pasted/1-2/x ";
-        assert_eq!(reaction, Reaction::Paste(paths.to_owned()));
-        let read = |path| fs::read(folder.path().join("vm/pasted").join(path)).unwrap();
-        assert_eq!(
-            (read("1-1/x"), read("1-2/x")),
-            (b"he".into(), b"llo".into())
-        );
+        for (files, paths) in [
+            (&[("a b\x1b.pdf", 5)][..], "/tmp/pasted/1/a_b_.pdf "),
+            (
+                &[("x", 2), ("x", 3)],
+                "/tmp/pasted/1-1/x /tmp/pasted/1-2/x ",
+            ),
+        ] {
+            let mut paste = Paste::new("hello");
+            let reaction = paste.vm([ok()]).react([copied(files)]);
+            assert_eq!(reaction, Reaction::Paste(paths.to_owned()));
+            // The script has to notice the end of an incomplete copy.
+            assert_eq!(paste.events()[2], "vm hears the end");
+        }
+        for (line, reason) in [
+            (Line::End, "this cannot be stored in the VM"),
+            (Line::Late, "it takes too long to copy this into the VM"),
+        ] {
+            let mut paste = Paste::new("hello");
+            let text = message(paste.vm([line]).react([copied(&[("x", 9)])]));
+            assert!(text.contains(reason), "{text}");
+        }
     }
 
-    /// Like the real one, for files with these paths. Only goes on after "copy".
-    fn program(paths: &str, open: &str, end: &str) -> String {
-        format!(
-            r#"echo '{{"files":{paths}}}'; read line; [ "$line" = copy ] || exit; echo '{{"reading":"secret-name"}}'
-            {open}; read line; [ "$line" = copy ] || exit; touch "$0.copied"; {end}"#
-        )
+    /// Like the real one, for files with these paths
+    fn lines(paths: &[&str], open: Line, end: Option<Line>) -> Vec<Line> {
+        let paths = paths.iter().map(|path| (*path).to_owned());
+        let files = say(&Message::Files(paths.collect()));
+        let lines = [files, reading("secret-name"), open];
+        lines.into_iter().chain(end).collect()
     }
 
-    fn open(paths: &[&str]) -> String {
+    fn open(paths: &[&str]) -> Line {
         let files = paths.iter().map(|path| OpenFile {
             path: (*path).to_owned(),
             size: 1_234_567,
         });
-        let message = serde_json::to_string(&Message::Open(files.collect())).unwrap();
-        format!("echo '{message}'")
+        say(&Message::Open(files.collect()))
     }
-
-    const COPIED: &str =
-        r#"printf x > "$1/content"; echo '{"done":{"files":[{"name":"x","size":1}]}}'"#;
 
     #[test]
     fn files_that_the_vm_can_read_need_no_question() {
-        let mut fake = Fake::new(|script| script);
+        let mut paste = Paste::new("x");
         let paths = ["/shared/a", "/shared/b"];
-        let program = program(r#"["/shared/a","/shared/b"]"#, &open(&paths), COPIED);
-        // This user would panic.
-        let reaction = fake.react(&program);
+        let copy = lines(&paths, open(&paths), Some(copied(&[("x", 1)])));
+        let reaction = paste.vm([ok()]).react(copy);
         assert_eq!(reaction, Reaction::Paste("/tmp/pasted/1/x ".to_owned()));
+        // Once for the paths, and once for the open files
+        assert_eq!(paste.events()[1..3], ["copy hears copy"; 2]);
     }
 
     #[test]
@@ -745,45 +772,40 @@ mod tests {
         const EXPIRED: &str = "nothing was pasted, because nobody has answered";
         // The second one also has another path by now.
         for (files, paths, title) in [
-            (r#"["/else/a"]"#, &["/else/a"][..], "this file"),
-            (r#"["/shared/a"]"#, &["/else/a"], "this file"),
+            (&["/else/a"][..], &["/else/a"][..], "this file"),
+            (&["/shared/a"], &["/else/a"], "this file"),
             (
-                r#"["/shared/a","/else/b"]"#,
+                &["/shared/a", "/else/b"],
                 &["/shared/a", "/else/b"],
                 "these 2 files",
             ),
         ] {
-            for reply in [
-                Reply::Chosen('y'),
-                Reply::Declined,
-                Reply::Expired,
-                Reply::Impossible,
-                Reply::Stopped,
+            for (reply, expected) in [
+                (
+                    Reply::Chosen('y'),
+                    Reaction::Paste("/tmp/pasted/1/x ".to_owned()),
+                ),
+                (Reply::Declined, Reaction::Cancel),
+                (Reply::Expired, refusal(EXPIRED)),
+                (Reply::Impossible, refusal(CANNOT_ASK)),
+                (Reply::Stopped, Reaction::Stop),
             ] {
-                let mut fake = Fake::new(|script| script);
-                let mut user = Asked {
-                    is_possible: true,
-                    reply,
-                    // Once longer than a copy may take
-                    thinks: if paths.len() == 2 && reply == Reply::Chosen('y') {
-                        COPY_TIMEOUT
-                    } else {
-                        Duration::ZERO
-                    },
-                    dialogs: Vec::new(),
-                };
-                let program = program(files, &open(paths), COPIED);
-                let reaction = fake.react_with(&program, &mut user);
-                let expected = match reply {
-                    Reply::Chosen(_) => Reaction::Paste("/tmp/pasted/1/x ".to_owned()),
-                    Reply::Declined => Reaction::Cancel,
-                    Reply::Expired => refusal(EXPIRED),
-                    Reply::Impossible => refusal(CANNOT_ASK),
-                    Reply::Stopped => Reaction::Stop,
-                };
+                let mut paste = Paste::new("x");
+                let mut user = Asked::new(true, Some(reply));
+                let copy = lines(files, open(paths), Some(copied(&[("x", 1)])));
+                let reaction = paste.vm([ok()]).react_with(copy, &mut user);
                 assert_eq!(reaction, expected);
-                let copied = fake.folder.path().join("clipboard.copied");
-                assert_eq!(copied.exists(), reply == Reply::Chosen('y'));
+                // Nothing is read without a "yes", which is the second answer to the program.
+                let events = paste.events();
+                let answers = events.iter().filter(|event| *event == "copy hears copy");
+                let is_chosen = matches!(reply, Reply::Chosen(_));
+                assert_eq!(answers.count(), 1 + usize::from(is_chosen));
+                if is_chosen {
+                    // The time for the answer does not count.
+                    let deadline = paste.log.borrow().deadlines[3];
+                    assert!(deadline >= user.answered.unwrap() + COPY_TIMEOUT);
+                }
+
                 let [dialog] = user.dialogs.as_slice() else {
                     panic!("{:?}", user.dialogs);
                 };
@@ -800,39 +822,34 @@ mod tests {
     }
 
     #[test]
+    fn a_file_has_a_name_once_the_user_has_agreed() {
+        let refused = refused(Some("secret-name"), "cannot be read");
+        let copy = lines(&["/else/a"], open(&["/else/a"]), Some(refused));
+        let mut user = Asked::new(true, Some(Reply::Chosen('y')));
+        let text = message(Paste::new("").react_with(copy, &mut user));
+        assert!(text.contains("secret-name cannot be read"), "{text}");
+    }
+
+    #[test]
     fn the_vm_learns_nothing_about_other_files() {
-        let refused = |reason| {
-            format!(
-                r#"echo '{{"done":{{"refused":{{"name":"secret-name","reason":"{reason}"}}}}}}'"#
-            )
+        let react = |paths: &[&str], line, is_possible| {
+            let mut user = Asked::new(is_possible, None);
+            let copy = lines(paths, line, None);
+            message(Paste::new("").react_with(copy, &mut user))
         };
-        let react = |paths: &str, open: &str, is_possible| {
-            let mut fake = Fake::new(|script| script);
-            let mut user = Asked {
-                is_possible,
-                reply: Reply::Declined,
-                thinks: Duration::ZERO,
-                dialogs: Vec::new(),
-            };
-            let reaction = fake.react_with(&program(paths, open, "exit"), &mut user);
-            assert_eq!(user.dialogs, []);
-            match reaction {
-                Reaction::Paste(message) => message,
-                other => panic!("{other:?}"),
-            }
-        };
-        let (missing, folder) = (refused("cannot be read"), refused("is a folder"));
-        for paths in [r#"["/else/a"]"#, r#"["/shared/a","/else/a"]"#] {
-            let message = react(paths, &missing, true);
-            assert!(message.contains("this cannot be pasted"), "{message}");
-            assert_eq!(message, react(paths, &folder, true));
-            let late = react(paths, "sleep 100", true);
-            assert!(!late.contains("secret"), "{late}");
-            let hopeless = react(paths, &missing, false);
+        let missing = || refused(Some("secret-name"), "cannot be read");
+        let folder = || refused(Some("secret-name"), "is a folder");
+        for paths in [&["/else/a"][..], &["/shared/a", "/else/a"]] {
+            let text = react(paths, missing(), true);
+            assert!(text.contains("this cannot be pasted"), "{text}");
+            assert_eq!(text, react(paths, folder(), true));
+            let late = react(paths, Line::Late, true);
+            assert!(late.contains("this cannot be read yet"), "{late}");
+            let hopeless = react(paths, missing(), false);
             assert!(hopeless.contains("cannot show a dialog"), "{hopeless}");
         }
-        let message = react(r#"["/shared/a"]"#, &folder, false);
-        assert!(message.contains("secret-name is a folder"), "{message}");
+        let text = react(&["/shared/a"], folder(), false);
+        assert!(text.contains("secret-name is a folder"), "{text}");
     }
 
     #[test]
@@ -850,34 +867,39 @@ mod tests {
 
     #[test]
     fn messages_take_the_place_of_the_path() {
-        let refused = r#"{"refused":{"name":"x'; touch y; echo '\\n","reason":"is a folder"}}"#;
-        let refused = format!("cat << 'END'\n{{\"done\":{refused}}}\nEND").replace("\\\\", "\\");
+        let react = |line| Paste::new("").react([line]);
+        let file = refused(Some("x'; touch y; echo '\n"), "is a folder");
         let message = "'[hotdesk: x___touch_y__echo___ is a folder]' ";
-        assert_eq!(react(&refused).0, Reaction::Paste(message.to_owned()));
-
-        // The copy is not complete.
-        let short = r#"{"files":[{"name":"x","size":9}]}"#;
-        let Reaction::Paste(message) = react(&done("hello", short)).0 else {
-            panic!("no message");
-        };
-        assert!(message.contains("cannot be stored"), "{message}");
+        assert_eq!(react(file), Reaction::Paste(message.to_owned()));
+        let image = refused(None, "the image cannot be read");
+        assert_eq!(react(image), refusal("the image cannot be read"));
     }
 
     #[test]
     fn a_program_that_cannot_be_protected() {
-        let Reaction::Paste(message) = react("echo '\"found\"'; exit 71").0 else {
-            panic!("no message");
-        };
-        assert!(message.contains("cannot be read safely"), "{message}");
+        let text = message(Paste::new("").react([say(&Message::Found), Line::End]));
+        assert!(text.contains("cannot be read safely"), "{text}");
     }
 
     #[test]
     fn nothing_waits_forever() {
-        assert_eq!(react("sleep 100").0, Reaction::PassOn);
-        let reading = r#"echo '{"reading":"big.pdf"}'; sleep 100"#;
-        let Reaction::Paste(message) = react(reading).0 else {
-            panic!("no message");
-        };
-        assert!(message.contains("big.pdf is not ready"), "{message}");
+        let start = Instant::now();
+        let mut paste = Paste::new("image");
+        assert_eq!(paste.react([Line::Late]), Reaction::PassOn);
+        let text = message(paste.react([reading("big.pdf"), Line::Late]));
+        assert!(text.contains("big.pdf is not ready"), "{text}");
+        // Not again for each line
+        let deadlines = std::mem::take(&mut paste.log.borrow_mut().deadlines);
+        assert_eq!(deadlines[1], deadlines[2]);
+
+        paste.vm([ok(), ok(), Line::End]).react(image());
+        paste.react([done(Outcome::Nothing)]);
+        let end = Instant::now();
+        let limits = [COPY_TIMEOUT, SEND_TIMEOUT, SEND_TIMEOUT, SEND_TIMEOUT];
+        let others = paste.log.borrow().deadlines.clone();
+        let all = deadlines.iter().zip([COPY_TIMEOUT; 3]);
+        for (deadline, limit) in all.chain(others.iter().zip(limits)) {
+            assert!((start + limit..=end + limit).contains(deadline));
+        }
     }
 }

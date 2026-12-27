@@ -18,7 +18,7 @@ use rustix::{
 };
 
 use crate::{
-    delivery::{Delivery, Reaction, User},
+    delivery::{Delivery, Reaction, User, Waiter},
     keys::{Key, Keys, Part},
 };
 
@@ -89,12 +89,14 @@ struct Keyboard<'a> {
     typed: &'a mut Typed,
 }
 
-impl User for Keyboard<'_> {
+impl Waiter for Keyboard<'_> {
     fn wait(&mut self, output: &ChildStdout, deadline: Instant) -> Wait {
         let wait = self.pump.wait_for_copy(output, deadline, self.typed);
         wait.unwrap_or(Wait::Stop)
     }
+}
 
+impl User for Keyboard<'_> {
     fn can_be_asked(&self) -> bool {
         self.pump.can_ask && !hotdesk_dialog::cannot_work()
     }

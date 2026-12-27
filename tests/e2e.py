@@ -11,6 +11,7 @@ import copy
 import errno
 import fcntl
 import hashlib
+import itertools
 import json
 import os
 import platform
@@ -2855,6 +2856,67 @@ class Pasting(PastingTest):
         # Without the key that did not do anything
         terminal.expect("61 62 63 64 03 65")
         self.assertLess(time.monotonic() - start, 2)
+
+    def test_a_copy_that_does_not_arrive(self):
+        """Nothing is left of an image if the VM gets half of it, or gets it too late."""
+        terminal = self.terminal("shell")
+        terminal.expect("agent@hotdesk")
+        png = self.image("png")
+
+        numbers = itertools.count()
+
+        def use(command):
+            """Runs it, and returns the last word of its output."""
+            # Another one each time, because the last one may still be on the screen.
+            number = next(numbers)
+            terminal.send(f"\x15clear; {command}; echo D''ONE{number}\r")
+            terminal.expect(f"DONE{number}")
+            return terminal.text().split(f"DONE{number}")[0].split()[-1]
+
+        def left(before=":"):
+            return use(f"{before}; ls -A /tmp/.hotdesk-clipboard | wc -l")
+
+        def replace(program, script):
+            path = f"/usr/local/bin/{program}"
+            use(f"echo '{script}' | sudo tee {path}; sudo chmod +x {path}")
+
+        # Bash takes the key and waits for another.
+        key = self.CTRL_V + "\x01"
+        self.copy_image("public.png", png)
+        terminal.send(key)
+        self.assertEqual(left(), "1")
+        # The script also cleans up if something else ends it.
+        self.assertEqual(
+            left('pkill -HUP -f "trap .rm -f"; pkill -x cat; sleep 0.5'), "0"
+        )
+
+        # The name of the project has quotes, which would end those around the script.
+        use('ln -sv "$PWD" /tmp/project')
+        # The image has arrived, but does not get its name before the user has given up.
+        replace(
+            "mv",
+            "cd /tmp/project; touch waits; until [ -e goes-on ]; do sleep 0.05; done; "
+            'exec /usr/bin/mv "$@"',
+        )
+        terminal.send(self.CTRL_V)
+        wait_until((self.project / "waits").exists, "the image has not arrived")
+        terminal.send("\x03")
+        self.assertEqual(left(), "1")
+        # It would stay for five seconds otherwise.
+        gone = '[ -z "$(ls -A /tmp/.hotdesk-clipboard)" ]'
+        wait = f"for _ in $(seq 30); do {gone} && break; sleep 0.1; done"
+        self.assertEqual(left(f"touch goes-on; {wait}"), "0")
+
+        replace("head", '/usr/bin/head "$@" | /usr/bin/head -c 3')
+        terminal.send(f"clear\r# {self.CTRL_V}")
+        terminal.expect("[hotdesk: the image cannot be stored in the VM]")
+        terminal.send("\r")
+        self.assertEqual(left(), "0")
+        other = self.project / "other"
+        other.write_text("content")
+        self.copy_files(other)
+        terminal.send(f"clear\r# {self.CTRL_V}")
+        terminal.expect("[hotdesk: this cannot be stored in the VM")
 
     def test_an_image_with_too_many_pixels(self):
         """A small file can need several gigabytes of memory."""
