@@ -21,8 +21,9 @@ require a host that can run VMs: a [supported](vm/platforms.md) Mac or Linux mac
 Both platforms run the same test suite, skipping only tests for features the host does not support.
 
 The tests require no account and incur no API cost. Claude Code runs for real, but talks to a mock API server
-that returns fixed responses. No real credentials are used, no VM accesses the internet, and the user's
-configuration, caches, and login are left untouched.
+that returns fixed responses. The downloads of agents come from a local server too, with a signing key that only
+the tests use. No real credentials are used, no VM accesses the internet, and the user's configuration, caches,
+and login are left untouched.
 
 Security guarantees are tested from an attacker's perspective, often as root inside the VM—for example,
 attempting to write to a read-only mount or planting files to expose extra host paths to the next VM.

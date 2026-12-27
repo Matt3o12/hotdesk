@@ -9,6 +9,7 @@ mod doctor;
 mod extensions;
 mod files;
 mod forward;
+mod inherited;
 mod inputs;
 mod list;
 mod projects;
@@ -53,6 +54,7 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     }
+    inherited::keep_to_ourselves();
     let cli = Cli::parse();
     match start(&cli) {
         Ok(Outcome::Exited(status)) => ExitCode::from(status),
@@ -145,7 +147,7 @@ fn run(cli: &Cli, Program { is_agent, command }: &Program, settings: &Settings) 
         check: &|folder| folders.usable(folder, state_folder),
     };
     loop {
-        let agent = match agent::get(&configuration, settings, &signals)? {
+        let agent = match agent::get(&configuration, settings, &signals, !is_agent)? {
             Ok(agent) => agent,
             Err(signal) => return Ok(Outcome::Stopped(signal)),
         };
@@ -162,7 +164,7 @@ fn run(cli: &Cli, Program { is_agent, command }: &Program, settings: &Settings) 
         let Planned { plan, .. } = planned;
         // In a shell, nobody knows whether Claude has asked the user.
         let question = planned.trust_question.filter(|_| *is_agent);
-        let cleaning = clean(settings);
+        let tidying = tidy(&configuration, settings);
         let command = match disk {
             Some(_) if *is_agent => hotdesk_dev_shell::inside(command.clone()),
             _ => command.clone(),
@@ -192,7 +194,7 @@ fn run(cli: &Cli, Program { is_agent, command }: &Program, settings: &Settings) 
         if signals.is_over() {
             return result;
         }
-        finish_cleaning(cleaning);
+        finish_tidying(tidying);
         if !matches!(&result, Err(error) if error.is::<DiskGone>()) {
             shrink(settings, &folders, builds.as_ref(), &signals);
             // A signal during the last steps counts like one before them.
@@ -219,17 +221,22 @@ fn shrink(
     }
 }
 
-/// Deletes what is no longer needed. The start does not wait for this.
-fn clean(settings: &Settings) -> JoinHandle<Result<()>> {
+/// Looks for a new version of the agent, and deletes what is no longer needed. The start does not wait for this.
+fn tidy(configuration: &Configuration, settings: &Settings) -> JoinHandle<Result<()>> {
+    let update = agent::update(configuration, settings);
     let cache = settings.cache.clone();
-    thread::spawn(move || dev_shell::clean(&cache).and(agent::clean(&cache)))
+    thread::spawn(move || {
+        update
+            .and(dev_shell::clean(&cache))
+            .and(agent::clean(&cache))
+    })
 }
 
 /// Waits for it. A failure does not affect the session.
-fn finish_cleaning(cleaning: JoinHandle<Result<()>>) {
-    if let Ok(Err(error)) = cleaning.join() {
+fn finish_tidying(tidying: JoinHandle<Result<()>>) {
+    if let Ok(Err(error)) = tidying.join() {
         notice(format!(
-            "cannot delete old dev shells and agents: {error:#}"
+            "cannot update agents or delete old ones and dev shells: {error:#}"
         ));
     }
 }

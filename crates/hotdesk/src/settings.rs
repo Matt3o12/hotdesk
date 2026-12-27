@@ -1,9 +1,10 @@
 use std::{
-    env,
+    env::{self, VarError},
     path::{Path, PathBuf},
 };
 
 use anyhow::{Context, Result, ensure};
+use hotdesk_claude_install::{Programs, SERVER, Vendor};
 use hotdesk_repository::Git;
 use hotdesk_session::Tools;
 
@@ -24,6 +25,10 @@ pub struct Settings {
     pub git: Git,
     pub mke2fs: PathBuf,
     pub tools: Tools,
+    /// Where versions of Claude come from
+    pub vendor: Vendor,
+    /// Updates Claude in the background.
+    pub update_claude: PathBuf,
 }
 
 impl Settings {
@@ -46,6 +51,16 @@ impl Settings {
             backend: backend::new(tool),
             git: Git::new(tool("git")),
             mke2fs: tool("mke2fs"),
+            vendor: Vendor {
+                server: variable("HOTDESK_CLAUDE_SERVER")?.unwrap_or_else(|| SERVER.to_owned()),
+                key: path("HOTDESK_CLAUDE_KEY")?,
+                programs: Programs {
+                    curl: tool("curl"),
+                    zstd: tool("zstd"),
+                },
+                sqv: tool("sqv"),
+            },
+            update_claude: tool("hotdesk-update-claude"),
             tools: Tools {
                 ssh: tool("ssh"),
                 connect: tool("hotdesk-connect"),
@@ -77,6 +92,15 @@ pub fn path(variable: &str) -> Result<Option<PathBuf>> {
             .map(Some)
             .with_context(|| format!("{variable} is not a usable path")),
         None => Ok(None),
+    }
+}
+
+/// The text in a variable. An empty one counts as missing.
+fn variable(name: &str) -> Result<Option<String>> {
+    match env::var(name) {
+        Ok(value) => Ok(Some(value).filter(|value| !value.is_empty())),
+        Err(VarError::NotPresent) => Ok(None),
+        Err(error) => Err(error).with_context(|| format!("cannot use {name}")),
     }
 }
 

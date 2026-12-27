@@ -11,8 +11,8 @@ Every agent integration follows the same model:
   user can enable.
 - Multiple accounts and configurations are supported through [profiles](../configuration/profiles.md).
 
-You can [choose the version](installing.md) of an agent with a Nix package. It is planned to download agents as well,
-so that the VM image contains none.
+hotdesk [installs agents](installing.md) separately from the VM image and keeps them up to date. You can also choose
+an exact version or your own Nix package.
 
 ## Later
 

@@ -30,7 +30,8 @@ use hotdesk_variables::Wanted;
 use hotdesk_vm::{Backend, check_devices};
 
 use crate::{
-    agent, backend, caches,
+    agent::{self, Note},
+    backend, caches,
     cli::Cli,
     configuration::{ANY_HOME, Configuration, check_global, check_project, read_any_global},
     dev_shell::WITHOUT,
@@ -106,6 +107,13 @@ impl Report {
     fn warnings(&mut self, topic: &str, warnings: impl IntoIterator<Item = String>) {
         for warning in warnings {
             self.add(Status::Warning, topic, warning);
+        }
+    }
+
+    /// For what is the same in several profiles.
+    fn hint_once(&mut self, topic: &str, text: &str) {
+        if !self.lines.iter().any(|line| line.text == text) {
+            self.add(Status::Info, topic, text);
         }
     }
 
@@ -445,6 +453,12 @@ impl Session<'_> {
 
         if let Err(error) = agent::check(configuration) {
             report.problem("agent", &error);
+        }
+        match agent::note(configuration, settings) {
+            Ok(Some(Note::Hint(text))) => report.hint_once("agent", &text),
+            Ok(Some(Note::Warning(text))) => report.add(Status::Warning, "agent", text),
+            // An unusable version was already mentioned.
+            Ok(None) | Err(_) => {}
         }
 
         let mut account = None;

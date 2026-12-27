@@ -53,8 +53,10 @@ pub struct Configuration {
     /// The folder with the agent's state, if the profile names one
     pub state: Option<PathBuf>,
     /// Which version of the agent the session gets, and where that is written. A shell without a profile gets the same
-    /// as the built-in one.
+    /// as the built-in one. Nothing if it is the newest version
     pub agent: Option<(Agent, Source)>,
+    /// The same for all profiles that say something about it
+    pub agents: Vec<(Agent, Source)>,
     /// The folders with the state of all profiles, with whether the user has defined it, see [`Profiles::states`]
     pub states: Vec<(Option<PathBuf>, bool)>,
     /// Whether the user has defined the profile. It then gets no variables of the agent from the host, unless the
@@ -154,6 +156,7 @@ impl Configuration {
             left_out: Vec::new(),
             state: None,
             agent: None,
+            agents: Vec::new(),
             states: Vec::new(),
             is_own_profile: false,
             limits: None,
@@ -163,14 +166,17 @@ impl Configuration {
         // From general to specific
         let profiles = configuration.add_global(home)?;
         configuration.states = profiles.states().collect();
-        let agent = profiles.agent(profile.map(|(name, _)| name));
-        configuration.agent = agent.map(|(agent, name)| {
+        let file = &configuration.files.global;
+        let with_source = |(agent, name): (&Agent, &str)| {
             let source = Source::Profile {
                 name: name.to_owned(),
-                file: configuration.files.global.clone(),
+                file: file.clone(),
             };
             (agent.clone(), source)
-        });
+        };
+        let agent = profiles.agent(profile.map(|(name, _)| name));
+        configuration.agent = agent.map(with_source);
+        configuration.agents = profiles.agents().map(with_source).collect();
         if let Some((name, is_agent)) = profile {
             let chosen = profiles.choose(name).map_err(|error| {
                 if is_agent {
@@ -457,12 +463,15 @@ impl Configuration {
                 }
             ));
         }
-        if let Some((Agent::Package(package), source)) = &self.agent {
-            lines.push(format!(
-                "# Package of the agent: {} ({source})",
-                package.display()
-            ));
-        }
+        lines.push(match &self.agent {
+            Some((Agent::Package(package), source)) => {
+                format!("# Package of the agent: {} ({source})", package.display())
+            }
+            Some((Agent::Version(version), source)) => {
+                format!("# Version of the agent: {version} ({source})")
+            }
+            None => "# Version of the agent: latest (default)".to_owned(),
+        });
         if let Some(Limits { allowed_in, ask_in }) = &self.limits {
             for (name, groups) in [("allowed-in", allowed_in), ("ask-in", ask_in)] {
                 if !groups.is_empty() {

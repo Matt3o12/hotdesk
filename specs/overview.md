@@ -82,9 +82,6 @@ interfering with another agent. It is not a security barrier against a malicious
 The next planned feature is a [network sandbox](networking/sandbox.md) that restricts VMs to allowed hosts and
 lets them use credentials [without seeing the secret](networking/secrets.md).
 
-It is also planned to [install agents](agents/installing.md) separately from the VM image, so that new versions
-do not need a new image.
-
 Everything else listed under "Later" in the specs is an idea, not a commitment.
 
 ## Later

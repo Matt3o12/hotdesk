@@ -27,6 +27,7 @@ Some issues do not prevent startup but can make a session unusable or require cl
   cloud provider endpoints)
 - profiles with no stored login (hotdesk cannot verify whether a login is still valid, and never inspects the
   macOS Keychain)
+- [agents](../agents/installing.md#download) that are not installed yet, and downloads and updates that failed
 - unresponsive sessions and leftover state from crashed ones
 - configured ports that are already in use, and [browser names](../networking/forwarding/browser-names.md) that
   do not resolve to their session

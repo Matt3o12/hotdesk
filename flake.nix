@@ -57,7 +57,11 @@
           e2e = pkgs.callPackage ./nix/e2e.nix {
             hotdesk = self.packages.${system}.default;
             inherit vm-image;
-            guestPkgs = nixpkgs.legacyPackages.${guests.${system}};
+            guestPkgs = import nixpkgs {
+              system = guests.${system};
+              # The tests run the real one.
+              config.allowUnfreePredicate = package: lib.getName package == "claude-code";
+            };
           };
         }
       )) (lib.genAttrs (lib.attrValues guests) vmPackages);

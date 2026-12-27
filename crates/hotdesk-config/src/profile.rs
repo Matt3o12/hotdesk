@@ -19,6 +19,7 @@ table!(Table {
     state: Option<HostPath>,
     allowed_in: Option<Vec<String>>,
     ask_in: Option<Vec<String>>,
+    version: Option<String>,
     package: Option<PathBuf>,
 });
 
@@ -42,6 +43,8 @@ struct Profile {
 /// Which version of the agent a session gets
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Agent {
+    /// A version that hotdesk downloads, as the user has written it
+    Version(String),
     /// A package in the host's Nix store, as the user has written it
     Package(PathBuf),
 }
@@ -88,7 +91,7 @@ impl Profiles {
         let mut profiles = Self::default();
         for (name, ProfileTable(table)) in tables {
             check_name("profile", &name)?;
-            let (layer, inherits, enable, state, allowed_in, ask_in, package) =
+            let (layer, inherits, enable, state, allowed_in, ask_in, version, package) =
                 table.split(folder, home);
             if name == BUILT_IN {
                 ensure!(
@@ -101,13 +104,19 @@ impl Profiles {
                     "the profile '{name}' does not say what it starts. Add inherits = \"{BUILT_IN}\""
                 );
             }
+            let agent = match (version, package) {
+                (Some(_), Some(_)) => {
+                    bail!("the profile '{name}' has both version and package. Only one is possible")
+                }
+                (version, package) => version.map(Agent::Version).or(package.map(Agent::Package)),
+            };
             let profile = Profile {
                 inherits,
                 is_disabled: enable == Some(false),
                 state: state.map(|path| path.resolve(folder, home)),
                 allowed_in,
                 ask_in,
-                agent: package.map(Agent::Package),
+                agent,
                 layer,
             };
             profiles.0.insert(name, profile);
@@ -178,6 +187,12 @@ impl Profiles {
         let profiles = self.with_ancestors(name.unwrap_or(BUILT_IN)).ok()?;
         let mut profiles = profiles.into_iter();
         profiles.find_map(|(name, profile)| Some((profile.agent.as_ref()?, name)))
+    }
+
+    /// What each profile itself says about this, also if it is disabled, with its name
+    pub fn agents(&self) -> impl Iterator<Item = (&Agent, &str)> {
+        let profiles = self.0.iter();
+        profiles.filter_map(|(name, profile)| Some((profile.agent.as_ref()?, name.as_str())))
     }
 
     /// Fails if there is no such profile, or if it is disabled.
@@ -363,15 +378,22 @@ mod tests {
             inherits = "claude"
             [own]
             inherits = "child"
-            package = "/b"
+            version = "1"
             "#,
         )
         .unwrap();
-        let (a, b) = (Agent::Package("/a".into()), Agent::Package("/b".into()));
+        let (a, b) = (Agent::Package("/a".into()), Agent::Version("1".into()));
         assert_eq!(profiles.agent(None), Some((&a, "claude")));
         assert_eq!(profiles.agent(Some("child")), Some((&a, "claude")));
         assert_eq!(profiles.agent(Some("own")), Some((&b, "own")));
         assert_eq!(Profiles::default().agent(None), None);
+    }
+
+    #[test]
+    fn the_agent_comes_from_one_place() {
+        let both = "[claude]\nversion = \"1\"\npackage = \"/a\"";
+        let error = profiles(both).unwrap_err().to_string();
+        assert!(error.contains("both version and package"), "{error}");
     }
 
     #[test]

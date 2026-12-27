@@ -14,6 +14,7 @@
   vm-image,
   # The packages of nixpkgs for VMs
   guestPkgs,
+  callPackage,
 }:
 
 let
@@ -42,6 +43,8 @@ let
     printf '#!%s\necho "skill runs"\n' "$SHELL" > $out/scripts/run
     chmod +x $out/scripts/run
   '';
+  server = callPackage ./e2e-claude-server.nix { inherit (guestPkgs) claude-code; };
+
   # Stand-ins for a package with an agent. They depend on something that neither the image nor the host has.
   agents = {
     package = agent guestPkgs;
@@ -70,6 +73,7 @@ writeShellApplication {
   text = ''
     export HOTDESK=${lib.getExe hotdesk} HOTDESK_E2E_IMAGE=${vm-image}
     export HOTDESK_E2E_TOOLS=${hotdesk.tools} HOTDESK_E2E_CLAUDE=${files}
+    export HOTDESK_E2E_CLAUDE_SERVER=${server}
     export HOTDESK_E2E_PACKAGE=${agents.package} HOTDESK_E2E_PACKAGE_OF_HOST=${agents.ofHost}
     ${lib.optionalString stdenv.hostPlatform.isDarwin ''
       # The one without hotdesk's patches

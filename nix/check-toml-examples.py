@@ -10,7 +10,6 @@ BLOCK = re.compile(r"^```toml\n(.*?)^```$", re.MULTILINE | re.DOTALL)
 # What hotdesk says about parts of examples that are only ideas for later.
 EXPECTED = {
     "[nix.caches.private]": "logins for binary caches are not possible yet",
-    'version = "stable"': "unknown field `version`",
 }
 
 hotdesk, folder = sys.argv[1:]

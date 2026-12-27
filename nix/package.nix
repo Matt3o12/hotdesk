@@ -31,6 +31,7 @@ rustPlatform.buildRustPackage {
   # Only the programs are built, but the tests of all crates run.
   cargoBuildFlags = [
     "--package=hotdesk"
+    "--package=hotdesk-claude-install"
     "--package=hotdesk-connect"
   ]
   ++ lib.optional stdenv.hostPlatform.isLinux "--package=hotdesk-cloud-hypervisor"

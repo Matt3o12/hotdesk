@@ -15,6 +15,7 @@ hotdesk-agents.workspace = true
 hotdesk-builds.workspace = true
 hotdesk-cache.workspace = true
 hotdesk-claude.workspace = true
+hotdesk-claude-install.workspace = true
 hotdesk-config.workspace = true
 hotdesk-control.workspace = true
 hotdesk-dev-shell.workspace = true

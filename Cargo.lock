@@ -272,6 +272,7 @@ dependencies = [
  "hotdesk-builds",
  "hotdesk-cache",
  "hotdesk-claude",
+ "hotdesk-claude-install",
  "hotdesk-cloud-hypervisor",
  "hotdesk-config",
  "hotdesk-control",

@@ -77,6 +77,8 @@ the first two, and finds the programs, including `hotdesk-connect`, through `PAT
 | `HOTDESK_STATE_DIR`                                   | Where hotdesk remembers your answers. `~/.local/state/hotdesk` if it is not set                                  |
 | `HOTDESK_PROJECT_CONFIG`                              | The [project file](specs/configuration/overview.md#project-file)                                                 |
 | `HOTDESK_DOCTOR_SERVER`                               | For tests: what `hotdesk doctor` connects to instead of the usual address of Claude's API                        |
+| `HOTDESK_CLAUDE_SERVER`                               | For tests: where hotdesk downloads Claude Code instead of the vendor's server                                    |
+| `HOTDESK_CLAUDE_KEY`                                  | For tests: a file with the public key that signs these downloads                                                 |
 
 ## License
 
