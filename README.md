@@ -55,6 +55,7 @@ nix fmt          # format all files
 nix flake check  # formatting, lints, unit tests and the specs
 nix run . -- --help
 nix run .#e2e    # end-to-end tests, which start real VMs on this computer
+nix run .#e2e -- --smoke  # only the most important ones
 ```
 
 The VM's kernel and image need an aarch64-linux builder:

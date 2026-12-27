@@ -1,9 +1,10 @@
 """End-to-end tests: run the real command, which starts real VMs.
 
 Start them with `nix run .#e2e`. Without arguments, several groups run at once, each in a process
-and a temporary folder of its own. Arguments go to unittest, for example `-k signal`, and then
-everything runs one after the other. HOTDESK is the command to test. The temporary folder also
-serves as the home folder.
+and a temporary folder of its own. `--smoke` only runs a few tests. Other arguments go to unittest,
+for example `-k signal`, and then everything runs one after the other. Those marked with `manual`
+only run if they are named. HOTDESK is the command to test. The temporary folder also serves as the
+home folder.
 """
 
 import base64
@@ -71,6 +72,23 @@ TIMEOUT = 40
 
 # Each one usually has one VM, and rarely up to four.
 GROUPS_AT_ONCE = 5
+
+# The names of the tests that only run if somebody names them, and when that is worth it
+MANUAL = {}
+
+
+def manual(when):
+    """Marks a test, or a class, that takes long and hardly ever finds something. `when` completes "worth it after"."""
+
+    def mark(test):
+        name = test.__qualname__
+        MANUAL[name] = when
+        is_named = any(f"{word}.".startswith(f"{name}.") for word in sys.argv[1:])
+        reason = f"only runs by its full name, worth it after {when}"
+        return test if is_named else unittest.skip(reason)(test)
+
+    return mark
+
 
 # The process that is the VM
 HYPERVISOR = "vfkit" if IS_MAC else "cloud-hypervisor"
@@ -1197,6 +1215,9 @@ class Network(Test):
         copy($s, *STDOUT);
     """
 
+    @manual(
+        "a change in how the proxy or the tunnel passes on data, or a new hypervisor"
+    )
     def test_much_data_in_both_directions(self):
         delays = []
 
@@ -1362,6 +1383,7 @@ class Network(Test):
         )
         self.assertEqual(output, "failed\nfailed\n")
 
+    @manual("a change of how the proxy or the tunnel accepts and limits connections")
     def test_too_many_connections_and_nonsense(self):
         # The second group goes around the limit in the VM. The session itself goes on, and once they
         # are gone, everything works again.
@@ -3252,6 +3274,7 @@ class Dialogs(PastingTest):
         terminal.send("\x1b:q!\r")
         terminal.expect(f"{before} vim text\n$")
 
+    @manual("a change of how long a dialog waits")
     def test_nobody_answers(self):
         terminal = self.shell()
         terminal.send(f"# {self.CTRL_V}")
@@ -4957,6 +4980,7 @@ class ForcedExit(CacheTest):
         self.force(process)
         self.assertEqual(self.use("cat rust/target/file"), "old\n")
 
+    @manual("a change of how a VM is ended, or of when caches are saved")
     def test_caches_of_a_vm_that_cannot_be_ended(self):
         tools, end = self.tools_with_a_stuck_vm()
         env = self.variables(HOTDESK_TOOLS=tools)
@@ -7901,6 +7925,7 @@ class DockerImages(CacheTest):
         is_saved(good)
         self.assertFalse(is_saved(good))
 
+    @manual("a change of how a VM is ended, or of when Docker images are saved")
     def test_a_vm_that_cannot_be_ended(self):
         tools, end = self.tools_with_a_stuck_vm()
         self.configure(f"{self.TWO}\n[docker]\nenable = true")
@@ -10138,6 +10163,9 @@ END
             process.communicate(timeout=TIMEOUT)
 
 
+@manual(
+    "a change of what happens at the start or the end, such as a new kernel or image"
+)
 class StartTime(DevShellTest):
     def test_start_time(self):
         self.measure(PROJECT, environment())
@@ -10228,6 +10256,21 @@ def check_only_local():
         sys.exit(f"The tests would reach the internet, or something fails:\n{error}")
 
 
+# Shows quickly whether the most important things still work. See specs/testing.md
+SMOKE = [
+    "Pipes.test_exit_status",
+    "InTerminal.test_size_and_colours",
+    "InTerminal.test_ctrl_c_only_reaches_the_program",
+    "Ending.test_ctrl_c_with_a_pipe",
+    "Ending.test_closed_window",
+    "Isolation.test_nothing_of_the_host_is_visible",
+    "Folders.test_the_project_is_live_at_the_same_path",
+    "Folders.test_outside_of_git_only_the_current_folder_is_the_project",
+    "Folders.test_root_cannot_write_to_a_read_only_folder",
+    "GitTest.test_a_vm_cannot_make_the_next_one_see_more",
+]
+
+
 def run_group(name):
     # In its own process, because all tests in one share their folders.
     begin = time.monotonic()
@@ -10241,15 +10284,15 @@ def run_group(name):
 
 
 def run_groups():
-    """Runs everything, and returns the names of the groups that have failed."""
+    """Runs everything except for manual tests, and returns the names of the groups that have failed."""
     names = [
         name
         for name, value in globals().items()
         if isinstance(value, type)
         and issubclass(value, Test)
         and unittest.defaultTestLoader.getTestCaseNames(value)
+        and name not in MANUAL
     ]
-    names.remove(StartTime.__name__)
     failed = []
 
     def finish(name, result, seconds):
@@ -10267,8 +10310,6 @@ def run_groups():
             # Those that run have received the signal too.
             pool.shutdown(cancel_futures=True)
             raise
-    # Alone, because the others would slow it down.
-    finish(StartTime.__name__, *run_group(StartTime.__name__))
     return failed
 
 
@@ -10301,9 +10342,19 @@ if __name__ == "__main__":
     AGENT.listen()
     AGENT.setblocking(False)
     try:
+        if sys.argv[1:] == ["--smoke"]:
+            sys.argv[1:] = SMOKE
         if len(sys.argv) == 1:
             failed = run_groups()
-            print(f"=== failed: {', '.join(failed)}" if failed else "=== all passed")
+            print("=== not run, because they are only worth it after some changes:")
+            for name, when in MANUAL.items():
+                print(f"{name}: {when}")
+            print("Each runs with 'nix run .#e2e NAME'.\n")
+            print(
+                f"=== failed: {', '.join(failed)}"
+                if failed
+                else "=== all others passed"
+            )
             sys.exit(1 if failed else 0)
         unittest.main(verbosity=2)
     finally:

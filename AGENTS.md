@@ -49,3 +49,14 @@ Read `specs/overview.md` first, then the spec for the area you are changing.
   control.
 - **Always mocked:** Claude's API and login, and downloads from vendors. No test uses the
   user's configuration, login or clipboard, and no test VM has internet access.
+
+Run only the end-to-end tests that a change needs:
+
+- **Before a merge:** the smoke tests with `nix run .#e2e -- --smoke`, and the tests of what the
+  change can affect, by name, with `nix run .#e2e NAME`.
+- **The whole normal suite**, `nix run .#e2e`, only if a change can affect everything, such as the
+  VM image, the hypervisor, the start or end of a session, or a very large refactoring, and before
+  a release. Run it on both systems only if the change can behave differently on them.
+- **Manual tests**, which the normal suite only lists, by name: if the code that they are about
+  changes, or if there is another good reason, such as a bug. Each one says which change makes it
+  worth running.
