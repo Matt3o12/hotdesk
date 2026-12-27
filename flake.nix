@@ -36,6 +36,8 @@
       # Everything has to use this one instead of the one from nixpkgs, which cannot share folders
       # read-only.
       vfkit = pkgs: pkgs.callPackage ./nix/vfkit { };
+      # With the libraries of the end-to-end tests
+      python = pkgs: pkgs.python3.withPackages (packages: [ packages.pyte ]);
     in
     {
       packages = lib.recursiveUpdate (forSystems hosts (
@@ -52,6 +54,7 @@
           };
           e2e = pkgs.callPackage ./nix/e2e.nix {
             hotdesk = self.packages.${system}.default;
+            python = python pkgs;
             inherit vm-image;
             guestPkgs = import nixpkgs {
               system = guests.${system};
@@ -89,6 +92,8 @@
             (formatter pkgs)
             pkgs.e2fsprogs
             pkgs.jq
+            (python pkgs)
+            pkgs.ruff
           ]
           ++ lib.optional pkgs.stdenv.hostPlatform.isDarwin (vfkit pkgs);
 

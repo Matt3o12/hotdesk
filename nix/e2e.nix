@@ -7,10 +7,11 @@
   writeShellApplication,
   gitMinimal,
   procps,
-  python3,
   runCommand,
   vfkit,
   hotdesk,
+  # Python with the libraries that the tests need
+  python,
   vm-image,
   # The packages of nixpkgs for VMs
   guestPkgs,
@@ -66,7 +67,7 @@ in
 writeShellApplication {
   name = "hotdesk-e2e";
   runtimeInputs = [
-    (python3.withPackages (packages: [ packages.pyte ]))
+    python
     gitMinimal
   ]
   ++ lib.optional stdenv.hostPlatform.isLinux procps;

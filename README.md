@@ -50,7 +50,7 @@ explain why some of these decisions were made.
 Everything needed comes from the flake:
 
 ```sh
-nix develop      # Rust toolchain and formatters, on a Mac also vfkit
+nix develop      # Rust toolchain, Python for the tests and formatters, on a Mac also vfkit
 nix fmt          # format all files
 nix flake check  # formatting, lints, unit tests and the specs
 nix run . -- --help
