@@ -63,18 +63,36 @@ pub fn before_close(client: &TcpStream) {
 }
 
 /// The open connections of one port. Does not keep them open.
-pub struct Connections(Mutex<Option<Vec<Weak<Connection>>>>);
+pub struct Connections {
+    /// Nothing after the port was closed
+    open: Mutex<Option<Vec<Weak<Connection>>>>,
+    accepts: Mutex<bool>,
+}
 
 impl Default for Connections {
     fn default() -> Self {
-        Self(Mutex::new(Some(Vec::new())))
+        Self {
+            open: Mutex::new(Some(Vec::new())),
+            accepts: Mutex::new(true),
+        }
     }
 }
 
 impl Connections {
+    /// Runs this, which accepts a connection, unless the port is already closing.
+    pub fn accept<T>(&self, accept: impl FnOnce() -> T) -> Option<T> {
+        let accepts = self.accepts.lock().unwrap_or_else(PoisonError::into_inner);
+        accepts.then(accept)
+    }
+
+    /// Accepts no further ones. Afterwards, everybody knows about those that were accepted before.
+    pub fn stop_accepting(&self) {
+        *self.accepts.lock().unwrap_or_else(PoisonError::into_inner) = false;
+    }
+
     /// Returns nothing if the port is already closed.
     pub fn add(&self, client: Arc<TcpStream>) -> Option<Arc<Connection>> {
-        let mut open = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
         let open = open.as_mut()?;
         open.retain(|connection| connection.strong_count() > 0);
         let connection = Arc::new(Connection {
@@ -88,7 +106,11 @@ impl Connections {
     /// Breaks off all of them, and does not wait for it. Returns the clients, which can still be open for a
     /// moment.
     pub fn end(&self) -> Vec<Weak<TcpStream>> {
-        let open = self.0.lock().unwrap_or_else(PoisonError::into_inner).take();
+        let open = self
+            .open
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
         let open = open.unwrap_or_default();
         let mut clients = Vec::new();
         for connection in open.iter().filter_map(Weak::upgrade) {
@@ -158,4 +180,31 @@ fn unconfirmed(client: &TcpStream) -> libc::c_int {
 #[cfg(not(target_os = "macos"))]
 fn unconfirmed(_client: &TcpStream) -> i32 {
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{sync::mpsc::channel, thread::spawn};
+
+    #[test]
+    fn closing_waits_until_an_accepted_connection_is_known() {
+        let connections = Arc::new(Connections::default());
+        let (sender, accepted) = channel();
+        let theirs = Arc::clone(&connections);
+        let known = Arc::new(Mutex::new(false));
+        let is_known = Arc::clone(&known);
+        let thread = spawn(move || {
+            theirs.accept(|| {
+                sender.send(()).unwrap();
+                sleep(Duration::from_millis(50));
+                *is_known.lock().unwrap() = true;
+            })
+        });
+        accepted.recv().unwrap();
+        connections.stop_accepting();
+        assert!(*known.lock().unwrap());
+        assert!(thread.join().unwrap().is_some());
+        assert!(connections.accept(|| ()).is_none());
+    }
 }

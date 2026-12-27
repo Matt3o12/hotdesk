@@ -192,6 +192,7 @@ impl Port {
                 .unwrap_or_else(PoisonError::into_inner)
                 .take(),
         );
+        self.connections.stop_accepting();
     }
 
     fn names(&self) -> MutexGuard<'_, Names> {
@@ -485,16 +486,24 @@ impl Welcome {
                 if is_full {
                     break;
                 }
-                match (listener.accept(), place) {
-                    // If there cannot be another thread, this closes the connection.
-                    (Ok((client, _)), Some((vm, place))) => {
-                        let _ = self.inner.start(&self.connections, vm, client, place);
+                let accept = || -> io::Result<()> {
+                    let (client, _) = listener.accept()?;
+                    match place {
+                        // If there cannot be another thread, this closes the connection.
+                        Some((vm, place)) => {
+                            let _ = self.inner.start(&self.connections, vm, client, place);
+                        }
+                        None => self.start(client),
                     }
-                    (Ok((client, _)), None) => self.start(client),
+                    Ok(())
+                };
+                match self.connections.accept(accept) {
+                    None => return,
+                    Some(Ok(())) => {}
                     // It is gone already, or another session was faster.
-                    (Err(error), _) if error.kind() == io::ErrorKind::WouldBlock => {}
+                    Some(Err(error)) if error.kind() == io::ErrorKind::WouldBlock => {}
                     // Probably, there are too many open files.
-                    (Err(_), _) => sleep(PAUSE),
+                    Some(Err(_)) => sleep(PAUSE),
                 }
             }
         }
