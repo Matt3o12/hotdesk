@@ -15,15 +15,21 @@ use hotdesk_folders::Added;
 use hotdesk_running::Name;
 
 pub const SHELL: &str = "shell";
+/// Another name for the same command
+pub const BASH: &str = "bash";
 
 /// All commands. A profile cannot have the same name.
 pub const COMMANDS: &[&str] = &[
-    SHELL, "exec", "list", "forward", "config", "cache", "projects", "doctor",
+    SHELL, BASH, "exec", "list", "forward", "config", "cache", "projects", "doctor",
 ];
 
 /// Whether a profile could not be started, because the name means something else.
 pub fn is_command(name: &str) -> bool {
     COMMANDS.contains(&name)
+}
+
+fn is_shell(name: &OsStr) -> bool {
+    name == SHELL || name == BASH
 }
 
 /// Start a coding agent in a disposable Linux VM
@@ -33,7 +39,7 @@ pub fn is_command(name: &str) -> bool {
     arg_required_else_help = true,
     override_usage = "hotdesk [OPTIONS] PROFILE [AGENT ARGUMENTS...]\n       hotdesk [OPTIONS] COMMAND",
     after_help = "Profiles:\n  claude  Claude Code. The global file can change or disable it, and add others\n\n\
-                  Commands:\n  shell     Open a shell instead of an agent. Its arguments go to Bash\n  \
+                  Commands:\n  shell     Open a shell instead of an agent. Its arguments go to Bash. Also called 'bash'\n  \
                   exec      Run a command, or open another shell, in a running session\n  \
                   list      Show the running sessions\n  \
                   forward   Make a port of a running session available on this computer\n  \
@@ -288,7 +294,7 @@ impl Cli {
         match (&self.profile, &self.start) {
             (Some(name), _) => Some((name.into(), false)),
             (None, Start::Name(words)) => match words.first() {
-                Some(name) if name == SHELL => None,
+                Some(name) if is_shell(name) => None,
                 name => Some((
                     name.map(|name| name.to_string_lossy()).unwrap_or_default(),
                     true,
@@ -338,7 +344,7 @@ impl Cli {
         let (name, arguments) = words
             .split_first()
             .unwrap_or((const { &OsString::new() }, &[]));
-        let is_agent = name != SHELL;
+        let is_agent = !is_shell(name);
         if is_agent {
             self.refuse_profile(&name.to_string_lossy())?;
         }
@@ -637,6 +643,22 @@ mod tests {
             let error = cli.task().err().unwrap().to_string();
             assert!(error.contains(&format!("not for '{command}'")), "{error}");
         }
+    }
+
+    #[test]
+    fn bash_is_another_name_for_shell() {
+        let program = |args: &[&str]| match parse(args).unwrap().task().unwrap() {
+            Task::Run(program) => program,
+            _ => panic!("no program"),
+        };
+        let arguments = ["-c", "shell"];
+        let shell = program(&[&["shell"], &arguments[..]].concat());
+        assert!(!shell.is_agent);
+        assert_eq!(program(&[&["bash"], &arguments[..]].concat()), shell);
+        assert_eq!(parse(&["bash"]).unwrap().profile(), None);
+        let cli = parse(&["--profile", "work", "bash"]).unwrap();
+        assert_eq!(cli.profile(), Some(("work".into(), false)));
+        assert!(cli.task().is_ok());
     }
 
     #[test]

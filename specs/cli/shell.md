@@ -9,7 +9,7 @@ hotdesk shell
 hotdesk shell -c 'make test'
 ```
 
-Everything after `shell` is passed to the shell unchanged.
+Everything after `shell` is passed to the shell unchanged. `hotdesk bash` is another name for the same command.
 
 [`hotdesk exec`](exec.md) opens a shell in a session that already runs.
 

@@ -12,7 +12,7 @@ use hotdesk_config::Global;
 
 use crate::{
     caches,
-    cli::{Cli, SHELL, is_command},
+    cli::{BASH, Cli, SHELL, is_command},
     configuration::read_global,
     settings,
 };
@@ -93,7 +93,11 @@ fn command(global: &Global, keys: &[String], sessions: &[String], words: &[OsStr
         })
         // The help lists them in another way.
         .mut_subcommands(|command| command.hide(false))
-        .subcommand(with_arguments(SHELL.to_owned()).about("Open a shell instead of an agent"));
+        .subcommand(
+            with_arguments(SHELL.to_owned())
+                .alias(BASH)
+                .about("Open a shell instead of an agent"),
+        );
     if has_profile {
         // It is only for these.
         command = command
@@ -228,7 +232,7 @@ mod tests {
 
     #[test]
     fn everything_after_a_profile_belongs_to_the_agent() {
-        for start in ["work", "shell"] {
+        for start in ["work", "shell", "bash"] {
             for words in [&[start, "a"] as &[&str], &[start, "--memory", "a"]] {
                 assert_eq!(completed(words), ["a-file", "a-folder/"], "{words:?}");
             }
