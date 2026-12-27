@@ -29,6 +29,48 @@ build with the same diagnostics as `hotdesk doctor --config`, before anything is
 macOS cannot build the Linux VM image natively and requires a [prebuilt image](../vm/image.md#building-it).
 Nix only fetches it from a binary cache if the builder used the exact same versions of hotdesk and its inputs.
 
+## Claude Code
+
+**Planned, not yet implemented.**
+
+If you already install Claude Code with Home Manager, sessions use the same version without further
+configuration:
+
+```nix
+programs.claude-code = {
+  enable = true;
+  package = pkgs.claude-code;
+};
+programs.hotdesk.enable = true;
+```
+
+Two options control this:
+
+| Option                            | Default                                             |
+| --------------------------------- | --------------------------------------------------- |
+| `programs.hotdesk.claude.enable`  | The value of `programs.claude-code.enable`          |
+| `programs.hotdesk.claude.package` | The Linux version of `programs.claude-code.package` |
+
+If `claude.enable` is off, the module does not choose a version. hotdesk can still run Claude Code and
+[downloads it](../agents/installing.md#download). The same happens if you set `claude.package = null`, or if
+`programs.claude-code.package` is `null`.
+
+The VM always needs a Linux package. On a Mac, the module finds the Linux version in the same nixpkgs that your
+package comes from, however that nixpkgs reaches your configuration. On Linux, it uses your package as it is.
+
+The module never falls back to another version. The build fails if there is no exact Linux counterpart, for
+example because you changed the package with an override or wrote your own. Set the Linux package yourself in
+that case:
+
+```nix
+programs.hotdesk.claude.package = pkgs.pkgsLinux.claude-code;
+```
+
+The build also fails if you set a macOS package here. In both cases, the message suggests `pkgsLinux`.
+
+Claude Code is unfree, so the public Nix cache does not provide it. A Mac therefore needs a Linux builder or a
+private binary cache for the package, or `claude.package = null`.
+
 ## Several modules
 
 When multiple Home Manager modules set `programs.hotdesk.settings`, they are merged using Nix module semantics

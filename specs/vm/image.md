@@ -6,6 +6,8 @@ Git, Nix, and the agent.
 [Docker](../extensions/docker.md) is included in the image as well, since it requires system services that a
 dev shell cannot provide. It remains disabled unless enabled in configuration or on the command line.
 
+It is planned to [install the agent separately](../agents/installing.md), so that the image contains no agent.
+
 The image contains no credentials and nothing user-specific.
 
 ## Why Debian
@@ -37,4 +39,3 @@ Set `HOTDESK_IMAGE` to test or override the VM image.
 ## Later
 
 - A public binary cache for prebuilt images and kernels
-- Updating the agent without rebuilding the entire VM image

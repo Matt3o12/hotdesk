@@ -11,6 +11,8 @@ Every agent integration follows the same model:
   user can enable.
 - Multiple accounts and configurations are supported through [profiles](../configuration/profiles.md).
 
+It is planned to [install agents](installing.md) separately from the VM image, so that you choose their version.
+
 ## Later
 
 - Support for additional coding agents

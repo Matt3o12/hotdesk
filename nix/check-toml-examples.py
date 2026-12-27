@@ -12,6 +12,8 @@ EXPECTED = {
     "[nix.caches.private]": "logins for binary caches are not possible yet",
     "[dialogs]": "unknown field `dialogs`",
     "[paste]": "unknown field `paste`",
+    'version = "stable"': "unknown field `version`",
+    'package = "/nix/store/': "unknown field `package`",
 }
 
 hotdesk, folder = sys.argv[1:]
