@@ -9269,6 +9269,9 @@ class Ports(SessionTest):
             terminal.expect("Which one?\n  1  main\n  2  main-2\nNumber:")
             terminal.send("2\r")
             terminal.expect("of the session 'main-2'")
+            # With the line break, which the screen does not show. Otherwise, the end lands in the same line.
+            message = b"Ctrl-C ends this\r\n"
+            terminal.wait_for(lambda: message in terminal.raw, "no line break")
             terminal.send("\x03")
             terminal.expect_end(130)
         self.end(first)
