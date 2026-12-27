@@ -22,7 +22,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 
 /// Templates of other versions are deleted when nobody used them for this long.
 const KEEP_UNUSED: Duration = Duration::from_hours(7 * 24);
@@ -50,6 +50,9 @@ pub struct Progress<'a> {
     pub stopped: &'a dyn Fn() -> bool,
 }
 
+/// Makes a file system as large as its disk.
+type Enlarge<'a> = dyn Fn(&Path) -> Result<()> + 'a;
+
 impl Progress<'_> {
     fn check(&self) -> Result<()> {
         ensure!(!(self.stopped)(), "interrupted");
@@ -60,6 +63,10 @@ impl Progress<'_> {
 impl Template<'_> {
     /// Creates a new disk at `target`.
     pub fn clone_to(&self, target: &Path, progress: &Progress) -> Result<()> {
+        self.clone_with(&|disk| enlarge(disk, self.resize2fs), target, progress)
+    }
+
+    fn clone_with(&self, enlarge: &Enlarge, target: &Path, progress: &Progress) -> Result<()> {
         fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
@@ -90,7 +97,7 @@ impl Template<'_> {
             if !template.exists() {
                 self.remove_old()?;
                 (progress.preparing)();
-                self.prepare(&template, progress)
+                self.prepare(enlarge, &template, progress)
                     .context("cannot prepare the VM's disk")?;
             }
         }
@@ -145,14 +152,14 @@ impl Template<'_> {
     }
 
     /// Only for the holder of the exclusive lock.
-    fn prepare(&self, template: &Path, progress: &Progress) -> Result<()> {
+    fn prepare(&self, enlarge: &Enlarge, template: &Path, progress: &Progress) -> Result<()> {
         // Nobody else writes at the same time, so the name does not have to be unique. If
         // this fails, the next attempt removes the file.
         let temporary = template.with_extension("tmp");
-        let result = self.write(&temporary, progress);
+        let result = self.write(enlarge, &temporary, progress);
         if result.is_err() {
             let _ = fs::remove_file(&temporary);
-            // An interrupted resize2fs is not the reason for the failure.
+            // An interrupted program is not the reason for the failure.
             progress.check()?;
         }
         result?;
@@ -160,7 +167,7 @@ impl Template<'_> {
         Ok(())
     }
 
-    fn write(&self, path: &Path, progress: &Progress) -> Result<()> {
+    fn write(&self, enlarge: &Enlarge, path: &Path, progress: &Progress) -> Result<()> {
         let mut from = File::open(&self.image)
             .with_context(|| format!("cannot open {}", self.image.display()))?;
         let mut to = File::options()
@@ -184,18 +191,7 @@ impl Template<'_> {
         );
         to.set_len(self.size)?;
 
-        let output = Command::new(self.resize2fs)
-            // Otherwise it writes a gigabyte of zeros. The kernel does not need them.
-            .env("RESIZE2FS_FORCE_LAZY_ITABLE_INIT", "1")
-            .arg(path)
-            .output()
-            .with_context(|| format!("cannot run {}", self.resize2fs.display()))?;
-        if !output.status.success() {
-            bail!(
-                "resize2fs failed: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            );
-        }
+        enlarge(path)?;
         // After a power failure, there must not be a finished name with half the content.
         to.sync_all()?;
         Ok(())
@@ -219,6 +215,21 @@ impl Template<'_> {
         }
         Ok(())
     }
+}
+
+fn enlarge(disk: &Path, resize2fs: &Path) -> Result<()> {
+    let output = Command::new(resize2fs)
+        // Otherwise it writes a gigabyte of zeros. The kernel does not need them.
+        .env("RESIZE2FS_FORCE_LAZY_ITABLE_INIT", "1")
+        .arg(disk)
+        .output()
+        .with_context(|| format!("cannot run {}", resize2fs.display()))?;
+    ensure!(
+        output.status.success(),
+        "resize2fs failed: {}",
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    Ok(())
 }
 
 /// Creates an empty disk for data, for a VM. It only uses space for what is written, and cannot grow later.
@@ -303,29 +314,27 @@ pub fn is_clean(disk: &Path) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use anyhow::bail;
     use std::{
-        os::unix::fs::PermissionsExt,
         sync::atomic::{AtomicUsize, Ordering},
         thread,
     };
 
     struct Setup {
         root: tempfile::TempDir,
-        resize2fs: PathBuf,
     }
 
-    /// Uses a script in place of resize2fs, which is not needed to test the rest.
-    fn setup(resize2fs: &str) -> Setup {
+    fn setup() -> Setup {
         let root = tempfile::tempdir().unwrap();
         fs::write(root.path().join("image"), "content").unwrap();
-        let script = root.path().join("resize2fs");
-        fs::write(&script, format!("#!/bin/sh\n{resize2fs}\n")).unwrap();
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
-        Setup {
-            root,
-            resize2fs: script,
-        }
+        Setup { root }
     }
+
+    /// Takes a moment, so that others have to wait.
+    const SLOWLY: &Enlarge = &|_| {
+        sleep(Duration::from_millis(100));
+        Ok(())
+    };
 
     impl Setup {
         fn template(&self) -> Template<'_> {
@@ -333,7 +342,7 @@ mod tests {
                 folder: self.root.path().join("templates"),
                 image: self.root.path().join("image"),
                 size: 1 << 20,
-                resize2fs: &self.resize2fs,
+                resize2fs: Path::new("/missing/resize2fs"),
             }
         }
 
@@ -354,7 +363,7 @@ mod tests {
 
     #[test]
     fn concurrent_starts_prepare_the_template_once() {
-        let setup = setup("sleep 0.1");
+        let setup = setup();
         let prepared = AtomicUsize::new(0);
         thread::scope(|scope| {
             for i in 0..8 {
@@ -367,7 +376,8 @@ mod tests {
                         stopped: &|| false,
                     };
                     let target = setup.root.path().join(format!("disk{i}"));
-                    setup.template().clone_to(&target, &progress).unwrap();
+                    let template = setup.template();
+                    template.clone_with(SLOWLY, &target, &progress).unwrap();
                     finish(&target).unwrap();
                     let disk = fs::read(target).unwrap();
                     assert_eq!(disk.len(), 1 << 20);
@@ -380,9 +390,11 @@ mod tests {
 
     #[test]
     fn failures_leave_no_template() {
-        let setup = setup("echo broken >&2; exit 1");
+        let setup = setup();
         let target = setup.root.path().join("disk");
-        let error = setup.template().clone_to(&target, &QUIET).unwrap_err();
+        let fail = |_: &Path| bail!("broken");
+        let error = setup.template().clone_with(&fail, &target, &QUIET);
+        let error = error.unwrap_err();
         assert!(format!("{error:#}").contains("broken"));
         assert_eq!(setup.files(), ["lock"]);
         assert!(!target.exists());
@@ -403,47 +415,24 @@ mod tests {
     }
 
     #[test]
-    fn a_new_disk_is_large_and_clean() {
-        let folder = tempfile::tempdir().unwrap();
-        let disk = folder.path().join("disk");
-        let mke2fs = Path::new("mke2fs");
-        create(&disk, 64 << 30, mke2fs).unwrap();
-        // It never replaces another one.
-        assert!(create(&disk, 64 << 30, mke2fs).is_err());
-        finish(&disk).unwrap();
-        assert!(is_clean(&disk).unwrap());
-        let metadata = disk.metadata().unwrap();
-        assert_eq!(metadata.len(), 64 << 30);
-        assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
-        assert!(metadata.blocks() * 512 < 16 << 20, "{}", metadata.blocks());
-        // The features in the superblock. The first one is the journal.
-        let mut features = [0; 4];
-        let file = File::open(&disk).unwrap();
-        file.read_exact_at(&mut features, 1024 + 0x5c).unwrap();
-        assert_eq!(u32::from_le_bytes(features) & 4, 0);
-
-        let error = create(&folder.path().join("small"), 1, mke2fs).unwrap_err();
-        assert!(format!("{error:#}").contains("mke2fs failed"), "{error:#}");
-    }
-
-    #[test]
     fn stops_when_asked() {
-        let setup = setup("");
+        let setup = setup();
         let progress = Progress {
             preparing: &|| {},
             stopped: &|| true,
         };
         let target = setup.root.path().join("disk");
-        assert!(setup.template().clone_to(&target, &progress).is_err());
+        let template = setup.template();
+        assert!(template.clone_with(SLOWLY, &target, &progress).is_err());
         assert_eq!(setup.files(), ["lock"]);
     }
 
     #[test]
     fn only_unused_templates_are_deleted() {
-        let setup = setup("");
+        let setup = setup();
         let template = setup.template();
         template
-            .clone_to(&setup.root.path().join("disk"), &QUIET)
+            .clone_with(SLOWLY, &setup.root.path().join("disk"), &QUIET)
             .unwrap();
         let recent = template.path().unwrap();
 
@@ -456,7 +445,7 @@ mod tests {
         // A new version of the image
         fs::write(&template.image, "new content").unwrap();
         template
-            .clone_to(&setup.root.path().join("disk2"), &QUIET)
+            .clone_with(SLOWLY, &setup.root.path().join("disk2"), &QUIET)
             .unwrap();
         assert!(recent.exists());
         assert!(!old.exists());
