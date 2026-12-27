@@ -438,70 +438,6 @@ mod tests {
         assert_eq!(flake.copy_to(folder, &copying).unwrap(), 0);
     }
 
-    /// Enters a stand-in for a shell with these variables, and returns some of them.
-    fn enter(priorities: Option<Rule>, variables: &[(&str, &str)]) -> String {
-        let folder = tempfile::tempdir().unwrap();
-        let path = |name: &str| folder.path().join(name).display().to_string();
-        if let Some(rule) = priorities {
-            let Rule::File(file) = rule else {
-                panic!("{rule:?}");
-            };
-            assert_eq!(file.target, Path::new(VARIABLES));
-            fs::write(path("variables"), file.content).unwrap();
-        }
-        let shell = "for name in EDITOR LANG RUST_LOG RUST_SRC SET OFF OFF2 OTHER; do\n\
-                     export $name=shell; done; IFS=:; export PATH=\"/shell:$PATH\"";
-        fs::write(path("shell"), shell).unwrap();
-        let script = ENTER
-            .replace(VARIABLES, &path("variables"))
-            .replace("/etc/hotdesk/dev-shell", &path("shell"));
-        fs::write(path("enter"), script).unwrap();
-        let show = "set -eu; . \"$1\"; [[ $PATH == /shell:* ]]; ! declare -p | grep -q ' hotdesk_'\n\
-                    for name in EDITOR LANG RUST_LOG RUST_SRC SET OFF OTHER; do\n\
-                    echo \"$name=${!name-}\"; done; [ -z \"${OFF2-}\" ] || echo OFF2";
-        let output = std::process::Command::new("bash")
-            .args(["--norc", "-c", show, "bash", &path("enter")])
-            .env_clear()
-            .env("PATH", std::env::var_os("PATH").unwrap())
-            // Otherwise, Bash asks macOS for the language when LANG is unset, and crashes now and then.
-            .env("LC_ALL", "C")
-            .envs(variables.iter().copied())
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{output:?}");
-        assert!(output.stderr.is_empty(), "{output:?}");
-        String::from_utf8(output.stdout).unwrap().replace('\n', " ")
-    }
-
-    #[test]
-    fn the_user_wins_over_the_shell_and_the_shell_over_patterns() {
-        let set = |names: &[&'static str]| -> Vec<_> {
-            names.iter().map(|name| (*name, "set")).collect()
-        };
-        let names =
-            |names: &[&str]| -> Vec<_> { names.iter().map(|name| (*name).to_owned()).collect() };
-        assert_eq!(priorities(&[], &[], &[]), None);
-        assert_eq!(
-            enter(None, &set(&["EDITOR", "LANG", "SET"])),
-            "EDITOR=shell LANG=shell RUST_LOG=shell RUST_SRC=shell SET=set OFF=shell OTHER=shell OFF2 "
-        );
-        let rule = priorities(
-            &names(&["EDITOR", "SET"]),
-            &names(&["OFF", "OFF2"]),
-            &names(&["RUST_SRC"]),
-        );
-        assert_eq!(
-            enter(rule, &set(&["EDITOR", "LANG", "RUST_SRC", "SET"])),
-            "EDITOR=set LANG=shell RUST_LOG=shell RUST_SRC=shell SET=set OFF= OTHER=shell "
-        );
-        // Also if everything is up to the user
-        let rule = priorities(&names(&["EDITOR", "LANG", "XDG_DATA_DIRS"]), &[], &[]);
-        assert_eq!(
-            enter(rule, &set(&["EDITOR", "LANG"])),
-            "EDITOR=set LANG=set RUST_LOG=shell RUST_SRC=shell SET=shell OFF=shell OTHER=shell OFF2 "
-        );
-    }
-
     #[test]
     fn every_change_that_matters_is_noticed() {
         type Change = fn(&Path) -> std::io::Result<()>;
@@ -603,5 +539,86 @@ mod tests {
         let copied = fixture.project.join("copy");
         copy(&flake, &copied);
         assert_eq!(fs::read_dir(copied).unwrap().count(), 1);
+    }
+}
+
+/// Runs the script for login shells on this computer, with `bash`. It only sets variables and reads two files, which are
+/// temporary here, and it uses no programs.
+#[cfg(test)]
+mod integration {
+    use super::*;
+
+    /// Enters a stand-in for a shell with these variables, and returns some of them.
+    fn enter(priorities: Option<Rule>, variables: &[(&str, &str)]) -> String {
+        let folder = tempfile::tempdir().unwrap();
+        let path = |name: &str| folder.path().join(name).display().to_string();
+        if let Some(rule) = priorities {
+            let Rule::File(file) = rule else {
+                panic!("{rule:?}");
+            };
+            assert_eq!(file.target, Path::new(VARIABLES));
+            fs::write(path("variables"), file.content).unwrap();
+        }
+        let shell = "for name in EDITOR LANG RUST_LOG RUST_SRC SET OFF OFF2 OTHER; do\n\
+                     export $name=shell; done; IFS=:; export PATH=\"/shell:$PATH\"";
+        fs::write(path("shell"), shell).unwrap();
+        let script = ENTER
+            .replace(VARIABLES, &path("variables"))
+            .replace("/etc/hotdesk/dev-shell", &path("shell"));
+        // Notices if the script gets another path, which this test would have to replace as well.
+        let lines = script.lines().filter(|line| !line.trim().starts_with('#'));
+        for word in lines.flat_map(|line| line.split([' ', '"', '\'', '=', ';', '<', '>'])) {
+            let is_ours = word == "/dev/null" || Path::new(word).starts_with(folder.path());
+            assert!(is_ours || !word.starts_with('/'), "{word}");
+        }
+        fs::write(path("enter"), script).unwrap();
+        let show = "set -eu; . \"$1\"; [[ $PATH == /shell:* ]]; [[ -z ${!hotdesk_*} ]]\n\
+                    for name in EDITOR LANG RUST_LOG RUST_SRC SET OFF OTHER; do\n\
+                    echo \"$name=${!name-}\"; done; [ -z \"${OFF2-}\" ] || echo OFF2";
+        let output = std::process::Command::new("bash")
+            .args(["--norc", "-c"])
+            .arg(format!("PATH=/missing; {show}"))
+            .args(["bash", &path("enter")])
+            .current_dir(&folder)
+            .env_clear()
+            .env("HOME", folder.path())
+            .env("PATH", std::env::var_os("PATH").unwrap())
+            // Otherwise, Bash asks macOS for the language when LANG is unset, and crashes now and then.
+            .env("LC_ALL", "C")
+            .envs(variables.iter().copied())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap().replace('\n', " ")
+    }
+
+    #[test]
+    fn the_user_wins_over_the_shell_and_the_shell_over_patterns() {
+        let set = |names: &[&'static str]| -> Vec<_> {
+            names.iter().map(|name| (*name, "set")).collect()
+        };
+        let names =
+            |names: &[&str]| -> Vec<_> { names.iter().map(|name| (*name).to_owned()).collect() };
+        assert_eq!(priorities(&[], &[], &[]), None);
+        assert_eq!(
+            enter(None, &set(&["EDITOR", "LANG", "SET"])),
+            "EDITOR=shell LANG=shell RUST_LOG=shell RUST_SRC=shell SET=set OFF=shell OTHER=shell OFF2 "
+        );
+        let rule = priorities(
+            &names(&["EDITOR", "SET"]),
+            &names(&["OFF", "OFF2"]),
+            &names(&["RUST_SRC"]),
+        );
+        assert_eq!(
+            enter(rule, &set(&["EDITOR", "LANG", "RUST_SRC", "SET"])),
+            "EDITOR=set LANG=shell RUST_LOG=shell RUST_SRC=shell SET=set OFF= OTHER=shell "
+        );
+        // Also if everything is up to the user
+        let rule = priorities(&names(&["EDITOR", "LANG", "XDG_DATA_DIRS"]), &[], &[]);
+        assert_eq!(
+            enter(rule, &set(&["EDITOR", "LANG"])),
+            "EDITOR=set LANG=set RUST_LOG=shell RUST_SRC=shell SET=shell OFF=shell OTHER=shell OFF2 "
+        );
     }
 }
