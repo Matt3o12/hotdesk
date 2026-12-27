@@ -7,6 +7,7 @@
 //!
 //!   <project>/lock          held while a disk is prepared
 //!   <project>/work          files for that, only for the holder of the lock
+//!   <project>/new           a result that is not complete, in the same way
 //!   <project>/<number>/     one result, complete from the moment it has this name
 //!     info                  what the caller wants to know about it. Its time is that of the last use
 //!     root.img              missing if there was nothing to prepare
@@ -23,12 +24,15 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 
-/// Results are deleted when nobody used them for this long.
-const KEEP_UNUSED: Duration = Duration::from_hours(7 * 24);
-
-/// Of each project, only the ones that were used last are kept. Branches and worktrees can need
-/// different ones.
-const KEEP_PER_PROJECT: usize = 4;
+/// Which results of a project [`clean`] leaves alone. Those that were used last come first.
+#[derive(Debug, Clone, Copy)]
+pub struct Keep {
+    /// This many stay, however old they are.
+    pub at_least: usize,
+    pub at_most: usize,
+    /// The others are deleted when nobody used them for this long.
+    pub unused: Duration,
+}
 
 /// Whoever deletes old results holds a lock only for a moment, which is not worth mentioning.
 const SHORT: Duration = Duration::from_millis(500);
@@ -37,6 +41,7 @@ const INFO: &str = "info";
 const DISK: &str = "root.img";
 const LOCK: &str = "lock";
 const WORK: &str = "work";
+const NEW: &str = "new";
 
 /// The results for one project.
 #[derive(Debug)]
@@ -62,14 +67,19 @@ pub struct Preparing<'a> {
 impl Prepared {
     /// Uses a folder in `all`. The project's path tells it apart from others.
     pub fn open(all: &Path, project: &Path) -> Result<Self> {
-        let name = format!("{:x}", Sha256::digest(project.as_os_str().as_bytes()));
-        let folder = all.join(name);
+        let folder = folder(all, project);
         DirBuilder::new()
             .recursive(true)
             .mode(0o700)
             .create(&folder)
             .with_context(|| format!("cannot create {}", folder.display()))?;
         Ok(Self { folder })
+    }
+
+    /// The same without changing anything. There is nothing if nobody has used the folder yet.
+    pub fn existing(all: &Path, project: &Path) -> Option<Self> {
+        let folder = folder(all, project);
+        folder.is_dir().then_some(Self { folder })
     }
 
     /// All results, and those that were used last first.
@@ -109,8 +119,13 @@ impl Entry {
 
     /// Remembers that it is still in use.
     pub fn touch(&self) -> Result<()> {
-        let now = FileTimes::new().set_modified(SystemTime::now());
-        File::open(self.folder.join(INFO))?.set_times(now)?;
+        self.set_used(SystemTime::now())
+    }
+
+    /// The same for another time, which decides how long it is kept.
+    pub fn set_used(&self, time: SystemTime) -> Result<()> {
+        let times = FileTimes::new().set_modified(time);
+        File::open(self.folder.join(INFO))?.set_times(times)?;
         Ok(())
     }
 
@@ -136,15 +151,19 @@ impl Preparing<'_> {
     /// An empty folder for files that are needed on the way. It is deleted when this is dropped, or by
     /// the next one who prepares something.
     pub fn work(&self) -> Result<PathBuf> {
-        let work = self.prepared.folder.join(WORK);
-        remove(&work)?;
-        DirBuilder::new().mode(0o700).create(&work)?;
-        Ok(work)
+        self.empty(WORK)
     }
 
-    /// Moves the disk to the results. It has to be on the same volume.
+    fn empty(&self, name: &str) -> Result<PathBuf> {
+        let folder = self.prepared.folder.join(name);
+        remove(&folder)?;
+        DirBuilder::new().mode(0o700).create(&folder)?;
+        Ok(folder)
+    }
+
+    /// Moves the disk to the results. It has to be on the same volume, for example in [`Preparing::work`].
     pub fn save(&self, disk: Option<&Path>, info: &[u8]) -> Result<Entry> {
-        let new = self.work()?;
+        let new = self.empty(NEW)?;
         if let Some(disk) = disk {
             // After a power failure, there must not be a finished name with half the content.
             File::open(disk)?.sync_all()?;
@@ -168,14 +187,23 @@ impl Preparing<'_> {
 
 impl Drop for Preparing<'_> {
     fn drop(&mut self) {
-        let _ = remove(&self.prepared.folder.join(WORK));
+        for name in [WORK, NEW] {
+            let _ = remove(&self.prepared.folder.join(name));
+        }
     }
 }
 
-/// Deletes results of all projects that were not used for a while, those of which a project has too
-/// many, and what is left of a preparation that was killed. Projects for which something is prepared
-/// have to wait for the next time.
-pub fn clean(all: &Path) -> Result<()> {
+fn folder(all: &Path, project: &Path) -> PathBuf {
+    all.join(format!(
+        "{:x}",
+        Sha256::digest(project.as_os_str().as_bytes())
+    ))
+}
+
+/// Deletes the results of all projects that nobody keeps, and what is left of a preparation that was killed.
+/// Projects for which something is prepared have to wait for the next time. `is_needed` gets what the caller has stored
+/// about a result, and can keep more of them.
+pub fn clean(all: &Path, keep: &Keep, is_needed: &dyn Fn(&[u8]) -> bool) -> Result<()> {
     let projects = match fs::read_dir(all) {
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
         projects => projects?,
@@ -190,9 +218,11 @@ pub fn clean(all: &Path) -> Result<()> {
             continue;
         };
         remove(&project.join(WORK))?;
+        remove(&project.join(NEW))?;
         for (position, entry) in entries(&project)?.iter().enumerate() {
-            let is_old = entry.used.elapsed().is_ok_and(|time| time > KEEP_UNUSED);
-            if is_old || position >= KEEP_PER_PROJECT {
+            let is_old = entry.used.elapsed().is_ok_and(|time| time > keep.unused);
+            let is_unused = position >= keep.at_most || is_old && position >= keep.at_least;
+            if is_unused && !is_needed(&entry.info) {
                 entry.delete()?;
             }
         }
@@ -257,6 +287,11 @@ mod tests {
     use tempfile::TempDir;
 
     const NONE: [&str; 0] = [];
+    const KEEP: Keep = Keep {
+        at_least: 0,
+        at_most: 4,
+        unused: Duration::from_hours(7 * 24),
+    };
 
     fn open(all: &TempDir, project: &str) -> Prepared {
         Prepared::open(all.path(), Path::new(project)).unwrap()
@@ -291,6 +326,16 @@ mod tests {
         let entry = lock(&project).save(Some(&disk), b"info").unwrap();
         assert!(!disk.exists());
         assert_eq!(fs::read(entry.disk().unwrap()).unwrap(), b"content");
+
+        // It can also come from the folder for work.
+        let work = {
+            let preparing = lock(&project);
+            let disk = preparing.work().unwrap().join("disk");
+            fs::write(&disk, "work").unwrap();
+            preparing.save(Some(&disk), b"work").unwrap()
+        };
+        assert_eq!(fs::read(work.disk().unwrap()).unwrap(), b"work");
+        work.delete().unwrap();
 
         assert_eq!(infos(&open(&all, "/a")), ["info"]);
         assert_eq!(infos(&open(&all, "/b")), NONE);
@@ -358,16 +403,16 @@ mod tests {
     #[test]
     fn leftovers_are_deleted_unless_they_are_in_use() {
         let all = tempfile::tempdir().unwrap();
-        clean(&all.path().join("missing")).unwrap();
+        clean(&all.path().join("missing"), &KEEP, &|_| false).unwrap();
         let project = open(&all, "/a");
         let preparing = lock(&project);
         let work = preparing.work().unwrap();
-        clean(all.path()).unwrap();
+        clean(all.path(), &KEEP, &|_| false).unwrap();
         assert!(work.exists());
         drop(preparing);
         // As if the process was killed
         fs::create_dir(&work).unwrap();
-        clean(all.path()).unwrap();
+        clean(all.path(), &KEEP, &|_| false).unwrap();
         assert!(!work.exists());
     }
 
@@ -382,8 +427,23 @@ mod tests {
         let used = save(&b, "used", 9);
         used.touch().unwrap();
         fs::write(all.path().join("other"), "").unwrap();
-        clean(all.path()).unwrap();
+        clean(all.path(), &KEEP, &|_| false).unwrap();
         assert_eq!(infos(&a), ["1", "2", "3", "4"]);
         assert_eq!(infos(&b), ["used"]);
+
+        save(&b, "older", 8);
+        let used = File::open(used.folder.join(INFO)).unwrap();
+        used.set_modified(SystemTime::UNIX_EPOCH).unwrap();
+        let keep = Keep {
+            at_least: 1,
+            ..KEEP
+        };
+        clean(all.path(), &keep, &|_| false).unwrap();
+        assert_eq!(infos(&b), ["older"]);
+
+        clean(all.path(), &KEEP, &|info| info == b"older").unwrap();
+        assert_eq!(infos(&b), ["older"]);
+        clean(all.path(), &KEEP, &|_| false).unwrap();
+        assert_eq!(infos(&b), NONE);
     }
 }

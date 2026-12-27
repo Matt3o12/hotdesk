@@ -4,6 +4,7 @@ use std::{
     ffi::OsString,
     fs, io,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -11,7 +12,7 @@ use hotdesk_dev_shell::{
     Choice, Copying, FINISH, Flake, Found, RESULT, Shell, find, many_files, unknown,
 };
 use hotdesk_notice::notice;
-use hotdesk_prepared::{Entry, Prepared};
+use hotdesk_prepared::{Entry, Keep, Prepared};
 use hotdesk_rules::{Plan, Rule};
 use hotdesk_session::{Outcome, Preparation, Setup, Signals, prepare, system};
 use rustix::fs::statvfs;
@@ -21,6 +22,13 @@ const MEMORY_MIB: u64 = 4096;
 
 /// With less, an error is probably a consequence of that.
 const LOW_SPACE: u64 = 1 << 30;
+
+/// Branches and worktrees can need different ones.
+const KEEP: Keep = Keep {
+    at_least: 0,
+    at_most: 4,
+    unused: Duration::from_hours(7 * 24),
+};
 
 pub const WITHOUT: &str = "'--dev-shell none' starts without the dev shell";
 
@@ -49,7 +57,7 @@ pub struct Wish<'a> {
 
 /// Deletes what is no longer needed.
 pub fn clean(cache: &Path) -> Result<()> {
-    hotdesk_prepared::clean(&all(cache))
+    hotdesk_prepared::clean(&all(cache), &KEEP, &|_| false)
 }
 
 fn all(cache: &Path) -> PathBuf {
