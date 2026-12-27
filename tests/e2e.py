@@ -575,10 +575,22 @@ class Pipes(Test):
             self.assertAlmostEqual(found[1] / 1024, memory, delta=memory * 0.1)
 
     def test_the_agent_can_become_root_and_write_to_the_disk(self):
-        script = "sudo id -u; df --output=size -BG / | tail -1; dd if=/dev/zero of=big bs=1M count=500"
-        result = run("shell", "-c", script)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.split(), [b"0", b"64G"])
+        # It also has the tools that it expects on every Debian.
+        script = """
+            sudo id -u; df --output=size -BG / | tail -1; dd if=/dev/zero of=big bs=1M count=500 status=none
+            for tool in python3 git-lfs lsof killall fd fdfind sqlite3 rsync wget tree nc envsubst column; do
+                type -P "$tool" > /dev/null || echo "no $tool"
+            done
+            fd --glob big
+            python3 -c 'import ctypes, ssl; print("python")'
+            python3 -m venv venv
+            venv/bin/python -c 'import sys; print(sys.prefix)'
+            venv/bin/pip --version | cut -d ' ' -f 1
+        """
+        result = run("shell", "-ec", f"cd; {script}")
+        self.assertEqual((result.returncode, result.stderr), (0, b""))
+        expected = ["0", "64G", "big", "python", "/home/agent/venv", "pip"]
+        self.assertEqual(result.stdout.decode().split(), expected)
 
     def test_the_vm_is_new_each_time(self):
         run("shell", "-c", "touch ~/trace; sudo touch /etc/trace; sync")
@@ -3808,6 +3820,7 @@ class ClaudeSettings(ClaudeTest):
             "hooks": {
                 "UserPromptSubmit": [
                     self.hook("~/.claude/hook.sh"),
+                    self.hook("python3 ~/.claude/hook.py"),
                     self.hook("osascript -e beep"),
                 ],
             },
@@ -3816,6 +3829,7 @@ class ClaudeSettings(ClaudeTest):
         }
         self.write("hook.sh", "#!/bin/sh\necho the hook has run\n")
         (self.state / "hook.sh").chmod(0o755)
+        self.write("hook.py", "print('Python has run')\n")
         # The project keeps its path, which is in the home folder on the host.
         self.project = self.project.rename(self.home / "project")
         self.write("settings.json", settings)
@@ -3836,6 +3850,7 @@ class ClaudeSettings(ClaudeTest):
         self.assertEqual(self.result(requests), "/home/agent/new")
         text = json.dumps(requests)
         self.assertIn("the hook has run", text)
+        self.assertIn("Python has run", text)
         self.assertNotIn("osascript", text)
         requests = self.ask("run: cat .env", stderr=f"{notices}pong\n")
         self.assertIn("has been denied", self.result(requests))
@@ -5769,6 +5784,8 @@ class DevShellTest(ClaudeTest):
         mkdir -p $out/bin
         printf '#!/bin/sh\\necho version %s\\n' "$version" > $out/bin/tool
         chmod +x $out/bin/tool
+        # The image has one too.
+        ln -s tool $out/bin/python3
         grep virtiofs /proc/mounts > $out/mounts || true
     """
     PREPARING = "preparing the dev shell"
@@ -5827,7 +5844,7 @@ class DevShells(DevShellTest):
 
     def test_tools_variables_and_functions_are_there(self):
         script = """
-            tool; greet; type -P tool
+            tool; greet; type -P tool; python3
             echo "$NAME $FOUND $HOOK $SHELL $HTTPS_PROXY $EDITOR"
             bash --login -c 'tool; echo $NAME'
             grep virtiofs "$(dirname "$(type -P tool)")/../mounts" | wc -l
@@ -5842,7 +5859,7 @@ class DevShells(DevShellTest):
             self.assertEqual(
                 lines,
                 [
-                    *("version 1", "hello"),
+                    *("version 1", "hello", "version 1"),
                     f"default one done /bin/bash {proxy} vim",
                     *("version 1", "default"),
                     # The preparation only sees the copy of the flake.

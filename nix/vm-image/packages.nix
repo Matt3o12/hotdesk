@@ -1,5 +1,5 @@
 # This is a generated file.  Do not modify!
-# Following are the Debian packages constituting the closure of: base-files base-passwd bash bsdutils coreutils dash debconf debianutils diffutils dpkg findutils grep gzip hostname init-system-helpers libc-bin login mount ncurses-base ncurses-bin perl-base sed sysvinit-utils tar util-linux apt ca-certificates dbus fakeroot iproute2 kmod openssh-server procps qemu-guest-agent socat sudo systemd systemd-sysv tzdata udev util-linux-extra bash-completion bzip2 curl file git jq less ncurses-term patch ripgrep unzip vim-tiny xz-utils zip zstd docker.io docker-cli docker-buildx docker-compose
+# Following are the Debian packages constituting the closure of: base-files base-passwd bash bsdutils coreutils dash debconf debianutils diffutils dpkg findutils grep gzip hostname init-system-helpers libc-bin login mount ncurses-base ncurses-bin perl-base sed sysvinit-utils tar util-linux apt ca-certificates dbus fakeroot iproute2 kmod openssh-server procps qemu-guest-agent socat sudo systemd systemd-sysv tzdata udev util-linux-extra bash-completion bsdextrautils bzip2 curl fd-find file gettext-base git git-lfs jq less lsof ncurses-term netcat-openbsd patch psmisc python3 python3-venv ripgrep rsync sqlite3 tree unzip vim-tiny wget xz-utils zip zstd docker.io docker-cli docker-buildx docker-compose
 
 { fetchurl }:
 
@@ -1255,6 +1255,15 @@
   [
 
     (fetchurl {
+      url = "https://snapshot.debian.org/archive/debian/20261225T143819Z/pool/main/u/util-linux/bsdextrautils_2.41.5-0+deb13u1_arm64.deb";
+      sha256 = "f82727d1727d0e279e4d858daab301515e7602baa206a5f004dd8965da1d1910";
+    })
+
+  ]
+
+  [
+
+    (fetchurl {
       url = "https://snapshot.debian.org/archive/debian/20261225T143819Z/pool/main/b/bzip2/bzip2_1.0.8-6_arm64.deb";
       sha256 = "9fa8514c3fb3f363e7fa8bc85f699aaf15e747afaf220c57b978e9b74fd568bc";
     })
@@ -1408,6 +1417,15 @@
   [
 
     (fetchurl {
+      url = "https://snapshot.debian.org/archive/debian/20261225T143819Z/pool/main/r/rust-fd-find/fd-find_10.2.0-1+b5_arm64.deb";
+      sha256 = "f29605eb3a63303af941fd2d8e9f40ad0c0d2c3f46089522c39132680e6d19b8";
+    })
+
+  ]
+
+  [
+
+    (fetchurl {
       url = "https://snapshot.debian.org/archive/debian/20261225T143819Z/pool/main/f/file/libmagic-mgc_5.46-5_arm64.deb";
       sha256 = "3b09b5391373b137ea8c881fafdf708d621816c27cd546edaaf559204490ab5d";
     })
@@ -1428,6 +1446,15 @@
     (fetchurl {
       url = "https://snapshot.debian.org/archive/debian/20261225T143819Z/pool/main/f/file/file_5.46-5_arm64.deb";
       sha256 = "6160ce90e6246a12eb644685dde480d6d7383bb733fa3b3e16b171348d05ba26";
+    })
+
+  ]
+
+  [
+
+    (fetchurl {
+      url = "https://snapshot.debian.org/archive/debian/20261225T143819Z/pool/main/g/gettext/gettext-base_0.23.1-2_arm64.deb";
+      sha256 = "b2cacbf178915d739c5134dfffeb0cfc0edcf4247a61329ab7a872628a91d80a";
     })
 
   ]
@@ -1534,6 +1561,15 @@
   [
 
     (fetchurl {
+      url = "https://snapshot.debian.org/archive/debian/20261225T143819Z/pool/main/g/git-lfs/git-lfs_3.6.1-1+deb13u1_arm64.deb";
+      sha256 = "22f42a579bb7f17354b8b7f0361953a2f9d742e50cb7c5b9e8badddbaaeaee2d";
+    })
+
+  ]
+
+  [
+
+    (fetchurl {
       url = "https://snapshot.debian.org/archive/debian/20261225T143819Z/pool/main/libo/libonig/libonig5_6.9.9-1+b1_arm64.deb";
       sha256 = "137e708575c0622d347815d19cb471a107546b16e9602805ee27afad7bba107f";
     })
@@ -1570,8 +1606,35 @@
   [
 
     (fetchurl {
+      url = "https://snapshot.debian.org/archive/debian/20261225T143819Z/pool/main/l/lsof/liblsof0_4.99.4+dfsg-2_arm64.deb";
+      sha256 = "a1ab035a948e010207680635ad7fedfb27cd69a43ab53bd5a4d647775bdf3020";
+    })
+
+  ]
+
+  [
+
+    (fetchurl {
+      url = "https://snapshot.debian.org/archive/debian/20261225T143819Z/pool/main/l/lsof/lsof_4.99.4+dfsg-2_arm64.deb";
+      sha256 = "c15929d5a0263ca10659f6549d9f1037e2d62871837a1819b0d26db0e6807706";
+    })
+
+  ]
+
+  [
+
+    (fetchurl {
       url = "https://snapshot.debian.org/archive/debian/20261225T143819Z/pool/main/n/ncurses/ncurses-term_6.5+20250216-2_all.deb";
       sha256 = "bd6104ab13bd008b4bd5aaf8740fd9f5168ca5199a72fe1c3e984fe49286fbb6";
+    })
+
+  ]
+
+  [
+
+    (fetchurl {
+      url = "https://snapshot.debian.org/archive/debian/20261225T143819Z/pool/main/n/netcat-openbsd/netcat-openbsd_1.229-1_arm64.deb";
+      sha256 = "d1e1d484a094988bbb7c9d49ff18c58d309c620d467b0c39c53a5b755ca54022";
     })
 
   ]
@@ -1588,8 +1651,188 @@
   [
 
     (fetchurl {
+      url = "https://snapshot.debian.org/archive/debian/20261225T143819Z/pool/main/p/psmisc/psmisc_23.7-2_arm64.deb";
+      sha256 = "9ebae564434a8fb5f23b770b5810e9e9c887cde32c23498f340db353a629c993";
+    })
+
+  ]
+
+  [
+
+    (fetchurl {
+      url = "https://snapshot.debian.org/archive/debian/20261225T143819Z/pool/main/p/python3.13/libpython3.13-minimal_3.13.5-2+deb13u5_arm64.deb";
+      sha256 = "3655ef258b19142cf6fe38ef89731d5c630b2cf3309632494a720b28c1cfcd85";
+    })
+
+  ]
+
+  [
+
+    (fetchurl {
+      url = "https://snapshot.debian.org/archive/debian/20261225T143819Z/pool/main/p/python3.13/python3.13-minimal_3.13.5-2+deb13u5_arm64.deb";
+      sha256 = "95237a3ad99bf9366308e16f7c79449c9371c4cff9c883772fb7c254652467eb";
+    })
+
+  ]
+
+  [
+
+    (fetchurl {
+      url = "https://snapshot.debian.org/archive/debian/20261225T143819Z/pool/main/m/media-types/media-types_13.0.0_all.deb";
+      sha256 = "0788e4b0b72db1bcf74a19cb24c3511e7770ad0b341f0f30e361701c3072f53e";
+    })
+
+  ]
+
+  [
+
+    (fetchurl {
+      url = "https://snapshot.debian.org/archive/debian/20261225T143819Z/pool/main/n/netbase/netbase_6.5_all.deb";
+      sha256 = "76bafa92947ebd37b0a6f9ec6570412041f56edebc1c66d323731216d318471e";
+    })
+
+  ]
+
+  [
+
+    (fetchurl {
+      url = "https://snapshot.debian.org/archive/debian/20261225T143819Z/pool/main/r/readline/readline-common_8.2-6_all.deb";
+      sha256 = "f77e8aa0bf0de618f11cb0b21658a4ed60f177d63b3cf26d7fc3706b6d0eaaa9";
+    })
+
+  ]
+
+  [
+
+    (fetchurl {
+      url = "https://snapshot.debian.org/archive/debian/20261225T143819Z/pool/main/r/readline/libreadline8t64_8.2-6_arm64.deb";
+      sha256 = "f78ff432b2a627bc04f7eef0e6e2696501c9e06feca748a5b741d5e594429033";
+    })
+
+  ]
+
+  [
+
+    (fetchurl {
+      url = "https://snapshot.debian.org/archive/debian/20261225T143819Z/pool/main/p/python3.13/libpython3.13-stdlib_3.13.5-2+deb13u5_arm64.deb";
+      sha256 = "d1178d24e4d143cc6c577d9dc0f26dd982efccc2e600d25ce86361f168a22be0";
+    })
+
+  ]
+
+  [
+
+    (fetchurl {
+      url = "https://snapshot.debian.org/archive/debian/20261225T143819Z/pool/main/p/python3.13/python3.13_3.13.5-2+deb13u5_arm64.deb";
+      sha256 = "3d027394c6afd08a2663c3da588824aa9ee0c54e3c2b4382bb9f644584bc99a1";
+    })
+
+  ]
+
+  [
+
+    (fetchurl {
+      url = "https://snapshot.debian.org/archive/debian/20261225T143819Z/pool/main/p/python3-defaults/libpython3-stdlib_3.13.5-1_arm64.deb";
+      sha256 = "0e5b09b3c90f34399a357c32e1be08a3f31b39d3c615464f00354b309f82e732";
+    })
+
+  ]
+
+  [
+
+    (fetchurl {
+      url = "https://snapshot.debian.org/archive/debian/20261225T143819Z/pool/main/p/python3-defaults/python3-minimal_3.13.5-1_arm64.deb";
+      sha256 = "b1dff61d3e68c83c747b03399356ba707d491bcaf6e495b575d46be3143cdec8";
+    })
+
+  ]
+
+  [
+
+    (fetchurl {
+      url = "https://snapshot.debian.org/archive/debian/20261225T143819Z/pool/main/p/python3-defaults/python3_3.13.5-1_arm64.deb";
+      sha256 = "8d5be256bf3bb4f07afce1aa86f0595c6939e1a6c2ea939bdcb7b36351cbe021";
+    })
+
+  ]
+
+  [
+
+    (fetchurl {
+      url = "https://snapshot.debian.org/archive/debian/20261225T143819Z/pool/main/p/python-pip/python3-pip-whl_25.1.1+dfsg-1_all.deb";
+      sha256 = "e65351935aa4af2b10ae2abb5744f5059e9abad51aea6cd0cb825702010763f7";
+    })
+
+  ]
+
+  [
+
+    (fetchurl {
+      url = "https://snapshot.debian.org/archive/debian/20261225T143819Z/pool/main/s/setuptools/python3-setuptools-whl_78.1.1-0.1_all.deb";
+      sha256 = "0caf134e73ab90ffeaa5ce2529d73ea7d48078b2a9251ed9d1b7b514a61e9483";
+    })
+
+  ]
+
+  [
+
+    (fetchurl {
+      url = "https://snapshot.debian.org/archive/debian/20261225T143819Z/pool/main/p/python3.13/python3.13-venv_3.13.5-2+deb13u5_arm64.deb";
+      sha256 = "bc37518ea1eb198d635be16ba234239263b66daf823f3a5cb02316805b88beba";
+    })
+
+  ]
+
+  [
+
+    (fetchurl {
+      url = "https://snapshot.debian.org/archive/debian/20261225T143819Z/pool/main/p/python3-defaults/python3-venv_3.13.5-1_arm64.deb";
+      sha256 = "08d23753825316cbffb69011c9cda39a6cc4adc4d51ea808c8d68d9981573dda";
+    })
+
+  ]
+
+  [
+
+    (fetchurl {
       url = "https://snapshot.debian.org/archive/debian/20261225T143819Z/pool/main/r/rust-ripgrep/ripgrep_14.1.1-1+b4_arm64.deb";
       sha256 = "9b4f347ba2320b22cba217cc4b078536596cc6a1409df001fc560ad3fa396609";
+    })
+
+  ]
+
+  [
+
+    (fetchurl {
+      url = "https://snapshot.debian.org/archive/debian/20261225T143819Z/pool/main/p/popt/libpopt0_1.19+dfsg-2_arm64.deb";
+      sha256 = "b58ba178effc24280c4c6be3cf2c93a34607e18ad76b2f74b2de818136699076";
+    })
+
+  ]
+
+  [
+
+    (fetchurl {
+      url = "https://snapshot.debian.org/archive/debian/20261225T143819Z/pool/main/r/rsync/rsync_3.5.0+ds1-0+deb13u2_arm64.deb";
+      sha256 = "6c9e5a493bfa1aa4ee508d0fa37cc94f36fd051eebcce80922dc70a74911cd55";
+    })
+
+  ]
+
+  [
+
+    (fetchurl {
+      url = "https://snapshot.debian.org/archive/debian/20261225T143819Z/pool/main/s/sqlite3/sqlite3_3.46.1-7+deb13u2_arm64.deb";
+      sha256 = "ee924a55337dcb0a017122ccee0f7587de355154455f774eff33f09b36cdd2c6";
+    })
+
+  ]
+
+  [
+
+    (fetchurl {
+      url = "https://snapshot.debian.org/archive/debian/20261225T143819Z/pool/main/t/tree/tree_2.2.1-1_arm64.deb";
+      sha256 = "5cbe57d830e015571ee86d8b64177978371fca0c5c4ce555ba40c129ee9b87a0";
     })
 
   ]
@@ -1617,6 +1860,15 @@
     (fetchurl {
       url = "https://snapshot.debian.org/archive/debian/20261225T143819Z/pool/main/v/vim/vim-tiny_9.1.1230-2+deb13u2_arm64.deb";
       sha256 = "3e3b2ff8462a24f2f14f4afb202ddafbf1358b12ba2f95f1e87edfed0bc33eae";
+    })
+
+  ]
+
+  [
+
+    (fetchurl {
+      url = "https://snapshot.debian.org/archive/debian/20261225T143819Z/pool/main/w/wget/wget_1.25.0-2_arm64.deb";
+      sha256 = "b5232cda342e4b6d6f5ebf309d4b1639e722837dd9fa0574997029302288c43b";
     })
 
   ]
@@ -1681,15 +1933,6 @@
     (fetchurl {
       url = "https://snapshot.debian.org/archive/debian/20261225T143819Z/pool/main/i/iptables/libip6tc2_1.8.11-2_arm64.deb";
       sha256 = "3ab7581ae06d0b7109ec60907a063ef167446e492f30918dcb20faed810d172d";
-    })
-
-  ]
-
-  [
-
-    (fetchurl {
-      url = "https://snapshot.debian.org/archive/debian/20261225T143819Z/pool/main/n/netbase/netbase_6.5_all.deb";
-      sha256 = "76bafa92947ebd37b0a6f9ec6570412041f56edebc1c66d323731216d318471e";
     })
 
   ]

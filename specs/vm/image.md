@@ -1,7 +1,8 @@
 # Image
 
 The VM image is a minimal Debian root filesystem containing what every session needs: standard CLI utilities,
-Git, and Nix.
+Git, and Nix. It also has Python and common command-line tools for the agent's own use. The languages and build
+tools of a project belong in its [dev shell](../dev-shells/overview.md) instead, whose programs take precedence.
 
 [Docker](../extensions/docker.md) is included in the image as well, since it requires system services that a
 dev shell cannot provide. It remains disabled unless enabled in configuration or on the command line.

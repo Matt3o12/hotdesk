@@ -49,6 +49,9 @@ ln -s /usr/lib/hotdesk/wl-paste usr/local/bin/wl-paste
 chmod 440 etc/sudoers.d/agent
 cp --no-preserve=mode,ownership "$registry" etc/nix/registry.json
 
+# Debian calls it differently, because of another package.
+ln -s /usr/bin/fdfind usr/local/bin/fd
+
 # Terminals that Debian only knows by other names.
 for package in $terminfo; do
   cp -rL --no-preserve=mode,ownership "$package/share/terminfo/." etc/terminfo/
@@ -129,6 +132,10 @@ mkdir -p etc/systemd/system-generators
 for generator in usr/lib/systemd/system-generators/*; do
   ln -s /dev/null "etc/systemd/system-generators/${generator##*/}"
 done
+
+# Python's package would let the kernel start compiled Python files like programs. Nobody needs that, and the
+# service that registers it would run at every start.
+rm usr/lib/binfmt.d/python3*.conf
 
 ### Docker
 
