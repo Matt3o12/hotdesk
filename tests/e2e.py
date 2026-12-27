@@ -6217,8 +6217,10 @@ class AgentTest(ConfigurationTest):
     INSTALLING = None
 
     def setUp(self):
-        super().setUp()
         self.agents = CACHE / "agents"
+        # Comes last. The next start of another test finds the shared ones again then.
+        self.addCleanup(shutil.rmtree, self.agents, ignore_errors=True)
+        super().setUp()
         if self.agents.is_symlink():
             self.agents.unlink()
         else:
