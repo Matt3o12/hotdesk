@@ -1,0 +1,19 @@
+[package]
+name = "hotdesk-agents"
+description = "Keeps installed agents on the host, and shows them to VMs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+hotdesk-prepared.workspace = true
+hotdesk-rules.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
