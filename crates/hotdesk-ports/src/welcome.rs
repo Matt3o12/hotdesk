@@ -723,7 +723,8 @@ mod tests {
                 drop(port);
                 let error = client.read(&mut [0]).unwrap_err();
                 assert_eq!(error.kind(), io::ErrorKind::ConnectionReset, "{text}");
-                assert!(start.elapsed() < super::DOUBT / 2, "{text}");
+                let limit = crate::MAX_HANDING_OVER + super::DOUBT / 2;
+                assert!(start.elapsed() < limit, "{text}");
             }
         }
     }

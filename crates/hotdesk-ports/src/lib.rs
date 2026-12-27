@@ -184,15 +184,18 @@ impl Port {
         self.named()
     }
 
-    /// Accepts no further connections. If other sessions have a name here, they do it from now on.
-    fn stop(&self) {
-        drop(
-            self.stop
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take(),
-        );
+    /// Accepts no further connections. If other sessions have a name here, they do it from now on. Returns whether the
+    /// port was still open.
+    fn stop(&self) -> bool {
+        let stop = self
+            .stop
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        let was_open = stop.is_some();
+        drop(stop);
         self.connections.stop_accepting();
+        was_open
     }
 
     fn names(&self) -> MutexGuard<'_, Names> {
@@ -278,10 +281,7 @@ impl Ports {
         for port in &ports {
             port.stop();
         }
-        let start = Instant::now();
-        while self.0.waiting.is_busy() && start.elapsed() < MAX_HANDING_OVER {
-            sleep(Duration::from_millis(1));
-        }
+        self.0.finish_handing_over();
         let clients: Vec<_> = ports
             .iter()
             .flat_map(|port| port.connections.end())
@@ -341,6 +341,14 @@ impl Inner {
 
     fn ports(&self) -> Vec<Arc<Port>> {
         self.lock().iter().filter_map(Weak::upgrade).collect()
+    }
+
+    /// Waits a short time for connections that may belong to another session. Before this, their port must be stopped.
+    fn finish_handing_over(&self) {
+        let start = Instant::now();
+        while self.waiting.is_busy() && start.elapsed() < MAX_HANDING_OVER {
+            sleep(Duration::from_millis(1));
+        }
     }
 
     /// This port of the VM, which can be exclusive only if there is no other one
@@ -446,7 +454,10 @@ impl Inner {
 
 impl Drop for Port {
     fn drop(&mut self) {
-        self.stop();
+        // The end of the session has already waited, for all of its ports at once.
+        if self.stop() {
+            self.welcome.inner.finish_handing_over();
+        }
         if let Some(thread) = self.thread.take() {
             // It never waits for a connection, so this takes no time.
             let _ = thread.join();
@@ -717,6 +728,23 @@ mod tests {
         assert_eq!(ended.recv_timeout(PATIENCE), Ok(3000));
         assert!(connect("127.0.0.1", host).is_err());
         assert!(ports.open(shared(4000), Some(host)).is_ok());
+    }
+
+    #[test]
+    fn closing_a_port_waits_once_for_connections_to_other_sessions() {
+        let (ports, _ended) = ports();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = Arc::new(TcpStream::connect(listener.local_addr().unwrap()).unwrap());
+        // It stays on its way, so this takes as long as possible.
+        let _ticket = ports.0.waiting.enter(&client);
+        let port = ports.open(shared(3000), Some(free())).unwrap();
+        let start = Instant::now();
+        drop(port);
+        assert!(start.elapsed() >= MAX_HANDING_OVER);
+        // At the end of the session, the port does not have to wait again.
+        let port = ports.open(shared(3000), Some(free())).unwrap();
+        ports.end();
+        assert!(!port.stop());
     }
 
     /// The program sends without an end.
