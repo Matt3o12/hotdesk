@@ -290,7 +290,10 @@ mod tests {
     impl Tools for Site {
         fn text(&self, url: &str, _: &dyn Fn() -> bool) -> Result<Vec<u8>> {
             let name = url.strip_prefix("https://site/").unwrap();
-            let file = self.files.get(name).context("no such file")?;
+            let file = self
+                .files
+                .get(name)
+                .ok_or_else(|| Missing(url.to_owned()))?;
             Ok(file.clone().into())
         }
 
@@ -395,7 +398,7 @@ mod tests {
     #[test]
     fn nothing_that_is_wrong_is_unpacked() {
         type Change = fn(&mut Site);
-        let cases: [(&str, Change); 4] = [
+        let cases: [(&str, Change); 5] = [
             ("valid signature", |site| {
                 site.write(&format!("{MANIFEST}.sig"), "x");
             }),
@@ -406,6 +409,9 @@ mod tests {
             ("is damaged", |site| site.write_program("1.0.0", "Program")),
             ("larger than 7", |site| {
                 site.write_program("1.0.0", "program and more");
+            }),
+            ("Claude Code 1.0.0 does not exist", |site| {
+                site.files.remove(MANIFEST);
             }),
         ];
         for (message, change) in cases {

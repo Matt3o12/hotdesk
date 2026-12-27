@@ -39,9 +39,9 @@ pub struct Progress<'a> {
     pub stopped: &'a dyn Fn() -> bool,
 }
 
-/// The server has answered that there is no such file.
+/// The server has answered that there is no such file. The text is its address.
 #[derive(Debug)]
-pub struct Missing(String);
+pub struct Missing(pub String);
 
 impl Display for Missing {
     fn fmt(&self, f: &mut Formatter) -> fmt::Result {
