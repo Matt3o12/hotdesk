@@ -10,6 +10,7 @@
 //! that no VM can see.
 
 use std::{
+    ffi::OsString,
     fmt,
     io::{self, ErrorKind, IoSlice, IoSliceMut, Read, Write},
     mem::MaybeUninit,
@@ -36,8 +37,12 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 const VERSION: u32 = 1;
 
-/// More than any message needs.
-const MAX_MESSAGE: usize = 64 << 10;
+/// More than any question needs.
+const MAX_QUESTION: usize = 64 << 10;
+
+/// More than any answer needs. Variables can be long, and take several times their size here. More than this would also be
+/// too much for a program.
+const MAX_ANSWER: usize = 32 << 20;
 
 /// More files than any message has
 const MAX_FILES: usize = 8;
@@ -91,6 +96,8 @@ pub enum Request {
     Return { port: u16 },
     /// Take over a connection for this port of the VM, which comes with this.
     Connection { port: u16 },
+    /// Let the user run another program in the VM.
+    Enter,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -108,6 +115,15 @@ pub enum Answer {
     Taken,
     /// There are too many connections at the moment.
     Full,
+    /// The VM can run other programs. Comes with a file that ends when they have to.
+    Entered {
+        /// The folder of the project
+        project: OsString,
+        /// Can contain secrets
+        variables: Vec<(String, OsString)>,
+    },
+    /// The VM is not ready yet.
+    Starting,
     /// Not possible, for this reason
     Refused(String),
     /// The question was for another session. The files of one that has ended can get a new owner.
@@ -219,7 +235,7 @@ fn handle<T>(
 ) -> io::Result<()> {
     client.set_read_timeout(Some(PATIENCE))?;
     client.set_write_timeout(Some(PATIENCE))?;
-    let (line, files) = receive(&client)?;
+    let (line, files) = receive(&client, MAX_QUESTION)?;
     let Some(question) = parse(&line) else {
         return send(&client, Answer::Unknown, &[]);
     };
@@ -286,7 +302,7 @@ pub fn ask(
         connection.set_write_timeout(Some(PATIENCE))?;
         let session = id.to_owned();
         send(&connection, Question { session, request }, files)?;
-        receive(&connection)
+        receive(&connection, MAX_ANSWER)
     };
     let (line, files) = exchange().map_err(|error| match error.kind() {
         ErrorKind::WouldBlock | ErrorKind::TimedOut => Failure::Silent,
@@ -330,7 +346,7 @@ fn send<T: Serialize>(mut stream: &UnixStream, message: T, files: &[BorrowedFd])
 }
 
 /// A line, and the files that came with it
-fn receive(stream: &UnixStream) -> io::Result<(Vec<u8>, Vec<OwnedFd>)> {
+fn receive(stream: &UnixStream, max: usize) -> io::Result<(Vec<u8>, Vec<OwnedFd>)> {
     let (mut line, mut files) = (Vec::new(), Vec::new());
     let mut buffer = vec![0; 4096];
     while !line.ends_with(b"\n") {
@@ -347,7 +363,7 @@ fn receive(stream: &UnixStream) -> io::Result<(Vec<u8>, Vec<OwnedFd>)> {
             }
         }
         line.extend(buffer.get(..received).unwrap_or_default());
-        if received == 0 || line.len() > MAX_MESSAGE || files.len() > MAX_FILES {
+        if received == 0 || line.len() > max || files.len() > MAX_FILES {
             return Err(ErrorKind::UnexpectedEof.into());
         }
     }
@@ -370,6 +386,7 @@ mod tests {
     use super::*;
     use std::{
         fs,
+        os::unix::ffi::OsStringExt,
         path::PathBuf,
         sync::mpsc::{Receiver, Sender, channel},
         thread,
@@ -385,6 +402,15 @@ mod tests {
     };
 
     const ID: &str = "5e55";
+
+    /// As much as a program can get, with characters that are no text.
+    fn long_answer() -> Answer {
+        let value = OsString::from_vec(vec![0xff; 2 << 20]);
+        Answer::Entered {
+            project: OsString::from_vec(vec![b'/', 0xfe]),
+            variables: vec![("LONG".to_owned(), value)],
+        }
+    }
 
     /// Says when it is dropped.
     struct Held(Sender<()>);
@@ -415,6 +441,7 @@ mod tests {
                     files.clear();
                     Answer::Taken
                 }
+                Request::Enter => long_answer(),
             };
             (answer, files, None)
         })
@@ -426,7 +453,7 @@ mod tests {
     fn say(socket: &Path, line: &[u8]) -> String {
         let mut stream = UnixStream::connect(socket).unwrap();
         stream.write_all(line).unwrap();
-        String::from_utf8(receive(&stream).unwrap_or_default().0).unwrap()
+        String::from_utf8(receive(&stream, MAX_ANSWER).unwrap_or_default().0).unwrap()
     }
 
     #[test]
@@ -440,6 +467,7 @@ mod tests {
             exclusive: false,
         });
         assert_eq!(refused.answer, Answer::Refused("no".to_owned()));
+        assert_eq!(ask(Request::Enter).answer, long_answer());
 
         // The port stays open as long as the connection.
         let forwarded = ask(Request::Forward {
@@ -562,7 +590,7 @@ mod tests {
         thread::spawn(move || {
             for answer in answers {
                 let (mut stream, _) = listener.accept().unwrap();
-                receive(&stream).unwrap();
+                receive(&stream, MAX_ANSWER).unwrap();
                 stream.write_all(answer.as_bytes()).unwrap();
             }
         });
@@ -590,10 +618,10 @@ mod tests {
         let (_folder, socket, _) = session();
         // Neither a command that says nothing nor one that says too much gets an answer.
         let silent = UnixStream::connect(&socket).unwrap();
-        assert!(receive(&silent).is_err());
+        assert!(receive(&silent, MAX_ANSWER).is_err());
         let mut long = UnixStream::connect(&socket).unwrap();
-        let _ = long.write_all(&vec![b' '; MAX_MESSAGE + 1]);
-        assert!(receive(&long).is_err());
+        let _ = long.write_all(&vec![b' '; MAX_QUESTION + 1]);
+        assert!(receive(&long, MAX_ANSWER).is_err());
         // There can be only so many at once.
         let many: Vec<_> = (0..MAX_CONNECTIONS)
             .map(|_| UnixStream::connect(&socket).unwrap())

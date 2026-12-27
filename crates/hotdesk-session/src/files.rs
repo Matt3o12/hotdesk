@@ -1,17 +1,29 @@
 //! Shares out the files that this process may have open. Every connection of the VM needs some.
 
+use hotdesk_relay::FILES_PER_CLIENT;
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 
 /// For everything besides connections, such as commands, and the disks at the end of the session
 const OTHER: usize = 200;
 
-const WANTED: usize = OTHER + hotdesk_proxy::FILES + hotdesk_ports::FILES;
+/// Other programs in the VM that the user can run at the same time. Far more than anybody needs.
+const MAX_PROGRAMS: usize = 50;
+
+/// For one of them: the connection to this process that keeps its place, the one to the VM, and another one to the VM that
+/// it needs for a moment, for example to pass on a signal
+const FILES_PER_PROGRAM: usize = 1 + 2 * FILES_PER_CLIENT;
+
+const PROGRAMS: usize = MAX_PROGRAMS * FILES_PER_PROGRAM;
+
+const WANTED: usize = OTHER + PROGRAMS + hotdesk_proxy::FILES + hotdesk_ports::FILES;
 
 /// How many files each part may have open
 #[derive(Debug, PartialEq, Eq)]
 pub struct Files {
     pub proxy: usize,
     pub ports: usize,
+    /// How many other programs can run in the VM at the same time
+    pub programs: usize,
 }
 
 impl Files {
@@ -20,14 +32,16 @@ impl Files {
         Self::share(limit())
     }
 
-    /// If there are too few for all, both parts get less, and neither takes them away from the other.
+    /// If there are too few for all, each part gets less, and none takes them away from the others.
     fn share(limit: usize) -> Self {
         let limit = limit.min(WANTED);
-        let left = limit.saturating_sub(OTHER).max(limit / 2);
-        let part = |wanted| left * wanted / (WANTED - OTHER);
+        let programs = (limit / 10).min(PROGRAMS) / FILES_PER_PROGRAM;
+        let left = limit.saturating_sub(OTHER).max(limit / 2) - programs * FILES_PER_PROGRAM;
+        let part = |wanted| left * wanted / (WANTED - OTHER - PROGRAMS);
         Self {
             proxy: part(hotdesk_proxy::FILES),
             ports: part(hotdesk_ports::FILES),
+            programs,
         }
     }
 }
@@ -59,14 +73,23 @@ mod tests {
         let all = Files {
             proxy: hotdesk_proxy::FILES,
             ports: hotdesk_ports::FILES,
+            programs: MAX_PROGRAMS,
         };
         assert_eq!(Files::share(WANTED), all);
         assert_eq!(Files::share(usize::MAX), all);
         for limit in [256, 1024, 4096] {
-            let Files { proxy, ports } = Files::share(limit);
-            assert!(proxy + ports + OTHER.min(limit / 2) <= limit, "{limit}");
+            let Files {
+                proxy,
+                ports,
+                programs,
+            } = Files::share(limit);
+            let all = proxy + ports + programs * FILES_PER_PROGRAM;
+            assert!(all + OTHER.min(limit / 2) <= limit, "{limit}");
             // Enough for several connections of each kind
-            assert!(proxy >= limit / 3 && ports >= limit / 20, "{limit}");
+            assert!(
+                proxy >= limit / 4 && ports >= limit / 20 && programs >= 5,
+                "{limit}"
+            );
         }
     }
 }

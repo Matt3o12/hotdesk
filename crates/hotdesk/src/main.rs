@@ -42,7 +42,7 @@ use crate::{
     configuration::Configuration,
     dev_shell::{DevShell, Wish},
     extensions::{Extensions, extensions},
-    inputs::{ClaudeState, Inputs, Planned, claude_state, claude_states, git},
+    inputs::{ClaudeState, Inputs, claude_state, claude_states, git},
     settings::Settings,
 };
 
@@ -162,7 +162,7 @@ fn run(cli: &Cli, Program { is_agent, command }: &Program, settings: &Settings) 
         for warning in planned.uncertain_warnings.iter().chain(&planned.warnings) {
             notice(warning);
         }
-        let Planned { plan, .. } = planned;
+        let (plan, shared_variables) = (planned.plan, planned.shared_variables);
         // In a shell, nobody knows whether Claude has asked the user.
         let question = planned.trust_question.filter(|_| *is_agent);
         let tidying = tidy(&configuration, settings);
@@ -179,6 +179,7 @@ fn run(cli: &Cli, Program { is_agent, command }: &Program, settings: &Settings) 
                 translator,
                 command,
                 plan: &plan,
+                shared_variables,
                 allowed: allowed.clone(),
                 question: question.as_deref().map(|script| Question {
                     script,
@@ -347,6 +348,7 @@ fn setup<'a>(
         command: Vec::new(),
         current: folders.current.clone(),
         plan: nothing,
+        shared_variables: Vec::new(),
         question: None,
         caches: None,
     }

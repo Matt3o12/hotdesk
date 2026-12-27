@@ -16,6 +16,7 @@ hotdesk-notice.workspace = true
 hotdesk-paste.workspace = true
 hotdesk-ports.workspace = true
 hotdesk-proxy.workspace = true
+hotdesk-relay.workspace = true
 hotdesk-rules.workspace = true
 hotdesk-run.workspace = true
 hotdesk-running.workspace = true

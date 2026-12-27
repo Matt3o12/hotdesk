@@ -27,6 +27,8 @@ use crate::{
 /// Everything that a session gets, and what the user should know about it
 pub struct Planned {
     pub plan: Plan,
+    /// The variables in the plan without those of the agent, which can contain its login
+    pub shared_variables: Vec<(String, OsString)>,
     /// A script that asks Claude at the end whether the user trusts the project
     pub trust_question: Option<OsString>,
     pub warnings: Vec<String>,
@@ -138,6 +140,11 @@ impl<'a> Inputs<'a> {
             &self.trust.known(),
             &variables,
         )?;
+        let own = claude.rules.iter().filter_map(|rule| match rule {
+            Rule::Variable(name, _) => Some(name.clone()),
+            _ => None,
+        });
+        let own: Vec<_> = own.collect();
         let rules = [
             self.folders.rules.clone(),
             self.git.clone(),
@@ -157,6 +164,12 @@ impl<'a> Inputs<'a> {
         } = variables.combine(rules);
         rules.extend(hotdesk_dev_shell::priorities(&exact, &off, &matching));
         let plan = Plan::new(rules)?;
+        let mut shared_variables = plan.variables.clone();
+        shared_variables.retain(|(name, _)| {
+            // What the user has set does not belong to Claude, unless it only means something there.
+            let is_own = own.contains(name) && !exact.contains(name) && !matching.contains(name);
+            !is_own && !hotdesk_claude::decides(name)
+        });
         let mut warnings = mem::take(&mut claude.warnings);
         if !plan.left_out.is_empty() {
             warnings.push(format!(
@@ -166,6 +179,7 @@ impl<'a> Inputs<'a> {
         }
         Ok(Planned {
             plan,
+            shared_variables,
             trust_question: claude.trust_question.take(),
             warnings,
             uncertain_warnings: mem::take(&mut claude.uncertain_warnings),

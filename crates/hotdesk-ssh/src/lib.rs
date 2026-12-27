@@ -7,10 +7,13 @@ use std::{
     ffi::{OsStr, OsString},
     os::unix::ffi::{OsStrExt, OsStringExt},
     path::{Path, PathBuf},
-    process::Command,
+    process::{Child, Command, ExitStatus, Stdio},
+    thread::sleep,
+    time::{Duration, Instant},
 };
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
+use rustix::process::{Pid, Signal, kill_process};
 
 /// Linux does not start a program with a longer argument. ssh passes on the whole command as
 /// one.
@@ -19,8 +22,11 @@ const MAX_SCRIPT: usize = (128 << 10) - 1;
 /// The SSH server ignores what comes after these.
 const MAX_VARIABLES: usize = 128;
 
-/// Exists in the VM if the program has ended with 255 by itself.
+/// Followed by the ID of a program. Exists in the VM if that program has ended with 255 by itself.
 const ENDED: &str = "/tmp/.hotdesk-exit-255";
+
+/// How ssh reports its own errors.
+pub const SSH_ERROR: u8 = 255;
 
 /// How to reach the VM.
 #[derive(Debug, Clone)]
@@ -37,6 +43,8 @@ pub struct Connection {
 /// What to run in the VM.
 #[derive(Debug, Clone, Default)]
 pub struct Program {
+    /// Tells it apart from others in the same VM. Letters and digits, or empty for the main one
+    pub id: String,
     pub command: Vec<OsString>,
     /// Where it starts. Otherwise in the user's home folder.
     pub folder: Option<PathBuf>,
@@ -68,13 +76,9 @@ impl Connection {
     /// The exit status of the command is that of the program. ssh uses 255 for its own errors,
     /// so this one can mean two things. [`Connection::check_ended`] tells them apart.
     ///
-    /// The file `connected` is created once the login has succeeded.
-    pub fn command(&self, program: &Program, connected: &Path) -> Result<Command> {
-        let script = remote_script(
-            &program.command,
-            program.folder.as_deref(),
-            program.terminal,
-        );
+    /// The file `connected` is created once the login has succeeded, if somebody wants to know that.
+    pub fn command(&self, program: &Program, connected: Option<&Path>) -> Result<Command> {
+        let script = remote_script(program);
         ensure!(
             script.len() <= MAX_SCRIPT,
             "the arguments are too long: {} bytes, and {MAX_SCRIPT} are possible",
@@ -84,14 +88,16 @@ impl Connection {
         check_variables(&program.environment)?;
 
         let mut command = self.ssh();
-        command
-            .args(["-o", "PermitLocalCommand=yes"])
-            .arg("-o")
-            .arg(join([
-                "LocalCommand=: > ".as_ref(),
-                &literal(connected.as_os_str()),
-            ]))
-            .arg(if program.terminal { "-tt" } else { "-T" });
+        if let Some(connected) = connected {
+            command
+                .args(["-o", "PermitLocalCommand=yes"])
+                .arg("-o")
+                .arg(join([
+                    "LocalCommand=: > ".as_ref(),
+                    &literal(connected.as_os_str()),
+                ]));
+        }
+        command.arg(if program.terminal { "-tt" } else { "-T" });
         for (name, value) in &program.environment {
             command
                 .env(name, value)
@@ -103,8 +109,17 @@ impl Connection {
 
     /// After a status of 255: this command succeeds if it came from the program. Otherwise the
     /// connection was lost, and the program may still run.
-    pub fn check_ended(&self) -> Command {
-        self.script(format!("test -e {ENDED}").as_ref())
+    pub fn check_ended(&self, program: &Program) -> Command {
+        self.script(format!("test -e {ENDED}{}", program.id).as_ref())
+    }
+
+    /// Sends a signal to a program without a terminal, and to everything that it has started in its group. Otherwise, it
+    /// would go on when its connection ends. The program needs an ID.
+    pub fn signal(&self, program: &Program, signal: i32) -> Command {
+        // The oldest process with the ID is the shell of the program, which leads the group. If that has ended, this script
+        // only finds itself.
+        let id = &program.id;
+        self.script(format!("kill -{signal} -- -$(pgrep -o -f {ENDED}{id})").as_ref())
     }
 
     /// Runs a script for a POSIX shell, without a terminal.
@@ -162,6 +177,55 @@ impl Connection {
     }
 }
 
+/// The local end of the connection. Dropping it stops the process.
+pub struct Client(pub Child);
+
+impl Client {
+    pub fn start(ssh: &mut Command) -> Result<Self> {
+        let child = ssh.spawn();
+        Ok(Self(child.with_context(|| {
+            format!("cannot run {}", ssh.get_program().display())
+        })?))
+    }
+
+    /// The result if the process has ended.
+    pub fn exit(&mut self) -> Result<Option<ExitStatus>> {
+        Ok(self.0.try_wait()?)
+    }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        // Give ssh the chance to restore the terminal. Do not count on it: it may be suspended.
+        let Some(pid) = i32::try_from(self.0.id()).ok().and_then(Pid::from_raw) else {
+            return;
+        };
+        let end = Instant::now() + Duration::from_millis(500);
+        while let Ok(None) = self.0.try_wait() {
+            if Instant::now() > end {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+                return;
+            }
+            let _ = kill_process(pid, Signal::TERM);
+            sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+/// The exit status of ssh, unless a signal has ended it.
+pub fn code(status: ExitStatus) -> Option<u8> {
+    status.code().and_then(|code| u8::try_from(code).ok())
+}
+
+/// For commands of which only the exit status matters
+pub fn silent(command: &mut Command) -> &mut Command {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+}
+
 /// ssh passes on a single string, which a shell in the VM interprets.
 ///
 /// That shell stays until the program has ended. If a signal ended it, ssh would only say that
@@ -170,8 +234,15 @@ impl Connection {
 /// In a terminal, a program can stop itself, usually after Ctrl-Z, and expects a shell where the user
 /// can continue it. There is none, so it continues at once. This needs Bash with job control, which
 /// also keeps Ctrl-C away from the shell. Otherwise, the shell has to survive that itself.
-fn remote_script(command: &[OsString], folder: Option<&Path>, terminal: bool) -> OsString {
-    let mut script = OsString::from(if terminal {
+fn remote_script(program: &Program) -> OsString {
+    let Program {
+        id,
+        command,
+        folder,
+        terminal,
+        ..
+    } = program;
+    let mut script = OsString::from(if *terminal {
         "set -m;"
     } else {
         "trap : INT QUIT;"
@@ -179,18 +250,25 @@ fn remote_script(command: &[OsString], folder: Option<&Path>, terminal: bool) ->
     if let Some(folder) = folder {
         script.push(" cd -- ");
         script.push(quote(folder.as_os_str()));
-        script.push(" || exit 1;");
+        script.push(" 2> /dev/null || { printf '%s\\n' ");
+        script.push(quote(&join([
+            "hotdesk: the folder ".as_ref(),
+            folder.as_os_str(),
+            " cannot be used in the VM. A cache may cover it there".as_ref(),
+        ])));
+        script.push(" >&2; exit 1; };");
     }
     for argument in command {
         script.push(" ");
         script.push(quote(argument));
     }
     script.push("; status=$?; ");
-    if terminal {
+    if *terminal {
         script.push("while [ -n \"$(jobs -s)\" ]; do fg > /dev/null; status=$?; done; ");
     }
     script.push("[ $status != 255 ] || : > ");
     script.push(ENDED);
+    script.push(id);
     script.push("; exit $status");
     script
 }
@@ -252,7 +330,11 @@ mod tests {
         command.extend(arguments.iter().cloned());
         let output = Command::new("sh")
             .arg("-c")
-            .arg(remote_script(&command, Some(Path::new("/")), false))
+            .arg(remote_script(&Program {
+                command,
+                folder: Some("/".into()),
+                ..Program::default()
+            }))
             .output()
             .unwrap();
         let expected: Vec<u8> = arguments
@@ -265,10 +347,13 @@ mod tests {
     #[test]
     fn exit_status_survives_the_shell() {
         let status = |script: &str| {
-            let command = ["sh", "-c", script].map(OsString::from);
+            let program = Program {
+                command: ["sh", "-c", script].map(OsString::from).into(),
+                ..Program::default()
+            };
             Command::new("sh")
                 .arg("-c")
-                .arg(remote_script(&command, None, false))
+                .arg(remote_script(&program))
                 .stderr(std::process::Stdio::null())
                 .status()
                 .unwrap()
@@ -295,7 +380,7 @@ mod tests {
             ..Program::default()
         };
         let command = connection
-            .command(&program, Path::new("/connected"))
+            .command(&program, Some(Path::new("/connected")))
             .unwrap();
         let arguments: Vec<_> = command.get_args().filter_map(OsStr::to_str).collect();
         assert!(arguments.contains(&"SendEnv=TOKEN"));
@@ -318,7 +403,7 @@ mod tests {
                 environment,
                 ..Program::default()
             };
-            let result = connection.command(&program, Path::new("/connected"));
+            let result = connection.command(&program, Some(Path::new("/connected")));
             result.err().map(|error| error.to_string())
         };
         let many = |count| (0..count).map(|n| (format!("A{n}"), "1".into())).collect();
@@ -343,7 +428,7 @@ mod tests {
                 command: vec!["echo".into(), "a".repeat(length).into()],
                 ..Program::default()
             };
-            connection.command(&program, Path::new("/connected"))
+            connection.command(&program, Some(Path::new("/connected")))
         };
         assert!(result(120 << 10).is_ok());
         let error = result(128 << 10).unwrap_err().to_string();

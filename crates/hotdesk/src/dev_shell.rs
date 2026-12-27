@@ -309,6 +309,7 @@ mod tests {
             command: vec!["claude".into()],
             current: "/project".into(),
             plan: &session,
+            shared_variables: Vec::new(),
             programs: Some(hotdesk_session::Programs {
                 serial: "agent",
                 disk: "/agent".into(),

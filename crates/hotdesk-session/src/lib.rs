@@ -2,6 +2,7 @@
 //! prepares its own disk for later sessions.
 
 mod console;
+mod door;
 mod ending;
 mod files;
 mod names;
@@ -18,6 +19,7 @@ use std::{
     os::fd::AsFd,
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::Arc,
     thread::sleep,
     time::{Duration, Instant},
 };
@@ -31,23 +33,26 @@ pub use hotdesk_ports::Wanted;
 use hotdesk_rules::{Access, Finish, Kept, Mount, Plan, USER};
 use hotdesk_run::{Run, State as RunState, find, remove_dead};
 use hotdesk_running::{Newcomer, PREPARING, Session, new_id};
-use hotdesk_ssh::{Connection, Program};
+use hotdesk_ssh::{Client, Connection, Program};
 use hotdesk_terminal::Terminal;
 use hotdesk_vm::{Backend, Channel, Direction, Disk, Launch, Machine, Share, check_devices};
 use rustix::termios::tcgetwinsize;
 
+use crate::door::Door;
 use crate::ending::Step;
 use crate::files::Files;
 use crate::names::Sessions;
 use crate::ports::Way;
 use crate::{
     console::Console,
-    vm::{CacheDisk, Client, End, Vm, store_disk},
+    vm::{CacheDisk, End, Vm, store_disk},
 };
 pub use crate::{
+    door::Entrance,
     names::{owner, ports},
     ports::Contact,
     signals::Signals,
+    vm::LOST_TIMEOUT,
 };
 
 // What the image promises, see nix/vm-image/default.nix.
@@ -59,6 +64,12 @@ const TUNNELS_PORT: u32 = 1082;
 
 /// Asks the VM for connections to ports of its programs. Not longer than the names of the other sockets.
 const PORTS_SOCKET: &str = "fwd.sock";
+
+/// Runs programs in the VM.
+const SSH_SOCKET: &str = "ssh.sock";
+
+/// The same for programs that the user starts later. Whatever happens to those does not affect the VM.
+const LATER_SOCKET: &str = "sub.sock";
 
 /// Where the VM opens them
 const TUNNELS_SOCKET: &str = "tun.sock";
@@ -99,6 +110,8 @@ pub struct Setup<'a> {
     pub current: PathBuf,
     /// What the VM receives from the host.
     pub plan: &'a Plan,
+    /// Those of [`Plan::variables`] that other programs get, which the user starts later in the same VM.
+    pub shared_variables: Vec<(String, OsString)>,
     /// A disk with programs for the session. The VM gets a clone, like with [`Setup::prepared`].
     pub programs: Option<Programs>,
     /// Something to find out at the end.
@@ -453,6 +466,7 @@ struct Prestart {
     launch: Launch,
     connection: Connection,
     root: Connection,
+    door: Arc<Door>,
 }
 
 impl Prestart {
@@ -500,7 +514,7 @@ impl Prestart {
                 Channel {
                     direction: Direction::ToVm,
                     port: SSH_PORT,
-                    socket: folder.join("ssh.sock"),
+                    socket: folder.join(SSH_SOCKET),
                 },
                 Channel {
                     direction: Direction::ToVm,
@@ -527,7 +541,7 @@ impl Prestart {
         let connection = Connection {
             ssh: setup.tools.ssh.clone(),
             connect: setup.tools.connect.clone(),
-            socket: folder.join("ssh.sock"),
+            socket: folder.join(SSH_SOCKET),
             greeting: setup.backend.greeting(SSH_PORT),
             user: USER.into(),
         };
@@ -543,6 +557,7 @@ impl Prestart {
             launch,
             connection,
             root,
+            door: Arc::default(),
         })
     }
 
@@ -587,7 +602,15 @@ impl Prestart {
                     cache: setup.cache.clone(),
                     id: self.id,
                 };
-                let ports = ports::start(&folder, &self.name, others, tunnels, way, &setup.ports);
+                let ports = ports::start(
+                    &folder,
+                    &self.name,
+                    others,
+                    tunnels,
+                    way,
+                    &setup.ports,
+                    self.door,
+                );
                 Some(ports?)
             }
             None => None,
@@ -666,6 +689,7 @@ fn run_in_vm(
         })
         .collect();
     let program = Program {
+        id: String::new(),
         command: setup.command.clone(),
         folder: Some(setup.current.clone()),
         environment: setup.plan.variables.clone(),
@@ -674,19 +698,23 @@ fn run_in_vm(
     let login = prestart.run.path().join("connected");
     let connection = prestart.connection.clone();
     let root = prestart.root.clone();
+    let door = Arc::clone(&prestart.door);
     // This can fail because of what the user has asked for. Find out before the slow part.
-    let ssh_command = connection.command(&program, &login)?;
+    let ssh_command = connection.command(&program, Some(&login))?;
 
     let mut deadline = Instant::now();
     let mut vm = match prestart.start(setup, &extra, signals, &mut deadline) {
         Ok(vm) => vm,
         Err(end) => return Ok(end),
     };
+    let_others_in(setup, vm.run.path(), &door)?;
     let pasted = vm.run.path().join("pasted");
     let (mut client, mut input) = start_program(setup, ssh_command, &connection, &program, pasted)?;
     let end = vm
-        .wait_for_program(&mut client, &connection, &login, deadline)
+        .wait_for_program(&mut client, (&connection, &program), &login, deadline)
         .unwrap_or_else(|end| end);
+    // Other programs in the VM end before it stores everything.
+    door.close();
     state.connected = login.exists();
     signals.set_vm(vm.run.vm_process()?);
     signals.begin_step(if state.connected {
@@ -749,6 +777,22 @@ fn run_in_vm(
     Ok(end)
 }
 
+/// From now on, the user can run other programs in the VM.
+fn let_others_in(setup: &Setup, folder: &Path, door: &Door) -> Result<()> {
+    let Some(newcomer) = &setup.newcomer else {
+        return Ok(());
+    };
+    let max = Files::new().programs;
+    let clients = hotdesk_relay::listen(
+        &folder.join(LATER_SOCKET),
+        folder.join(SSH_SOCKET),
+        setup.backend.greeting(SSH_PORT),
+        // Each can need another one for a moment.
+        2 * max,
+    )?;
+    door.open(&newcomer.project, &setup.shared_variables, clients, max)
+}
+
 /// Connects the user's terminal to the program. `pasted` is a folder for copies of what the user pastes.
 fn start_program(
     setup: &Setup,
@@ -761,8 +805,7 @@ fn start_program(
     let clipboard = tools.clipboard.as_ref().filter(|_| program.terminal);
     let input =
         clipboard.and_then(|program| paste::watch(program, pasted, connection, setup, &mut ssh));
-    let child = ssh.spawn();
-    let client = Client(child.with_context(|| format!("cannot run {}", tools.ssh.display()))?);
+    let client = Client::start(&mut ssh)?;
     if let Some(input) = &input {
         input.start(client.0.id());
     }
@@ -809,6 +852,7 @@ fn prepare_in_vm(setup: &Setup, preparation: &Preparation, signals: &Signals) ->
         environment.push(("COLUMNS".to_owned(), size.ws_col.to_string().into()));
     }
     let program = Program {
+        id: String::new(),
         command: setup.command.clone(),
         folder: None,
         environment,
@@ -819,7 +863,7 @@ fn prepare_in_vm(setup: &Setup, preparation: &Preparation, signals: &Signals) ->
     let connection = prestart.connection.clone();
     let root = prestart.root.clone();
     let disk = prestart.run.path().join("root.img");
-    let mut ssh_command = connection.command(&program, &login)?;
+    let mut ssh_command = connection.command(&program, Some(&login))?;
     ssh_command
         .stdin(Stdio::null())
         .stdout(stderr().as_fd().try_clone_to_owned()?);
@@ -829,12 +873,8 @@ fn prepare_in_vm(setup: &Setup, preparation: &Preparation, signals: &Signals) ->
         Ok(vm) => vm,
         Err(end) => return Ok(end),
     };
-    let mut client = Client(
-        ssh_command
-            .spawn()
-            .with_context(|| format!("cannot run {}", setup.tools.ssh.display()))?,
-    );
-    let end = vm.wait_for_program(&mut client, &connection, &login, deadline);
+    let mut client = Client::start(&mut ssh_command)?;
+    let end = vm.wait_for_program(&mut client, (&connection, &program), &login, deadline);
     drop(client);
     match end {
         Ok(End::Program(0)) => {}

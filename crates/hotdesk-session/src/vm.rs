@@ -6,8 +6,8 @@ use std::{
     io::Read,
     os::{fd::OwnedFd, unix::process::CommandExt},
     path::{Path, PathBuf},
-    process::{Child, ExitStatus, Stdio},
-    thread::{JoinHandle, sleep, spawn},
+    process::Stdio,
+    thread::{JoinHandle, spawn},
     time::{Duration, Instant},
 };
 
@@ -16,16 +16,12 @@ use hotdesk_notice::notice;
 use hotdesk_rules::{Finish, Plan};
 use hotdesk_run::Run;
 use hotdesk_setup::Saved;
-use hotdesk_ssh::Connection;
-use rustix::process::{Pid, Signal, kill_process};
+use hotdesk_ssh::{Client, Connection, Program, SSH_ERROR, code, silent};
 
 use crate::{START_TIMEOUT, console::Console, ports::Open, signals::Signals};
 
-/// How ssh reports its own errors.
-const SSH_ERROR: u8 = 255;
-
 /// How long to look for the reason when the connection is lost.
-const LOST_TIMEOUT: Duration = Duration::from_secs(2);
+pub const LOST_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// How long to wait for the end of what a VM has written whose process is gone.
 const LAST_OUTPUT_TIMEOUT: Duration = Duration::from_secs(1);
@@ -158,14 +154,12 @@ impl Vm<'_> {
         let opened = File::open(&input).context("cannot store files for the VM")?;
         // It can contain secrets, which should not stay behind if hotdesk is killed.
         fs::remove_file(&input).context("cannot store files for the VM")?;
-        let mut client = Client(
+        let mut client = Client::start(
             root.script(&setup.command)
                 .stdin(opened)
                 .stdout(Stdio::null())
-                .stderr(File::create(&log).context("cannot store files for the VM")?)
-                .spawn()
-                .context("cannot run ssh")?,
-        );
+                .stderr(File::create(&log).context("cannot store files for the VM")?),
+        )?;
         loop {
             if let Some(status) = client.exit()? {
                 let messages = fs::read(&log).unwrap_or_default();
@@ -188,14 +182,12 @@ impl Vm<'_> {
     /// Runs a script as root and returns what it writes. It has to succeed.
     pub fn ask(&mut self, root: &Connection, script: &str) -> Result<Vec<u8>, End> {
         let deadline = Instant::now() + SHUTDOWN_TIMEOUT;
-        let mut client = Client(
+        let mut client = Client::start(
             root.script(script.as_ref())
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .context("cannot run ssh")?,
-        );
+                .stderr(Stdio::piped()),
+        )?;
         let answer = read(client.0.stdout.take(), MAX_RESULT + 1);
         let errors = read(client.0.stderr.take(), MAX_ERRORS);
         let status = loop {
@@ -225,14 +217,8 @@ impl Vm<'_> {
     /// Shuts the VM down, so that its disk can be used again.
     pub fn shut_down(&mut self, root: &Connection, script: &str) -> Result<(), End> {
         self.ask(root, script)?;
-        let mut client = Client(
-            root.script("systemctl --no-block poweroff".as_ref())
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .context("cannot run ssh")?,
-        );
+        let mut command = root.script("systemctl --no-block poweroff".as_ref());
+        let mut client = Client::start(silent(&mut command))?;
         let deadline = Instant::now() + SHUTDOWN_TIMEOUT;
         loop {
             // It does not matter how the connection ends, only that the VM does.
@@ -373,15 +359,14 @@ impl Vm<'_> {
         mut slow: Option<&mut Slow>,
     ) -> Result<Finished> {
         let deadline = Instant::now() + timeout;
-        let mut client = Client(
+        let mut client = Client::start(
             root.script(script)
                 // Ctrl-C in the terminal should not end it.
                 .process_group(0)
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn()?,
-        );
+                .stderr(Stdio::null()),
+        )?;
         let output = read(client.0.stdout.take(), MAX_ANSWER);
         let status = loop {
             self.signals.check_over()?;
@@ -420,7 +405,7 @@ impl Vm<'_> {
     pub fn wait_for_program(
         &mut self,
         client: &mut Client,
-        connection: &Connection,
+        (connection, program): (&Connection, &Program),
         login: &Path,
         deadline: Instant,
     ) -> Result<End, End> {
@@ -439,17 +424,14 @@ impl Vm<'_> {
             }
         };
 
-        let status = status
-            .code()
-            .and_then(|code| u8::try_from(code).ok())
-            .context("ssh was stopped by a signal")?;
+        let status = code(status).context("ssh was stopped by a signal")?;
         if status != SSH_ERROR {
             return Ok(End::Program(status));
         }
         if !login.exists() {
             return Err(self.lost("cannot log in to the VM"));
         }
-        if self.has_ended(connection)? {
+        if self.has_ended(connection, program)? {
             return Ok(End::Program(status));
         }
         Err(self.lost("the connection to the VM was lost, which ends the session"))
@@ -457,17 +439,9 @@ impl Vm<'_> {
 
     /// Whether the program has ended by itself with the status that ssh uses for its errors.
     /// Fails with the reason if the VM is about to stop.
-    fn has_ended(&mut self, connection: &Connection) -> Result<bool, End> {
+    fn has_ended(&mut self, connection: &Connection, program: &Program) -> Result<bool, End> {
         let deadline = Instant::now() + LOST_TIMEOUT;
-        let mut check = Client(
-            connection
-                .check_ended()
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .context("cannot run ssh")?,
-        );
+        let mut check = Client::start(silent(&mut connection.check_ended(program)))?;
         while Instant::now() < deadline {
             if check.exit()?.is_some_and(|status| status.success()) {
                 return Ok(true);
@@ -564,35 +538,6 @@ fn wait_for<T: Send + 'static, E: From<Error>>(
     }
     check()?;
     Ok(work.join().map_err(|_| anyhow!("the work has failed"))?)
-}
-
-/// The local end of the connection. Dropping it stops the process.
-pub struct Client(pub Child);
-
-impl Client {
-    /// The result if the process has ended.
-    fn exit(&mut self) -> Result<Option<ExitStatus>> {
-        Ok(self.0.try_wait()?)
-    }
-}
-
-impl Drop for Client {
-    fn drop(&mut self) {
-        // Give ssh the chance to restore the terminal. Do not count on it: it may be suspended.
-        let Some(pid) = i32::try_from(self.0.id()).ok().and_then(Pid::from_raw) else {
-            return;
-        };
-        let end = Instant::now() + Duration::from_millis(500);
-        while let Ok(None) = self.0.try_wait() {
-            if Instant::now() > end {
-                let _ = self.0.kill();
-                let _ = self.0.wait();
-                return;
-            }
-            let _ = kill_process(pid, Signal::TERM);
-            sleep(Duration::from_millis(5));
-        }
-    }
 }
 
 /// Reads until the end or the limit in the background. After that, whoever writes gets an error, so an

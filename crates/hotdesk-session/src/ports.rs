@@ -20,10 +20,13 @@ use hotdesk_ports::{Port, Ports, Refusal, Tunnels, Wanted};
 use hotdesk_running::Session;
 use hotdesk_vm::greet;
 
-use crate::names::Sessions;
+use crate::{
+    door::{Door, Place},
+    names::Sessions,
+};
 
 /// Next to the sockets that lead to the VM. Not longer than them, because the path must be short.
-const SOCKET: &str = "ctl.sock";
+pub const SOCKET: &str = "ctl.sock";
 
 /// How long the hypervisor may take to connect.
 const PATIENCE: Duration = Duration::from_secs(5);
@@ -93,6 +96,7 @@ pub fn start(
     tunnels: Tunnels,
     way: Way,
     wanted: &[Wanted],
+    door: Arc<Door>,
 ) -> Result<Open> {
     let id = others.id.clone();
     let sessions = others.clone();
@@ -128,18 +132,22 @@ pub fn start(
     }
     let for_commands = Arc::clone(&ports);
     serve(&folder.join(SOCKET), id, move |request, files| {
-        answer(&for_commands, request, files)
+        answer(&for_commands, &door, request, files)
     })
     .context("cannot listen to other commands")?;
     Ok(Open { ports, _open: open })
 }
 
-/// The port has to be kept until whoever asks for it is gone.
+/// Belongs to whoever has asked for it.
+type Kept = (Option<Arc<Port>>, Option<Place>);
+
+/// What it returns last has to be kept until whoever asks for it is gone.
 fn answer(
     ports: &Ports,
+    door: &Door,
     request: &Request,
     mut files: Vec<OwnedFd>,
-) -> (Answer, Vec<OwnedFd>, Option<Arc<Port>>) {
+) -> (Answer, Vec<OwnedFd>, Kept) {
     let describe = |port: &Port| hotdesk_control::Port {
         vm: port.vm,
         host: port.host,
@@ -148,6 +156,11 @@ fn answer(
     };
     let refuse = |reason: &str| Answer::Refused(reason.to_owned());
     let answer = match request {
+        Request::Enter => {
+            let (answer, allowed) = door.answer();
+            let (end, place) = allowed.unzip();
+            return (answer, end.into_iter().collect(), (None, place));
+        }
         Request::Ports => Answer::Ports(ports.list().iter().map(|p| describe(p)).collect()),
         Request::Forward { vm: 0, .. } | Request::Forward { host: Some(0), .. } => {
             refuse("there is no port 0")
@@ -160,7 +173,11 @@ fn answer(
             Ok(port) => {
                 // The command says it to the user.
                 port.settled_name(MAX_ASKING);
-                return (Answer::Forwarded(describe(&port)), Vec::new(), Some(port));
+                return (
+                    Answer::Forwarded(describe(&port)),
+                    Vec::new(),
+                    (Some(port), None),
+                );
             }
             Err(error) => refuse(&format!("{error:#}")),
         },
@@ -168,7 +185,7 @@ fn answer(
             Some(shared) => match shared.send() {
                 Ok((files, number)) => {
                     let owner = shared.owner_id.clone();
-                    return (Answer::Listeners { number, owner }, files, None);
+                    return (Answer::Listeners { number, owner }, files, (None, None));
                 }
                 Err(error) => refuse(&error.to_string()),
             },
@@ -176,7 +193,7 @@ fn answer(
         },
         Request::Connection { port } | Request::Return { port } => {
             let Some(client) = files.pop().map(TcpStream::from) else {
-                return (refuse("there is no connection"), Vec::new(), None);
+                return (refuse("there is no connection"), Vec::new(), (None, None));
             };
             let taken = match request {
                 Request::Return { .. } => ports.take_back(*port, client),
@@ -189,5 +206,5 @@ fn answer(
             }
         }
     };
-    (answer, Vec::new(), None)
+    (answer, Vec::new(), (None, None))
 }

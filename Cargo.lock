@@ -623,6 +623,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "hotdesk-relay"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "hotdesk-vm",
+ "tempfile",
+]
+
+[[package]]
 name = "hotdesk-repository"
 version = "0.1.0"
 dependencies = [
@@ -679,6 +688,7 @@ dependencies = [
  "hotdesk-paste",
  "hotdesk-ports",
  "hotdesk-proxy",
+ "hotdesk-relay",
  "hotdesk-rules",
  "hotdesk-run",
  "hotdesk-running",
@@ -706,6 +716,7 @@ name = "hotdesk-ssh"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "rustix",
 ]
 
 [[package]]
