@@ -321,11 +321,6 @@ impl Script {
 mod tests {
     use super::*;
     use hotdesk_rules::{Cache, File, Link, Mount, ServiceData};
-    use std::{
-        fs,
-        os::unix::fs::{PermissionsExt, symlink},
-        process::Command,
-    };
 
     fn lines(plan: &Plan) -> Vec<String> {
         let script = script(plan).0.into_string().unwrap();
@@ -359,24 +354,19 @@ mod tests {
             script: "",
         };
         let plan = Plan {
-            finishes: vec![finish("false"), finish("true"), finish("[ -e / ]")],
+            finishes: vec![finish("false"), finish("true"), finish("[ -e a ]")],
             ..plan
         };
-        let script = flush(&plan)
-            .into_string()
-            .unwrap()
-            .replace(sync, "status=3\n");
-        let output = std::process::Command::new("sh")
-            .arg("-c")
-            .arg(script)
-            .output();
-        let output = output.unwrap();
-        assert_eq!(output.status.code(), Some(3));
-        let needed: Vec<_> = needed(&plan, &output.stdout)
+        let expected = format!(
+            "{sync}if false; then echo 0; fi\nif true; then echo 1; fi\nif [ -e a ]; then echo 2; fi\n\
+             exit \"$status\"\n"
+        );
+        assert_eq!(flush(&plan), expected.as_str());
+        let needed: Vec<_> = needed(&plan, b"1\nsomething else\n2\n")
             .iter()
             .map(|finish| finish.is_needed)
             .collect();
-        assert_eq!(needed, ["true", "[ -e / ]"]);
+        assert_eq!(needed, ["true", "[ -e a ]"]);
     }
 
     #[test]
@@ -396,6 +386,39 @@ mod tests {
     }
 
     #[test]
+    fn files_and_links() {
+        let link = Link {
+            path: "/etc/it's".into(),
+            destination: "/b".into(),
+        };
+        let plan = Plan {
+            files: vec![
+                File {
+                    executable: true,
+                    ..File::new("/a/1", "\0\n\n")
+                },
+                File::new("/a/2", ""),
+                File::new("/a/3", "end"),
+            ],
+            links: vec![link],
+            ..Plan::default()
+        };
+        assert_eq!(
+            lines(&plan),
+            [
+                "mkdir -p -- '/a' '/etc' ",
+                "head -c 3 > '/a/1' ",
+                "chmod +x '/a/1' ",
+                ": > '/a/2' ",
+                "head -c 3 > '/a/3' ",
+                // Only if nothing is there
+                r"[ -e '/etc/it'\''s' ] || [ -L '/etc/it'\''s' ] || ln -s -- '/b' '/etc/it'\''s' ",
+            ]
+        );
+        assert_eq!(script(&plan).1, b"\0\n\nend");
+    }
+
+    #[test]
     fn covers_come_after_the_folders() {
         let plan = Plan {
             mounts: vec![Mount::same_path(Path::new("/a"), Access::Writable)],
@@ -412,62 +435,6 @@ mod tests {
                 "mount --bind -- '/etc/hotdesk/covers/0' '/a/file' ",
             ]
         );
-    }
-
-    #[test]
-    fn a_network_that_does_not_start_ends_the_wait() {
-        let folder = tempfile::tempdir().unwrap();
-        let file = folder.path().join("network");
-        let wait = wait_for_network(file.to_str().unwrap());
-        let run = |systemctl: &str| {
-            let script =
-                format!("systemctl() {{ {systemctl}; }}; journalctl() {{ echo reason; }}; {wait}");
-            let output = Command::new("sh").arg("-c").arg(script).output().unwrap();
-            let message = String::from_utf8(output.stderr).unwrap();
-            (output.status.code(), message)
-        };
-        let message = "the network does not start: reason\n".to_owned();
-        assert_eq!(run("true"), (Some(1), message));
-        // It is started again, and works then.
-        let later = format!(": > '{}'; false", file.display());
-        assert_eq!(run(&later), (Some(0), String::new()));
-        assert_eq!(run("exit 9"), (Some(0), String::new()));
-    }
-
-    #[test]
-    fn files_and_links_are_created() {
-        let folder = tempfile::tempdir().unwrap();
-        let contents: [&[u8]; 3] = [b"no line break", b"", b"\0\xff\n\n"];
-        let files = contents.iter().enumerate().map(|(number, content)| File {
-            executable: number == 2,
-            ..File::new(folder.path().join(format!("new/{number}")), *content)
-        });
-        // The second path is taken.
-        let links = ["link", "new"].map(|path| Link {
-            path: folder.path().join(path),
-            destination: folder.path().join("new"),
-        });
-        let plan = Plan {
-            links: links.to_vec(),
-            files: files.collect(),
-            ..Plan::default()
-        };
-        let (script, contents) = script(&plan);
-        let input = folder.path().join("input");
-        fs::write(&input, contents).unwrap();
-        let status = Command::new("sh")
-            .arg("-c")
-            .arg(script)
-            .stdin(fs::File::open(input).unwrap())
-            .status()
-            .unwrap();
-        assert!(status.success());
-        for file in &plan.files {
-            assert_eq!(fs::read(&file.target).unwrap(), file.content);
-            let mode = fs::metadata(&file.target).unwrap().permissions().mode();
-            assert_eq!(mode & 0o100 != 0, file.executable);
-        }
-        assert_eq!(fs::read_dir(folder.path().join("link")).unwrap().count(), 3);
     }
 
     #[test]
@@ -517,227 +484,8 @@ mod tests {
         );
     }
 
-    /// Runs a script with other folders than those of a VM, and without rights. Returns whether it succeeds
-    /// and what it writes.
-    fn run_in(root: &Path, script: &str) -> (bool, String) {
-        let script = ["/run/hotdesk", "/sys/", "/proc/"]
-            .into_iter()
-            .fold(script.to_owned(), |script, folder| {
-                script.replace(folder, &format!("{}{folder}", root.display()))
-            });
-        let output = Command::new("sh").arg("-c").arg(script).output().unwrap();
-        let text = [output.stdout, output.stderr].concat();
-        (output.status.success(), String::from_utf8(text).unwrap())
-    }
-
-    fn write(root: &Path, path: &str, content: &str) {
-        let path = root.join(path);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, content).unwrap();
-    }
-
-    fn temporary() -> (tempfile::TempDir, std::path::PathBuf) {
-        let folder = tempfile::tempdir().unwrap();
-        let root = fs::canonicalize(folder.path()).unwrap();
-        (folder, root)
-    }
-
     #[test]
-    fn the_disk_is_found_by_its_name() {
-        let (_folder, root) = temporary();
-        for (disk, serial) in [
-            ("vda", ""),
-            ("vdb", "hotdesk-cache-10"),
-            ("vdc", "hotdesk-cache-1"),
-        ] {
-            write(&root, &format!("sys/block/{disk}/serial"), serial);
-        }
-        write(&root, "sys/block/vdc/stat", "  1 2 3 4 5 6 777 8 9\n");
-        fs::create_dir_all(root.join("run/hotdesk")).unwrap();
-        let run = |mount: &str, number: u32, key: &str| {
-            let script = format!(
-                "set -eu\nmount() {{ {mount}; }}; sync() {{ :; }}\n{MOUNT_CACHES}\n\
-                 open_caches {number} {key}\nstart_caches\ncat /run/hotdesk/caches/start"
-            );
-            run_in(&root, &script)
-        };
-        let (success, output) = run("echo \"$*\"", 1, ":repo");
-        assert!(success, "{output}");
-        let copy = root.join("run/hotdesk/caches/1");
-        let mount = format!(
-            "-t ext4 -o noatime,noinit_itable,nobarrier /dev/vdc {}\n1 vdc 777\n",
-            copy.display()
-        );
-        assert_eq!(output, mount);
-        assert!(copy.join(".opened").is_file());
-        assert!(!run("true", 2, ":repo").0);
-        for (key, command) in [
-            (":repo", "delete"),
-            (":worktree", "delete"),
-            (":global", "delete --key :global"),
-            ("work", "delete --key work"),
-        ] {
-            let expected = format!(
-                "the caches with the key '{key}' are damaged. 'hotdesk cache {command}' deletes them\n"
-            );
-            assert_eq!(run("false", 1, key), (false, expected));
-        }
-    }
-
-    #[test]
-    fn links_and_files_are_refused_as_places() {
-        let (_folder, root) = temporary();
-        write(&root, "project/file", "");
-        fs::create_dir(root.join("project/real")).unwrap();
-        fs::create_dir(root.join("outside")).unwrap();
-        for (link, destination) in [("link", "real"), ("out", "../outside"), ("broken", "gone")] {
-            symlink(destination, root.join("project").join(link)).unwrap();
-        }
-        let check = |place: &str| {
-            let place = root.join("project").join(place);
-            let place = quote(place.as_os_str()).into_string().unwrap();
-            run_in(
-                &root,
-                &format!("set -eu\n{MOUNT_CACHES}\ncheck_place name {place}"),
-            )
-        };
-        for place in ["real", "real/a/b", "new", "it's new/a"] {
-            assert_eq!(check(place), (true, String::new()), "{place}");
-        }
-        for (place, reason) in [
-            ("link", "through a link"),
-            ("link/a", "through a link"),
-            ("out", "through a link"),
-            ("out/a/b", "through a link"),
-            ("broken", "through a link"),
-            ("file", "not a folder"),
-        ] {
-            let (success, output) = check(place);
-            assert!(!success && output.contains(reason), "{place}: {output}");
-        }
-    }
-
-    #[test]
-    fn only_missing_folders_are_created() {
-        let (_folder, root) = temporary();
-        fs::create_dir(root.join("a")).unwrap();
-        fs::set_permissions(root.join("a"), fs::Permissions::from_mode(0o700)).unwrap();
-        // The owner needs a real VM.
-        let script = format!(
-            "set -eu; umask 022\n\
-             setpriv() {{ echo \"$1 $2 $3\"; shift 3; \"$@\"; }}\n{MOUNT_CACHES}\n\
-             create_place {}/a/b/c agent",
-            root.display()
-        );
-        let user = "--reuid=agent --regid=agent --clear-groups\n";
-        for _ in 0..2 {
-            assert_eq!(run_in(&root, &script), (true, user.to_owned()));
-        }
-        for (path, expected) in [("a", 0o700), ("a/b", 0o755), ("a/b/c", 0o755)] {
-            let mode = root.join(path).metadata().unwrap().permissions().mode();
-            assert_eq!(mode & 0o777, expected, "{path}");
-        }
-    }
-
-    #[test]
-    fn links_on_the_disk_are_refused() {
-        let (_folder, root) = temporary();
-        let copy = root.join("run/hotdesk/caches/0");
-        write(&copy, "file", "");
-        fs::create_dir_all(root.join("place")).unwrap();
-        symlink("/", copy.join("link")).unwrap();
-        symlink("gone", copy.join("broken")).unwrap();
-        let show = |name: &str| {
-            let place = root.join("place");
-            let script = format!(
-                "set -eu\nmount() {{ echo mounted; }}\ninstall() {{ mkdir \"$7\"; }}\n{MOUNT_CACHES}\n\
-                 number=0 remedy=x\nshow_cache {name} {} agent",
-                place.display()
-            );
-            run_in(&root, &script)
-        };
-        for name in ["link", "broken", "file"] {
-            let (success, output) = show(name);
-            assert!(
-                !success && output.contains("not a folder any more"),
-                "{output}"
-            );
-        }
-        // This one is fine, but it does not appear where it should.
-        let (success, output) = show("new");
-        assert!(copy.join("new").is_dir());
-        assert!(!success && output.starts_with("mounted\n"), "{output}");
-        assert!(output.contains("something else has changed"), "{output}");
-    }
-
-    /// Runs the script for the end. Other processes end when they get this signal, and the disk is free
-    /// after so many attempts.
-    fn save(written: &str, signal: &str, attempts: u32) -> (bool, String, String) {
-        let (_folder, root) = temporary();
-        write(&root, "run/hotdesk/caches/start", "0 vdb 100\n");
-        write(
-            &root,
-            "sys/block/vdb/stat",
-            &format!(" 1 2 3 4 5 6 {written} 8\n"),
-        );
-        write(&root, "in-use", "");
-        for (process, group) in [
-            ("self", "/system.slice/ssh/hotdesk-ssh@9-a\\x2db.service"),
-            ("9", "/system.slice/ssh/hotdesk-ssh@9-a\\x2db.service"),
-            ("1", "/init.scope"),
-            ("2", "/"),
-            ("30", "/system.slice/ssh/hotdesk-ssh@1.service"),
-            ("31", "/system.slice/ssh/hotdesk-ssh@1.service/nested"),
-            ("40", "/system.slice/nix-daemon.service"),
-        ] {
-            write(
-                &root,
-                &format!("proc/{process}/cgroup"),
-                &format!("0::{group}\n"),
-            );
-        }
-        let script = format!(
-            r#"
-            log() {{ echo "$*" >> '{log}'; }}
-            sync() {{ log "sync $1"; }}
-            fstrim() {{ log fstrim; echo 'not supported'; echo 'not supported' >&2; return 1; }}
-            perl() {{ [ ! -e '{in_use}' ]; }}
-            sleep() {{ :; }}
-            kill() {{
-                log "$*"
-                if [ "$2" = {signal} ]; then
-                    shift 2
-                    for process; do rm -r "/proc/$process"; done
-                fi
-            }}
-            n=0
-            umount() {{
-                n=$((n + 1))
-                [ "$n" -lt {attempts} ] || rm -f '{in_use}'
-                false
-            }}
-            {SAVE_CACHES}"#,
-            log = root.join("log").display(),
-            in_use = root.join("in-use").display()
-        );
-        let (success, output) = run_in(&root, &script);
-        let log = fs::read_to_string(root.join("log")).unwrap();
-        (success, output, log)
-    }
-
-    /// Runs the script for a service that ends like this, and for another disk.
-    fn finish(script: &'static str) -> String {
-        let (_folder, root) = temporary();
-        for (number, disk) in [(0, "vdb"), (1, "vdc")] {
-            fs::create_dir_all(root.join(format!("run/hotdesk/caches/{number}/data"))).unwrap();
-            write(
-                &root,
-                &format!("sys/block/{disk}/stat"),
-                "1 2 3 4 5 6 9 8\n",
-            );
-        }
-        write(&root, "run/hotdesk/caches/start", "0 vdb 1\n1 vdc 1\n");
-        write(&root, "proc/self/cgroup", "0::/own\n");
+    fn a_service_has_a_disk_of_its_own() {
         let plan = Plan {
             caches: vec![Cache {
                 name: "a".into(),
@@ -750,7 +498,7 @@ mod tests {
                 title: "the data",
                 folder: "/var/lib/it".into(),
                 kept: &["one", "two"],
-                finish: script,
+                finish: "echo \"it's\" done",
             }],
             ..Plan::default()
         };
@@ -762,100 +510,11 @@ mod tests {
                 "start_caches"
             ]
         );
-        let (success, output) = run_in(
-            &root,
-            &format!(
-                "sync() {{ :; }}; fstrim() {{ :; }}; perl() {{ :; }}\n\
-                 timeout() {{ shift; command timeout 1 \"$@\"; }}\n{}",
-                save_caches(&plan).into_string().unwrap()
-            ),
-        );
-        assert!(success, "{output}");
-        // Both disks are saved at the same time.
-        let mut lines: Vec<_> = output.lines().collect();
-        lines.sort_unstable();
-        lines.join("\n")
-    }
-
-    #[test]
-    fn only_listed_folders_of_a_service_stay() {
-        let (_folder, root) = temporary();
-        for path in [
-            "one/a",
-            "two b/a",
-            "one two/a",
-            "three/one/a",
-            ".hidden/a",
-            "..x/a",
-            "file",
-        ] {
-            write(&root, &format!("data/{path}"), "");
-        }
-        write(&root, "outside/a", "");
-        symlink("../outside", root.join("data/two")).unwrap();
-        let folder = root.join("data");
-        let script = format!(
-            "set -eu\n{KEEP_ONLY}\nkeep_only {} one two file",
-            folder.display()
-        );
-        // Also if there is nothing to do
-        for _ in 0..2 {
-            assert_eq!(run_in(&root, &script), (true, String::new()));
-            let left = fs::read_dir(&folder).unwrap();
-            let left: Vec<_> = left.map(|entry| entry.unwrap().file_name()).collect();
-            assert_eq!(left, ["one"]);
-        }
-        assert!(folder.join("one/a").exists() && root.join("outside/a").exists());
-    }
-
-    #[test]
-    fn a_service_decides_whether_its_data_is_saved() {
-        assert_eq!(
-            finish("echo \"it's\" done; basename \"$PWD\""),
-            "0 ready\n1 ready"
-        );
-        assert_eq!(finish("echo unchanged"), "0 ready\n1 unchanged");
-        assert_eq!(finish("echo a; echo stuck; exit 1"), "0 ready\n1 stuck");
-        assert_eq!(
-            finish("mkfifo pipe; echo a; cat pipe"),
-            "0 ready\n1 it took too long"
-        );
-        assert_eq!(
-            finish("false; echo b"),
-            "0 ready\n1 the service has not stopped"
-        );
-    }
-
-    #[test]
-    fn everything_is_stopped_before_the_caches_are_complete() {
-        let expected = |success, output: &str, log: &str| (success, output.into(), log.into());
-        assert_eq!(
-            save("101", "TERM", 1),
-            expected(
-                true,
-                "0 ready\n",
-                "-s TERM 30 31\n-s CONT 30 31\nsync -f\nfstrim\nsync /dev/vdb\n"
-            )
-        );
-        assert_eq!(
-            save("100", "HUP", 1),
-            expected(
-                true,
-                "0 unchanged\n",
-                "-s TERM 30 31\n-s CONT 30 31\n-s HUP 30 31\nsync -f\n"
-            )
-        );
-        // Others are only stopped if they are in the way.
-        let (success, output, log) = save("101", "KILL", 2);
-        assert!(success && output == "0 ready\n", "{output}");
-        assert!(
-            log.ends_with("-s KILL 30 31\nsync -f\nfstrim\n-s KILL 40\nsync /dev/vdb\n"),
-            "{log}"
-        );
-        let (success, output, _) = save("101", "KILL", 1000);
-        // The others can still be saved.
-        assert!(success);
-        assert_eq!(output, "0 something in the VM still uses them\n");
+        let script = save_caches(&plan).into_string().unwrap();
+        let variables = r#"finish_1='echo "it'\''s" done' 
+kept_1='one two' 
+"#;
+        assert_eq!(script, [variables, KEEP_ONLY, SAVE_CACHES].concat());
     }
 
     #[test]
@@ -867,5 +526,41 @@ mod tests {
         assert_eq!(find(2), Some(Saved::Failed("is in use".into())));
         assert_eq!(find(0), None);
         assert_eq!(find(3), None);
+    }
+}
+
+/// Runs a command for the VM on this computer, with `sh`. It only looks at a file and waits. What it asks the system is a
+/// function here, and there are no other programs.
+#[cfg(test)]
+mod integration {
+    use super::*;
+    use std::process::Command;
+
+    #[test]
+    fn a_network_that_does_not_start_ends_the_wait() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("network");
+        let wait = wait_for_network(file.to_str().unwrap());
+        // Another path would be one of this computer.
+        let words = wait.split([' ', '"', '(', ';', '=', '<', '>']);
+        assert!(words.filter(|word| word.starts_with('/')).eq(file.to_str()));
+        let run = |systemctl: &str| {
+            let script = format!(
+                "i=0; sleep() {{ i=$((i + 1)); [ $i -lt 1000 ] || exit 8; }}\n\
+                 journalctl() {{ echo reason; }}\n\
+                 systemctl() {{ {systemctl}; }}; PATH=/missing; {wait}"
+            );
+            let mut command = Command::new("sh");
+            command.env_clear().env("HOME", folder.path());
+            command.current_dir(&folder).args(["-c", &script]);
+            let output = command.output().unwrap();
+            let message = String::from_utf8(output.stderr).unwrap();
+            (output.status.code(), message)
+        };
+        let message = "the network does not start: reason\n".to_owned();
+        assert_eq!(run("true"), (Some(1), message));
+        // It is started again, and works then.
+        assert_eq!(run(": > network; false"), (Some(0), String::new()));
+        assert_eq!(run("exit 9"), (Some(0), String::new()));
     }
 }

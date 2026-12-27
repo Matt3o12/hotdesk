@@ -5201,6 +5201,104 @@ class CacheLimits(CacheTest):
                 self.cache("delete")
                 self.assertEqual(self.use("ls -A rust/target"), "")
 
+    def test_what_agents_leave_behind_misleads_nobody(self):
+        """Calls the functions of the setup with what the host would refuse before, or what is hard to bring about."""
+        output = self.use(
+            """
+            sudo sed -n '/^keep_only() {/,/^open_caches [0-9]/p' /run/hotdesk/setup | sed '$d' > /tmp/functions
+            sudo sh -eu <<'END' 2>&1
+                . /tmp/functions
+                try() { ("$@") || echo "status $?"; }
+
+                echo "# places"
+                mkdir -p /tmp/places/real /tmp/outside
+                cd /tmp/places
+                touch file ../outside/file
+                ln -s real link; ln -s ../outside out; ln -s gone broken
+                for place in real real/a/b new "it's new/a" link link/a out out/a/b broken file; do
+                    try check_place name "$PWD/$place"
+                done
+
+                echo "# disks"
+                damaged() { mount() { false; }; open_caches 0 "$1"; }
+                for key in :repo :worktree :global work; do try damaged "$key"; done
+                try open_caches 77 work
+
+                echo "# folders"
+                number=x remedy=this
+                mkdir -p "$caches/x"
+                ln -s gone "$caches/x/broken"
+                nothing() { mount() { :; }; show_cache "$1" /tmp/places/real agent; }
+                try nothing broken
+                try nothing new
+                stat -c "%U %F" "$caches/x/new"
+
+                echo "# services"
+                for original in "ln -s /tmp/outside" touch; do
+                    $original "$caches/x/data"
+                    show_service_data /tmp/service one two file
+                    stat -c %F "$caches/x/data"
+                    umount /tmp/service
+                    rm -r "$caches/x/data"
+                done
+                mkdir -p "$caches/x/data"
+                cd "$caches/x/data"
+                mkdir one 'two b' 'one two' three three/one .hidden ..x
+                touch one/a 'two b/a' 'one two/a' three/one/a .hidden/a ..x/a file
+                ln -s /tmp/outside two
+                # Also if there is nothing to do
+                for _ in 1 2; do
+                    show_service_data /tmp/service one two file
+                    ls -A /tmp/service /tmp/service/one
+                    umount /tmp/service
+                done
+                ls /tmp/outside
+            END
+        """.replace("            END", "END")
+        )
+        place = "the cache 'name' cannot be at /tmp/places"
+        link = "because this leads through a link to /tmp"
+        damaged = "are damaged. 'hotdesk cache delete"
+        left = "/tmp/service:\none\n\n/tmp/service/one:\na"
+        expected = f"""# places
+{place}/link, {link}/places/real
+status 1
+{place}/link/a, {link}/places/real/a
+status 1
+{place}/out, {link}/outside
+status 1
+{place}/out/a/b, {link}/outside/a/b
+status 1
+{place}/broken, {link}/places/gone
+status 1
+{place}/file, because this is not a folder
+status 1
+# disks
+the caches with the key ':repo' {damaged}' deletes them
+status 1
+the caches with the key ':worktree' {damaged}' deletes them
+status 1
+the caches with the key ':global' {damaged} --key :global' deletes them
+status 1
+the caches with the key 'work' {damaged} --key work' deletes them
+status 1
+the disk with the caches with the key 'work' is missing
+status 1
+# folders
+the cache 'broken' is not a folder any more. this deletes it
+status 1
+the cache 'new' cannot be at /tmp/places/real, because something else has changed this folder
+status 1
+agent directory
+# services
+directory
+directory
+{left}
+{left}
+file
+"""
+        self.assertEqual(output, expected)
+
     def test_without_caches_there_is_no_disk(self):
         for text in "", "[caches]":
             self.configure(text)
@@ -8630,25 +8728,48 @@ class DockerImages(CacheTest):
 
     def test_docker_that_does_not_stop_properly(self):
         self.configure(f"{self.TWO}\n[docker]\nenable = true")
-        process = self.start("""
-            docker tag small new
-            echo new > rust/target/file
+        killed = """
             sudo mkdir -p /run/systemd/system/docker.service.d
             printf '[Service]\\nRestart=no\\n' | sudo tee /run/systemd/system/docker.service.d/a.conf > /dev/null
             sudo systemctl daemon-reload
             sudo pkill -KILL dockerd
-            echo ready; read -r _
-        """)
-        stderr = self.end(process)
-        self.assertIn(
-            "hotdesk: the Docker images of this session are not saved: the VM could not "
-            "finish them (Docker has not stopped properly). The next one starts with "
-            "those from before\n",
-            stderr,
-        )
-        self.assertEqual(stderr.count("\n"), 1, stderr)
+        """
+        replace = """
+            replace() {
+                printf '#!/bin/sh\\n%s\\n' "$2" | sudo tee "/usr/local/bin/$1" > /dev/null
+                sudo chmod +x "/usr/local/bin/$1"
+            }
+        """
+        # Nobody wants to wait for a minute here.
+        hangs = f"""{replace}
+            replace systemctl 'sleep 100'
+            replace timeout 'shift; exec /usr/bin/timeout 1 "$@"'
+        """
+        for name, script, reason in (
+            ("killed", killed, "Docker has not stopped properly"),
+            ("hangs", hangs, "it took too long"),
+            (
+                "silent",
+                f"{replace} replace systemctl 'exit 1'",
+                "the service has not stopped",
+            ),
+        ):
+            with self.subTest(name):
+                process = self.start(f"""
+                    docker tag small new
+                    echo {name} > rust/target/file
+                    {script}
+                    echo ready; read -r _
+                """)
+                stderr = self.end(process)
+                self.assertIn(
+                    "hotdesk: the Docker images of this session are not saved: the VM could not "
+                    f"finish them ({reason}). The next one starts with those from before\n",
+                    stderr,
+                )
+                self.assertEqual(stderr.count("\n"), 1, stderr)
         output = self.use(f"{self.IMAGES}; cat rust/target/file")
-        self.assertEqual(output, "small\nnew\n")
+        self.assertEqual(output, "small\nsilent\n")
 
 
 class DockerInDevShell(DevShellTest):
