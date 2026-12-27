@@ -14,6 +14,7 @@ mod inputs;
 mod list;
 mod projects;
 mod question;
+mod sessions;
 mod settings;
 mod trust;
 
