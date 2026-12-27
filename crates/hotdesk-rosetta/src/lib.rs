@@ -47,20 +47,6 @@ pub fn rosetta(enable: bool, require: bool, check: impl FnOnce() -> Result<()>) 
 mod tests {
     use super::*;
     use anyhow::bail;
-    #[cfg(target_os = "macos")]
-    use std::process::Command;
-
-    #[test]
-    #[cfg(target_os = "macos")]
-    fn a_kernel_without_support_is_mentioned() {
-        // Macs do not have this folder either.
-        for (required, status) in [(true, 1), (false, 0)] {
-            let script = format!("set -eu\n{ENABLE}enable_rosetta {required} {TAG}\n");
-            let output = Command::new("sh").arg("-c").arg(script).output().unwrap();
-            assert_eq!(output.status.code(), Some(status));
-            assert!(output.stderr.starts_with(b"the VM has no Rosetta"));
-        }
-    }
 
     #[test]
     fn nothing_happens_if_it_is_off() {

@@ -8136,6 +8136,13 @@ class Kvm(ConfigurationTest):
         sudo udevadm trigger --settle /dev/kvm
         create_vm
         cat /sys/kernel/mm/transparent_hugepage/enabled /sys/kernel/mm/transparent_hugepage/shmem_enabled
+        # Another kernel may not have it.
+        sudo rm /dev/kvm
+        for required in true false; do
+            sudo sed -n '/^enable_kvm() {/,/^enable_kvm [a-z]/p' /run/hotdesk/setup |
+                sed "s/^enable_kvm [a-z]*/enable_kvm $required/" | sudo sh -eu 2>&1
+            echo "status $?"
+        done
     """
     WITHOUT = """
         sudo ls /dev/kvm 2> /dev/null || echo no KVM
@@ -8191,6 +8198,10 @@ class Kvm(ConfigurationTest):
                         "created",
                         "always [madvise] never",
                         "always within_size [advise] never deny force",
+                        "the VM has no KVM: its kernel does not offer it",
+                        "status 1",
+                        "the VM has no KVM: its kernel does not offer it",
+                        "status 0",
                     ],
                 )
 
@@ -8266,7 +8277,17 @@ class Rosetta(ConfigurationTest):
         sudo systemctl restart systemd-binfmt
         ls /proc/sys/fs/binfmt_misc/other
         ./program
+        # Another kernel may not support it.
+        sudo mount -t tmpfs none /proc/sys/fs
+        for required in true false; do
+            sudo sed -n '/^enable_rosetta() {/,/^enable_rosetta [a-z]/p' /run/hotdesk/setup |
+                sed "s/^enable_rosetta [a-z]*/enable_rosetta $required/" | sudo sh -eu 2>&1
+            echo "status $?"
+        done
     """
+    NO_SUPPORT = (
+        b"the VM has no Rosetta: its kernel cannot start programs with another one\n"
+    )
     WITHOUT = """
         ./program 2> /dev/null || echo "status $?"
         ls -d /run/rosetta /etc/binfmt.d/rosetta.conf 2> /dev/null
@@ -8295,8 +8316,13 @@ class Rosetta(ConfigurationTest):
                 self.file.write_text(content)
                 result = self.session(self.SCRIPT, *options)
                 runs, other = b"it runs\n", b"/proc/sys/fs/binfmt_misc/other\n"
+                missing = b"".join(
+                    self.NO_SUPPORT + status
+                    for status in (b"status 1\n", b"status 0\n")
+                )
                 self.assertEqual(
-                    (result.stdout, result.stderr), (runs * 3 + other + runs, b"")
+                    (result.stdout, result.stderr),
+                    (runs * 3 + other + runs + missing, b""),
                 )
 
     def test_it_is_off_by_default(self):
