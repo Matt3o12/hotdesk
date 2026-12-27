@@ -113,6 +113,11 @@ The folder that contains `secretsDir`, usually `~/.local/state`, has to exist, b
 After a login, the link only works once agenix has run. The decrypted secrets themselves stay in the temporary
 folder that agenix uses by default.
 
+## What is planned
+
+[Antigravity](../agents/antigravity/installing.md#home-manager) will get the same options as Claude Code, together with
+support for the agent itself.
+
 ## Later
 
 - Dedicated NixOS and nix-darwin modules, if they offer capabilities beyond Home Manager

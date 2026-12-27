@@ -14,6 +14,10 @@ Every agent integration follows the same model:
 hotdesk [installs agents](installing.md) separately from the VM image and keeps them up to date. You can also choose
 an exact version or your own Nix package.
 
+## What is planned
+
+[Antigravity](antigravity/overview.md), Google's agent for Gemini and Claude models, is the next agent.
+
 ## Later
 
 - Support for additional coding agents

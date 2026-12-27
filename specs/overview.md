@@ -82,6 +82,8 @@ interfering with another agent. It is not a security barrier against a malicious
 The next planned feature is a [network sandbox](networking/sandbox.md) that restricts VMs to allowed hosts and
 lets them use credentials [without seeing the secret](networking/secrets.md).
 
+[Antigravity](agents/antigravity/overview.md) is planned as the second agent, with Gemini and Claude models.
+
 Everything else listed under "Later" in the specs is an idea, not a commitment.
 
 ## Later
