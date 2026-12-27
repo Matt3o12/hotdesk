@@ -32,7 +32,7 @@ pub use crate::{
     key::Key,
     layer::Layer,
     memory::Memory,
-    profile::{Chosen, Limits, Profiles, is_name},
+    profile::{Agent, Chosen, Limits, Profiles, is_name},
 };
 
 /// Where a setting comes from.

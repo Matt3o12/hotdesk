@@ -16,7 +16,7 @@ It is planned that [`hotdesk exec`](exec.md) opens a shell in a session that alr
 By default, a plain shell receives no agent login, state, or environment variables, preventing accidental use
 of the wrong account. If the configuration sets an agent variable, hotdesk warns that it is omitted. You can
 still log in and start an agent manually inside the shell, and it will still be informed that it is running in
-a VM.
+a VM. Its version is the one of the built-in profile.
 
 ## With a profile
 

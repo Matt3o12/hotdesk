@@ -30,7 +30,7 @@ use hotdesk_variables::Wanted;
 use hotdesk_vm::{Backend, check_devices};
 
 use crate::{
-    backend, caches,
+    agent, backend, caches,
     cli::Cli,
     configuration::{ANY_HOME, Configuration, check_global, check_project, read_any_global},
     dev_shell::WITHOUT,
@@ -443,6 +443,10 @@ impl Session<'_> {
             );
         }
 
+        if let Err(error) = agent::check(configuration) {
+            report.problem("agent", &error);
+        }
+
         let mut account = None;
         let mut outcome = self.refusal();
         // What does not fit to this project is no mistake then.
@@ -651,7 +655,7 @@ impl Session<'_> {
             let builds = caches::builds_folder(self.settings, folders);
             let rules = [docker, nix(config, Some(builds))].concat();
             let inputs = Inputs::new(config, self.settings, folders, state, git, rules)?;
-            inputs.plan(&[])
+            inputs.plan(&[], &[])
         };
         let mut config = self.configuration.config.clone();
         if !self.has_project {
@@ -666,7 +670,7 @@ impl Session<'_> {
             claude,
             ..
         } = planned;
-        if let Err(error) = check_devices(plan.mounts.len(), plan.kept().len()) {
+        if let Err(error) = check_devices(plan.mounts.len(), plan.kept().len() + agent::DISKS) {
             report.problem("folders", &error);
         }
         report.warnings(topic, warnings);
@@ -738,6 +742,9 @@ fn check_contents(cli: &Cli, file: &Path, report: &mut Report) {
         match Configuration::from_global(cli, profile, file) {
             Ok(configuration) => {
                 has_limits |= configuration.limits.is_some();
+                if let Err(error) = agent::check_text(&configuration) {
+                    report.problem("agent", &error);
+                }
                 check_folders(&configuration, report);
                 if let Err(error) = check_memory(configuration.config.memory.value.mib()) {
                     report.problem(RESOURCES, &error);
@@ -798,7 +805,7 @@ fn check_config(config: &Config, claude: &[Rule]) -> Result<()> {
     ];
     let plan = Plan::new(rules.concat())?;
     // Every session sees at least the project and what Nix has built.
-    check_devices(2, plan.kept().len())?;
+    check_devices(2, plan.kept().len() + agent::DISKS)?;
     hotdesk_ssh::check_variables(&plan.variables)
 }
 
@@ -828,6 +835,7 @@ mod tests {
              [caches]\na = \"target\"\nb = \"~/.b\"\nc = \"/somewhere/target\"\n\
              d = { path = \"d\", key = \":worktree\" }\ne = { path = \"e\", key = \"work\" }",
             "cpus = 100000\nmemory = \"9999G\"\n[kvm]\nenable = true",
+            "[profiles.claude]\npackage = \"/nix/store/00000000000000000000000000000000-missing\"",
             "[project-groups]\na = [\"~/a\", \"/missing\"]\n[profiles.work]\ninherits = \"claude\"\n\
              state = \"/missing\"\nallowed-in = [\"a\"]",
         ] {
@@ -891,6 +899,7 @@ mod tests {
             "[caches]\na = \"/x/../y\"",
             "[caches]\na = \"/x/.git\"",
             "[caches]\na = { path = \"a\", key = \":all\" }",
+            "[profiles.claude]\npackage = \"/usr\"",
         ] {
             let found = found(&content(line));
             assert!(
@@ -942,8 +951,8 @@ mod tests {
             });
             format!("[caches]\n{}", caches.collect::<String>())
         };
-        assert_eq!(found(&content(20)), []);
-        let found = found(&content(21));
+        assert_eq!(found(&content(19)), []);
+        let found = found(&content(20));
         assert!(
             found.len() == 1 && found[0].1.contains("at most 22"),
             "{found:?}"

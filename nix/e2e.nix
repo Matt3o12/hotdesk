@@ -2,6 +2,7 @@
 # build nor a hosted CI runner can do.
 {
   lib,
+  pkgs,
   stdenv,
   writeShellApplication,
   gitMinimal,
@@ -11,6 +12,8 @@
   vfkit,
   hotdesk,
   vm-image,
+  # The packages of nixpkgs for VMs
+  guestPkgs,
 }:
 
 let
@@ -39,6 +42,23 @@ let
     printf '#!%s\necho "skill runs"\n' "$SHELL" > $out/scripts/run
     chmod +x $out/scripts/run
   '';
+  # Stand-ins for a package with an agent. They depend on something that neither the image nor the host has.
+  agents = {
+    package = agent guestPkgs;
+    # Does not run in a VM of a Mac
+    ofHost = agent pkgs;
+  };
+  agent =
+    pkgs:
+    let
+      dependency = pkgs.runCommandLocal "hotdesk-e2e-dependency" { } "echo 'from a package' > $out";
+    in
+    pkgs.runCommandLocal "claude-code-0.1.0" { } ''
+      mkdir -p $out/bin
+      ln -s ${pkgs.hello}/bin/hello $out/bin/other
+      printf '#!%s\ncat ${dependency}; ${pkgs.hello}/bin/hello "$@"\n' ${pkgs.runtimeShell} > $out/bin/claude
+      chmod +x $out/bin/claude
+    '';
 in
 writeShellApplication {
   name = "hotdesk-e2e";
@@ -50,6 +70,7 @@ writeShellApplication {
   text = ''
     export HOTDESK=${lib.getExe hotdesk} HOTDESK_E2E_IMAGE=${vm-image}
     export HOTDESK_E2E_TOOLS=${hotdesk.tools} HOTDESK_E2E_CLAUDE=${files}
+    export HOTDESK_E2E_PACKAGE=${agents.package} HOTDESK_E2E_PACKAGE_OF_HOST=${agents.ofHost}
     ${lib.optionalString stdenv.hostPlatform.isDarwin ''
       # The one without hotdesk's patches
       export HOTDESK_E2E_PLAIN_VFKIT=${lib.getExe vfkit}

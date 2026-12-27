@@ -5920,6 +5920,121 @@ class ConfigurationTest(ProjectTest):
         )
 
 
+class AgentPackage(ConfigurationTest):
+    """An agent from the Nix store of the host. A small program stands in for it."""
+
+    PACKAGE = os.environ["HOTDESK_E2E_PACKAGE"]
+    PREPARING = "preparing /nix/store/"
+
+    def setUp(self):
+        super().setUp()
+        shutil.rmtree(CACHE / "agents", ignore_errors=True)
+        self.project = self.folder("project")
+        self.choose(self.PACKAGE)
+
+    def choose(self, package):
+        self.global_file.write_text(f'[profiles.claude]\npackage = "{package}"\n')
+
+    def use(self, script="claude", *options):
+        """Runs a script in a VM. Returns its output, and whether hotdesk has prepared the package."""
+        command = ("shell", "-ec", script)
+        result = run(*options, *command, cwd=self.project, env=self.variables())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        stderr = result.stderr.decode()
+        self.assertEqual(stderr.count("\n"), stderr.count(self.PREPARING), stderr)
+        return result.stdout.decode(), self.PREPARING in stderr
+
+    def test_it_is_prepared_once(self):
+        expected = "from a package\nHello, world!\n"
+        self.assertEqual(self.use(), (expected, True))
+        self.assertEqual(self.use(), (expected, False))
+        # Without the shell
+        result = run("claude", "-g", "hi", cwd=self.project, env=self.variables())
+        self.assertEqual(result.stdout.decode(), "from a package\nhi\n", result.stderr)
+
+    def test_profiles_inherit_it(self):
+        self.folder("home/other")
+        with self.global_file.open("a") as file:
+            file.write('[profiles.other]\ninherits = "claude"\nstate = "~/other"\n')
+        output, _ = self.use("claude", "--profile", "other")
+        self.assertIn("from a package", output)
+
+    def test_the_vm_only_sees_what_it_needs(self):
+        others = [os.environ["HOTDESK"], os.environ["HOTDESK_E2E_TOOLS"]]
+        script = f"""
+            for path in {" ".join(others)}; do [ ! -e "$path" ]; done
+            nix path-info -r {self.PACKAGE}
+        """
+        output, _ = self.use(script)
+        self.assertIn(self.PACKAGE, output.splitlines())
+        self.assertIn("hotdesk-e2e-dependency", output)
+
+    def test_nix_keeps_it(self):
+        script = "nix-collect-garbage > /dev/null 2>&1; nix-store --verify > /dev/null 2>&1; claude"
+        self.assertIn("from a package", self.use(script)[0])
+
+    def test_a_session_cannot_change_it(self):
+        script = f"""
+            for path in {self.PACKAGE}/bin/claude /opt/hotdesk/agent/store/*/bin/claude; do
+                if sudo sh -c 'echo changed > "$1"' sh "$path" 2> /dev/null; then exit 1; fi
+            done
+            # Root can write to its own copy of the disk, but nobody else gets that.
+            disk=$(findmnt -no SOURCE /opt/hotdesk/agent)
+            sudo dd if=/dev/zero of="$disk" bs=1M count=8 conv=fsync 2> /dev/null || :
+            sudo ln -sf /bin/false /usr/local/bin/claude
+        """
+        self.use(script)
+        output, prepared = self.use()
+        self.assertIn("from a package", output)
+        self.assertFalse(prepared)
+
+    def test_two_at_once(self):
+        command = ("shell", "-c", "claude")
+        started = [
+            start(*command, cwd=self.project, env=self.variables()) for _ in range(2)
+        ]
+        results = [process.communicate(timeout=2 * TIMEOUT) for process in started]
+        for stdout, stderr in results:
+            self.assertIn(b"from a package", stdout, stderr)
+        count = sum(self.PREPARING in stderr.decode() for _, stderr in results)
+        self.assertEqual(count, 1)
+
+    def test_running_sessions_do_not_need_the_original(self):
+        script = "echo started; read -r _; claude"
+        process = start(
+            *("shell", "-c", script), cwd=self.project, env=self.variables()
+        )
+        self.assertEqual(process.stdout.readline(), b"started\n")
+        shutil.rmtree(CACHE / "agents")
+        stdout, _ = process.communicate(b"\n", timeout=TIMEOUT)
+        self.assertIn(b"from a package", stdout)
+
+    def test_what_cannot_be_used(self):
+        missing = "/nix/store/00000000000000000000000000000000-missing"
+        cases = [
+            ("/usr", "is not a package in the Nix store"),
+            (f"{self.PACKAGE}/bin", "is not a package in the Nix store"),
+            (missing, "does not exist"),
+            # There is no agent in it.
+            (os.environ["HOTDESK_E2E_TOOLS"], "claude"),
+        ]
+        if IS_MAC:
+            of_host = os.environ["HOTDESK_E2E_PACKAGE_OF_HOST"]
+            cases.append((of_host, "Linux"))
+        for package, message in cases:
+            with self.subTest(package):
+                self.choose(package)
+                self.assert_refused(message, cwd=self.project, env=self.variables())
+                result = run("doctor", cwd=self.project, env=self.variables())
+                self.assertEqual(result.returncode, 1)
+                (line,) = [
+                    line
+                    for line in result.stdout.decode().splitlines()
+                    if line.startswith("problem") and "agent" in line
+                ]
+                self.assertIn(package, result.stdout.decode(), line)
+
+
 class Configured(ConfigurationTest):
     def test_a_session_gets_what_the_files_say(self):
         main = self.repository()

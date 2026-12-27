@@ -122,8 +122,9 @@ impl<'a> Inputs<'a> {
         })
     }
 
-    /// Reads the rest and combines everything. `programs` are those of the dev shell.
-    pub fn plan(&self, programs: &[String]) -> Result<Planned> {
+    /// Reads the rest and combines everything. `programs` are those of the dev shell, and `agent` is what installs the
+    /// agent.
+    pub fn plan(&self, programs: &[String], agent: &[Rule]) -> Result<Planned> {
         let variables = self.variables.find(env::vars_os(), &|file, max| {
             self.reader.open(file, max)?.read()
         })?;
@@ -144,6 +145,7 @@ impl<'a> Inputs<'a> {
             self.files.rules()?,
             self.caches.clone(),
             self.extensions.clone(),
+            agent.to_vec(),
         ]
         .concat();
         let Combined {

@@ -45,6 +45,10 @@ and also warns if a [forwarded variable](../host-configuration/variables.md) is 
 The built-in `claude` profile mirrors running Claude directly on the host, using its default
 [state folder](../agents/claude/overview.md) and [environment variables](../agents/claude/login.md).
 
+## Agent version
+
+A profile can also [choose the version](../agents/installing.md#choosing-one) of its agent.
+
 ## Disabling a profile
 
 ```toml

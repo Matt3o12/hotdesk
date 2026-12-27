@@ -1,0 +1,11 @@
+[Unit]
+Description=Tell Nix about the package that contains the agent
+# The host starts it if there is one. Programs that need the daemon meanwhile have to wait a moment.
+DefaultDependencies=no
+Before=nix-daemon.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+StandardInput=file:/opt/hotdesk/agent/registration
+ExecStart=/usr/local/bin/nix-store --load-db

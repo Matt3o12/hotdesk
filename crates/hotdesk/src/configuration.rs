@@ -13,7 +13,8 @@ use std::{
 
 use anyhow::{Context, Error, Result, anyhow, bail, ensure};
 use hotdesk_config::{
-    Chosen, Config, Global, Layer, Limits, Profiles, Setting, Source, Switch, Variable, resolve,
+    Agent, Chosen, Config, Global, Layer, Limits, Profiles, Setting, Source, Switch, Variable,
+    resolve,
 };
 use hotdesk_dev_shell::Choice;
 use hotdesk_folders::{Added, Folders, real};
@@ -51,7 +52,10 @@ pub struct Configuration {
     pub left_out: Vec<String>,
     /// The folder with the agent's state, if the profile names one
     pub state: Option<PathBuf>,
-    /// The same for all profiles, with whether the user has defined it, see [`Profiles::states`]
+    /// Which version of the agent the session gets, and where that is written. A shell without a profile gets the same
+    /// as the built-in one.
+    pub agent: Option<(Agent, Source)>,
+    /// The folders with the state of all profiles, with whether the user has defined it, see [`Profiles::states`]
     pub states: Vec<(Option<PathBuf>, bool)>,
     /// Whether the user has defined the profile. It then gets no variables of the agent from the host, unless the
     /// configuration names them.
@@ -149,6 +153,7 @@ impl Configuration {
             profile: None,
             left_out: Vec::new(),
             state: None,
+            agent: None,
             states: Vec::new(),
             is_own_profile: false,
             limits: None,
@@ -158,6 +163,14 @@ impl Configuration {
         // From general to specific
         let profiles = configuration.add_global(home)?;
         configuration.states = profiles.states().collect();
+        let agent = profiles.agent(profile.map(|(name, _)| name));
+        configuration.agent = agent.map(|(agent, name)| {
+            let source = Source::Profile {
+                name: name.to_owned(),
+                file: configuration.files.global.clone(),
+            };
+            (agent.clone(), source)
+        });
         if let Some((name, is_agent)) = profile {
             let chosen = profiles.choose(name).map_err(|error| {
                 if is_agent {
@@ -442,6 +455,12 @@ impl Configuration {
                 } else {
                     "only those that are named below"
                 }
+            ));
+        }
+        if let Some((Agent::Package(package), source)) = &self.agent {
+            lines.push(format!(
+                "# Package of the agent: {} ({source})",
+                package.display()
             ));
         }
         if let Some(Limits { allowed_in, ask_in }) = &self.limits {

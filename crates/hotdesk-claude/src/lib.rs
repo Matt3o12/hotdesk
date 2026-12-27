@@ -38,6 +38,9 @@ pub use crate::{
     command::Programs,
 };
 
+/// What users and packages call the program
+pub const PROGRAM: &str = "claude";
+
 const VARIABLE: &str = "CLAUDE_CONFIG_DIR";
 const SETTINGS: &str = "settings.json";
 

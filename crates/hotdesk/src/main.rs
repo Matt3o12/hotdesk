@@ -1,3 +1,4 @@
+mod agent;
 mod backend;
 mod caches;
 mod cli;
@@ -21,7 +22,7 @@ use std::{
     ffi::OsString,
     io::{Write, stdout},
     process::ExitCode,
-    thread,
+    thread::{self, JoinHandle},
 };
 
 use anyhow::{Context, Result};
@@ -98,8 +99,7 @@ fn start(cli: &Cli) -> Result<Outcome> {
 }
 
 /// Runs a command in a VM.
-fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
-    let Program { is_agent, command } = program;
+fn run(cli: &Cli, Program { is_agent, command }: &Program, settings: &Settings) -> Result<Outcome> {
     let configuration = Configuration::load(cli, &settings.home)?;
     let config = &configuration.config;
     let folders = folders(&configuration, &configuration.added, true, settings)?;
@@ -107,6 +107,7 @@ fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
     for message in configuration.notices(&|name| env::var_os(name)) {
         notice(message);
     }
+    agent::check(&configuration)?;
     // A dev shell can take minutes. Find out before that whether the rest is possible.
     let state = state(&configuration, settings, &folders)?;
     let state = state.as_ref();
@@ -144,32 +145,33 @@ fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
         check: &|folder| folders.usable(folder, state_folder),
     };
     loop {
+        let agent = match agent::get(&configuration, settings, &signals)? {
+            Ok(agent) => agent,
+            Err(signal) => return Ok(Outcome::Stopped(signal)),
+        };
         let shell = dev_shell::get(&wish, &settings.home, &settings.git, &setup, &signals)?;
         let (disk, programs) = match shell {
             DevShell::Plain => (None, Vec::new()),
             DevShell::Ready { disk, programs } => (Some(disk), programs),
             DevShell::Stopped(signal) => return Ok(Outcome::Stopped(signal)),
         };
-        let planned = inputs.plan(&programs)?;
+        let planned = inputs.plan(&programs, &agent.rules)?;
         for warning in planned.uncertain_warnings.iter().chain(&planned.warnings) {
             notice(warning);
         }
         let Planned { plan, .. } = planned;
         // In a shell, nobody knows whether Claude has asked the user.
         let question = planned.trust_question.filter(|_| *is_agent);
-
-        // The start does not wait for this.
-        let cache = settings.cache.clone();
-        let cleaning = thread::spawn(move || dev_shell::clean(&cache));
-        let command = if disk.is_some() && *is_agent {
-            hotdesk_dev_shell::inside(command.clone())
-        } else {
-            command.clone()
+        let cleaning = clean(settings);
+        let command = match disk {
+            Some(_) if *is_agent => hotdesk_dev_shell::inside(command.clone()),
+            _ => command.clone(),
         };
         let result = hotdesk_session::run(
             &Setup {
                 newcomer: Some(newcomer.clone()),
                 prepared: disk,
+                programs: agent.programs,
                 nested,
                 translator,
                 command,
@@ -190,15 +192,9 @@ fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
         if signals.is_over() {
             return result;
         }
-        if let Ok(Err(error)) = cleaning.join() {
-            // This does not affect the session.
-            notice(format!("cannot delete old dev shells: {error:#}"));
-        }
+        finish_cleaning(cleaning);
         if !matches!(&result, Err(error) if error.is::<DiskGone>()) {
-            caches::remove_old_worktrees(settings, &folders);
-            if let Some(builds) = &builds {
-                builds.shrink(&signals);
-            }
+            shrink(settings, &folders, builds.as_ref(), &signals);
             // A signal during the last steps counts like one before them.
             return match (result, signals.stop()) {
                 (Ok(_), Some(signal)) => Ok(Outcome::Stopped(signal)),
@@ -207,6 +203,34 @@ fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
         }
         // Another hotdesk has cleaned up at the wrong moment.
         wish.refresh = false;
+    }
+}
+
+/// Deletes what later sessions of this project do not need.
+fn shrink(
+    settings: &Settings,
+    folders: &Folders,
+    builds: Option<&caches::Builds>,
+    signals: &Signals,
+) {
+    caches::remove_old_worktrees(settings, folders);
+    if let Some(builds) = builds {
+        builds.shrink(signals);
+    }
+}
+
+/// Deletes what is no longer needed. The start does not wait for this.
+fn clean(settings: &Settings) -> JoinHandle<Result<()>> {
+    let cache = settings.cache.clone();
+    thread::spawn(move || dev_shell::clean(&cache).and(agent::clean(&cache)))
+}
+
+/// Waits for it. A failure does not affect the session.
+fn finish_cleaning(cleaning: JoinHandle<Result<()>>) {
+    if let Ok(Err(error)) = cleaning.join() {
+        notice(format!(
+            "cannot delete old dev shells and agents: {error:#}"
+        ));
     }
 }
 
@@ -309,6 +333,7 @@ fn setup<'a>(
         delay: config.dialogs.delay.value.duration(),
         // Only the session needs these.
         newcomer: None,
+        programs: None,
         nested: false,
         translator: None,
         command: Vec::new(),

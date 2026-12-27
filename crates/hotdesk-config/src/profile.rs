@@ -19,6 +19,7 @@ table!(Table {
     state: Option<HostPath>,
     allowed_in: Option<Vec<String>>,
     ask_in: Option<Vec<String>>,
+    package: Option<PathBuf>,
 });
 
 /// A profile as it is in the file
@@ -34,7 +35,15 @@ struct Profile {
     state: Option<PathBuf>,
     allowed_in: Option<Vec<String>>,
     ask_in: Option<Vec<String>>,
+    agent: Option<Agent>,
     layer: Layer,
+}
+
+/// Which version of the agent a session gets
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Agent {
+    /// A package in the host's Nix store, as the user has written it
+    Package(PathBuf),
 }
 
 /// The project groups in which a profile starts.
@@ -79,7 +88,8 @@ impl Profiles {
         let mut profiles = Self::default();
         for (name, ProfileTable(table)) in tables {
             check_name("profile", &name)?;
-            let (layer, inherits, enable, state, allowed_in, ask_in) = table.split(folder, home);
+            let (layer, inherits, enable, state, allowed_in, ask_in, package) =
+                table.split(folder, home);
             if name == BUILT_IN {
                 ensure!(
                     inherits.is_none(),
@@ -97,6 +107,7 @@ impl Profiles {
                 state: state.map(|path| path.resolve(folder, home)),
                 allowed_in,
                 ask_in,
+                agent: package.map(Agent::Package),
                 layer,
             };
             profiles.0.insert(name, profile);
@@ -159,6 +170,14 @@ impl Profiles {
         states
             .filter(|(is_disabled, state, _)| !is_disabled || state.is_some())
             .map(|(_, state, is_own)| (state, is_own))
+    }
+
+    /// What the user has chosen for this profile, with the name of the profile that says so. Without a name, it is the one
+    /// that is built in, also if that is disabled.
+    pub fn agent(&self, name: Option<&str>) -> Option<(&Agent, &str)> {
+        let profiles = self.with_ancestors(name.unwrap_or(BUILT_IN)).ok()?;
+        let mut profiles = profiles.into_iter();
+        profiles.find_map(|(name, profile)| Some((profile.agent.as_ref()?, name)))
     }
 
     /// Fails if there is no such profile, or if it is disabled.
@@ -331,6 +350,28 @@ mod tests {
             states("[claude]\nstate = \"/a\"\n[own]\ninherits = \"claude\""),
             [named("/a", false), named("/a", true)]
         );
+    }
+
+    #[test]
+    fn the_agent_is_inherited() {
+        let profiles = profiles(
+            r#"
+            [claude]
+            enable = false
+            package = "/a"
+            [child]
+            inherits = "claude"
+            [own]
+            inherits = "child"
+            package = "/b"
+            "#,
+        )
+        .unwrap();
+        let (a, b) = (Agent::Package("/a".into()), Agent::Package("/b".into()));
+        assert_eq!(profiles.agent(None), Some((&a, "claude")));
+        assert_eq!(profiles.agent(Some("child")), Some((&a, "claude")));
+        assert_eq!(profiles.agent(Some("own")), Some((&b, "own")));
+        assert_eq!(Profiles::default().agent(None), None);
     }
 
     #[test]

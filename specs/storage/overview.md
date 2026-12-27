@@ -10,8 +10,10 @@ is stored on the host:
 | [Docker images](docker.md)                        | Test databases, base images   | All worktrees of a repository                          | On next session start           |
 | [Nix builds](nix.md)                              | Outputs of `nix build`        | All worktrees of a repository                          | Immediately                     |
 
+[Installed agents](../agents/installing.md) are stored as well. They come from the host and never from a VM.
+
 Everything stored here is disposable cache data, never the only copy of user work. Deleting it only makes the
-next startup or build slower. hotdesk prunes old dev shells automatically, and you can
+next startup or build slower. hotdesk prunes old dev shells and agents automatically, and you can
 [delete](cleanup.md) everything else at any time. Files that must not be lost belong in a
 [mounted folder](../vm/mounts.md) such as the project itself.
 

@@ -57,6 +57,7 @@
           e2e = pkgs.callPackage ./nix/e2e.nix {
             hotdesk = self.packages.${system}.default;
             inherit vm-image;
+            guestPkgs = nixpkgs.legacyPackages.${guests.${system}};
           };
         }
       )) (lib.genAttrs (lib.attrValues guests) vmPackages);

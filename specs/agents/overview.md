@@ -11,7 +11,8 @@ Every agent integration follows the same model:
   user can enable.
 - Multiple accounts and configurations are supported through [profiles](../configuration/profiles.md).
 
-It is planned to [install agents](installing.md) separately from the VM image, so that you choose their version.
+You can [choose the version](installing.md) of an agent with a Nix package. It is planned to download agents as well,
+so that the VM image contains none.
 
 ## Later
 

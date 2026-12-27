@@ -99,6 +99,8 @@ pub struct Setup<'a> {
     pub current: PathBuf,
     /// What the VM receives from the host.
     pub plan: &'a Plan,
+    /// A disk with programs for the session. The VM gets a clone, like with [`Setup::prepared`].
+    pub programs: Option<Programs>,
     /// Something to find out at the end.
     pub question: Option<Question<'a>>,
     /// The ports of the VM that are available on the host from the start, each of them once. A VM that only prepares its
@@ -110,6 +112,15 @@ pub struct Setup<'a> {
     pub delay: Duration,
     /// The disks for what the plan keeps. They are not used if there are none.
     pub caches: Option<Caches<'a>>,
+}
+
+/// A disk that something in [`Setup::plan`] looks for in the VM
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Programs {
+    /// How the VM recognises it, with at most 20 characters
+    pub serial: &'static str,
+    /// The original on the host
+    pub disk: PathBuf,
 }
 
 /// Where the disks come from and go to that later sessions get again. There is one for each [`Kept`] of the plan.
@@ -217,7 +228,7 @@ pub fn system(cache: &Path, image: &Path, tools: &Tools) -> Result<String> {
     template(cache, image, tools).id()
 }
 
-/// The prepared disk of a [`Setup`] was deleted before the VM could start. Nothing has happened yet, so
+/// A disk that a [`Setup`] names was deleted before the VM could start. Nothing has happened yet, so
 /// another one can be used.
 #[derive(Debug)]
 pub struct DiskGone;
@@ -605,6 +616,32 @@ fn clone_prepared(original: &Path, disk: &Path) -> Result<()> {
     })
 }
 
+/// The disks for a session besides that of the system. Those for `kept` come first, in the same order.
+fn extra_disks<'a>(
+    setup: &'a Setup,
+    caches: Option<&'a Caches>,
+    kept: &[Kept<'a>],
+) -> Vec<Extra<'a>> {
+    let mut extra = Vec::new();
+    if let Some(caches) = caches {
+        for (position, &kept) in kept.iter().enumerate() {
+            extra.push(Extra {
+                file: format!("caches-{position}.img"),
+                serial: Some(hotdesk_setup::cache_disk(position)),
+                create: Box::new(move |disk| (caches.open)(kept, disk)),
+            });
+        }
+    }
+    if let Some(Programs { serial, disk }) = &setup.programs {
+        extra.push(Extra {
+            file: "programs.img".to_owned(),
+            serial: Some((*serial).to_owned()),
+            create: Box::new(move |target| clone_prepared(disk, target)),
+        });
+    }
+    extra
+}
+
 fn run_in_vm(
     setup: &Setup,
     signals: &Signals,
@@ -619,19 +656,11 @@ fn run_in_vm(
     );
     let title = caches.map(|_| title(&kept));
     let title = title.as_deref();
-    let mut extra = Vec::new();
-    if let Some(caches) = caches {
-        for (position, &kept) in kept.iter().enumerate() {
-            extra.push(Extra {
-                file: format!("caches-{position}.img"),
-                serial: Some(hotdesk_setup::cache_disk(position)),
-                create: Box::new(move |disk| (caches.open)(kept, disk)),
-            });
-        }
-    }
+    let extra = extra_disks(setup, caches, &kept);
     let prestart = Prestart::new(setup, &extra, signals)?;
     let cache_disks: Vec<_> = extra
         .iter()
+        .take(kept.len())
         .map(|extra| CacheDisk {
             path: prestart.run.path().join(&extra.file),
         })

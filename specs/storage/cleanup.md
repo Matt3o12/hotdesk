@@ -1,7 +1,8 @@
 # Freeing space
 
 `hotdesk cache` inspects and deletes persistent project data: caches, Docker images, and Nix builds. Prepared
-[dev shells](../dev-shells/preparing.md) are not included because hotdesk prunes old ones automatically.
+[dev shells](../dev-shells/preparing.md) and [installed agents](../agents/installing.md) are not included because
+hotdesk prunes old ones automatically.
 
 ```sh
 hotdesk cache                       # list stored data and disk usage
