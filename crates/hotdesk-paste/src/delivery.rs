@@ -452,7 +452,6 @@ impl Drop for Job {
 mod tests {
     use super::*;
     use rustix::event::{PollFd, PollFlags, Timespec, poll};
-    use std::{fs::Permissions, os::unix::fs::PermissionsExt};
     use tempfile::TempDir;
 
     fn wait(output: &ChildStdout, deadline: Instant) -> Wait {
@@ -544,8 +543,15 @@ mod tests {
 
         fn react_with(&mut self, clipboard: &str, user: &mut impl User) -> Reaction {
             let program = self.folder.path().join("clipboard");
-            fs::write(&program, format!("#!/bin/sh\n{clipboard}\n")).unwrap();
-            fs::set_permissions(&program, Permissions::from_mode(0o700)).unwrap();
+            // Another process writes it. Otherwise, a process that another test starts at the same time could still have
+            // it open for writing, and Linux does not run such a file.
+            let script = r#"printf '#!/bin/sh\n%s\n' "$2" > "$1" && chmod 700 "$1""#;
+            let mut writer = Command::new("sh");
+            writer
+                .args(["-c", script, "sh"])
+                .arg(&program)
+                .arg(clipboard);
+            assert!(writer.status().unwrap().success());
             let reaction = self.delivery.react(user);
             let copies = fs::read_dir(self.folder.path().join("copies"));
             let left = copies.map_or(0, Iterator::count);
