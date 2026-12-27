@@ -22,16 +22,15 @@ inside NixOS or nix-darwin.
 }
 ```
 
-`settings` uses the same schema as the [TOML file](overview.md#all-settings). If `settings` is empty, the
-module does not write a config file, leaving any manually managed file untouched. Configuration errors fail the
+`settings` uses the same schema as the [TOML file](overview.md#all-settings). If `settings` is empty and the
+module does not [choose a package](#claude-code) for Claude Code, it does not write a config file, leaving any
+manually managed file untouched. Configuration errors fail the
 build with the same diagnostics as `hotdesk doctor --config`, before anything is activated.
 
 macOS cannot build the Linux VM image natively and requires a [prebuilt image](../vm/image.md#building-it).
 Nix only fetches it from a binary cache if the builder used the exact same versions of hotdesk and its inputs.
 
 ## Claude Code
-
-**Planned, not yet implemented.**
 
 If you already install Claude Code with Home Manager, sessions use the same version without further
 configuration:
@@ -55,6 +54,12 @@ If `claude.enable` is off, the module does not choose a version. hotdesk can sti
 [downloads it](../agents/installing.md#download). The same happens if you set `claude.package = null`, or if
 `programs.claude-code.package` is `null`.
 
+If `settings` already sets `version` or `package` for the `claude` profile, that choice wins over the default. If
+you also set `claude.package` yourself, the build fails, because only one of them can count. The exception is
+`claude.package = null` together with a `version`, which chooses what hotdesk downloads.
+
+If you set `claude.package` while `claude.enable` is off, the build warns that the package has no effect.
+
 The VM always needs a Linux package. On a Mac, the module finds the Linux version in the same nixpkgs that your
 package comes from, however that nixpkgs reaches your configuration. On Linux, it uses your package as it is.
 
@@ -66,7 +71,8 @@ that case:
 programs.hotdesk.claude.package = pkgs.pkgsLinux.claude-code;
 ```
 
-The build also fails if you set a macOS package here. In both cases, the message suggests `pkgsLinux`.
+The build also fails if you set a macOS package here, or something that does not say which system it is for, such as
+a store path as text. In all these cases, the message suggests `pkgsLinux`.
 
 Claude Code is unfree, so the public Nix cache does not provide it. A Mac therefore needs a Linux builder or a
 private binary cache for the package, or `claude.package = null`.
