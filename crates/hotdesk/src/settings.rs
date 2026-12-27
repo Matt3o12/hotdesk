@@ -4,7 +4,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use hotdesk_claude_install::{Programs, SERVER, Vendor};
+use hotdesk_claude_install::{Host, Programs, SERVER, Vendor};
 use hotdesk_repository::Git;
 use hotdesk_session::Tools;
 
@@ -54,11 +54,13 @@ impl Settings {
             vendor: Vendor {
                 server: variable("HOTDESK_CLAUDE_SERVER")?.unwrap_or_else(|| SERVER.to_owned()),
                 key: path("HOTDESK_CLAUDE_KEY")?,
-                programs: Programs {
-                    curl: tool("curl"),
-                    zstd: tool("zstd"),
+                tools: Host {
+                    programs: Programs {
+                        curl: tool("curl"),
+                        zstd: tool("zstd"),
+                    },
+                    sqv: tool("sqv"),
                 },
-                sqv: tool("sqv"),
             },
             update_claude: tool("hotdesk-update-claude"),
             tools: Tools {

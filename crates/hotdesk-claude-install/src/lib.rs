@@ -13,20 +13,20 @@ use std::{
 
 use anyhow::{Context, Result};
 use hotdesk_agents::{Channel as Memory, Installed, Reason};
-use hotdesk_claude_release::Channel;
+use hotdesk_claude_release::{Channel, Releases};
 
 pub use hotdesk_agents::Progress as Turn;
-pub use hotdesk_claude_release::{SERVER, Vendor, Version, Wanted};
+pub use hotdesk_claude_release::{Host, SERVER, Vendor, Version, Wanted};
 pub use hotdesk_download::{Programs, Progress};
 
 /// Keeps these apart from agents that come from somewhere else.
 const SOURCE: &str = "claude";
 
 #[derive(Debug, Clone)]
-pub struct Installer {
+pub struct Installer<V = Vendor> {
     /// The folder for the agents of all sources
     pub agents: PathBuf,
-    pub vendor: Vendor,
+    pub vendor: V,
     pub mke2fs: PathBuf,
 }
 
@@ -48,7 +48,7 @@ pub struct Listener<'a> {
     pub progress: Progress<'a>,
 }
 
-impl Installer {
+impl<V: Releases> Installer<V> {
     /// The disk with what the user wants, if it is there. For a channel, this can be an older version.
     pub fn find(&self, wanted: &Wanted) -> Result<Option<PathBuf>> {
         match self.known(wanted) {
@@ -113,30 +113,6 @@ impl Installer {
         })
     }
 
-    /// Looks for a new version if it is time for that, and installs it. Does not wait for the result. `helper` is the
-    /// program of this crate.
-    pub fn update_in_background(&self, wanted: &Wanted, helper: &Path) -> Result<()> {
-        let Wanted::Channel(channel) = wanted else {
-            return Ok(());
-        };
-        if !self.memory(wanted).read().is_due() {
-            return Ok(());
-        }
-        let mut child = Command::new(helper)
-            .args(self.arguments(*channel))
-            .current_dir("/")
-            // It has nothing to do with the terminal, and goes on after the session.
-            .process_group(0)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .with_context(|| format!("cannot run {}", helper.display()))?;
-        // Only for a session that takes longer. Nobody waits for this thread.
-        thread::spawn(move || child.wait());
-        Ok(())
-    }
-
     /// Does the work of [`Installer::update_in_background`]. Remembers an error, because nobody sees it.
     pub fn update(&self, channel: Channel) -> Result<()> {
         let wanted = Wanted::Channel(channel);
@@ -158,13 +134,54 @@ impl Installer {
         self.install(&wanted, &listener).map(drop)
     }
 
+    fn installed(&self) -> Result<Installed> {
+        Installed::open(&self.agents, SOURCE)
+    }
+
+    fn memory(&self, wanted: &Wanted) -> Memory {
+        let name = match wanted {
+            Wanted::Exact(version) => version.as_str(),
+            Wanted::Channel(channel) => channel.name(),
+        };
+        Memory::new(&self.agents, &format!("{SOURCE}-{name}"))
+    }
+
+    /// The version that a session would use
+    fn known(&self, wanted: &Wanted) -> Option<String> {
+        match wanted {
+            Wanted::Exact(version) => Some(version.to_string()),
+            Wanted::Channel(_) => self.memory(wanted).read().version,
+        }
+    }
+}
+
+impl Installer {
+    /// Looks for a new version if it is time for that, and installs it. Does not wait for the result. `helper` is the
+    /// program of this crate.
+    pub fn update_in_background(&self, wanted: &Wanted, helper: &Path) -> Result<()> {
+        self.background_update(wanted, helper)
+            .map_or(Ok(()), run_in_background)
+    }
+
+    /// Nothing if it is not time for an update.
+    fn background_update(&self, wanted: &Wanted, helper: &Path) -> Option<Command> {
+        let Wanted::Channel(channel) = wanted else {
+            return None;
+        };
+        if !self.memory(wanted).read().is_due() {
+            return None;
+        }
+        let mut command = Command::new(helper);
+        command.args(self.arguments(*channel));
+        Some(command)
+    }
+
     /// For the program of this crate, see [`Installer::from_arguments`].
     fn arguments(&self, channel: Channel) -> [OsString; 8] {
         let Vendor {
             server,
             key,
-            programs,
-            sqv,
+            tools: Host { programs, sqv },
         } = &self.vendor;
         [
             channel.name().into(),
@@ -191,35 +208,32 @@ impl Installer {
             vendor: Vendor {
                 server: server.into_string().ok()?,
                 key: Some(key.into()).filter(|key: &PathBuf| !key.as_os_str().is_empty()),
-                programs: Programs {
-                    curl: curl.into(),
-                    zstd: zstd.into(),
+                tools: Host {
+                    programs: Programs {
+                        curl: curl.into(),
+                        zstd: zstd.into(),
+                    },
+                    sqv: sqv.into(),
                 },
-                sqv: sqv.into(),
             },
         };
         Some((installer, channel))
     }
+}
 
-    fn installed(&self) -> Result<Installed> {
-        Installed::open(&self.agents, SOURCE)
-    }
-
-    fn memory(&self, wanted: &Wanted) -> Memory {
-        let name = match wanted {
-            Wanted::Exact(version) => version.as_str(),
-            Wanted::Channel(channel) => channel.name(),
-        };
-        Memory::new(&self.agents, &format!("{SOURCE}-{name}"))
-    }
-
-    /// The version that a session would use
-    fn known(&self, wanted: &Wanted) -> Option<String> {
-        match wanted {
-            Wanted::Exact(version) => Some(version.to_string()),
-            Wanted::Channel(_) => self.memory(wanted).read().version,
-        }
-    }
+/// Starts a program that has nothing to do with the terminal, and goes on after the session.
+fn run_in_background(mut command: Command) -> Result<()> {
+    let mut child = command
+        .current_dir("/")
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .with_context(|| format!("cannot run {}", command.get_program().display()))?;
+    // Only for a session that takes longer. Nobody waits for this thread.
+    thread::spawn(move || child.wait());
+    Ok(())
 }
 
 fn reason(wanted: &Wanted) -> Reason {
@@ -232,114 +246,137 @@ fn reason(wanted: &Wanted) -> Reason {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, os::unix::fs::PermissionsExt, thread::sleep, time::Duration};
+    use std::{cell::Cell, fs};
 
+    use anyhow::ensure;
     use tempfile::TempDir;
 
-    /// A server with small programs. Scripts stand in for the programs that hotdesk needs, because none of them can be
-    /// expected where this is built.
-    struct Site {
-        folder: TempDir,
-        installer: Installer,
+    /// Stands in for the vendor. All exact versions exist.
+    struct Fake {
+        latest: Cell<Result<&'static str, &'static str>>,
+        is_offline: Cell<bool>,
+        requests: Cell<usize>,
+        agents: PathBuf,
+        /// Whether other sessions would have started an update during the last question for the newest version
+        was_due: Cell<bool>,
     }
 
-    impl Site {
+    impl Fake {
+        fn answer(&self) -> Result<()> {
+            self.requests.set(self.requests.get() + 1);
+            ensure!(!self.is_offline.get(), "no internet");
+            Ok(())
+        }
+    }
+
+    impl Releases for Fake {
+        fn newest(&self, _: Channel, _: &dyn Fn() -> bool) -> Result<Version> {
+            let memory = Memory::new(&self.agents, "claude-latest");
+            self.was_due.set(memory.read().is_due());
+            self.answer()?;
+            let version = self.latest.get().map_err(anyhow::Error::msg)?;
+            Ok(Version::parse(version).unwrap())
+        }
+
+        fn create_disk(
+            &self,
+            version: &Version,
+            target: &Path,
+            _: &Path,
+            started: &dyn Fn(u64),
+            _: Progress,
+        ) -> Result<()> {
+            self.answer()?;
+            started(7);
+            Ok(fs::write(target, version.as_str())?)
+        }
+    }
+
+    struct Setup {
+        _folder: TempDir,
+        installer: Installer<Fake>,
+    }
+
+    impl Setup {
         fn new() -> Self {
             let folder = tempfile::tempdir().unwrap();
-            let path = folder.path();
-            let script = |name: &str, text: &str| {
-                let file = path.join(name);
-                fs::write(&file, format!("#!/bin/sh\nset -e\n{text}\n")).unwrap();
-                fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
-                file
-            };
-            // The address is the last argument.
-            let curl = script(
-                "curl",
-                &format!(
-                    r#"for url; do :; done
-                    echo "$url" >> {0}/log
-                    [ ! -e {0}/offline ] || {{ echo "curl: (6) no internet" >&2; exit 6; }}
-                    file={0}/site/${{url#https://site/}}
-                    [ -e "$file" ] || {{ echo "curl: (22) The requested URL returned error: 404" >&2; exit 22; }}
-                    cat "$file""#,
-                    path.display()
-                ),
-            );
+            let agents = folder.path().join("agents");
             let installer = Installer {
-                agents: path.join("agents"),
-                mke2fs: "mke2fs".into(),
-                vendor: Vendor {
-                    server: "https://site".into(),
-                    key: None,
-                    programs: Programs {
-                        curl,
-                        zstd: script("zstd", r#"for file; do :; done; cat "$file""#),
-                    },
-                    // A signature is a copy of what it belongs to.
-                    sqv: script("sqv", r#"cmp "$4" "$5""#),
+                agents: agents.clone(),
+                mke2fs: "/missing/mke2fs".into(),
+                vendor: Fake {
+                    agents,
+                    was_due: Cell::new(false),
+                    latest: Cell::new(Ok("1.0.0")),
+                    is_offline: Cell::new(false),
+                    requests: Cell::new(0),
                 },
             };
-            Self { folder, installer }
-        }
-
-        fn write(&self, name: &str, content: &str) {
-            let file = self.folder.path().join("site").join(name);
-            fs::create_dir_all(file.parent().unwrap()).unwrap();
-            fs::write(file, content).unwrap();
-        }
-
-        fn publish(&self, version: &str) {
-            let binary =
-                format!(r#"{{"binary": "claude.zst", "size": 7, "checksum": "{CHECKSUM}"}}"#);
-            let manifest = format!(
-                r#"{{"version": "{version}", "platforms": {{"linux-arm64": {binary}, "linux-x64": {binary}}}}}"#
-            );
-            self.write(&format!("{version}/manifest.zst.json"), &manifest);
-            self.write(&format!("{version}/manifest.zst.json.sig"), &manifest);
-            for platform in ["linux-arm64", "linux-x64"] {
-                self.write(&format!("{version}/{platform}/claude.zst"), "program");
+            Self {
+                _folder: folder,
+                installer,
             }
         }
 
         fn install(&self, wanted: &str) -> Result<PathBuf> {
+            self.install_unless(false, wanted)
+        }
+
+        fn install_unless(&self, is_stopped: bool, wanted: &str) -> Result<PathBuf> {
             let listener = Listener {
                 waiting: &|| {},
                 started: &|_, _| {},
                 progress: Progress {
                     done: &|_| {},
-                    stopped: &|| false,
+                    stopped: &|| is_stopped,
                 },
             };
             self.installer.install(&want(wanted), &listener)
         }
 
-        /// How often something was asked for since the last time
+        /// How often the vendor was asked for something since the last time
         fn requests(&self) -> usize {
-            let log = self.folder.path().join("log");
-            let count = fs::read_to_string(&log).unwrap_or_default().lines().count();
-            let _ = fs::remove_file(log);
-            count
+            self.installer.vendor.requests.take()
         }
 
-        fn go_offline(&self) {
-            fs::write(self.folder.path().join("offline"), "").unwrap();
+        fn publish(&self, latest: Result<&'static str, &'static str>) {
+            self.installer.vendor.latest.set(latest);
         }
 
-        /// As if this much time has passed
-        fn make_due(&self) {
-            let file = self.installer.agents.join("claude-latest");
-            let text = fs::read_to_string(&file).unwrap();
-            let (_, rest) = text.split_once('\n').unwrap();
-            fs::write(file, format!("1\n{rest}")).unwrap();
+        fn go_offline(&self, is_offline: bool) {
+            self.installer.vendor.is_offline.set(is_offline);
         }
     }
 
-    /// SHA-256 of "program"
-    const CHECKSUM: &str = "1310ca2c8932dbd118668bd97442558a3e1f546b5e15c69699dfbd6024f548d8";
+    /// As if enough time has passed since the last update
+    fn make_due(agents: &Path) {
+        let file = agents.join("claude-latest");
+        let text = fs::read_to_string(&file).unwrap();
+        let (_, rest) = text.split_once('\n').unwrap();
+        fs::write(file, format!("1\n{rest}")).unwrap();
+    }
 
     fn want(text: &str) -> Wanted {
         Wanted::parse(text).unwrap()
+    }
+
+    /// With the real vendor, whose programs do not exist
+    fn real(agents: &Path, key: Option<PathBuf>) -> Installer {
+        Installer {
+            agents: agents.to_owned(),
+            mke2fs: "/missing/mke2fs".into(),
+            vendor: Vendor {
+                server: "https://site".into(),
+                key,
+                tools: Host {
+                    programs: Programs {
+                        curl: "/missing/curl".into(),
+                        zstd: "/missing/zstd".into(),
+                    },
+                    sqv: "/missing/sqv".into(),
+                },
+            },
+        }
     }
 
     #[test]
@@ -349,30 +386,32 @@ mod tests {
 
     #[test]
     fn an_exact_version_is_only_fetched_once() {
-        let site = Site::new();
-        site.publish("1.0.0");
-        assert_eq!(site.installer.find(&want("1.0.0")).unwrap(), None);
-        let disk = site.install("1.0.0").unwrap();
-        assert!(site.requests() > 0);
-        site.go_offline();
-        assert_eq!(site.install("1.0.0").unwrap(), disk);
-        assert_eq!(site.installer.find(&want("1.0.0")).unwrap(), Some(disk));
-        assert_eq!(site.requests(), 0);
-        let state = site.installer.state(&want("1.0.0")).unwrap();
+        let setup = Setup::new();
+        let installer = &setup.installer;
+        assert_eq!(installer.find(&want("1.0.0")).unwrap(), None);
+        let disk = setup.install("1.0.0").unwrap();
+        assert_eq!(fs::read(&disk).unwrap(), b"1.0.0");
+        // Nobody asks which version is the newest.
+        assert_eq!(setup.requests(), 1);
+        setup.go_offline(true);
+        assert_eq!(setup.install("1.0.0").unwrap(), disk);
+        assert_eq!(installer.find(&want("1.0.0")).unwrap(), Some(disk));
+        assert_eq!(setup.requests(), 0);
+        let state = installer.state(&want("1.0.0")).unwrap();
         assert_eq!(state.installed.as_deref(), Some("1.0.0"));
         assert_eq!(state.error, None);
-        let error = site.install("1.0.1").unwrap_err();
+        let error = setup.install("1.0.1").unwrap_err();
         assert!(format!("{error:#}").contains("no internet"), "{error:#}");
-        let state = site.installer.state(&want("1.0.1")).unwrap();
+        assert_eq!(installer.find(&want("1.0.1")).unwrap(), None);
+        let state = installer.state(&want("1.0.1")).unwrap();
         assert_eq!(state.installed, None);
         assert_eq!(state.error, Some(format!("{error:#}")));
 
         // A channel can bring the same version.
-        fs::remove_file(site.folder.path().join("offline")).unwrap();
-        site.publish("1.0.1");
-        site.write("latest", "1.0.1");
-        site.install("latest").unwrap();
-        let state = site.installer.state(&want("1.0.1")).unwrap();
+        setup.go_offline(false);
+        setup.publish(Ok("1.0.1"));
+        setup.install("latest").unwrap();
+        let state = installer.state(&want("1.0.1")).unwrap();
         assert_eq!(
             (state.installed.as_deref(), state.error),
             (Some("1.0.1"), None)
@@ -380,118 +419,108 @@ mod tests {
     }
 
     #[test]
-    fn nothing_that_is_wrong_is_installed() {
-        let (manifest, program) = ("1.0.0/manifest.zst.json", "claude.zst");
-        for (what, message) in [
-            ("signature", "valid signature"),
-            ("other version", "description of version 1.0.1"),
-            ("checksum", "is damaged"),
-            ("too long", "claude.zst: it is larger than expected"),
-            ("missing", "does not exist"),
-        ] {
-            let site = Site::new();
-            site.publish("1.0.0");
-            site.publish("1.0.1");
-            let programs = |content| {
-                for platform in ["linux-arm64", "linux-x64"] {
-                    site.write(&format!("1.0.0/{platform}/{program}"), content);
-                }
-            };
-            match what {
-                "signature" => site.write(&format!("{manifest}.sig"), "x"),
-                "other version" => {
-                    let other = site.folder.path().join("site/1.0.1/manifest.zst.json");
-                    let other = fs::read_to_string(other).unwrap();
-                    site.write(manifest, &other);
-                    site.write(&format!("{manifest}.sig"), &other);
-                }
-                "checksum" => programs("Program"),
-                "too long" => programs("program and more"),
-                _ => fs::remove_dir_all(site.folder.path().join("site/1.0.0")).unwrap(),
+    fn a_channel_is_updated_once_a_day() {
+        let setup = Setup::new();
+        let installer = &setup.installer;
+        let latest = want("latest");
+        let first = setup.install("latest").unwrap();
+        assert_eq!(installer.find(&latest).unwrap(), Some(first.clone()));
+
+        setup.publish(Ok("1.0.1"));
+        setup.requests();
+        installer.update(Channel::Latest).unwrap();
+        assert_eq!(setup.requests(), 0);
+        make_due(&installer.agents);
+        installer.update(Channel::Latest).unwrap();
+        // Even if this one had never come to an end
+        assert!(!installer.vendor.was_due.get());
+        let second = installer.find(&latest).unwrap().unwrap();
+        assert_ne!(second, first);
+        // Sessions with the exact version still have it.
+        assert_eq!(installer.find(&want("1.0.0")).unwrap(), Some(first));
+
+        setup.publish(Err("no version"));
+        make_due(&installer.agents);
+        installer.update(Channel::Latest).unwrap_err();
+        setup.requests();
+        // A failure changes nothing, and is not tried again immediately.
+        installer.update(Channel::Latest).unwrap();
+        assert_eq!(setup.requests(), 0);
+        assert_eq!(installer.find(&latest).unwrap(), Some(second));
+        let checked = installer.state(&latest).unwrap();
+        assert_eq!(checked.installed.as_deref(), Some("1.0.1"));
+        assert_eq!(checked.error.as_deref(), Some("no version"));
+    }
+
+    #[test]
+    fn what_the_user_interrupts_has_not_failed() {
+        let setup = Setup::new();
+        setup.go_offline(true);
+        for wanted in ["1.0.0", "latest"] {
+            for (is_stopped, is_remembered) in [(true, false), (false, true)] {
+                setup.install_unless(is_stopped, wanted).unwrap_err();
+                let state = setup.installer.state(&want(wanted)).unwrap();
+                assert_eq!(state.error.is_some(), is_remembered);
             }
-            let error = format!("{:#}", site.install("1.0.0").unwrap_err());
-            assert!(error.contains(message), "{what}: {error}");
-            assert_eq!(site.installer.find(&want("1.0.0")).unwrap(), None);
         }
     }
 
     #[test]
-    fn a_channel_is_updated_once_a_day() {
-        let site = Site::new();
-        let latest = want("latest");
-        let Wanted::Channel(channel) = latest else {
-            unreachable!()
-        };
-        site.publish("1.0.0");
-        site.publish("1.0.1");
-        site.write("latest", "1.0.0\n");
-        let first = site.install("latest").unwrap();
-        assert_eq!(site.installer.find(&latest).unwrap(), Some(first.clone()));
-
-        site.write("latest", "1.0.1");
-        site.requests();
-        site.installer.update(channel).unwrap();
-        assert_eq!(site.requests(), 0);
-        site.make_due();
-        site.installer.update(channel).unwrap();
-        let second = site.installer.find(&latest).unwrap().unwrap();
-        assert_ne!(second, first);
-        // Sessions with the exact version still have it.
-        assert_eq!(site.installer.find(&want("1.0.0")).unwrap(), Some(first));
-
-        site.write("latest", "../../1.0.0");
-        site.make_due();
-        site.installer.update(channel).unwrap_err();
-        site.requests();
-        // A failure changes nothing, and is not tried again immediately.
-        site.installer.update(channel).unwrap();
-        assert_eq!(site.requests(), 0);
-        assert_eq!(site.installer.find(&latest).unwrap(), Some(second));
-        let checked = site.installer.state(&latest).unwrap();
-        assert_eq!(checked.installed.as_deref(), Some("1.0.1"));
-        assert!(
-            checked
-                .error
-                .unwrap()
-                .contains("does not contain a version")
-        );
-    }
-
-    #[test]
     fn the_program_gets_everything_it_needs() {
-        let mut site = Site::new();
         for key in [None, Some(PathBuf::from("/key"))] {
-            site.installer.vendor.key = key;
+            let installer = real(Path::new("/agents"), key);
             for channel in [Channel::Latest, Channel::Stable] {
-                let arguments = site.installer.arguments(channel);
+                let arguments = installer.arguments(channel);
                 let (found, same) = Installer::from_arguments(arguments.into()).unwrap();
                 assert_eq!(same, channel);
-                assert_eq!(format!("{found:?}"), format!("{:?}", site.installer));
+                assert_eq!(format!("{found:?}"), format!("{installer:?}"));
             }
         }
         assert!(Installer::from_arguments(vec!["latest".into()]).is_none());
     }
 
     #[test]
-    fn a_session_does_not_wait_for_the_update() {
-        let site = Site::new();
-        let helper = site.folder.path().join("helper");
-        let result = site.folder.path().join("result");
-        let script = format!("#!/bin/sh\nsleep 1\necho \"$1\" > {}\n", result.display());
-        fs::write(&helper, script).unwrap();
-        fs::set_permissions(&helper, fs::Permissions::from_mode(0o755)).unwrap();
-        site.installer
-            .update_in_background(&want("1.0.0"), &helper)
-            .unwrap();
-        site.installer
-            .update_in_background(&want("stable"), &helper)
-            .unwrap();
-        assert!(!result.exists());
-        for _ in 0..100 {
-            if fs::read_to_string(&result).is_ok_and(|text| text == "stable\n") {
+    fn a_session_only_starts_an_update_if_it_is_time_for_that() {
+        let setup = Setup::new();
+        let installer = real(&setup.installer.agents, None);
+        let command = |wanted| installer.background_update(&want(wanted), Path::new("/helper"));
+        assert!(command("1.0.0").is_none());
+        // Nothing is known about it yet.
+        assert!(command("latest").is_some());
+        setup.install("latest").unwrap();
+        assert!(command("latest").is_none());
+        make_due(&installer.agents);
+        let command = command("latest").unwrap();
+        assert_eq!(command.get_program(), "/helper");
+        let arguments = installer.arguments(Channel::Latest);
+        assert!(command.get_args().eq(&arguments));
+    }
+}
+
+/// Runs a real program, because this is about processes. Needs `sh` and `sleep`.
+#[cfg(test)]
+mod integration {
+    use super::*;
+    use std::{fs, thread::sleep, time::Duration};
+
+    #[test]
+    fn nobody_waits_for_a_program_in_the_background() {
+        let folder = tempfile::tempdir().unwrap();
+        let (go_on, done) = (folder.path().join("go-on"), folder.path().join("done"));
+        let script = r#"until [ -e "$1" ]; do [ -d "$2" ] || exit; sleep 0.01; done; : > "$3""#;
+        let mut command = Command::new("sh");
+        command
+            .args(["-c", script, "sh"])
+            .args([&go_on, folder.path(), &done]);
+        // It only ends after this has returned.
+        run_in_background(command).unwrap();
+        assert!(!done.exists());
+        fs::write(go_on, "").unwrap();
+        for _ in 0..1000 {
+            if done.exists() {
                 return;
             }
-            sleep(Duration::from_millis(100));
+            sleep(Duration::from_millis(10));
         }
         panic!("the program did not run");
     }
