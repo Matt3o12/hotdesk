@@ -2,6 +2,7 @@
 
 use std::{
     io,
+    mem::MaybeUninit,
     net::TcpStream,
     os::{fd::AsFd, unix::net::UnixStream},
     sync::{Arc, OnceLock},
@@ -212,10 +213,13 @@ impl Welcome {
                         return Ok(None);
                     };
                     let ready = wait(&[client.as_fd(), new.as_fd()], None)?;
-                    if ready.first() != Some(&true) {
+                    if ready.first() == Some(&true) {
+                        tunnel = Some(new);
+                    } else if !is_cut_off(&new) {
                         return Ok(Some((Request::Other, Some(new))));
+                    } else if is_silent(DOUBT)? {
+                        return Ok(None);
                     }
-                    tunnel = Some(new);
                 }
                 Some(Err(_)) if is_silent(DOUBT)? => return Ok(None),
                 None if self.give_back(connection, ticket).is_ok() => return Ok(None),
@@ -294,6 +298,13 @@ fn pass(
         let reason = "the session has too many connections, or does not answer".to_owned();
         Err(last.unwrap_or(Refusal::Unavailable(reason)))
     })
+}
+
+/// Whether the tunnel has ended without a word, not even about its end. Then the VM is gone, and the client can still ask
+/// for another session.
+fn is_cut_off(tunnel: &UnixStream) -> bool {
+    let length = SockRef::from(tunnel).peek(&mut [MaybeUninit::uninit()]);
+    !matches!(length, Ok(1..))
 }
 
 fn full(name: &str) -> String {
@@ -380,7 +391,7 @@ impl Inner {
 #[cfg(test)]
 mod tests {
     use crate::{
-        Others, Port, Ports, Refusal, Shared, Wanted,
+        Others, Port, Ports, Refusal, Shared, Tunnels, Wanted,
         address::tests::free,
         tests::{PATIENCE, shared, vm},
     };
@@ -388,7 +399,7 @@ mod tests {
         collections::BTreeMap,
         io::{self, Read, Write},
         net::{Shutdown, TcpListener, TcpStream},
-        os::fd::BorrowedFd,
+        os::{fd::BorrowedFd, unix::net::UnixStream},
         sync::{Arc, Mutex, Weak},
         thread::{sleep, spawn},
         time::{Duration, Instant},
@@ -600,6 +611,43 @@ mod tests {
             assert!(start.elapsed() < PATIENCE);
             sleep(Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    fn a_silent_client_can_still_ask_for_another_session_when_the_vm_is_gone() {
+        let sessions = Sessions::default();
+        let folder = tempfile::tempdir().unwrap();
+        let socket = folder.path().join("s");
+        let tunnels = Tunnels::listen(&socket, crate::FILES).unwrap();
+        // The VM ends soon after it has opened a tunnel.
+        let open = move || {
+            let (host, mut vm) = UnixStream::pair()?;
+            let socket = socket.clone();
+            spawn(move || -> io::Result<()> {
+                let mut question = [0; 18];
+                vm.read_exact(&mut question)?;
+                let mut tunnel = UnixStream::connect(socket)?;
+                tunnel.write_all(&question[2..])?;
+                vm.write_all(&[1])?;
+                // Until the client counts as silent, and the tunnel is in use
+                sleep(super::GRACE * 3);
+                Ok(())
+            });
+            Ok(host)
+        };
+        let others = Other("a".to_owned(), sessions.clone());
+        let a = Ports::new("a".to_owned(), tunnels, open, others);
+        let b = sessions.start("b");
+        let port = a.open(shared(free()), None).unwrap();
+        let _second = b.open(shared(port.host), Some(free())).unwrap();
+        let mut client = connect(port.host);
+        sleep(super::GRACE * 10);
+        client
+            .write_all(b"GET / HTTP/1.1\r\nHost: b.hotdesk.localhost\r\n\r\n")
+            .unwrap();
+        let mut answer = [0; 2];
+        client.read_exact(&mut answer).unwrap();
+        assert_eq!(&answer, b"b:");
     }
 
     #[test]
