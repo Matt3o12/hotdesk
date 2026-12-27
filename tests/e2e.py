@@ -4232,7 +4232,7 @@ class CacheTest(ProjectTest):
 
     # A busy host can take longer than usual, and hotdesk says so then.
     SAVING = (
-        r"hotdesk: saving the [\w ]+ takes a moment\. Ctrl-C shows what is lost by "
+        r"hotdesk: saving [\w ]+ takes a moment\. Ctrl-C shows what is lost by "
         r"quitting\n"
     )
 
@@ -4800,6 +4800,19 @@ class NixBuilds(CacheTest):
                 running.communicate(b"\n", timeout=TIMEOUT)
                 self.assertNotEqual(running.returncode, 0)
                 self.assertEqual(self.build(), (False, lines[1]))
+
+    def test_a_result_that_is_deleted_immediately(self):
+        script = f"""
+            {self.BUILD}
+            build other > /dev/null
+            nix-collect-garbage > /dev/null 2>&1
+            # As if it was deleted before anybody has looked at it
+            echo /nix/store/00000000000000000000000000000000-gone > /tmp/gone
+            sudo mv /tmp/gone /run/hotdesk/built/gone.drv
+        """
+        result = run("shell", "-ec", script, cwd=self.main, env=self.variables())
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(self.messages(result.stderr), "")
 
     def test_a_failure_is_mentioned(self):
         result = run(

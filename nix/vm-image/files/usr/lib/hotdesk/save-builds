@@ -53,10 +53,16 @@ save() {
   hash=${name%%-*}
   # The agent may have deleted it already.
   info=$(nix path-info --json --json-format 1 "$1" 2> /dev/null) || return 0
+  # Nix also succeeds if it does not know the path.
+  [ "$(jq '.[]' <<< "$info")" != null ] || return 0
   # Builds of the same can differ, so the content is a part of the name.
   file=$hash-$(jq -r '.[].narHash | sub("^sha256-"; "") | gsub("/"; "_") | rtrimstr("=")' <<< "$info").nar.zst
   # A result that was built although it is there was damaged, so it is always replaced.
-  put "$file" content "$1"
+  if ! put "$file" content "$1"; then
+    # This is no failure if it was deleted in the meantime.
+    [ -e "$1" ] || return 0
+    return 1
+  fi
   put "$hash.narinfo" describe "$file" <<< "$info"
 }
 
