@@ -4854,7 +4854,7 @@ class ForcedExit(CacheTest):
         super().setUp()
         self.use("echo old > rust/target/file")
 
-    def interrupt(self, process, doing, loss):
+    def interrupt(self, process, doing, loss, repeated=5):
         """The first signal shows a message. A key that is held after that does not count."""
         process.send_signal(signal.SIGINT)
         time.sleep(0.05)
@@ -4862,10 +4862,11 @@ class ForcedExit(CacheTest):
         message = process.stderr.readline().decode()
         self.assertIn(f"hotdesk: still {doing}. Pressing Ctrl-C again quits", message)
         self.assertIn(loss, message)
-        for _ in range(20):
+        for _ in range(repeated):
             process.send_signal(signal.SIGINT)
             time.sleep(0.1)
-        time.sleep(0.5)
+        # Signals only count again a second after the message, and when there was none for a moment.
+        time.sleep(1)
         self.assertIsNone(process.poll())
 
     def force(self, process):
@@ -4889,7 +4890,10 @@ class ForcedExit(CacheTest):
                     # This ends the session, and does not count.
                     process.send_signal(signal.SIGTERM)
                 self.assertIn(b"saving the caches", process.stderr.readline())
-                self.interrupt(process, "saving the caches", "stay as they were")
+                # Once for longer than the second in which no signal counts
+                repeated = 20 if has_ended else 5
+                loss = "stay as they were"
+                self.interrupt(process, "saving the caches", loss, repeated)
                 self.assertIn("are not saved: a further signal", self.force(process))
                 self.assertEqual(self.use("cat rust/target/file"), "old\n")
 
