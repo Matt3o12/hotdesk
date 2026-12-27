@@ -6,7 +6,7 @@ adjusts what does not make sense inside a VM:
 - Claude's own command sandbox is disabled, because the VM already provides isolation.
 - Host-only commands and environment variables are stripped out.
 - Rules referencing files in the home folder are adapted so they also apply to host paths.
-- Git paging is disabled, because Claude cannot scroll interactive pagers.
+- Paging is disabled, for Git and other programs, because Claude cannot scroll interactive pagers.
 
 The host settings file is never modified. When adjustments are needed, the VM receives a copy, so changes made
 to settings inside the VM are discarded on exit. If the host replaces the file during a session, the VM may

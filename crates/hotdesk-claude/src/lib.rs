@@ -255,8 +255,11 @@ pub fn rules(
     };
     section.rules.extend(managed(host.caches));
     // Nobody can scroll in a pager for Claude.
-    let pager = Rule::Variable("GIT_PAGER".to_owned(), "cat".into());
-    section.rules.push(pager);
+    for name in ["PAGER", "GIT_PAGER"] {
+        section
+            .rules
+            .push(Rule::Variable(name.to_owned(), "cat".into()));
+    }
     let environment: Vec<_> = environment.collect();
     for (name, value) in &environment {
         let name = name.to_string_lossy();

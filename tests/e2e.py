@@ -4100,6 +4100,7 @@ class Variables(ClaudeTest):
             "LANG=C.UTF-8",
             "EDITOR=vim",
             "GIT_PAGER=cat",
+            "PAGER=cat",
         ):
             self.assertIn(line, lines)
         self.assertNotIn("outer", output)
@@ -4161,7 +4162,7 @@ class Accounts(ClaudeTest):
     def test_a_shell_without_a_profile_has_no_account(self):
         before = self.snapshot()
         script = """
-            env | grep -E 'ANTHROPIC|CLAUDE|GIT_PAGER|^KEPT'
+            env | grep -E 'ANTHROPIC|CLAUDE|PAGER|^KEPT'
             ls -A ~ | grep claude
             sudo grep -rIlE 'sk-(ant|the)' /home /etc /run "$PWD" 2> /dev/null
             grep -c "$1" /proc/mounts
@@ -9443,8 +9444,8 @@ class Exec(SessionTest):
         names = {
             name for name in names if not name.startswith(("ANTHROPIC_", "CLAUDE"))
         }
-        self.assertLessEqual(names, {"MCP_TIMEOUT", "GIT_PAGER", "SHLVL", "_"})
-        self.assertNotRegex("\n".join(after), "ANTHROPIC|CLAUDE|sk-the-token|GIT_PAGER")
+        self.assertLessEqual(names, {"MCP_TIMEOUT", "GIT_PAGER", "PAGER", "SHLVL", "_"})
+        self.assertNotRegex("\n".join(after), "ANTHROPIC|CLAUDE|sk-the-token|PAGER")
 
         # Nobody else on the host sees the values.
         running = self.start_exec("read -r _")
