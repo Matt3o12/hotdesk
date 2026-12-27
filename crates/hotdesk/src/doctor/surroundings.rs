@@ -42,6 +42,20 @@ fn space(free: u64, cache: &Path) -> (Status, String) {
     }
 }
 
+/// Only if there is a terminal. It is asked, but nothing stays on the screen.
+pub fn check_terminal(report: &mut Report) {
+    const TOPIC: &str = "terminal";
+    match hotdesk_dialog::check() {
+        Some(true) => report.add(Status::Ok, TOPIC, "can show dialogs"),
+        Some(false) => {
+            let text = "this one cannot show dialogs. In a session, only files from folders that the VM can read, or \
+                        that the configuration allows, can be pasted";
+            report.add(Status::Info, TOPIC, text);
+        }
+        None => {}
+    }
+}
+
 /// Says whether there is a login. It cannot know whether the login still works.
 pub fn check_login(account: &Account, topic: &str, report: &mut Report) {
     if account.has_login {

@@ -181,6 +181,10 @@ pub fn everything(cli: &Cli) -> Result<bool> {
         .and_then(|settings| check_computer(&settings.backend, &mut report));
     if let Some(settings) = &settings {
         surroundings::check_space(&settings.cache, &mut report);
+        // Nothing else needs dialogs yet.
+        if settings.tools.clipboard.is_some() {
+            surroundings::check_terminal(&mut report);
+        }
     }
     let configurations = configurations(cli, &home, &mut report);
     let mut wanted_ports = BTreeMap::new();

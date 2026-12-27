@@ -265,6 +265,7 @@ dependencies = [
  "hotdesk-config",
  "hotdesk-control",
  "hotdesk-dev-shell",
+ "hotdesk-dialog",
  "hotdesk-docker",
  "hotdesk-files",
  "hotdesk-folders",

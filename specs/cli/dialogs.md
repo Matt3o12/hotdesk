@@ -78,7 +78,8 @@ Long names and paths wrap across lines and are never truncated. If the terminal 
 entire dialog, confirmation is disabled.
 
 Some terminals do not tell hotdesk enough to restore the screen afterwards. In those terminals, hotdesk declines
-without asking and explains why.
+without asking and explains why. [`hotdesk doctor`](doctor.md) tells you in advance whether your terminal is one
+of them.
 
 If a terminal takes a long time to say which screen it shows, you can press Ctrl+C to stop waiting. Nothing is
 pasted then, and the key does not reach the VM.

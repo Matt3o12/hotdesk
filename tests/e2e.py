@@ -6788,6 +6788,44 @@ class Doctor(ConfigurationTest):
         (space,) = [text for text in found["ok"] if text.startswith("disk space")]
         self.assertRegex(space, r"GB free for .*/cache$")
 
+    @only_on_macos
+    def test_the_terminal(self):
+        """It is asked something, which leaves nothing on the screen or in the input."""
+        works = "terminal +can show dialogs"
+        fails = "terminal +this one cannot show dialogs"
+        for options, expected in (
+            ({"answers": True}, works),
+            ({}, fails),
+            # It only waits for a moment.
+            ({"answers": "behind"}, fails),
+            ({"answers": True, "TERM": "dumb"}, fails),
+            ({"answers": True, "TERM_PROGRAM": "Apple_Terminal"}, fails),
+        ):
+            with self.subTest(options=options):
+                variables = {
+                    **self.variables(),
+                    "HOTDESK_DOCTOR_SERVER": self.url(self.server),
+                }
+                options = (
+                    {"rows": 40, "columns": 200, "cwd": self.main} | variables | options
+                )
+                with Terminal("doctor", **options) as terminal:
+                    terminal.wait_for(
+                        lambda: "settings same]" in terminal.text(), "no end"
+                    )
+                    text = terminal.text()
+                    if options.get("answers") == "behind":
+                        # Nobody knows where the cursor was, so this starts at the end.
+                        text = text.lstrip()
+                    # Before the first result, there is nothing.
+                    self.assertRegex(text, r"\A(ok|info) ")
+                    self.assertRegex(text, rf"\n(ok|info) +{expected}")
+                    # A shell would show what is left in the input.
+                    self.assertNotRegex(text, r"\$y|\^\[")
+        # Without a terminal, there is nothing to say.
+        found = self.doctor("doctor", status=0)
+        self.assertNotIn("dialogs", str(found))
+
     def test_logins(self):
         (self.home / ".claude").mkdir()
         (self.home / "stored").mkdir()
