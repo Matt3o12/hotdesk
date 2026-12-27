@@ -37,3 +37,14 @@ Read `specs/overview.md` first, then the spec for the area you are changing.
   compile times short and boundaries clear.
 - Nothing specific to one project, agent or platform belongs in the core.
 - Nothing the VM can write may change what the next VM is allowed to do.
+
+## Tests
+
+- **Unit tests** check one component and mock the others. They start no other programs.
+- **Integration tests** may run real commands if the test is about them. They only use their
+  own temporary folders and free ports, never affect other programs or parallel runs, and
+  pass on every normal computer.
+- **End-to-end tests** use the real hotdesk in real VMs, and mock only services we do not
+  control.
+- **Always mocked:** Claude's API and login, and downloads from vendors. No test uses the
+  user's configuration, login or clipboard, and no test VM has internet access.
