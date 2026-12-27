@@ -1704,13 +1704,21 @@ class Folders(ProjectTest):
         )
 
     def test_a_folder_replaced_during_the_start_is_not_followed(self):
-        # As an agent could do in a VM that already runs
+        # From before hotdesk looks at it until the VM starts, also on a busy computer
+        self.replace_during_the_start(1, 2, 4, 8, 19)
+
+    @manual("a change of how folders are checked or shared at the start")
+    def test_a_folder_replaced_at_any_moment_of_the_start_is_not_followed(self):
+        self.replace_during_the_start(*range(20))
+
+    def replace_during_the_start(self, *steps):
+        """As an agent could do in a VM that already runs"""
         project = self.folder("outer/project")
         kept, secret = self.root / "outer/kept", self.folder("secret")
         (project / "file").write_text("right")
         (secret / "file").write_text("secret")
         outputs = []
-        for step in range(20):
+        for step in steps:
             process = start("shell", "-c", 'cat "$1/file"', "sh", project, cwd=project)
             time.sleep(step * 0.004)
             project.rename(kept)
@@ -4551,6 +4559,17 @@ class NixBuilds(CacheTest):
         self.assertEqual(listed(), [])
 
     def test_damage_only_costs_time(self):
+        self.damage("no content", "other content", "settings that never end")
+
+    @manual(
+        "a change of how builds are saved and found, or a new version of Nix in the image"
+    )
+    def test_all_kinds_of_damage_only_cost_time(self):
+        self.damage()
+
+    def damage(self, *names):
+        """Without names, this tries everything."""
+
         def write(content):
             return lambda file: file.write_bytes(content)
 
@@ -4578,15 +4597,13 @@ class NixBuilds(CacheTest):
             "settings that never end": info(os.mkfifo),
             "other store": info(write(b"StoreDir: /x\n")),
         }
-        _, result = self.build()
-        for name, damage in damages.items():
-            # The part is only needed if the whole is built again.
-            script = f"sudo rm -f {self.FOLDER}/*; build whole > /dev/null"
-            self.use(f"{self.BUILD}\n{script}")
-            is_new, result = self.build()
-            self.assertFalse(is_new)
+        for name in names or damages:
+            # Without what is left from the case before
+            is_new, result = self.build(before=f"sudo rm -f {self.FOLDER}/*")
+            self.assertTrue(is_new)
             with self.subTest(name):
-                damage(self.entry(result))
+                self.assertTrue(self.entry(result).exists())
+                damages[name](self.entry(result))
                 _, after = self.build("part")
                 # It is repaired.
                 self.assertEqual(self.build("part"), (False, after))
@@ -5485,15 +5502,23 @@ class CacheWorktrees(CacheTest):
         self.assertIn("but Git still knows it", line)
 
     def test_a_long_list_does_not_hold_up_the_end(self):
-        entries = self.main / ".git/worktrees"
-        for count, path in (
+        self.end_with_a_list((5000, None), (5, "/a"))
+
+    @manual("a change of how hotdesk finds out which worktrees are gone")
+    def test_a_list_with_long_paths_does_not_hold_up_the_end(self):
+        self.end_with_a_list(
             (1500, "/a" * 32000),
             (900, "/a" * 32000),
             (900, "/a" * 2000),
             (900, "/a" * 500),
             (5000, None),
             (5, "/a"),
-        ):
+        )
+
+    def end_with_a_list(self, *lists):
+        """Each has this number of entries with this path."""
+        entries = self.main / ".git/worktrees"
+        for count, path in lists:
             with self.subTest(count=count, length=path and len(path)):
                 tree = self.worktree(self.main, f"tree-{count}-{len(path or '')}")
                 self.fill(tree)
@@ -8360,10 +8385,18 @@ class Sessions(SessionTest):
     STUCK = "the system cannot end the VM's process"
 
     def test_a_vm_that_cannot_be_ended(self):
+        self.leave_a_stuck_vm("end")
+
+    @manual("a change of how a VM is ended, or of what is said about one that is left")
+    def test_a_vm_that_can_never_be_ended(self):
+        self.leave_a_stuck_vm("start", "end", "crash")
+
+    def leave_a_stuck_vm(self, *cases):
+        """At these moments of a session"""
         tools, end = self.tools_with_a_stuck_vm()
         stuck = {**self.variables(), "HOTDESK_TOOLS": str(tools)}
         script = "echo ready; read -r _"
-        for case in "start", "end", "crash":
+        for case in cases:
             with self.subTest(case):
                 process = start("shell", "-c", script, cwd=self.main, env=stuck)
                 if case == "start":
