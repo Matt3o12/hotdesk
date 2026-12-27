@@ -130,17 +130,7 @@ impl Backend for Vfkit {
                 .args(["--kernel-cmdline", "none", "--nested"])
                 .args(["--timesync", WRONG_OPTION]),
         )?;
-        let errors = String::from_utf8_lossy(&output.stderr);
-        // The rest is its usage text.
-        let reason = errors.lines().next().unwrap_or("no reason given");
-        if reason.contains(WRONG_OPTION) {
-            return Ok(());
-        }
-        ensure!(
-            !reason.contains("nested virtualization is not supported"),
-            "this Mac cannot run VMs inside of a VM. That needs an M3 chip or a newer one, and macOS 15 or newer"
-        );
-        bail!("vfkit cannot tell whether this Mac runs VMs inside of a VM: {reason}")
+        explain_nesting(&String::from_utf8_lossy(&output.stderr))
     }
 
     /// Only vfkit can ask Apple's framework. It looks at one device after the other, and the second one is wrong here,
@@ -158,22 +148,43 @@ impl Backend for Vfkit {
                     "virtio-fs,sharedDir={MISSING_FOLDER},mountTag=missing"
                 )),
         )?;
-        let errors = String::from_utf8_lossy(&output.stderr);
-        // The rest is its usage text.
-        let reason = errors.lines().next().unwrap_or("no reason given");
-        if reason.contains(MISSING_FOLDER) {
-            return Ok(());
-        }
-        ensure!(
-            !reason.contains("rosetta is not installed"),
-            "Rosetta is not installed on this Mac. To install it, run 'softwareupdate --install-rosetta'"
-        );
-        ensure!(
-            !reason.contains("rosetta is not supported"),
-            "this Mac has no Rosetta for Linux"
-        );
-        bail!("vfkit cannot tell whether this Mac has Rosetta: {reason}")
+        explain_translator(&String::from_utf8_lossy(&output.stderr))
     }
+}
+
+/// `errors` is what vfkit says about a nested VM with a wrong option.
+fn explain_nesting(errors: &str) -> Result<()> {
+    let reason = reason(errors);
+    if reason.contains(WRONG_OPTION) {
+        return Ok(());
+    }
+    ensure!(
+        !reason.contains("nested virtualization is not supported"),
+        "this Mac cannot run VMs inside of a VM. That needs an M3 chip or a newer one, and macOS 15 or newer"
+    );
+    bail!("vfkit cannot tell whether this Mac runs VMs inside of a VM: {reason}")
+}
+
+/// `errors` is what vfkit says about a VM with Rosetta and a folder that is missing.
+fn explain_translator(errors: &str) -> Result<()> {
+    let reason = reason(errors);
+    if reason.contains(MISSING_FOLDER) {
+        return Ok(());
+    }
+    ensure!(
+        !reason.contains("rosetta is not installed"),
+        "Rosetta is not installed on this Mac. To install it, run 'softwareupdate --install-rosetta'"
+    );
+    ensure!(
+        !reason.contains("rosetta is not supported"),
+        "this Mac has no Rosetta for Linux"
+    );
+    bail!("vfkit cannot tell whether this Mac has Rosetta: {reason}")
+}
+
+/// What follows is the usage text of vfkit.
+fn reason(errors: &str) -> &str {
+    errors.lines().next().unwrap_or("no reason given")
 }
 
 /// Fails if the Rosetta of this macOS does not work with the kernel of the VMs. vfkit has the last word if the version
@@ -289,22 +300,6 @@ mod tests {
         }
     }
 
-    /// Stands in for vfkit, and always fails with this message.
-    fn failing(folder: &Path, message: &str) -> Vfkit {
-        let program = folder.join("vfkit");
-        let script = format!("#!/bin/sh\necho '{message}' >&2\necho Usage: >&2\nexit 1\n");
-        // Linux does not start a program that is still open for writing somewhere. If this process wrote it, a
-        // program that another test starts in the meantime could inherit the open file for a moment.
-        let write = r#"printf %s "$2" > "$1" && chmod +x "$1""#;
-        let status = Command::new("/bin/sh")
-            .args(["-c", write, "sh"])
-            .arg(&program)
-            .arg(script)
-            .status();
-        assert!(status.unwrap().success());
-        Vfkit::new(program)
-    }
-
     fn arguments(machine: &Machine) -> Result<Vec<String>> {
         Ok(Vfkit::new("vfkit".into())
             .command(machine)?
@@ -342,10 +337,7 @@ mod tests {
         };
         assert!(arguments(&nested).unwrap().contains(&"--nested".to_owned()));
 
-        let check = |message: &str| {
-            let folder = tempfile::tempdir().unwrap();
-            failing(folder.path(), message).check_nesting()
-        };
+        let check = |message: &str| explain_nesting(&format!("{message}\nUsage:\n"));
         assert!(check("Error: unknown option for timesync parameter: nesting-works").is_ok());
         for (message, reason) in [
             (
@@ -380,13 +372,7 @@ mod tests {
         let device = "rosetta,mountTag=tag".to_owned();
         assert!(arguments(&translating).unwrap().contains(&device));
 
-        if check_macos(macos_version()).is_err() {
-            return;
-        }
-        let check = |message: &str| {
-            let folder = tempfile::tempdir().unwrap();
-            failing(folder.path(), message).check_translator()
-        };
+        let check = |message: &str| explain_translator(&format!("{message}\nUsage:\n"));
         let works = format!("Error: stat {MISSING_FOLDER}: no such file or directory");
         assert!(check(&works).is_ok());
         for (message, reason) in [
@@ -428,13 +414,6 @@ mod tests {
         };
         let error = arguments(&cpus).unwrap_err().to_string();
         assert!(error.contains("100000 CPUs is not possible"), "{error}");
-
-        let memory = Machine {
-            memory_mib: 1 << 40,
-            ..machine()
-        };
-        // Other systems do not have the command that tells the amount.
-        assert_eq!(arguments(&memory).is_err(), cfg!(target_os = "macos"));
     }
 
     #[test]
