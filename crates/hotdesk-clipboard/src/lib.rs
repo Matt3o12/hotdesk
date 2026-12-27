@@ -32,7 +32,7 @@ const TOO_LARGE: &str = "cannot be pasted, because the limit is 100 MB";
 /// The name of the file with the copy, in the folder that the program is told
 pub const CONTENT: &str = "content";
 
-/// The answer to [`Message::Files`], as a line on standard input. Without it, nothing is copied.
+/// The answer to [`Message::Files`] and [`Message::Open`], as a line on standard input. Without it, nothing is copied.
 pub const COPY: &str = "copy";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,13 +43,22 @@ pub enum Message {
     Found,
     /// Comes before a file is read, which can take long.
     Reading(String),
-    /// The files that would be copied. This comes twice, and needs an answer each time: with the paths in the clipboard
-    /// before anything is opened, and with those of the open files, which contain no links, before anything is read.
+    /// The paths in the clipboard, before anything is opened. This needs an answer.
     Files(Vec<String>),
+    /// The files are open, and nothing was read yet. This also needs an answer. What is copied is exactly them, whatever
+    /// happens to their paths.
+    Open(Vec<OpenFile>),
     /// Comes before an image is converted. From then on, nothing waits for the user or the network, only for the work.
     Converting,
     /// The last message
     Done(Outcome),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenFile {
+    /// Really the one of the file, without links
+    pub path: String,
+    pub size: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -111,9 +120,11 @@ pub fn copy(
         return copy_image(clipboard, content, caller);
     }
     let paths: Vec<_> = paths.iter().map(|path| real(path)).collect();
-    // Before anything else, because an error would tell the VM something about a file that it must not know.
+    // Before anything else, because the caller has to know what an error is about. It could tell the VM something about a
+    // file that it must not know.
     let text = |path: &PathBuf| path.to_string_lossy().into_owned();
-    check_allowed(caller, paths.iter().map(text).collect())?;
+    let names = paths.iter().map(text).collect();
+    check_allowed(caller, &Message::Files(names))?;
     let mut files = Vec::new();
     let mut total = 0;
     for path in &paths {
@@ -137,15 +148,16 @@ pub fn copy(
     }
     // Again, because a path can lead somewhere else by now. Nothing was read from the files so far, and because they are
     // open, nobody can replace them any more.
-    check_allowed(
-        caller,
-        files.iter().map(|(_, file)| file.path.clone()).collect(),
-    )?;
+    let open = files.iter().map(|(_, file)| OpenFile {
+        path: file.path.clone(),
+        size: file.size,
+    });
+    check_allowed(caller, &Message::Open(open.collect()))?;
     copy_files(clipboard, files, content, caller)
 }
 
-fn check_allowed(caller: &mut impl Caller, paths: Vec<String>) -> Result<()> {
-    caller.say(&Message::Files(paths))?;
+fn check_allowed(caller: &mut impl Caller, message: &Message) -> Result<()> {
+    caller.say(message)?;
     ensure!(caller.listen()? == COPY, "the caller does not allow it");
     Ok(())
 }
@@ -394,14 +406,19 @@ mod tests {
         let fake = with_icon(&[&one, &two]);
         let mut count = 0;
         let (outcome, content) = copied_with(&fake, |message| {
-            let Message::Files(files) = message else {
-                return;
-            };
-            count += 1;
             let paths = [&one, &two].map(|path| path.to_str().unwrap().to_owned());
-            assert_eq!(files, &paths);
-            if count == 1 {
-                return;
+            match message {
+                Message::Files(files) => {
+                    count += 1;
+                    assert_eq!(files, &paths);
+                    return;
+                }
+                Message::Open(files) => {
+                    count += 1;
+                    let files = files.iter().map(|file| (&file.path, file.size));
+                    assert!(files.eq(paths.iter().map(|path| (path, 1))));
+                }
+                _ => return,
             }
             // Both the file and a folder on the way are replaced before the answer.
             fs::rename(root.join("inner"), root.join("old")).unwrap();

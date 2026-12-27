@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, num::NonZeroU32, path::Path};
 use anyhow::Result;
 use serde::Deserialize;
 
-use crate::{BinaryCache, Cache, File, Memory, Mount, Port, Switch, Variable, host_path};
+use crate::{BinaryCache, Cache, Delay, File, Memory, Mount, Port, Switch, Variable, host_path};
 
 /// What one source says. Everything is optional.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -22,6 +22,7 @@ pub struct Layer {
     pub rosetta: Rosetta,
     pub docker: Docker,
     pub nix: Nix,
+    pub dialogs: Dialogs,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -57,6 +58,12 @@ pub struct Nix {
     pub caches: BTreeMap<String, Switch<BinaryCache>>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Dialogs {
+    pub delay: Option<Delay>,
+}
+
 /// A table of a file with all settings of a [`Layer`] and some more. Serde can combine two structs by itself, but
 /// then it does not say in which line a mistake is.
 macro_rules! table {
@@ -77,6 +84,7 @@ macro_rules! table {
             rosetta: $crate::layer::Rosetta,
             docker: $crate::layer::Docker,
             nix: $crate::layer::Nix,
+            dialogs: $crate::layer::Dialogs,
             $($field: $type,)*
         }
 
@@ -97,6 +105,7 @@ macro_rules! table {
                     rosetta: self.rosetta,
                     docker: self.docker,
                     nix: self.nix,
+                    dialogs: self.dialogs,
                 };
                 layer.resolve(folder, home);
                 (layer, $(self.$field,)*)

@@ -303,6 +303,7 @@ fn setup<'a>(
             .into_iter()
             .map(|(vm, (_, exclusive))| Wanted { vm, exclusive })
             .collect(),
+        delay: config.dialogs.delay.value.duration(),
         // Only the session needs these.
         newcomer: None,
         nested: false,

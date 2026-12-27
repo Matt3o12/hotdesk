@@ -7,35 +7,39 @@ use std::{
 
 use anyhow::Result;
 use hotdesk_notice::notice;
-use hotdesk_paste::{Input, Setup};
-use hotdesk_rules::Plan;
+use hotdesk_paste::Input;
 use hotdesk_ssh::Connection;
 
-/// Changes where ssh reads from. If that is not possible, it reads from the user's terminal, and only text can be pasted.
+use crate::Setup;
+
+/// Changes where ssh reads from, and how it writes. If that is not possible, it uses the user's terminal directly, and
+/// only text can be pasted.
 pub fn watch(
     clipboard: &Path,
     folder: PathBuf,
     connection: &Connection,
-    plan: &Plan,
+    setup: &Setup,
     ssh: &mut Command,
 ) -> Option<Input> {
     let new = || -> Result<_> {
         let connection = connection.clone();
-        let plan = plan.clone();
-        let input = Input::new(Setup {
+        let plan = setup.plan.clone();
+        let mut input = Input::new(hotdesk_paste::Setup {
             clipboard: clipboard.to_owned(),
             folder,
-            // An agent may have put a file into the clipboard, because some terminals allow that. So it only gets what
-            // it can read anyway.
-            may_copy: Box::new(move |files| files.iter().all(|file| plan.shows(file))),
+            is_free: Box::new(move |file| plan.shows(file)),
+            delay: setup.delay,
             run: Box::new(move |script| connection.script(script)),
         })?;
         let for_ssh = input.for_ssh()?;
         Ok((input, for_ssh))
     };
     match new() {
-        Ok((input, for_ssh)) => {
-            ssh.stdin(for_ssh);
+        Ok((input, (stdin, stdout))) => {
+            ssh.stdin(stdin);
+            if let Some(stdout) = stdout {
+                ssh.stdout(stdout);
+            }
             Some(input)
         }
         Err(error) => {

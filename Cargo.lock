@@ -497,6 +497,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "hotdesk-clipboard",
+ "hotdesk-dialog",
  "rustix",
  "serde_json",
  "signal-hook",

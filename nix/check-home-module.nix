@@ -57,6 +57,7 @@ let
       port = 3000;
       exclusive = true;
     };
+    dialogs.delay = 1.5;
     nix.caches.work = {
       url = "https://cache.example.org/main";
       public-keys = [ "main:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" ];
@@ -84,7 +85,7 @@ let
       "~/dev/work"
     ];
     mounts.notes = false;
-    inherit (base) ports nix;
+    inherit (base) dialogs ports nix;
     files.npm = {
       source = "${./check-home-module.nix}";
       target = "~/.npmrc";

@@ -3,6 +3,7 @@
 //! This only says what the user wants. Whether it is possible is decided by those who use it.
 
 mod binary_cache;
+mod delay;
 mod document;
 mod entry;
 mod entry_error;
@@ -23,6 +24,7 @@ use std::{
 
 pub use crate::{
     binary_cache::BinaryCache,
+    delay::Delay,
     document::Global,
     entry::{Cache, File, Kind, Mount, Port, Switch, Variable},
     entry_error::{EntryError, Section},
@@ -131,6 +133,7 @@ pub struct Config {
     pub rosetta: Rosetta,
     pub docker: Docker,
     pub nix: Nix,
+    pub dialogs: Dialogs,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -161,6 +164,12 @@ pub struct Rosetta {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Docker {
     pub enable: Setting<bool>,
+}
+
+/// How hotdesk asks something during a session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dialogs {
+    pub delay: Setting<Delay>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -196,6 +205,9 @@ impl Default for Config {
                 enable: Setting::default(false),
             },
             nix: Nix::default(),
+            dialogs: Dialogs {
+                delay: Setting::default(Delay::DEFAULT),
+            },
         }
     }
 }
@@ -217,6 +229,7 @@ impl Config {
             rosetta,
             docker,
             nix,
+            dialogs,
         } = layer;
         self.memory.replace(memory, source);
         self.cpus.replace(cpus, source);
@@ -236,6 +249,7 @@ impl Config {
         self.rosetta.require.replace(rosetta.require, source);
         self.docker.enable.replace(docker.enable, source);
         self.nix.caches.replace(nix.caches, source);
+        self.dialogs.delay.replace(dialogs.delay, source);
     }
 }
 
@@ -301,6 +315,15 @@ mod tests {
         let Rosetta { enable, require } = &config.rosetta;
         assert_eq!((enable.value, &enable.source), (true, &global));
         assert_eq!((require.value, &require.source), (false, &project));
+
+        assert_eq!(config.dialogs.delay.value, Delay::DEFAULT);
+        config.apply(layer("[dialogs]\ndelay = 1"), &global);
+        config.apply(layer("[dialogs]"), &project);
+        let delay = &config.dialogs.delay;
+        assert_eq!(
+            (delay.value.to_string().as_str(), &delay.source),
+            ("1", &global)
+        );
     }
 
     #[test]

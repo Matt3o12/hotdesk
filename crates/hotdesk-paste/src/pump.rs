@@ -9,6 +9,7 @@ use std::{
 };
 
 use anyhow::Result;
+use hotdesk_dialog::{Dialog, Program, Reply};
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     io::{Errno, read, write},
@@ -17,7 +18,7 @@ use rustix::{
 };
 
 use crate::{
-    delivery::{Delivery, Reaction},
+    delivery::{Delivery, Reaction, User},
     keys::{Key, Keys, Part},
 };
 
@@ -64,9 +65,61 @@ impl Typed {
         Ok(count > 0)
     }
 
+    /// Everything since the last key that was found, to look at it again. Whoever gets it then sees all of something that
+    /// has begun to arrive.
+    fn take(&mut self) -> Vec<u8> {
+        let parts = self.parts.drain(..).flat_map(|part| match part {
+            Part::Keys(bytes) | Part::Key { bytes, .. } => bytes,
+        });
+        let mut bytes: Vec<u8> = parts.collect();
+        bytes.extend(self.keys.release());
+        self.keys = Keys::new();
+        bytes
+    }
+
     fn has_ctrl_c(&self) -> bool {
         let is_ctrl_c = |part: &Part| matches!(part, Part::Key { key, .. } if *key == Key::CtrlC);
         self.parts.iter().any(is_ctrl_c)
+    }
+}
+
+/// The user during a paste
+struct Keyboard<'a> {
+    pump: &'a Pump,
+    typed: &'a mut Typed,
+}
+
+impl User for Keyboard<'_> {
+    fn wait(&mut self, output: &ChildStdout, deadline: Instant) -> Wait {
+        let wait = self.pump.wait_for_copy(output, deadline, self.typed);
+        wait.unwrap_or(Wait::Stop)
+    }
+
+    fn can_be_asked(&self) -> bool {
+        self.pump.can_ask && !hotdesk_dialog::cannot_work()
+    }
+
+    fn ask(&mut self, dialog: &Dialog) -> Reply {
+        let Pump {
+            ours,
+            theirs,
+            stopped,
+            resized,
+            ssh,
+            can_ask: _,
+        } = self.pump;
+        let program = Program {
+            id: *ssh,
+            theirs,
+            ours,
+            resized,
+            stopped,
+        };
+        let mut rest = self.typed.take();
+        let reply = hotdesk_dialog::ask(&program, dialog, &mut rest);
+        let parts = self.typed.keys.feed(&rest, Duration::ZERO);
+        self.typed.parts.extend(parts);
+        reply
     }
 }
 
@@ -78,6 +131,8 @@ pub struct Pump {
     /// Readable when the window has another size
     pub resized: PipeReader,
     pub ssh: Pid,
+    /// Whether ssh can be stopped, because its output is a terminal of its own that never blocks
+    pub can_ask: bool,
 }
 
 impl Pump {
@@ -131,10 +186,7 @@ impl Pump {
         key: &[u8],
         is_whole: bool,
     ) -> Result<bool> {
-        let reaction = delivery.react(&mut |output, deadline| {
-            self.wait_for_copy(output, deadline, typed)
-                .unwrap_or(Wait::Stop)
-        });
+        let reaction = delivery.react(&mut Keyboard { pump: self, typed });
         let text = match reaction {
             Reaction::PassOn => return self.pass_on(key),
             Reaction::Stop => return Ok(false),

@@ -7,6 +7,7 @@ serves as the home folder.
 """
 
 import base64
+import copy
 import errno
 import fcntl
 import hashlib
@@ -249,6 +250,87 @@ class Screen(pyte.Screen):
             super().select_graphic_rendition(*attributes)
 
 
+class Answers:
+    """Between a program and a screen: the alternate screen, and answers to what programs ask their terminal."""
+
+    ALTERNATE = (47, 1047, 1049)
+    ESCAPE = re.compile(
+        rb"\x1b\[\?(?P<modes>[\d;]+)(?P<state>[hl])|\x1b\[(?P<asked>\??\d+)\$p"
+        rb"|\x1b\[0?(?P<name>c)|\x1b (?P<unknown>F)"
+    )
+    # What may become one of them
+    PART = re.compile(rb"\x1b(?: |\[[\d;?$]*)?\Z")
+
+    def __init__(self, screen, stream, is_behind=False):
+        """With `is_behind`, it cannot say which screen it shows, and an answer about the cursor never comes."""
+        self.screen = screen
+        self.stream = stream
+        self.is_behind = is_behind
+        self.modes = {7, 25}
+        self.main = None
+        self.rest = b""
+
+    def feed(self, data):
+        """Returns what the terminal says."""
+        data = self.rest + data
+        part = self.PART.search(data)
+        self.rest = part[0] if part else b""
+        data = data[: len(data) - len(self.rest)]
+        answer = b""
+        end = 0
+        for found in self.ESCAPE.finditer(data):
+            self.stream.feed(data[end : found.start()])
+            end = found.end()
+            if found["modes"]:
+                for mode in map(int, found["modes"].split(b";")):
+                    self.set(mode, found["state"] == b"h")
+            elif found["asked"]:
+                asked = found["asked"].decode()
+                state = self.state(int(asked.removeprefix("?"))) if "?" in asked else 2
+                answer += f"\x1b[{asked};{state}$y".encode()
+            elif found["name"]:
+                answer += b"\x1b[?62;22c"
+        self.stream.feed(data[end:])
+        return b"" if self.is_behind and b"\x1b[6n" in data else answer
+
+    def state(self, mode):
+        if mode in self.ALTERNATE and self.is_behind:
+            return 0
+        if mode in self.ALTERNATE:
+            return 1 if self.main else 2
+        known = self.modes | {
+            1,
+            5,
+            6,
+            7,
+            25,
+            69,
+            1000,
+            1002,
+            1003,
+            1004,
+            1006,
+            1007,
+            2004,
+            2026,
+        }
+        return (1 if mode in self.modes else 2) if mode in known else 0
+
+    def set(self, mode, is_set):
+        screen = self.screen
+        if mode not in self.ALTERNATE:
+            (self.modes.add if is_set else self.modes.discard)(mode)
+            (screen.set_mode if is_set else screen.reset_mode)(mode, private=True)
+        elif is_set and not self.main:
+            self.main = screen.buffer, copy.copy(screen.cursor)
+            screen.buffer = type(screen.buffer)(screen.buffer.default_factory)
+            screen.dirty.update(range(screen.lines))
+        elif not is_set and self.main:
+            screen.buffer, screen.cursor = self.main
+            self.main = None
+            screen.dirty.update(range(screen.lines))
+
+
 class Terminal:
     """Runs hotdesk like a shell in a terminal window does."""
 
@@ -271,12 +353,16 @@ class Terminal:
         columns=80,
         cache=CACHE,
         cwd=PROJECT,
+        answers=False,
         **variables,
     ):
+        """Only with `answers` is it like a real terminal, which programs can ask something. See also `Answers`."""
         self.raw = b""
         self.status = None
         self.screen = Screen(columns, rows)
         self.stream = pyte.ByteStream(self.screen)
+        is_behind = answers == "behind"
+        self.answers = Answers(self.screen, self.stream, is_behind) if answers else None
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
             try:
@@ -288,6 +374,8 @@ class Terminal:
                 os.execve("/bin/sh", command, environment(cache, **variables))
             finally:
                 os._exit(127)
+        # Otherwise, the VM of a later terminal could keep this one open.
+        os.set_inheritable(self.fd, False)
 
     def __enter__(self):
         return self
@@ -340,7 +428,16 @@ class Terminal:
             if not data:
                 raise self.failure(f"ended: {message} ({reason}, {self.shell_end()})")
             self.raw += data
-            self.stream.feed(data)
+            if self.answers:
+                if answer := self.answers.feed(data):
+                    os.write(self.fd, answer)
+            else:
+                self.stream.feed(data)
+
+    def go_on(self, seconds):
+        """Shows what comes, like a terminal that nobody uses."""
+        end = time.monotonic() + seconds
+        self.wait_for(lambda: time.monotonic() > end, "cannot happen")
 
     def failure(self, message):
         # What the screen does not show, such as a sequence that was cut off, may be the reason.
@@ -2385,7 +2482,7 @@ class ClaudeTest(ProjectTest):
 
 
 @only_on_macos
-class Pasting(ClaudeTest):
+class PastingTest(ClaudeTest):
     """Never uses the clipboard of the user, but a pasteboard of its own."""
 
     PROFILE = ()
@@ -2403,6 +2500,7 @@ class Pasting(ClaudeTest):
         cls.board = f"hotdesk-test-{os.getpid()}"
         cls.tools = ROOT / "pasting-tools"
         cls.tools.mkdir()
+        cls.addClassCleanup(shutil.rmtree, cls.tools)
         for tool in Path(os.environ["HOTDESK_E2E_TOOLS"]).iterdir():
             (cls.tools / tool.name).symlink_to(tool)
         # Only the tests can say which pasteboard it is. They already run in a sandbox, which cannot contain another.
@@ -2487,6 +2585,9 @@ class Pasting(ClaudeTest):
         text = terminal.text().split("READY")[1].split("DONE")[0]
         return " ".join(text.split())
 
+
+@only_on_macos
+class Pasting(PastingTest):
     def test_image(self):
         tiff = self.image("tiff")
         self.copy_image("public.tiff", tiff)
@@ -2579,31 +2680,27 @@ class Pasting(ClaudeTest):
         terminal.send("clear; ls /tmp/pasted\r")
         terminal.expect("cannot access '/tmp/pasted'")
 
-    def test_a_file_from_outside_of_the_project(self):
-        """An agent could have put it into the clipboard. It does not learn anything about the file either."""
+    def test_without_dialogs(self):
+        """The terminal does not answer. If hotdesk knows that before, it does not even look at the file."""
         text = self.root / "secret.txt"
         text.write_text("content")
-        image = self.root / "secret.jpeg"
-        image.write_bytes(self.image("jpeg").read_bytes())
-        large = self.root / "large"
-        with large.open("wb") as file:
-            file.truncate((100 << 20) + 1)
-        closed = self.root / "closed"
-        closed.write_text("content")
-        closed.chmod(0)
-        terminal = self.terminal("shell")
-        terminal.expect("agent@hotdesk")
-        paths = (text, image, large, closed, self.root / "missing", self.root)
-        for number, file in enumerate(paths):
-            with self.subTest(file=file.name):
-                self.copy_files(file)
-                terminal.send(
-                    f"clear; wl-paste; ls /tmp/pasted; echo {number} {self.CTRL_V}\r"
-                )
-                message = "only files from folders that the VM can read can be pasted"
-                terminal.expect(f"\n{number} [hotdesk: {message}]")
-                self.assertIn("Nothing is copied", terminal.text())
-                self.assertIn("cannot access '/tmp/pasted'", terminal.text())
+        for term, files in (
+            ("xterm-256color", [text]),
+            ("dumb", [text, self.root / "missing", self.root]),
+        ):
+            with self.subTest(term=term):
+                terminal = self.terminal("shell", TERM=term)
+                terminal.expect("agent@hotdesk")
+                for number, file in enumerate(files):
+                    self.copy_files(file)
+                    terminal.send(
+                        f"echo; ls /tmp/pasted; echo {number} {self.CTRL_V}\r"
+                    )
+                    message = (
+                        "this terminal cannot show a dialog, so only files from folders"
+                    )
+                    terminal.expect(f"\n{number} [hotdesk: {message}")
+                    self.assertIn("cannot access '/tmp/pasted'", terminal.text())
 
     def test_ctrl_c_if_the_vm_talks_without_an_end(self):
         self.copy_image("public.png", self.image("png"))
@@ -2772,6 +2869,414 @@ class Pasting(ClaudeTest):
             time.sleep(0.3)
         kinds = "".join(f'"media_type":"image/{kind}"\n' for kind in ("jpeg", "png"))
         terminal.expect(f"{kinds}/tmp/pasted/1/report.pdf\nDONE")
+
+
+@only_on_macos
+class Dialogs(PastingTest):
+    """What hotdesk asks while a program uses the terminal"""
+
+    KEYS = "y  paste          any other key  cancel"
+    QUESTION = "Paste this file into the VM?"
+
+    def setUp(self):
+        super().setUp()
+        # An agent could have put it into the clipboard.
+        # The usual folder of a test has a long name, which does not fit into one line.
+        self.outside = ROOT / "o"
+        self.outside.mkdir()
+        self.addCleanup(shutil.rmtree, self.outside)
+        self.secret = self.outside / "secret.txt"
+        self.secret.write_text("secret content")
+        self.copy_files(self.secret)
+
+    def terminal(self, *arguments, **options):
+        options = {"answers": True, "columns": 120, "LANG": "en_GB.UTF-8"} | options
+        return super().terminal(*arguments, **options)
+
+    def shell(self, **options):
+        terminal = self.terminal("shell", **options)
+        terminal.expect("agent@hotdesk")
+        # The path of the project would be in the way.
+        terminal.send("PS1='$ '; clear; echo before\r")
+        terminal.wait_for(lambda: terminal.text().startswith("before\n$"), "no prompt")
+        return terminal
+
+    def closed(self, terminal):
+        terminal.wait_for(lambda: "─ hotdesk ─" not in terminal.text(), "still open")
+
+    def test_on_the_main_screen(self):
+        terminal = self.shell()
+        before = terminal.text().rstrip()
+        terminal.send(f"cat {self.CTRL_V}")
+        terminal.expect(self.KEYS)
+        lines = [line.strip() for line in terminal.text().split("\n")]
+        box = [line.strip("│").strip() for line in lines if line]
+        self.assertRegex(box[0], "^╭─ hotdesk ─+╮$")
+        self.assertRegex(box[-1], "^╰─+╯$")
+        path, text = str(self.secret), "The agent will be able to read it."
+        self.assertEqual(
+            [line for line in box[1:-1] if line],
+            [self.QUESTION, path, "14 bytes", text, self.KEYS],
+        )
+        self.assertEqual(
+            {len(line) for line in lines if line}, {len(lines[-1] or box[0])}
+        )
+        terminal.send("y")
+        terminal.expect(f"{before} cat /tmp/pasted/1/secret.txt")
+        terminal.send("\r")
+        terminal.expect("\nsecret content$")
+
+    def test_every_other_key_cancels(self):
+        script = "stty raw -echo; echo READY; head -c 4 | od -An -tx1; ls /tmp/pasted; sleep 100"
+        terminal = self.terminal("shell", "-c", script)
+        terminal.expect("READY")
+        for letter, key in zip("abcd", ("\x03", "\r", "\x1b", "n"), strict=True):
+            terminal.send(f"{self.CTRL_V}{letter}")
+            terminal.expect(self.KEYS)
+            terminal.send(key)
+            self.closed(terminal)
+        # Only what was typed besides the dialogs has arrived, also Ctrl+C, and no message.
+        terminal.expect("61 62 63 64")
+        terminal.expect("cannot access '/tmp/pasted'")
+
+    def test_only_keys_that_come_after_the_hint_count(self):
+        config = self.root / "config.toml"
+        config.write_text("[dialogs]\ndelay = 3")
+        # What the terminal says by itself, which the program gets
+        answers = (
+            *("\x1b]11;y\x1b\\", "\x1b]52;c;y\x07", "\x1bP1$ry\x1b\\"),
+            *("\x1b[?62;22c", "\x1b[<0;12;3M"),
+        )
+        length = len("".join(answers))
+        script = f"stty raw -echo; echo READY; head -c {length} | od -An -v -tx1; ls /tmp/pasted"
+        terminal = self.terminal("shell", "-c", script, HOTDESK_CONFIG=config)
+        terminal.expect("READY")
+        terminal.send(self.CTRL_V)
+        terminal.expect(self.QUESTION)
+        start = time.monotonic()
+        for key in "y", "\x03", "\r":
+            terminal.send(key)
+            terminal.go_on(0.3)
+        terminal.expect(self.KEYS)
+        self.assertGreater(time.monotonic() - start, 2.5)
+        # Pasted text can pause.
+        for text in (
+            *answers,
+            "\x1b[200~y\x1b[201~",
+            "yes",
+            "\x1b[200~a",
+            "y",
+            "\x1b[201~",
+        ):
+            terminal.send(text)
+            terminal.go_on(0.3)
+            terminal.expect(self.KEYS)
+        terminal.send("n")
+        terminal.expect("cannot access '/tmp/pasted'")
+        found = re.findall(
+            r"\b[0-9a-f]{2}\b", terminal.text().split("READY")[1].split("ls:")[0]
+        )
+        self.assertEqual(bytes.fromhex("".join(found)).decode(), "".join(answers))
+
+    def test_the_terminal_marks_pasted_text(self):
+        """Otherwise, a pasted "y" would be a key. The wheel must not send keys either."""
+        for before in "h", "l":
+            with self.subTest(before=before):
+                script = (
+                    f"printf '\\033[?2004{before}\\033[?1007h'; echo READY; sleep 100"
+                )
+                terminal = self.terminal("shell", "-c", script)
+                terminal.expect("READY")
+                modes = terminal.answers.modes
+                self.assertEqual((2004 in modes, 1007 in modes), (before == "h", True))
+                terminal.send(self.CTRL_V)
+                terminal.expect(self.KEYS)
+                self.assertEqual((2004 in modes, 1007 in modes), (True, False))
+                terminal.send("n")
+                self.closed(terminal)
+                self.assertEqual((2004 in modes, 1007 in modes), (before == "h", True))
+
+    def test_a_terminal_of_another_user(self):
+        """After `su`, nobody can open it by its name. Then there are no dialogs, but the rest works."""
+        shared = self.project / "shared"
+        shared.write_text("shared content")
+        terminal = self.terminal("shell")
+        os.chmod(os.ptsname(terminal.fd), 0)
+        terminal.expect("agent@hotdesk")
+        terminal.send(f"clear; echo {self.CTRL_V}\r")
+        terminal.expect("this terminal cannot show a dialog")
+        self.copy_files(shared)
+        terminal.send(f"clear; cat {self.CTRL_V}\r")
+        terminal.wait_for(
+            lambda: terminal.text().startswith("shared content"), "nothing pasted"
+        )
+        self.assertNotIn("only text can be pasted", terminal.text())
+
+    def test_a_new_size_without_a_dialog(self):
+        """The window changes while the terminal should answer."""
+        terminal = self.terminal("shell", answers=False)
+        terminal.expect("agent@hotdesk")
+        terminal.send(f"clear; stty size; : {self.CTRL_V}")
+        terminal.wait_for(lambda: b"$p\x1b[c" in terminal.raw, "no question")
+        terminal.resize(33, 111)
+        terminal.expect("this terminal cannot show a dialog")
+        terminal.send("\rclear; stty size\r")
+        terminal.expect("33 111")
+
+    def test_a_paste_that_begins_before_the_dialog(self):
+        """The program gets all of it, and the next Ctrl+V is a key again."""
+        paste = "\x1b[200~abcd\x1b[201~"
+        for place in 8, len(paste) - 2:
+            with self.subTest(place=place):
+                script = f"stty raw -echo; echo READY; head -c {len(paste)} | od -An -v -tx1; echo END; cat"
+                terminal = self.terminal("shell", "-c", script)
+                terminal.expect("READY")
+                terminal.send(self.CTRL_V + paste[:place])
+                terminal.expect(self.QUESTION)
+                terminal.go_on(0.5)
+                terminal.send(paste[place:])
+                terminal.expect(self.KEYS)
+                terminal.send("n")
+                terminal.expect("END")
+                text = terminal.text().split("READY")[1].split("END")[0]
+                self.assertEqual(bytes.fromhex("".join(text.split())).decode(), paste)
+                terminal.send(self.CTRL_V)
+                terminal.expect(self.KEYS)
+                terminal.send("n")
+                self.closed(terminal)
+
+    def test_a_paste_without_an_end(self):
+        """Keys do not make the end of the dialog wait longer."""
+        terminal = self.shell()
+        terminal.send(self.CTRL_V)
+        terminal.expect(self.KEYS)
+        terminal.send("n\x1b[200~abc")
+        for _ in range(7):
+            terminal.go_on(1)
+            terminal.send("q")
+        self.assertNotIn("─ hotdesk ─", terminal.text())
+
+    def test_the_terminal_is_behind(self):
+        """Ctrl+C ends the wait for it, and does not reach the program."""
+        script = "stty raw -echo; echo READY; head -c 1 | od -An -v -tx1; echo END"
+        terminal = self.terminal("shell", "-c", script, answers="behind")
+        terminal.expect("READY")
+        terminal.send(self.CTRL_V)
+        terminal.wait_for(lambda: b"\x1b[6n" in terminal.raw, "no question")
+        terminal.send("\x03")
+        terminal.go_on(3)
+        self.assertNotIn("END", terminal.text())
+        terminal.send("x")
+        terminal.expect("END")
+        # The first line may have moved out of the window.
+        self.assertRegex(terminal.text(), r"\A(READY)?\s+78\s+END")
+
+    def test_the_file_is_replaced_while_the_dialog_is_open(self):
+        terminal = self.shell()
+        terminal.send(f"cat {self.CTRL_V}")
+        terminal.expect(self.KEYS)
+        other = self.outside / "other"
+        other.write_text("another content")
+        other.replace(self.secret)
+        terminal.send("y")
+        terminal.expect("cat /tmp/pasted/1/secret.txt")
+        terminal.send("\r")
+        terminal.expect("\nsecret content$")
+
+    def test_several_files_and_a_small_window(self):
+        shared = self.project / "shared"
+        shared.write_text("shared")
+        self.copy_files(shared, self.secret)
+        terminal = self.shell()
+        terminal.send(f"cat {self.CTRL_V}")
+        terminal.expect(self.KEYS)
+        lines = terminal.text().split("\n")
+        text = "".join(line.strip("│ ") for line in lines)
+        for part in "Paste these 2 files into the VM?", str(shared), str(self.secret):
+            # A line can end at a space.
+            self.assertIn(part.replace(" ", ""), text.replace(" ", ""))
+        terminal.resize(6, 120)
+        terminal.expect("The window is too small for a dialog.")
+        terminal.expect("Any key cancels.")
+        terminal.send("y")
+        self.closed(terminal)
+        terminal.wait_for(lambda: "too small" not in terminal.text(), "still open")
+        terminal.resize(24, 120)
+        terminal.send(self.CTRL_V)
+        terminal.expect(self.KEYS)
+        terminal.send("y")
+        terminal.expect("/tmp/pasted/2-1/shared /tmp/pasted/2-2/secret.txt")
+        # Without the outer one, there is nothing to ask.
+        self.copy_files(shared)
+        terminal.send(f"\x15echo {self.CTRL_V}")
+        terminal.expect("echo /tmp/pasted/3/shared")
+
+    def test_what_cannot_be_pasted_is_not_asked_about(self):
+        """The VM does not learn what is wrong."""
+        large = self.root / "large"
+        with large.open("wb") as file:
+            file.truncate((100 << 20) + 1)
+        closed = self.root / "closed"
+        closed.write_text("content")
+        closed.chmod(0)
+        link = self.root / "link"
+        link.symlink_to(self.secret)
+        terminal = self.shell()
+        paths = (large, closed, link, self.root / "missing", self.root)
+        for number, file in enumerate(paths):
+            with self.subTest(file=file.name):
+                self.copy_files(file)
+                terminal.send(f"clear; ls /tmp/pasted; echo {number} {self.CTRL_V}\r")
+                terminal.expect(
+                    f"\n{number} [hotdesk: this cannot be pasted. It has to be"
+                )
+                self.assertIn("cannot access '/tmp/pasted'", terminal.text())
+        self.assertNotIn(b"Paste this", terminal.raw)
+
+    def test_vim(self):
+        (self.project / "text").write_text("first line\n")
+        terminal = self.shell()
+        before = terminal.text().rstrip()
+        terminal.send("vim text\r")
+        terminal.expect("first line")
+        terminal.send("O")
+        terminal.expect("INSERT")
+        for key, line in (("n", ""), ("y", "/tmp/pasted/2/secret.txt")):
+            terminal.send(self.CTRL_V)
+            terminal.expect(self.KEYS)
+            self.assertNotIn("first line", terminal.text())
+            terminal.send(key)
+            # Everything is there again, and nothing else.
+            terminal.expect("INSERT")
+            terminal.expect(f"{line}\nfirst line\n~")
+            self.assertNotIn("hotdesk ─", terminal.text())
+        terminal.send("\x1b:q!\r")
+        terminal.expect(f"{before} vim text\n$")
+
+    def test_nobody_answers(self):
+        terminal = self.shell()
+        terminal.send(f"# {self.CTRL_V}")
+        terminal.expect(self.KEYS)
+        # The dialog closes after a minute.
+        terminal.go_on(TIMEOUT - 10)
+        terminal.expect(self.KEYS)
+        terminal.go_on(20)
+        terminal.expect(
+            "$ # '[hotdesk: nothing was pasted, because nobody has answered]'"
+        )
+
+    def test_the_session_ends_during_a_dialog(self):
+        for signals in [signal.SIGTERM], [signal.SIGINT] * 3, [signal.SIGKILL]:
+            with self.subTest(signals=signals):
+                terminal = self.shell()
+                hotdesk = terminal.hotdesk_pid()
+                command = ["pgrep", "-P", str(hotdesk), "-x", "ssh"]
+                ssh = subprocess.check_output(command, text=True).strip()
+                terminal.send(self.CTRL_V)
+                terminal.expect(self.KEYS)
+                self.assertEqual(self.letter(ssh), "T")
+                start = time.monotonic()
+                for number in signals:
+                    # The first one may already be enough.
+                    with suppress(ProcessLookupError):
+                        os.kill(hotdesk, number)
+                    time.sleep(0.01)
+                # A killed hotdesk leaves the dialog on the screen.
+                end = f"[exit {128 + signals[0]}, settings".encode()
+                terminal.wait_for(
+                    lambda end=end, terminal=terminal: end in terminal.raw, "no end"
+                )
+                self.assertLess(time.monotonic() - start, 5)
+                if signals[0] == signal.SIGKILL:
+                    wait_until(
+                        lambda ssh=ssh: self.letter(ssh) != "T", "ssh is stopped"
+                    )
+                    # The next one ends its VM.
+                    self.assertEqual(run("shell", "-c", "true").returncode, 0)
+                else:
+                    self.assertNotIn("─ hotdesk ─", terminal.text())
+                wait_until(lambda ssh=ssh: not self.letter(ssh), "ssh still runs")
+
+    @staticmethod
+    def letter(process):
+        """The first letter of what the system says about it, or nothing if it is gone."""
+        command = ["ps", "-o", "stat=", "-p", process]
+        found = subprocess.run(command, check=False, capture_output=True, text=True)
+        return found.stdout[:1]
+
+    def test_the_output_is_complete(self):
+        """Also if the terminal is slow, and with a dialog in between."""
+        terminal = self.terminal("shell", "-c", "seq 1 60000; echo DONE")
+        terminal.expect("\n2")
+        time.sleep(1)
+        terminal.send(self.CTRL_V)
+        time.sleep(1)
+        terminal.wait_for(
+            lambda: b"any other key" in terminal.raw or b"DONE" in terminal.raw, ""
+        )
+        if b"any other key" in terminal.raw:
+            terminal.send("n")
+        terminal.expect("DONE")
+        before, dialog, after = terminal.raw.partition(b"\x18\x1b\\\x1b<")
+        if dialog:
+            after = after.partition(b"\x1b[?1049l")[2]
+        lines = b"".join(b"%d\r\n" % number for number in range(1, 60_001))
+        self.assertTrue(lines in before + after, "something is missing")
+
+    def test_claude(self):
+        """In both of its modes, and in the one for shell commands"""
+        start = """
+            perl -e "$1" 8080 /tmp/requests & until [ -e /tmp/requests ]; do sleep 0.01; done
+            jq -n --arg p "$PWD" '{hasCompletedOnboarding: true,
+                projects: {($p): {hasTrustDialogAccepted: true}}}' > ~/.claude.json
+            printf %s "$2" > ~/.claude/.credentials.json
+            export ANTHROPIC_BASE_URL=http://127.0.0.1:8080 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+            claude; echo DONE
+        """
+        for number in "0", "1":
+            with self.subTest(full_screen=number):
+                command = f"mkdir -p ~/.claude; export CLAUDE_CODE_NO_FLICKER={number}\n{start}"
+                arguments = (self.API.read_text(), json.dumps(LOGIN))
+                self.ask_in_claude(
+                    self.terminal("shell", "-c", command, "sh", *arguments),
+                    is_full_screen=number == "1",
+                )
+
+    def ask_in_claude(self, terminal, is_full_screen):
+        terminal.expect("❯")
+        terminal.go_on(1)
+        terminal.send("some words ")
+        terminal.expect("some words")
+        self.assertEqual(terminal.answers.main is not None, is_full_screen)
+
+        def content():
+            """Without the logo, which moves at first, and a hint that disappears after a while"""
+            text = re.sub("[▀-▟]", "", terminal.text())
+            return [
+                re.sub(" *◐.*/effort$", "", line).strip() for line in text.split("\n")
+            ]
+
+        before = content()
+        terminal.send(self.CTRL_V)
+        terminal.expect(self.KEYS)
+        terminal.send("\x03")
+        # Everything is there again.
+        terminal.wait_for(lambda: content() == before, "another screen")
+        terminal.send(self.CTRL_V)
+        terminal.expect(self.KEYS)
+        terminal.send("y")
+        terminal.expect("some words /tmp/pasted/2/secret.txt")
+        # Empties the prompt
+        terminal.send("\x15")
+        terminal.wait_for(lambda: "some words" not in terminal.text(), "still there")
+        terminal.send("!")
+        terminal.go_on(0.5)
+        terminal.send(f"cat {self.CTRL_V}")
+        terminal.expect(self.KEYS)
+        terminal.send("y")
+        terminal.expect("cat /tmp/pasted/3/secret.txt")
+        terminal.send("\r")
+        terminal.expect("secret content")
 
 
 class ClaudeState(ClaudeTest):

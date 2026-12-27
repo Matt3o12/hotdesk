@@ -104,6 +104,8 @@ pub struct Setup<'a> {
     /// The ports of the VM that are available on the host from the start, each of them once. A VM that only prepares its
     /// disk has none.
     pub ports: Vec<Wanted>,
+    /// How long a dialog is there before keys count
+    pub delay: Duration,
     /// The disks for what the plan keeps. They are not used if there are none.
     pub caches: Option<Caches<'a>>,
 }
@@ -650,7 +652,7 @@ fn run_in_vm(
         Err(end) => return Ok(end),
     };
     let pasted = vm.run.path().join("pasted");
-    let (mut client, input) = start_program(setup, ssh_command, &connection, &program, pasted)?;
+    let (mut client, mut input) = start_program(setup, ssh_command, &connection, &program, pasted)?;
     let end = vm
         .wait_for_program(&mut client, &connection, &login, deadline)
         .unwrap_or_else(|end| end);
@@ -661,6 +663,10 @@ fn run_in_vm(
     } else {
         Step::CLEANING_UP
     });
+    // A dialog stops the connection, which could then not end by itself and would have to be killed.
+    if let Some(input) = &mut input {
+        input.stop();
+    }
     // The program can write until its connection ends.
     drop(client);
     // From now on, the terminal belongs to hotdesk again.
@@ -722,8 +728,8 @@ fn start_program(
 ) -> Result<(Client, Option<Input>)> {
     let tools = &setup.tools;
     let clipboard = tools.clipboard.as_ref().filter(|_| program.terminal);
-    let input = clipboard
-        .and_then(|program| paste::watch(program, pasted, connection, setup.plan, &mut ssh));
+    let input =
+        clipboard.and_then(|program| paste::watch(program, pasted, connection, setup, &mut ssh));
     let child = ssh.spawn();
     let client = Client(child.with_context(|| format!("cannot run {}", tools.ssh.display()))?);
     if let Some(input) = &input {

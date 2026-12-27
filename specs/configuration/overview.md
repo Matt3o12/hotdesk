@@ -93,7 +93,7 @@ error.
 | `[caches]`                       | Folders [persisted across sessions](../storage/caches/overview.md)                                       |
 | `[ports]`                        | VM [ports](../networking/forwarding/overview.md) forwarded to the host                                   |
 | `[paste]`                        | Folders whose files can be [pasted](../vm/pasting.md#which-files-can-be-pasted) without asking (planned) |
-| `[dialogs]`                      | How [dialogs](../cli/dialogs.md#answering) behave during a session (planned)                             |
+| `[dialogs]`                      | How [dialogs](../cli/dialogs.md#answering) behave during a session                                       |
 | `[docker]`, `[kvm]`, `[rosetta]` | [Extensions](../extensions/overview.md)                                                                  |
 | `[nix.caches]`                   | Extra Nix [binary caches](../extensions/nix.md#binary-caches)                                            |
 | `[profiles]`                     | [Agent profiles and accounts](profiles.md) (global file only)                                            |

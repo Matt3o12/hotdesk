@@ -2,12 +2,12 @@
 //!
 //! The text can come from anywhere, so nothing in it may control the terminal or look like another line.
 
-use std::fmt::Write;
+use std::fmt::{Display, Write};
 
 use hotdesk_notice::{is_visible, printable};
 
 use crate::{
-    BinaryCache, Cache, Config, Entries, File, Kind, Mount, Port, Source, Switch, Variable,
+    BinaryCache, Cache, Config, Entries, File, Kind, Mount, Port, Setting, Source, Switch, Variable,
 };
 
 impl Config {
@@ -32,6 +32,7 @@ impl Config {
             rosetta,
             docker,
             nix,
+            dialogs,
         } = self;
         line("memory", &quote(&memory.value.to_string()), &memory.source);
         line("cpus", &cpus.value.to_string(), &cpus.source);
@@ -88,13 +89,18 @@ impl Config {
             ),
             ("docker", &[("enable", &docker.enable)]),
         ] {
-            let _ = writeln!(text, "\n[{section}]");
-            for (name, setting) in settings {
-                let source = printable(&setting.source.to_string());
-                let _ = writeln!(text, "{name} = {}  # {source}", setting.value);
-            }
+            self::settings(&mut text, section, settings);
         }
+        settings(&mut text, "dialogs", &[("delay", &dialogs.delay)]);
         text
+    }
+}
+
+fn settings<T: Display>(text: &mut String, section: &str, settings: &[(&str, &Setting<T>)]) {
+    let _ = writeln!(text, "\n[{section}]");
+    for (name, setting) in settings {
+        let source = printable(&setting.source.to_string());
+        let _ = writeln!(text, "{name} = {}  # {source}", setting.value);
     }
 }
 
@@ -176,6 +182,8 @@ mod tests {
         enable = true
         [docker]
         enable = true
+        [dialogs]
+        delay = 1.5
     "#;
 
     fn config(content: &str, file: &str) -> Config {
@@ -234,6 +242,9 @@ require = true  # default
 
 [docker]
 enable = true  # /x.toml
+
+[dialogs]
+delay = 1.5  # /x.toml
 "#
         );
     }
@@ -260,6 +271,7 @@ enable = true  # /x.toml
             assert_eq!(second.caches, first.caches);
             assert_eq!(second.ports, first.ports);
             assert_eq!(second.nix, first.nix);
+            assert_eq!(second.dialogs.delay.value, first.dialogs.delay.value);
             assert_eq!(second.show().lines().count(), shown.lines().count());
         }
     }

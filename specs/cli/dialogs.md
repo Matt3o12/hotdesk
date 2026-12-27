@@ -28,8 +28,6 @@ When there are multiple choices, each is numbered.
 
 ## During a session
 
-**Planned, not yet implemented.**
-
 While a session is running, the program in the VM uses the whole terminal. hotdesk temporarily clears the screen
 and shows a centred box:
 
@@ -48,7 +46,8 @@ and shows a centred box:
 ╰──────────────────────────────────────────────╯
 ```
 
-The first use will be [pasting](../vm/pasting.md#which-files-can-be-pasted).
+This is how hotdesk asks before it [pastes](../vm/pasting.md#which-files-can-be-pasted) a file that the VM cannot
+read. In a terminal without UTF-8, the box consists of plain characters.
 
 The dialog is always visible, whether the program scrolls normally (like a shell) or uses the full screen (like
 Vim), and restores the screen when it closes.
@@ -60,7 +59,7 @@ key cancels. This includes Ctrl+C, which only closes the dialog and does not rea
 
 The key hints appear after a short delay, once you stop typing. Until then, keypresses are ignored so a key you
 were already about to press cannot accidentally answer the dialog. Once the options appear, your next keypress
-counts. You can change the delay:
+counts. You can set the delay to anything from 0.2 to 10 seconds:
 
 ```toml
 [dialogs]
@@ -70,8 +69,8 @@ delay = 1.5  # in seconds
 Only keys you actually type count. Terminals also send replies to programs in the same way as typed text, and a
 program in the VM can influence what they contain. hotdesk ignores those replies, as well as pasted text.
 
-If you do not answer, the dialog closes automatically and cancels the request. hotdesk then tells you that
-nothing was done, in case you were away.
+If you do not answer within a minute, the dialog closes automatically and cancels the request. hotdesk then tells
+you that nothing was done, in case you were away.
 
 ### When a dialog is not possible
 
@@ -79,8 +78,10 @@ Long names and paths wrap across lines and are never truncated. If the terminal 
 entire dialog, confirmation is disabled.
 
 Some terminals do not tell hotdesk enough to restore the screen afterwards. In those terminals, hotdesk declines
-without asking and explains why. [`hotdesk doctor`](doctor.md) tells you in advance whether your terminal is one
-of them.
+without asking and explains why.
+
+If a terminal takes a long time to say which screen it shows, you can press Ctrl+C to stop waiting. Nothing is
+pasted then, and the key does not reach the VM.
 
 ### Limits
 
@@ -88,6 +89,12 @@ of them.
 - A program in the VM can draw something that looks like a dialog. Answering it has no effect on the host.
 - A program in the VM can influence what a dialog is about, for example by placing a file on the clipboard. Only
   confirm actions you just triggered yourself.
+- Letters that look alike, such as the Latin and the Cyrillic "a", are shown as they are. Two different names can
+  therefore look the same.
+- Scrolling with the mouse wheel cancels the dialog in terminals that always turn it into arrow keys.
+- If the program uses the full screen, its images disappear until it draws them again.
+- In tmux with `allow-passthrough`, a program in the VM can place an image over the dialog that hotdesk cannot
+  delete.
 - If a program prints a lot right as a dialog opens, a few stray characters may remain on the screen.
 
 ## Later

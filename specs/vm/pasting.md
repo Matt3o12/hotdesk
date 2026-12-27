@@ -19,11 +19,11 @@ holds plain text or is empty, only the keystroke is sent.
 ## Which files can be pasted
 
 Files in [mounted folders](mounts.md), such as the project, are pasted immediately, because the VM can read them
-anyway. Any other file is refused for now, including files in a mounted folder that are hidden from the VM, for
-example by a cache.
+anyway. For any other file, hotdesk asks first in a [dialog](../cli/dialogs.md#during-a-session) that shows its
+path and size. This includes files in a mounted folder that are hidden from the VM, for example by a cache. If you
+paste several files at once, one dialog shows all of them.
 
-**Planned, not yet implemented:** instead of refusing such a file, hotdesk asks first in a
-[dialog](../cli/dialogs.md#during-a-session).
+hotdesk copies exactly the file it has asked about, even if another file takes its place while the dialog is open.
 
 You can list folders that do not require confirmation:
 
@@ -51,7 +51,10 @@ inject control sequences or shell metacharacters into the prompt.
 Directories, symlinks, very large files, and unreadable images are rejected, with the reason shown in the
 prompt. An image file that cannot be converted is pasted as a regular file instead. Symlinks are rejected
 because an agent could replace a project file with one. For a file outside mounted and allowed folders, the
-message never says whether it exists, so an agent cannot probe host paths.
+message never says whether it exists or what is wrong with it.
+
+A dialog only opens for a file that can be pasted, and a program in the VM can notice that one is open. An agent
+that puts a path on the clipboard can therefore find out whether that file exists, but only when you press Ctrl+V.
 
 ## Waiting
 

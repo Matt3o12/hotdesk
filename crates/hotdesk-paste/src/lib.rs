@@ -12,10 +12,11 @@ use std::{
     ffi::OsStr,
     io::{PipeWriter, pipe, stdin},
     os::fd::OwnedFd,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Command,
     sync::mpsc::{Sender, channel},
     thread::{Builder, JoinHandle},
+    time::Duration,
 };
 
 use anyhow::Result;
@@ -30,18 +31,20 @@ use signal_hook::{SigId, consts::SIGWINCH, low_level};
 
 use crate::{delivery::Delivery, pump::Pump};
 
-pub type MayCopy = dyn Fn(&[PathBuf]) -> bool + Send;
+pub type IsFree = dyn Fn(&Path) -> bool + Send;
 
 pub struct Setup {
     /// The program `hotdesk-clipboard`
     pub clipboard: PathBuf,
     /// For copies, until they are in the VM. No VM can see it.
     pub folder: PathBuf,
-    /// Whether the VM may get these files. It is asked twice, and nothing is opened before the first time: that is about
-    /// the paths in the clipboard, which can contain links and `..`, and need not exist. The second time, the files are
-    /// open, the paths are really theirs, and nothing was read yet. What is copied is exactly them, whatever happens to
-    /// the paths. This is the place to ask the user.
-    pub may_copy: Box<MayCopy>,
+    /// Whether the VM gets this file without a question. The path can come from an agent, which can write to the clipboard
+    /// of some terminals. It is asked twice: about the paths in the clipboard, which can contain links and `..`, and need
+    /// not exist, and about those that the open files really have. For all other files, the user is asked, and the VM
+    /// does not learn what is wrong with them. What is copied is exactly the open files, whatever happens to the paths.
+    pub is_free: Box<IsFree>,
+    /// How long the question is there before a key counts
+    pub delay: Duration,
     /// A command that runs a script for a POSIX shell in the VM, as the user of the program there
     pub run: Box<dyn Fn(&OsStr) -> Command + Send>,
 }
@@ -51,6 +54,11 @@ pub struct Setup {
 pub struct Input {
     /// ssh's end
     theirs: OwnedFd,
+    /// The user's terminal for the output of ssh. It cannot be opened again if it belongs to another user, for example
+    /// after `su`. Then nothing can be asked, but everything else works.
+    output: Option<OwnedFd>,
+    /// If the other end was closed, ssh would lose its input before it ends.
+    _ours: OwnedFd,
     ssh: Option<Sender<Pid>>,
     /// Closing it ends the thread.
     stop: Option<PipeWriter>,
@@ -73,10 +81,13 @@ impl Input {
         // If ssh does not read, that must not block the end.
         fcntl_setfl(&ours, OFlags::NONBLOCK)?;
 
+        let output = hotdesk_dialog::output().ok();
+        let can_ask = output.is_some();
         let (stopped, stop) = pipe()?;
         let (resized, resize) = pipe()?;
         let (ssh, started) = channel();
         let for_pump = theirs.try_clone()?;
+        let for_input = ours.try_clone()?;
         let work = move || {
             // Without ssh, there is nothing to do.
             let Ok(ssh) = started.recv() else { return };
@@ -86,6 +97,7 @@ impl Input {
                 stopped,
                 resized,
                 ssh,
+                can_ask,
             };
             // It only fails if one of the terminals is gone, which ends the session anyway.
             let _ = pump.run(Delivery::new(setup));
@@ -93,6 +105,8 @@ impl Input {
         let resized = low_level::pipe::register(SIGWINCH, OwnedFd::from(resize))?;
         let mut input = Self {
             theirs,
+            output,
+            _ours: for_input,
             ssh: Some(ssh),
             stop: Some(stop),
             resized,
@@ -102,9 +116,10 @@ impl Input {
         Ok(input)
     }
 
-    /// Standard input for ssh
-    pub fn for_ssh(&self) -> Result<OwnedFd> {
-        Ok(self.theirs.try_clone()?)
+    /// Standard input for ssh, and standard output unless it should use the one of this process. That is the user's
+    /// terminal too, but it never blocks ssh, so that a dialog can stop it at any time.
+    pub fn for_ssh(&mut self) -> Result<(OwnedFd, Option<OwnedFd>)> {
+        Ok((self.theirs.try_clone()?, self.output.take()))
     }
 
     /// From now on, what the user types goes to ssh, which has this process ID.
@@ -117,13 +132,20 @@ impl Input {
     }
 }
 
-impl Drop for Input {
-    fn drop(&mut self) {
+impl Input {
+    /// Ends a dialog, and stops to read from the user's terminal. ssh can only end by itself after that.
+    pub fn stop(&mut self) {
         low_level::unregister(self.resized);
         drop(self.ssh.take());
         drop(self.stop.take());
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
+    }
+}
+
+impl Drop for Input {
+    fn drop(&mut self) {
+        self.stop();
     }
 }
