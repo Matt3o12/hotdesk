@@ -8,6 +8,7 @@ use std::{
 use anyhow::Result;
 use hotdesk_notice::notice;
 use hotdesk_paste::Input;
+use hotdesk_rules::is_inside;
 use hotdesk_ssh::Connection;
 
 use crate::Setup;
@@ -24,10 +25,13 @@ pub fn watch(
     let new = || -> Result<_> {
         let connection = connection.clone();
         let plan = setup.plan.clone();
+        let allowed = setup.allowed.clone();
         let mut input = Input::new(hotdesk_paste::Setup {
             clipboard: clipboard.to_owned(),
             folder,
-            is_free: Box::new(move |file| plan.shows(file)),
+            is_free: Box::new(move |file| {
+                plan.shows(file) || allowed.iter().any(|folder| is_inside(file, folder))
+            }),
             delay: setup.delay,
             run: Box::new(move |script| connection.script(script)),
         })?;

@@ -17,14 +17,17 @@ impl HostPath {
     /// The same for a path that has to name the same folder as for other programs. They follow links before `..`,
     /// so it is refused.
     pub fn resolve_plain(&self, folder: &Path, home: &Path) -> Result<PathBuf, &'static str> {
-        if full(&self.0, folder, home)
-            .components()
-            .any(|part| part == Component::ParentDir)
-        {
-            return Err("a path here cannot contain '..'");
+        if has_parent(&full(&self.0, folder, home)) {
+            return Err(NO_PARENT);
         }
         Ok(self.resolve(folder, home))
     }
+}
+
+pub const NO_PARENT: &str = "a path here cannot contain '..'";
+
+pub fn has_parent(path: &Path) -> bool {
+    path.components().any(|part| part == Component::ParentDir)
 }
 
 fn full(path: &Path, folder: &Path, home: &Path) -> PathBuf {

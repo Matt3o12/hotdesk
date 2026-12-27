@@ -82,19 +82,19 @@ error.
 
 ## All settings
 
-| Setting                          | Meaning                                                                                                  |
-| -------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| `memory`, `cpus`                 | [VM size](../vm/overview.md#size)                                                                        |
-| `dev-shell`                      | [Dev shell](../dev-shells/overview.md#choosing-a-shell) to use                                           |
-| `[mounts]`                       | Extra [host folders](../vm/mounts.md#other-folders) to mount                                             |
-| `[files]`                        | [Host files](../host-configuration/files.md) to copy into the VM                                         |
-| `[env]`                          | [Environment variables](../host-configuration/variables.md)                                              |
-| `[git]`                          | [Git settings](../host-configuration/git.md) inside the VM                                               |
-| `[caches]`                       | Folders [persisted across sessions](../storage/caches/overview.md)                                       |
-| `[ports]`                        | VM [ports](../networking/forwarding/overview.md) forwarded to the host                                   |
-| `[paste]`                        | Folders whose files can be [pasted](../vm/pasting.md#which-files-can-be-pasted) without asking (planned) |
-| `[dialogs]`                      | How [dialogs](../cli/dialogs.md#answering) behave during a session                                       |
-| `[docker]`, `[kvm]`, `[rosetta]` | [Extensions](../extensions/overview.md)                                                                  |
-| `[nix.caches]`                   | Extra Nix [binary caches](../extensions/nix.md#binary-caches)                                            |
-| `[profiles]`                     | [Agent profiles and accounts](profiles.md) (global file only)                                            |
-| `[project-groups]`               | [Where profiles are allowed to run](project-groups.md) (global file only)                                |
+| Setting                          | Meaning                                                                                        |
+| -------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `memory`, `cpus`                 | [VM size](../vm/overview.md#size)                                                              |
+| `dev-shell`                      | [Dev shell](../dev-shells/overview.md#choosing-a-shell) to use                                 |
+| `[mounts]`                       | Extra [host folders](../vm/mounts.md#other-folders) to mount                                   |
+| `[files]`                        | [Host files](../host-configuration/files.md) to copy into the VM                               |
+| `[env]`                          | [Environment variables](../host-configuration/variables.md)                                    |
+| `[git]`                          | [Git settings](../host-configuration/git.md) inside the VM                                     |
+| `[caches]`                       | Folders [persisted across sessions](../storage/caches/overview.md)                             |
+| `[ports]`                        | VM [ports](../networking/forwarding/overview.md) forwarded to the host                         |
+| `[paste]`                        | Folders whose files can be [pasted](../vm/pasting.md#which-files-can-be-pasted) without asking |
+| `[dialogs]`                      | How [dialogs](../cli/dialogs.md#answering) behave during a session                             |
+| `[docker]`, `[kvm]`, `[rosetta]` | [Extensions](../extensions/overview.md)                                                        |
+| `[nix.caches]`                   | Extra Nix [binary caches](../extensions/nix.md#binary-caches)                                  |
+| `[profiles]`                     | [Agent profiles and accounts](profiles.md) (global file only)                                  |
+| `[project-groups]`               | [Where profiles are allowed to run](project-groups.md) (global file only)                      |

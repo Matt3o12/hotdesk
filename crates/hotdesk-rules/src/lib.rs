@@ -416,7 +416,7 @@ impl Plan {
     /// Whether programs in the VM can read this file of the host anyway. The path must not contain links. One with `..`
     /// could lead out of a folder, so it never counts.
     pub fn shows(&self, file: &Path) -> bool {
-        if file.components().any(|part| part == Component::ParentDir) {
+        if leads_out(file) {
             return false;
         }
         let file = comparable(file);
@@ -441,6 +441,15 @@ impl Plan {
     }
 }
 
+/// Whether the file is somewhere in the folder. Neither path must contain links, and a file with `..` never counts.
+pub fn is_inside(file: &Path, folder: &Path) -> bool {
+    !leads_out(file) && comparable(file).starts_with(comparable(folder))
+}
+
+fn leads_out(file: &Path) -> bool {
+    file.components().any(|part| part == Component::ParentDir)
+}
+
 /// macOS writes letters such as `ë` in two ways, and both are the same file. Elsewhere, they are different files.
 fn comparable(path: &Path) -> PathBuf {
     match path.to_str() {
@@ -457,6 +466,17 @@ fn overlap(a: &Path, b: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn files_in_folders() {
+        let is_inside = |file: &str, folder: &str| is_inside(Path::new(file), Path::new(folder));
+        assert!(is_inside("/a/b/c", "/a/b"));
+        assert!(is_inside("/a", "/"));
+        assert!(!is_inside("/a/bc", "/a/b"));
+        assert!(!is_inside("/a/b/../c", "/a/b"));
+        let (one, other) = ("/u\u{308}/a", "/\u{fc}");
+        assert_eq!(is_inside(one, other), cfg!(target_os = "macos"));
+    }
 
     fn mount(path: &str, access: Access) -> Rule {
         Rule::Mount(Mount::same_path(Path::new(path), access))

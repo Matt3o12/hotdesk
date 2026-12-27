@@ -104,6 +104,8 @@ pub struct Setup<'a> {
     /// The ports of the VM that are available on the host from the start, each of them once. A VM that only prepares its
     /// disk has none.
     pub ports: Vec<Wanted>,
+    /// The user can paste the files in these folders without a question. Free of links
+    pub allowed: Vec<PathBuf>,
     /// How long a dialog is there before keys count
     pub delay: Duration,
     /// The disks for what the plan keeps. They are not used if there are none.

@@ -13,7 +13,7 @@ use std::{
 
 use anyhow::{Context, Error, Result, anyhow, bail, ensure};
 use hotdesk_config::{
-    Chosen, Config, Global, Layer, Limits, Profiles, Source, Switch, Variable, resolve,
+    Chosen, Config, Global, Layer, Limits, Profiles, Setting, Source, Switch, Variable, resolve,
 };
 use hotdesk_dev_shell::Choice;
 use hotdesk_folders::{Added, Folders, real};
@@ -471,15 +471,19 @@ impl Configuration {
     }
 
     /// Fails if a VM could change what the next one gets: one of the files, also if it is still missing, or a
-    /// link on the way to a mount or a project group. `state` is a folder that the VM can write to besides those
-    /// of the project.
-    pub fn check_out_of_reach(&self, folders: &Folders, state: Option<&Path>) -> Result<()> {
+    /// link on the way to a mount, a project group or an allowed folder. `state` is a folder that the VM can write to
+    /// besides those of the project. Returns [`Configuration::allowed`].
+    pub fn check_out_of_reach(
+        &self,
+        folders: &Folders,
+        state: Option<&Path>,
+    ) -> Result<Vec<PathBuf>> {
         folders.check_added(&self.added, state)?;
         self.check_files(folders, state).collect::<Result<()>>()?;
         if self.limits.is_some() {
             self.check_groups(folders, state).collect::<Result<()>>()?;
         }
-        Ok(())
+        self.allowed(folders, state).collect()
     }
 
     /// The part of this that is about the files with settings, one result for each.
@@ -513,7 +517,24 @@ impl Configuration {
             })
     }
 
-    /// The same for the folders of the project groups. They only matter if a profile is limited.
+    /// The folders whose files can be pasted without a question, one result for each. They are free of links, and must not
+    /// be resolved again. One that does not exist has no effect.
+    pub fn allowed(
+        &self,
+        folders: &Folders,
+        state: Option<&Path>,
+    ) -> impl Iterator<Item = Result<PathBuf>> {
+        let Setting { value, source } = &self.config.paste.allow;
+        value.iter().map(move |folder| {
+            let result = folders.follow_to_name(folder, state);
+            result.with_context(|| {
+                let folder = folder.display();
+                format!("cannot allow to paste files from {folder}, as {source} says")
+            })
+        })
+    }
+
+    /// Like [`Configuration::check_files`] for the folders of the project groups. They only matter if a profile is limited.
     pub fn check_groups(
         &self,
         folders: &Folders,

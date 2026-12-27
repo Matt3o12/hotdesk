@@ -563,6 +563,12 @@ impl Session<'_> {
         {
             report.problem("configuration", &error);
         }
+        for error in configuration
+            .allowed(folders, state)
+            .filter_map(Result::err)
+        {
+            report.problem("pasting", &error);
+        }
         // A session only looks at the groups if its profile is limited.
         let status = if configuration.limits.is_some() {
             Status::Problem
@@ -814,6 +820,7 @@ mod tests {
             "",
             "dev-shell = \"~/missing#a\"\n[mounts]\na = \"/missing\"\n[env]\nA = { file = \"~/missing\" }\n\
              B = { forward = true }\n[files]\na = \"~/missing\"\nb = \"missing\"\nc = \"/root/.missing\"\n\
+             [paste]\nallow = [\"/\", \"~/missing\"]\n[dialogs]\ndelay = 3\n\
              [caches]\na = \"target\"\nb = \"~/.b\"\nc = \"/somewhere/target\"\n\
              d = { path = \"d\", key = \":worktree\" }\ne = { path = \"e\", key = \"work\" }",
             "cpus = 100000\nmemory = \"9999G\"\n[kvm]\nenable = true",

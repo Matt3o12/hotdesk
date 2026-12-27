@@ -32,6 +32,7 @@ impl Config {
             rosetta,
             docker,
             nix,
+            paste,
             dialogs,
         } = self;
         line("memory", &quote(&memory.value.to_string()), &memory.source);
@@ -91,6 +92,15 @@ impl Config {
         ] {
             self::settings(&mut text, section, settings);
         }
+        let folders = paste.allow.value.iter();
+        let folders: Vec<_> = folders
+            .map(|folder| quote(&folder.display().to_string()))
+            .collect();
+        let allow = Setting {
+            value: format!("[{}]", folders.join(", ")),
+            source: paste.allow.source.clone(),
+        };
+        settings(&mut text, "paste", &[("allow", &allow)]);
         settings(&mut text, "dialogs", &[("delay", &dialogs.delay)]);
         text
     }
@@ -182,6 +192,8 @@ mod tests {
         enable = true
         [docker]
         enable = true
+        [paste]
+        allow = ["/a \"b\"", "/c"]
         [dialogs]
         delay = 1.5
     "#;
@@ -243,6 +255,9 @@ require = true  # default
 [docker]
 enable = true  # /x.toml
 
+[paste]
+allow = ["/a \"b\"", "/c"]  # /x.toml
+
 [dialogs]
 delay = 1.5  # /x.toml
 "#
@@ -271,6 +286,7 @@ delay = 1.5  # /x.toml
             assert_eq!(second.caches, first.caches);
             assert_eq!(second.ports, first.ports);
             assert_eq!(second.nix, first.nix);
+            assert_eq!(second.paste.allow.value, first.paste.allow.value);
             assert_eq!(second.dialogs.delay.value, first.dialogs.delay.value);
             assert_eq!(second.show().lines().count(), shown.lines().count());
         }

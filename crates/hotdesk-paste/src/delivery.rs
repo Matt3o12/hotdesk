@@ -39,8 +39,8 @@ const OFFER: u32 = 5;
 /// More than a program sends as an answer
 const MAX_ANSWER: usize = 1 << 20;
 
-const CANNOT_ASK: &str = "this terminal cannot show a dialog, so only files from folders that the VM can read can be \
-                          pasted";
+const CANNOT_ASK: &str = "this terminal cannot show a dialog, so only files from folders that the VM can read, or \
+                          that the configuration allows, can be pasted";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Reaction {

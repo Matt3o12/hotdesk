@@ -426,10 +426,15 @@ impl Folders {
         follow_in(path, &self.within_reach(state))
     }
 
-    /// The same for a file that the VM gets a copy of. The file itself may be within reach: an agent only decides about
-    /// its content then. An agent may also change a link if the file is in the Nix store: with links in its state, it
-    /// gets everything from there anyway. What this returns must not be resolved again, because only this path was
-    /// checked.
+    /// The same, with the name that the host itself uses, so that the result can be compared with other paths.
+    pub fn follow_to_name(&self, path: &Path, state: Option<&Path>) -> Result<PathBuf> {
+        usual_name(self.follow(path, state)?)
+    }
+
+    /// The same as [`Folders::follow`] for a file that the VM gets a copy of. The file itself may be within reach: an
+    /// agent only decides about its content then. An agent may also change a link if the file is in the Nix store: with
+    /// links in its state, it gets everything from there anyway. What this returns must not be resolved again, because
+    /// only this path was checked.
     pub fn follow_to_copy(&self, file: &Path, state: Option<&Path>) -> Result<PathBuf> {
         self.follow_to_copy_from(Path::new(STORE), file, state)
     }
@@ -451,7 +456,7 @@ impl Folders {
     /// chosen it. `state` is the same as for the other checks. This must not be resolved again: another session can
     /// put a link there at any moment.
     pub fn usable(&self, folder: &Path, state: Option<&Path>) -> Result<PathBuf> {
-        let folder = usual_name(self.follow(folder, state)?)?;
+        let folder = self.follow_to_name(folder, state)?;
         self.limits.check(&folder)?;
         Ok(folder)
     }

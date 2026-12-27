@@ -3111,6 +3111,48 @@ class Dialogs(PastingTest):
         terminal.send(f"\x15echo {self.CTRL_V}")
         terminal.expect("echo /tmp/pasted/3/shared")
 
+    def test_allowed_folders(self):
+        config = self.root / "config.toml"
+        folder = self.root / "allowed"
+        folder.mkdir()
+        (folder / "file").write_text("allowed content")
+        (folder / "link").symlink_to(self.secret)
+        self.copy_files(folder / "file")
+        # One of them does not exist.
+        config.write_text(f'[paste]\nallow = ["{quoted(folder)}", "/missing/folder"]')
+        terminal = self.shell(HOTDESK_CONFIG=config)
+        terminal.send(f"cat {self.CTRL_V}\r")
+        terminal.expect("\nallowed content$")
+        self.assertNotIn(b"Paste this", terminal.raw)
+        # The VM still does not see the folder, and links do not lead out of it.
+        terminal.send(f"clear; ls {shlex.quote(str(folder))}\r")
+        terminal.expect("No such file or directory")
+        self.copy_files(folder / "link")
+        terminal.send(f"clear; echo {self.CTRL_V}\r")
+        terminal.expect("[hotdesk: link is behind a link")
+        self.copy_files(self.secret)
+        terminal.send(self.CTRL_V)
+        terminal.expect(self.KEYS)
+        terminal.send("n")
+        self.closed(terminal)
+
+        config.write_text('[paste]\nallow = ["/"]')
+        terminal = self.shell(HOTDESK_CONFIG=config)
+        terminal.send(f"cat {self.CTRL_V}\r")
+        terminal.expect("\nsecret content$")
+
+        # An agent could let it name another folder.
+        (self.project / "way").symlink_to(folder)
+        config.write_text(f'[paste]\nallow = ["{quoted(self.project)}/way"]')
+        env = environment(HOME=self.home, HOTDESK_CONFIG=config)
+        for command in ("shell", "-c", "true"), ("doctor",):
+            result = run(*command, cwd=self.project, env=env)
+            self.assertEqual(result.returncode, 1)
+            message = (result.stdout + result.stderr).decode()
+            self.assertRegex(
+                message, "cannot allow to paste files from .*which an agent can change"
+            )
+
     def test_what_cannot_be_pasted_is_not_asked_about(self):
         """The VM does not learn what is wrong."""
         large = self.root / "large"

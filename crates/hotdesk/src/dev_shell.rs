@@ -301,6 +301,7 @@ mod tests {
             current: "/project".into(),
             plan: &session,
             question: None,
+            allowed: Vec::new(),
             delay: std::time::Duration::ZERO,
             ports: vec![Wanted {
                 vm: 3000,

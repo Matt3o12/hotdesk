@@ -133,6 +133,7 @@ pub struct Config {
     pub rosetta: Rosetta,
     pub docker: Docker,
     pub nix: Nix,
+    pub paste: Paste,
     pub dialogs: Dialogs,
 }
 
@@ -164,6 +165,13 @@ pub struct Rosetta {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Docker {
     pub enable: Setting<bool>,
+}
+
+/// Which files the user can paste.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Paste {
+    /// Folders whose files need no question
+    pub allow: Setting<Vec<PathBuf>>,
 }
 
 /// How hotdesk asks something during a session.
@@ -205,6 +213,9 @@ impl Default for Config {
                 enable: Setting::default(false),
             },
             nix: Nix::default(),
+            paste: Paste {
+                allow: Setting::default(Vec::new()),
+            },
             dialogs: Dialogs {
                 delay: Setting::default(Delay::DEFAULT),
             },
@@ -229,6 +240,7 @@ impl Config {
             rosetta,
             docker,
             nix,
+            paste,
             dialogs,
         } = layer;
         self.memory.replace(memory, source);
@@ -249,6 +261,7 @@ impl Config {
         self.rosetta.require.replace(rosetta.require, source);
         self.docker.enable.replace(docker.enable, source);
         self.nix.caches.replace(nix.caches, source);
+        self.paste.allow.replace(paste.allow, source);
         self.dialogs.delay.replace(dialogs.delay, source);
     }
 }
@@ -315,6 +328,15 @@ mod tests {
         let Rosetta { enable, require } = &config.rosetta;
         assert_eq!((enable.value, &enable.source), (true, &global));
         assert_eq!((require.value, &require.source), (false, &project));
+
+        // A list replaces the other one as a whole.
+        config.apply(layer("[paste]\nallow = [\"/a\", \"/b\"]"), &global);
+        config.apply(layer("[paste]\nallow = [\"/c\"]"), &project);
+        let allow = &config.paste.allow;
+        assert_eq!(
+            (allow.value.as_slice(), &allow.source),
+            (&[PathBuf::from("/c")][..], &project)
+        );
 
         assert_eq!(config.dialogs.delay.value, Delay::DEFAULT);
         config.apply(layer("[dialogs]\ndelay = 1"), &global);

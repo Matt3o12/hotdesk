@@ -110,7 +110,8 @@ fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
     // A dev shell can take minutes. Find out before that whether the rest is possible.
     let state = state(&configuration, settings, &folders)?;
     let state = state.as_ref();
-    configuration.check_out_of_reach(&folders, state.map(|state| state.folder.as_path()))?;
+    let state_folder = state.map(|state| state.folder.as_path());
+    let allowed = configuration.check_out_of_reach(&folders, state_folder)?;
     // Before this, nothing of the project may reach a VM.
     projects::check(&configuration, settings, &folders)?;
     if let Some(state) = state {
@@ -140,7 +141,7 @@ fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
         refresh: cli.refresh_dev_shell,
         project: &folders.project,
         nix: &extensions::nix(config, None),
-        check: &|folder| folders.usable(folder, state.map(|state| state.folder.as_path())),
+        check: &|folder| folders.usable(folder, state_folder),
     };
     loop {
         let shell = dev_shell::get(&wish, &settings.home, &settings.git, &setup, &signals)?;
@@ -173,6 +174,7 @@ fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
                 translator,
                 command,
                 plan: &plan,
+                allowed: allowed.clone(),
                 question: question.as_deref().map(|script| Question {
                     script,
                     answer: &remember,
@@ -303,6 +305,7 @@ fn setup<'a>(
             .into_iter()
             .map(|(vm, (_, exclusive))| Wanted { vm, exclusive })
             .collect(),
+        allowed: Vec::new(),
         delay: config.dialogs.delay.value.duration(),
         // Only the session needs these.
         newcomer: None,

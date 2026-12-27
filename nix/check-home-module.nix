@@ -58,6 +58,7 @@ let
       exclusive = true;
     };
     dialogs.delay = 1.5;
+    paste.allow = [ "~/Downloads" ];
     nix.caches.work = {
       url = "https://cache.example.org/main";
       public-keys = [ "main:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" ];
@@ -85,7 +86,12 @@ let
       "~/dev/work"
     ];
     mounts.notes = false;
-    inherit (base) dialogs ports nix;
+    inherit (base)
+      dialogs
+      nix
+      paste
+      ports
+      ;
     files.npm = {
       source = "${./check-home-module.nix}";
       target = "~/.npmrc";

@@ -1,7 +1,11 @@
-use std::{collections::BTreeMap, num::NonZeroU32, path::Path};
+use std::{
+    collections::BTreeMap,
+    num::NonZeroU32,
+    path::{Path, PathBuf},
+};
 
 use anyhow::Result;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer, de::Error};
 
 use crate::{BinaryCache, Cache, Delay, File, Memory, Mount, Port, Switch, Variable, host_path};
 
@@ -22,6 +26,7 @@ pub struct Layer {
     pub rosetta: Rosetta,
     pub docker: Docker,
     pub nix: Nix,
+    pub paste: Paste,
     pub dialogs: Dialogs,
 }
 
@@ -60,6 +65,13 @@ pub struct Nix {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+pub struct Paste {
+    #[serde(deserialize_with = "plain_folders")]
+    pub allow: Option<Vec<PathBuf>>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct Dialogs {
     pub delay: Option<Delay>,
 }
@@ -84,6 +96,7 @@ macro_rules! table {
             rosetta: $crate::layer::Rosetta,
             docker: $crate::layer::Docker,
             nix: $crate::layer::Nix,
+            paste: $crate::layer::Paste,
             dialogs: $crate::layer::Dialogs,
             $($field: $type,)*
         }
@@ -105,6 +118,7 @@ macro_rules! table {
                     rosetta: self.rosetta,
                     docker: self.docker,
                     nix: self.nix,
+                    paste: self.paste,
                     dialogs: self.dialogs,
                 };
                 layer.resolve(folder, home);
@@ -128,12 +142,31 @@ impl Layer {
                 *path = host_path::resolve(path, folder, home);
             }
         }
+        for path in self.paste.allow.iter_mut().flatten() {
+            *path = host_path::resolve(path, folder, home);
+        }
     }
 
     /// Paths stay as the user has written them.
     pub fn parse(content: &str) -> Result<Self> {
         Ok(toml::from_str(content)?)
     }
+}
+
+/// These have to name the same folder as for other programs, which follow links before `..`.
+fn plain_folders<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Vec<PathBuf>>, D::Error> {
+    let paths = Vec::<String>::deserialize(deserializer)?;
+    let paths = paths.into_iter().map(|path| {
+        host_path::check(&path).map_err(D::Error::custom)?;
+        let path = PathBuf::from(path);
+        if host_path::has_parent(&path) {
+            return Err(D::Error::custom(host_path::NO_PARENT));
+        }
+        Ok(path)
+    });
+    paths.collect::<Result<_, _>>().map(Some)
 }
 
 fn active<T>(entries: &mut BTreeMap<String, Switch<T>>) -> impl Iterator<Item = &mut T> {
@@ -250,6 +283,22 @@ mod tests {
                 ("/home/me/.config/ripgrep/config", None),
             ]
         );
+    }
+
+    #[test]
+    fn folders_whose_files_can_be_pasted() {
+        let allow = |text: &str| {
+            let mut layer = Layer::parse(&format!("[paste]\nallow = {text}"))?;
+            layer.resolve(Path::new("/work"), Path::new("/home/me"));
+            Ok::<_, anyhow::Error>(layer.paste.allow)
+        };
+        let folders = allow(r#"["~/Downloads", "/", "a"]"#).unwrap();
+        let expected = ["/home/me/Downloads", "/", "/work/a"].map(PathBuf::from);
+        assert_eq!(folders, Some(expected.to_vec()));
+        assert_eq!(allow("[]").unwrap(), Some(Vec::new()));
+        for wrong in ["\"/a\"", "[\"\"]", "[\"~other\"]", "[\"/a/../b\"]", "true"] {
+            assert!(allow(wrong).is_err(), "{wrong}");
+        }
     }
 
     #[test]
