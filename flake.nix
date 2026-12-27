@@ -36,7 +36,7 @@
       # Everything has to use this one instead of the one from nixpkgs, which cannot share folders
       # read-only.
       vfkit = pkgs: pkgs.callPackage ./nix/vfkit { };
-      # With the libraries of the end-to-end tests
+      # With the libraries of the tests
       python = pkgs: pkgs.python3.withPackages (packages: [ packages.pyte ]);
     in
     {
@@ -77,6 +77,7 @@
           hotdesk = hotdesk pkgs;
           formatter = formatter pkgs;
           homeModule = self.homeModules.default;
+          python = python pkgs;
         }
         // lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin { vfkit = vfkit pkgs; }
       );

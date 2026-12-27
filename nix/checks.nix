@@ -4,6 +4,8 @@
   hotdesk,
   formatter,
   homeModule,
+  # Python with the libraries that the tests need
+  python,
 }:
 
 let
@@ -55,6 +57,21 @@ in
       ]
       ''
         python3 tests/completion.py ${hotdesk}/share
+      '';
+
+  configuration =
+    check "configuration"
+      [
+        hotdesk
+        pkgs.gitMinimal
+        pkgs.procps
+        python
+      ]
+      ''
+        export HOME=$TMPDIR HOTDESK=${hotdesk}/bin/hotdesk
+        # Only the tests with VMs need them.
+        export HOTDESK_E2E_CLAUDE=/missing HOTDESK_E2E_CLAUDE_SERVER=/missing HOTDESK_E2E_PACKAGE=/missing
+        python3 tests/configuration.py
       '';
 
   # lychee does not start without certificates, even though it stays offline.
