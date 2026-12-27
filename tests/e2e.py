@@ -72,6 +72,8 @@ TIMEOUT = 40
 
 # Each one usually has one VM, and rarely up to four.
 GROUPS_AT_ONCE = 5
+# They start first. Otherwise, everything would wait for one of them at the end.
+LONGEST = ("DevShells", "NixBuilds", "Dialogs", "DockerImages", "ForcedExit")
 
 # The names of the tests that only run if somebody names them, and when that is worth it
 MANUAL = {}
@@ -10322,6 +10324,7 @@ def run_groups():
         and unittest.defaultTestLoader.getTestCaseNames(value)
         and name not in MANUAL
     ]
+    names.sort(key=lambda name: name not in LONGEST)
     failed = []
 
     def finish(name, result, seconds):
