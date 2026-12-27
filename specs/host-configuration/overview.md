@@ -19,9 +19,9 @@ You can pass additional [files](files.md), [environment variables](variables.md)
 An agent can read anything placed inside its VM. Any file or environment variable containing a token exposes
 that token to the agent.
 
-Because Claude cannot run without credentials, the VM receives
-[Claude's logins and keys](../agents/claude/login.md). hotdesk never forwards other host credentials—such as
-SSH keys—automatically.
+Because an agent cannot run without credentials, the VM receives its logins and keys
+([Claude](../agents/claude/login.md), [Antigravity](../agents/antigravity/login.md)). hotdesk never forwards
+other host credentials—such as SSH keys—automatically.
 
 A planned feature will let a VM [use credentials without seeing them](../networking/secrets.md).
 

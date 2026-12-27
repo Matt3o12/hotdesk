@@ -1,0 +1,11 @@
+[package]
+name = "hotdesk-agent-account"
+description = "What is known about an agent's login and its server before a session"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

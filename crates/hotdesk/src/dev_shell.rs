@@ -60,6 +60,12 @@ pub fn clean(cache: &Path) -> Result<()> {
     hotdesk_prepared::clean(&all(cache), &KEEP, &|_| false)
 }
 
+/// Whether the session probably gets one. Only [`get`] knows for sure, and says what is wrong.
+pub fn is_expected(wish: &Wish, home: &Path, git: &hotdesk_repository::Git) -> bool {
+    let found = find(wish.choice, wish.project, home, git, wish.check);
+    matches!(found, Ok(Found::Flake(_)))
+}
+
 fn all(cache: &Path) -> PathBuf {
     cache.join("dev-shells")
 }

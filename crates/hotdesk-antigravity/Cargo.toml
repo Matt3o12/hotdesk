@@ -1,0 +1,22 @@
+[package]
+name = "hotdesk-antigravity"
+description = "Rules that give Antigravity its state in a VM"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+hotdesk-agent-account.workspace = true
+hotdesk-rules.workspace = true
+hotdesk-state-files.workspace = true
+hotdesk-surroundings.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

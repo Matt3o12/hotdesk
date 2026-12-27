@@ -38,7 +38,8 @@ fn is_shell(name: &OsStr) -> bool {
     version,
     arg_required_else_help = true,
     override_usage = "hotdesk [OPTIONS] PROFILE [AGENT ARGUMENTS...]\n       hotdesk [OPTIONS] COMMAND",
-    after_help = "Profiles:\n  claude  Claude Code. The global file can change or disable it, and add others\n\n\
+    after_help = "Profiles:\n  claude       Claude Code\n  antigravity  Antigravity from Google\n\n\
+                  The global file can change or disable them, and add others\n\n\
                   Commands:\n  shell     Open a shell instead of an agent. Its arguments go to Bash. Also called 'bash'\n  \
                   exec      Run a command, or open another shell, in a running session\n  \
                   list      Show the running sessions\n  \
@@ -250,10 +251,11 @@ pub fn shell() -> Vec<OsString> {
 
 /// Runs in a VM.
 #[derive(Debug, PartialEq, Eq)]
-pub struct Program {
-    /// An agent, and not only a shell
-    pub is_agent: bool,
-    pub command: Vec<OsString>,
+pub enum Program {
+    /// The agent of the profile, with these arguments
+    Agent(Vec<OsString>),
+    /// This command, and no agent
+    Shell(Vec<OsString>),
 }
 
 /// What to do.
@@ -344,18 +346,13 @@ impl Cli {
         let (name, arguments) = words
             .split_first()
             .unwrap_or((const { &OsString::new() }, &[]));
-        let is_agent = !is_shell(name);
-        if is_agent {
-            self.refuse_profile(&name.to_string_lossy())?;
-        }
-        // All profiles start the same agent, because there is only one.
-        let mut command = if is_agent {
-            vec!["claude".into()]
+        Ok(Task::Run(if is_shell(name) {
+            Program::Shell([&shell(), arguments].concat())
         } else {
-            shell()
-        };
-        command.extend(arguments.iter().cloned());
-        Ok(Task::Run(Program { is_agent, command }))
+            self.refuse_profile(&name.to_string_lossy())?;
+            // Only the configuration knows which agent the profile starts.
+            Program::Agent(arguments.to_vec())
+        }))
     }
 
     /// The user could believe that the profile has an effect.
@@ -396,11 +393,18 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(cli.memory.map(Memory::mib), Some(8192));
-        let Task::Run(Program { is_agent, command }) = cli.task().unwrap() else {
+        let Task::Run(program) = cli.task().unwrap() else {
             panic!("no program");
         };
-        assert!(is_agent);
-        assert_eq!(command, ["claude", "--memory", "1G", "--", "--help", ""]);
+        let arguments = ["--memory", "1G", "--", "--help", ""];
+        let arguments = arguments.map(OsString::from).into();
+        assert_eq!(program, Program::Agent(arguments));
+        let cli = parse(&["shell", "-c", "true"]).unwrap();
+        let Task::Run(program) = cli.task().unwrap() else {
+            panic!("no program");
+        };
+        let command = ["bash", "--login", "-c", "true"].map(OsString::from);
+        assert_eq!(program, Program::Shell(command.into()));
     }
 
     #[test]
@@ -653,7 +657,7 @@ mod tests {
         };
         let arguments = ["-c", "shell"];
         let shell = program(&[&["shell"], &arguments[..]].concat());
-        assert!(!shell.is_agent);
+        assert!(matches!(shell, Program::Shell(_)));
         assert_eq!(program(&[&["bash"], &arguments[..]].concat()), shell);
         assert_eq!(parse(&["bash"]).unwrap().profile(), None);
         let cli = parse(&["--profile", "work", "bash"]).unwrap();

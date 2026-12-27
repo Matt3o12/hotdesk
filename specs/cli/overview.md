@@ -5,6 +5,7 @@ running sessions, manage configuration and caches, and check the host environmen
 
 ```sh
 hotdesk claude                       # start Claude Code
+hotdesk antigravity                  # start Antigravity
 hotdesk --memory 8G claude --resume  # pass an option to hotdesk and another to Claude
 hotdesk shell                        # open a shell in the same kind of VM
 hotdesk list                         # show running sessions
@@ -15,8 +16,8 @@ Run `hotdesk --help` or `hotdesk COMMAND --help` for full usage details.
 ## Starting an agent
 
 The first argument after any hotdesk options names a [profile](../configuration/profiles.md), which determines
-which agent to start and how to configure it. The built-in `claude` profile is always available unless
-disabled. Passing an unknown name fails with an error listing the available profiles.
+which agent to start and how to configure it. The built-in profiles `claude` and `antigravity` are always
+available unless disabled. Passing an unknown name fails with an error listing the available profiles.
 
 Options for hotdesk come before the profile name. Everything after it is passed to the agent unchanged.
 
@@ -66,5 +67,5 @@ or `2` for invalid command-line usage. Pressing Ctrl+C during startup cleans up 
 
 The package ships shell completions for bash, fish, and zsh. Completions cover commands, options, and dynamic
 names such as profiles, project groups, running sessions, and shared cache keys. Newly added profiles appear
-immediately. If the configuration file has an error, completions still work, omitting only the names defined in
-the file.
+immediately. If the configuration file has an error, completions still work, omitting only the names defined
+in the file.

@@ -5,18 +5,22 @@
   overlays,
 }:
 
-assert config.allowUnfree && overlays == [ ];
-{
-  claude-code =
+let
+  package =
+    pname:
     derivation {
-      inherit system;
-      name = "claude-code-0.0.1";
-      pname = "claude-code";
+      inherit system pname;
+      name = "${pname}-0.0.1";
       builder = "none";
     }
     // {
-      pname = "claude-code";
+      inherit pname;
       stdenv.hostPlatform = { inherit system; };
-      meta.position = "${toString ./.}/pkgs/by-name/claude-code.nix:1";
+      meta.position = "${toString ./.}/pkgs/by-name/${pname}.nix:1";
     };
+in
+assert config.allowUnfree && overlays == [ ];
+{
+  claude-code = package "claude-code";
+  antigravity-cli = package "antigravity-cli";
 }

@@ -6,11 +6,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::{
-    Host,
+use hotdesk_state_files::{
+    Check, Copies,
     script::{self, Interpreter},
-    store::Copies,
 };
+
+use crate::Host;
 
 /// The shell itself understands these.
 const BUILTIN: &[&str] = &[
@@ -93,58 +94,6 @@ const PREFIXES: &[&str] = &["/usr/bin/env", "command", "env", "exec", "nohup", "
 
 /// How many scripts can be the interpreter of each other
 const MAX_INTERPRETERS: usize = 4;
-
-const PROGRAM_FOLDERS: &[&str] = &["/bin", "/sbin", "/usr/bin", "/usr/local/bin", "/usr/sbin"];
-
-/// Programs in the VM that are found through `PATH`. If there are none, nothing is known about them,
-/// and all are expected to exist.
-#[derive(Debug)]
-pub struct Programs(Vec<PathBuf>);
-
-impl Programs {
-    /// From a list with one path per line.
-    pub fn new(list: &str) -> Self {
-        Self(list.lines().map(PathBuf::from).collect())
-    }
-
-    pub fn find(&self, name: &OsStr) -> Option<&Path> {
-        self.0
-            .iter()
-            .find(|path| path.file_name() == Some(name))
-            .map(PathBuf::as_path)
-    }
-
-    pub fn has(&self, name: &OsStr) -> bool {
-        self.0.is_empty() || self.find(name).is_some()
-    }
-
-    /// Whether there is a program at this path.
-    pub fn contains(&self, path: &Path) -> bool {
-        PROGRAM_FOLDERS
-            .iter()
-            .any(|folder| path.parent() == Some(Path::new(folder)))
-            && (self.0.is_empty()
-                || self.0.iter().any(|other| {
-                    // `/bin` is a link to `/usr/bin`.
-                    other == path || other.strip_prefix("/usr").ok() == path.strip_prefix("/").ok()
-                }))
-    }
-}
-
-/// Whether the VM can run something.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Check {
-    /// As well as on the host
-    Works,
-    Missing,
-    Unknown,
-}
-
-impl From<bool> for Check {
-    fn from(works: bool) -> Self {
-        if works { Self::Works } else { Self::Missing }
-    }
-}
 
 /// Where the VM finds a file of the host.
 enum Place {
@@ -337,12 +286,7 @@ impl Host<'_> {
     }
 
     fn real(&self, path: &Path) -> Option<PathBuf> {
-        // A link may lead somewhere else.
-        let real = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
-        self.visible
-            .iter()
-            .any(|folder| real.starts_with(folder))
-            .then_some(real)
+        hotdesk_state_files::visible(path, self.visible)
     }
 
     /// Links to the store only count if they name it themselves. In a chain, the VM may lack a link
@@ -548,6 +492,7 @@ fn variable(text: &str) -> (&str, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hotdesk_state_files::Programs;
     use std::os::unix::fs::symlink;
 
     const PROGRAMS: &str =

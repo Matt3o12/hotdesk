@@ -176,7 +176,16 @@ mod tests {
     #[test]
     fn profiles_and_commands_come_first() {
         let commands = [
-            "cache", "config", "doctor", "exec", "forward", "list", "private", "projects", "shell",
+            "antigravity",
+            "cache",
+            "config",
+            "doctor",
+            "exec",
+            "forward",
+            "list",
+            "private",
+            "projects",
+            "shell",
             "work",
         ];
         assert_eq!(completed(&[""]), commands);
@@ -187,7 +196,10 @@ mod tests {
 
     #[test]
     fn a_profile_can_be_an_option() {
-        assert_eq!(completed(&["--profile", ""]), ["private", "work"]);
+        assert_eq!(
+            completed(&["--profile", ""]),
+            ["antigravity", "private", "work"]
+        );
         assert_eq!(completed(&["--profile", "w"]), ["work"]);
         assert_eq!(completed(&["--profile", "work", ""]), ["config", "shell"]);
         assert_eq!(completed(&["--profile=work", "s"]), ["shell"]);

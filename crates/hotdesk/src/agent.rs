@@ -2,19 +2,22 @@
 
 use std::{
     cell::Cell,
+    ffi::OsString,
     io::{IsTerminal, Write, stderr},
     path::{Path, PathBuf},
 };
 
 use anyhow::{Context, Result};
+use hotdesk_agent_install::{Installer, Listener, State};
 use hotdesk_agents::{FOLDER, Installed, Progress, Reason, SERIAL, rule};
-use hotdesk_claude_install::{Installer, Listener, Progress as Download, State, Wanted};
-use hotdesk_config::{Agent as Choice, Source};
+use hotdesk_config::{Agent as Choice, BuiltIn, Source};
+use hotdesk_download::Progress as Download;
 use hotdesk_notice::notice;
+use hotdesk_release::{Releases, Wanted};
 use hotdesk_rules::Rule;
 use hotdesk_session::{Programs, Signals};
 
-use crate::{configuration::Configuration, settings::Settings};
+use crate::{cli::Program, configuration::Configuration, settings::Settings};
 
 /// The disk with the agent, which every session may have
 pub const DISKS: usize = 1;
@@ -30,6 +33,26 @@ const NEWEST: &str = "latest";
 pub struct Agent {
     pub programs: Option<Programs>,
     pub rules: Vec<Rule>,
+}
+
+/// What users and packages call the program of an agent
+pub fn program(agent: BuiltIn) -> &'static str {
+    match agent {
+        BuiltIn::Claude => hotdesk_claude::PROGRAM,
+        BuiltIn::Antigravity => hotdesk_antigravity::PROGRAM,
+    }
+}
+
+/// Whether an agent runs in the VM, and the command that starts it or the shell
+pub fn command(agent: BuiltIn, wanted: &Program) -> (bool, Vec<OsString>) {
+    match wanted {
+        Program::Agent(arguments) => {
+            let program = program(agent).into();
+            let words = [program].into_iter().chain(arguments.iter().cloned());
+            (true, words.collect())
+        }
+        Program::Shell(command) => (false, command.clone()),
+    }
 }
 
 fn all(cache: &Path) -> PathBuf {
@@ -51,22 +74,34 @@ pub fn check_text(configuration: &Configuration) -> Result<()> {
 /// The same, but also fails if the package of this session cannot run in a VM. Changes nothing.
 pub fn check(configuration: &Configuration) -> Result<()> {
     check_text(configuration)?;
-    configuration.agent.as_ref().map_or(Ok(()), |agent| {
-        check_with(agent, |package| {
-            hotdesk_nix_package::check(package, hotdesk_claude::PROGRAM)
+    configuration
+        .agent
+        .as_ref()
+        .map_or(Ok(()), |(choice, source)| {
+            let agent = configuration.built_in;
+            check_with(&(agent, choice.clone(), source.clone()), |package| {
+                hotdesk_nix_package::check(package, program(agent))
+            })
         })
-    })
 }
 
 fn check_with(
-    (choice, source): &(Choice, Source),
+    (agent, choice, source): &(BuiltIn, Choice, Source),
     check_package: impl FnOnce(&Path) -> Result<()>,
 ) -> Result<()> {
     match choice {
-        Choice::Version(version) => Wanted::parse(version).map(drop),
+        Choice::Version(version) => parse(*agent, version).map(drop),
         Choice::Package(package) => check_package(package),
     }
     .with_context(|| format!("cannot use the agent in {source}"))
+}
+
+/// Not every vendor offers the same versions.
+fn parse(agent: BuiltIn, version: &str) -> Result<Wanted> {
+    match agent {
+        BuiltIn::Claude => hotdesk_claude_release::parse(version),
+        BuiltIn::Antigravity => hotdesk_antigravity_release::parse(version),
+    }
 }
 
 /// What `hotdesk doctor` says about the installed version
@@ -81,34 +116,39 @@ pub fn note(configuration: &Configuration, settings: &Settings) -> Result<Option
         return Ok(None);
     };
     let wanted = wanted?;
-    let State { installed, error } = installer(settings).state(&wanted)?;
+    let agent = configuration.built_in;
+    let State { installed, error } = installer(agent, settings).state(&wanted)?;
     Ok(match (installed, error) {
         (Some(_), None) => None,
         (Some(version), Some(error)) => Some(Note::Warning(format!(
-            "the last update of Claude Code has failed, so sessions start with version {version}: {error}"
+            "the last update of {agent} has failed, so sessions start with version {version}: {error}"
         ))),
         (None, None) => Some(Note::Hint(format!(
-            "Claude Code ({wanted}) is not installed yet. The first session downloads it"
+            "{agent} ({wanted}) is not installed yet. The first session downloads it"
         ))),
         (None, Some(error)) => Some(Note::Warning(format!(
-            "Claude Code ({wanted}) is not installed, and the last attempt has failed: {error}"
+            "{agent} ({wanted}) is not installed, and the last attempt has failed: {error}"
         ))),
     })
 }
 
 /// Nothing if the agent is a package.
 fn wanted(configuration: &Configuration) -> Option<Result<Wanted>> {
-    match &configuration.agent {
-        Some((Choice::Package(_), _)) => None,
-        Some((Choice::Version(version), _)) => Some(Wanted::parse(version)),
-        None => Some(Wanted::parse(NEWEST)),
-    }
+    let version = match &configuration.agent {
+        Some((Choice::Package(_), _)) => return None,
+        Some((Choice::Version(version), _)) => version,
+        None => NEWEST,
+    };
+    Some(parse(configuration.built_in, version))
 }
 
-fn installer(settings: &Settings) -> Installer {
+fn installer(agent: BuiltIn, settings: &Settings) -> Installer<Box<dyn Releases>> {
     Installer {
         agents: all(&settings.cache),
-        vendor: settings.vendor.clone(),
+        vendor: match agent {
+            BuiltIn::Claude => Box::new(settings.claude.clone()),
+            BuiltIn::Antigravity => Box::new(settings.antigravity.clone()),
+        },
         mke2fs: settings.mke2fs.clone(),
     }
 }
@@ -123,20 +163,21 @@ pub fn get(
     is_shell: bool,
 ) -> Result<Result<Agent, i32>> {
     let stopped = || signals.stop().is_some();
+    let (built_in, name) = (configuration.built_in, program(configuration.built_in));
     let result = match (&configuration.agent, wanted(configuration)) {
-        (_, Some(wanted)) => match download(&wanted?, settings, &stopped) {
+        (_, Some(wanted)) => match download(built_in, &wanted?, settings, &stopped) {
             Err(error) if is_shell && !stopped() => {
-                notice(format!("starting without Claude Code: {error:#}"));
+                notice(format!("starting without {built_in}: {error:#}"));
                 return Ok(Ok(Agent::default()));
             }
             result => result.map(|disk| {
-                let program = Path::new(FOLDER).join("bin").join(hotdesk_claude::PROGRAM);
+                let program = Path::new(FOLDER).join("bin").join(name);
                 (disk, program, String::new())
             }),
         },
         (Some((Choice::Package(package), _)), None) => install_package(package, settings, &stopped)
             .map(|disk| {
-                let program = package.join("bin").join(hotdesk_claude::PROGRAM);
+                let program = package.join("bin").join(name);
                 (disk, program, hotdesk_nix_package::script(package, FOLDER))
             }),
         (_, None) => return Ok(Ok(Agent::default())),
@@ -151,14 +192,15 @@ pub fn get(
             serial: SERIAL,
             disk,
         }),
-        rules: vec![rule((hotdesk_claude::PROGRAM, &program), &script)],
+        rules: vec![rule((name, &program), &script)],
     }))
 }
 
 /// Looks for a new version for later sessions if it is time for that.
 pub fn update(configuration: &Configuration, settings: &Settings) -> Result<()> {
     match wanted(configuration) {
-        Some(wanted) => installer(settings).update_in_background(&wanted?, &settings.update_claude),
+        Some(wanted) => installer(configuration.built_in, settings)
+            .update_in_background(&wanted?, &settings.update_agent),
         None => Ok(()),
     }
 }
@@ -167,20 +209,26 @@ fn waiting() {
     notice("waiting for another hotdesk, which installs an agent");
 }
 
-fn download(wanted: &Wanted, settings: &Settings, stopped: &dyn Fn() -> bool) -> Result<PathBuf> {
-    let installer = installer(settings);
+fn download(
+    agent: BuiltIn,
+    wanted: &Wanted,
+    settings: &Settings,
+    stopped: &dyn Fn() -> bool,
+) -> Result<PathBuf> {
+    let installer = installer(agent, settings);
     if let Some(disk) = installer.find(wanted)? {
         return Ok(disk);
     }
-    let display = Percentage::default();
+    let display = Display::default();
     installer.install(
         wanted,
         &Listener {
             waiting: &waiting,
             started: &|version, bytes| {
+                let size = bytes.map(|bytes| format!(" ({} MB)", bytes.div_ceil(MB)));
                 notice(format!(
-                    "downloading Claude Code {version} ({} MB), once per version",
-                    bytes.div_ceil(1_000_000)
+                    "downloading {agent} {version}{}, once per version",
+                    size.unwrap_or_default()
                 ));
                 display.total.set(bytes);
             },
@@ -194,24 +242,31 @@ fn download(wanted: &Wanted, settings: &Settings, stopped: &dyn Fn() -> bool) ->
 
 /// Shows how much of a download is there, in one line of the terminal that disappears at the end.
 #[derive(Default)]
-struct Percentage {
-    total: Cell<u64>,
+struct Display {
+    /// Nothing if the vendor does not say it
+    total: Cell<Option<u64>>,
     shown: Cell<Option<u64>>,
 }
 
-impl Percentage {
+const MB: u64 = 1_000_000;
+
+impl Display {
     fn show(&self, bytes: u64) {
-        let Some(percentage) = (bytes * 100).checked_div(self.total.get()) else {
-            return;
-        };
-        if self.shown.get() != Some(percentage) && stderr().is_terminal() {
-            self.shown.set(Some(percentage));
-            let _ = write!(stderr(), "\r{percentage:3} %");
+        let (number, unit) = progress(bytes, self.total.get());
+        if self.shown.get() != Some(number) && stderr().is_terminal() {
+            self.shown.set(Some(number));
+            let _ = write!(stderr(), "\r{number:3} {unit}");
         }
     }
 }
 
-impl Drop for Percentage {
+/// As a percentage if possible
+fn progress(bytes: u64, total: Option<u64>) -> (u64, &'static str) {
+    let percentage = total.and_then(|total| (bytes * 100).checked_div(total));
+    percentage.map_or((bytes / MB, "MB"), |percentage| (percentage, "%"))
+}
+
+impl Drop for Display {
     fn drop(&mut self) {
         if self.shown.get().is_some() {
             let _ = write!(stderr(), "\r\x1b[K");
@@ -237,4 +292,36 @@ fn install_package(
         ));
         hotdesk_nix_package::create_disk(package, disk, &settings.mke2fs, stopped)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_agent_has_its_own_program_and_versions() {
+        let started = |agent| {
+            let arguments = Program::Agent(vec!["--continue".into(), "".into()]);
+            let (is_agent, command) = command(agent, &arguments);
+            assert!(is_agent);
+            command
+        };
+        assert_eq!(started(BuiltIn::Claude), ["claude", "--continue", ""]);
+        assert_eq!(started(BuiltIn::Antigravity), ["agy", "--continue", ""]);
+        let shell = Program::Shell(vec!["bash".into()]);
+        let expected = (false, vec!["bash".into()]);
+        assert_eq!(command(BuiltIn::Antigravity, &shell), expected);
+        for agent in BuiltIn::ALL {
+            parse(agent, NEWEST).unwrap();
+        }
+        parse(BuiltIn::Claude, "stable").unwrap();
+        parse(BuiltIn::Antigravity, "stable").unwrap_err();
+    }
+
+    #[test]
+    fn progress_is_shown_with_and_without_a_total() {
+        assert_eq!(progress(5, Some(10)), (50, "%"));
+        assert_eq!(progress(5 * MB, None), (5, "MB"));
+        assert_eq!(progress(5 * MB, Some(0)), (5, "MB"));
+    }
 }

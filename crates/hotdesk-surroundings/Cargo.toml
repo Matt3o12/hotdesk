@@ -1,0 +1,11 @@
+[package]
+name = "hotdesk-surroundings"
+description = "Tells an agent about the VM in which it runs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

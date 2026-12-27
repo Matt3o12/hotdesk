@@ -7,6 +7,9 @@ the first error.
 It checks a session in the current folder against every enabled profile, honouring flags such as `--docker`.
 When run outside a project, it checks everything that does not depend on one.
 
+The built-in profile of an [agent](../agents/overview.md) that you have neither used nor configured is left out.
+If that applies to all profiles, `doctor` checks the one for Claude Code.
+
 `doctor` is strictly read-only: it changes nothing, never prompts, and never prints secrets.
 
 ## Results

@@ -1,7 +1,7 @@
 # Profiles
 
-A profile defines a named way to launch an agent with specific settings. `hotdesk claude` runs the built-in
-`claude` profile. Additional profiles are useful whenever a single setup is not enough:
+A profile defines a named way to launch an agent with specific settings. `hotdesk claude` and `hotdesk
+antigravity` run the built-in profiles. Additional profiles are useful whenever a single setup is not enough:
 
 - multiple accounts or subscriptions, such as a backup subscription when the primary hits a rate limit, or
   separate work and personal accounts
@@ -25,9 +25,10 @@ ANTHROPIC_AUTH_TOKEN = { file = "~/.secrets/llm-token" }
 
 With this configuration, you can run `hotdesk claude`, `hotdesk claude-second`, or `hotdesk claude-gateway`.
 
-Every custom profile must inherit from an existing one, which determines which agent it runs. A profile can
-override any setting allowed in a configuration file except profiles and project groups. Profile names cannot
-collide with built-in [commands](../cli/overview.md#commands).
+Every custom profile must inherit from an existing one, which determines which agent it runs: in the end, it
+goes back to `claude` or `antigravity`. A profile can override any setting allowed in a configuration file
+except profiles and project groups. Profile names cannot collide with built-in
+[commands](../cli/overview.md#commands), and `claude` and `antigravity` cannot inherit from another profile.
 
 An invalid profile fails startup for every session, even sessions using a different profile.
 
@@ -42,8 +43,9 @@ preventing credentials from leaking across accounts. They only receive variables
 configuration. Wildcard patterns such as `ANTHROPIC_*` do not match agent variables; hotdesk warns if you try,
 and also warns if a [forwarded variable](../host-configuration/variables.md) is unset on the host.
 
-The built-in `claude` profile mirrors running Claude directly on the host, using its default
-[state folder](../agents/claude/overview.md) and [environment variables](../agents/claude/login.md).
+The built-in profiles mirror running the agent directly on the host, using its default state folder and
+environment variables ([Claude](../agents/claude/login.md#variables),
+[Antigravity](../agents/antigravity/login.md#variables)).
 
 ## Agent version
 
@@ -56,9 +58,9 @@ A profile can also [choose the version](../agents/installing.md#choosing-one) of
 enable = false
 ```
 
-A disabled profile cannot be launched, though other profiles can still inherit from it. Disabling the built-in
-`claude` profile is useful when you want every session to name an explicit account so you never launch the
-wrong one by accident.
+A disabled profile cannot be launched, though other profiles can still inherit from it. Disabling a built-in
+profile is useful when you want every session to name an explicit account so you never launch the wrong one by
+accident.
 
 ## Limiting a profile to projects
 

@@ -17,8 +17,8 @@ use std::{
 };
 
 use anyhow::{Context, Error, Result, anyhow};
-use hotdesk_claude::{Account, Api};
-use hotdesk_config::{Config, EntryError, Section};
+use hotdesk_agent_account::{Account, Api};
+use hotdesk_config::{BuiltIn, Config, EntryError, Section};
 use hotdesk_dev_shell::{Choice, Found, unknown};
 use hotdesk_folders::{Added, AddedError, Folders};
 use hotdesk_notice::printable;
@@ -37,10 +37,11 @@ use crate::{
     dev_shell::WITHOUT,
     extensions::nix,
     files,
-    inputs::{CLAIMS, ClaudeState, Inputs, Planned, claude_state, git},
+    inputs::{Inputs, Planned, git},
     mentions,
     projects::{self, Preview},
     settings::{Settings, home},
+    state::{self, AgentState, CLAIMS},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -241,7 +242,8 @@ pub fn everything(cli: &Cli) -> Result<bool> {
                     is_blocked: is_blocked || abilities.is_none(),
                 }
                 .check(abilities.as_ref(), &mut report);
-                servers.extend(configuration.profile.zip(server));
+                let profile = configuration.profile.zip(server);
+                servers.extend(profile.map(|(name, api)| (name, configuration.built_in, api)));
             }
             surroundings::check_network(&servers, &mut report);
         }
@@ -378,7 +380,12 @@ fn configurations(cli: &Cli, home: &Path, report: &mut Report) -> Vec<(Configura
     let (Ok((_, global)), Ok(_)) = (global, project) else {
         return Vec::new();
     };
-    let profiles = global.profiles.enabled().map(|name| Some((name, true)));
+    // One that nobody uses would only be noise. New users should still see the default one.
+    let is_used = |name: &str| state::is_used(&global.profiles, name, home);
+    let is_new = !global.profiles.enabled().any(is_used);
+    let is_shown = |name: &&str| is_used(name) || is_new && *name == BuiltIn::default().name();
+    let profiles = global.profiles.enabled().filter(is_shown);
+    let profiles = profiles.map(|name| Some((name, true)));
     let mut found = Vec::new();
     for profile in iter::once(None).chain(profiles) {
         let mut is_blocked = false;
@@ -409,7 +416,7 @@ struct Session<'a> {
 }
 
 impl Session<'_> {
-    /// In the order of a start. Returns where the profile looks for Claude's API, if this is known.
+    /// In the order of a start. Returns where the profile looks for the agent's API, if this is known.
     fn check(&self, abilities: Option<&Abilities>, report: &mut Report) -> Option<Api> {
         let Self {
             configuration,
@@ -547,19 +554,26 @@ impl Session<'_> {
         }
     }
 
-    fn state(&self, folders: &Folders, topic: &str, report: &mut Report) -> Option<ClaudeState> {
-        let named = self.configuration.state.as_deref();
-        let uses_host = !self.configuration.is_own_profile;
-        let state = claude_state(self.settings, folders, named, uses_host)
+    fn state(&self, folders: &Folders, topic: &str, report: &mut Report) -> Option<AgentState> {
+        let configuration = self.configuration;
+        let state = AgentState::find(configuration, self.settings, folders)
             .inspect_err(|error| report.problem(topic, error))
-            .ok()?;
+            .ok()??;
         report.warnings(topic, state.warning.clone());
         if !state.folder.exists() {
             let missing = format!(
-                "the folder {} for Claude's state does not exist. The first session creates it",
-                state.folder.display()
+                "the folder {} for {} state does not exist. The first session creates it",
+                state.folder.display(),
+                state::owner(configuration.built_in)
             );
-            report.add(Status::Warning, topic, missing);
+            // Everybody has these profiles, also before the first session.
+            let is_expected = !configuration.is_own_profile && configuration.state.is_none();
+            let status = if is_expected {
+                Status::Info
+            } else {
+                Status::Warning
+            };
+            report.add(status, topic, missing);
         }
         Some(state)
     }
@@ -569,7 +583,7 @@ impl Session<'_> {
         &self,
         folders: &Folders,
         added: &[Added],
-        state: Option<&ClaudeState>,
+        state: Option<&AgentState>,
         report: &mut Report,
     ) {
         let configuration = self.configuration;
@@ -606,7 +620,7 @@ impl Session<'_> {
         }
     }
 
-    fn has_dev_shell(&self, folders: &Folders, state: Option<&ClaudeState>) -> Result<DevShell> {
+    fn has_dev_shell(&self, folders: &Folders, state: Option<&AgentState>) -> Result<DevShell> {
         let Self {
             configuration: Configuration { dev_shell, .. },
             settings,
@@ -647,7 +661,7 @@ impl Session<'_> {
     fn check_inputs(
         &self,
         folders: &Folders,
-        state: Option<&ClaudeState>,
+        state: Option<&AgentState>,
         has_programs: bool,
         topic: &str,
         report: &mut Report,
@@ -681,7 +695,7 @@ impl Session<'_> {
             warnings,
             uncertain_warnings,
             plan,
-            claude,
+            login,
             ..
         } = planned;
         if let Err(error) = check_devices(plan.mounts.len(), plan.kept().len() + agent::DISKS) {
@@ -694,7 +708,15 @@ impl Session<'_> {
         }
         // Without a profile, there is none.
         state?;
-        claude.account(&plan.variables)
+        if let Err(error) = login.check() {
+            if has_programs {
+                report.add(Status::Warning, topic, state::unless_dev_shell(&error));
+            } else {
+                report.problem(topic, &error);
+            }
+            return None;
+        }
+        login.account(&plan.variables)
     }
 }
 
@@ -763,14 +785,15 @@ fn check_contents(cli: &Cli, file: &Path, report: &mut Report) {
                 if let Err(error) = check_memory(configuration.config.memory.value.mib()) {
                     report.problem(RESOURCES, &error);
                 }
-                let claude = match profile {
+                let places = match profile {
                     // Without a folder for the state, that of the host can decide about it.
-                    Some(_) => hotdesk_claude::places(
+                    Some(_) => state::places(
+                        configuration.built_in,
                         configuration.is_own_profile && configuration.state.is_none(),
                     ),
                     None => Vec::new(),
                 };
-                let check = |config: &Config| check_config(config, &claude);
+                let check = |config: &Config| check_config(config, &places);
                 check_entries(&configuration.config, &check, report);
             }
             Err(error) => report.problem(FILE, &error),
@@ -800,19 +823,22 @@ fn check_folders(configuration: &Configuration, report: &mut Report) {
         }
     }
     if let (Some(profile), Some(state)) = (&configuration.profile, &configuration.state)
-        && let Err(error) = check(state).context("cannot use the folder with Claude's state")
+        && let Err(error) = check(state).with_context(|| {
+            let owner = state::owner(configuration.built_in);
+            format!("cannot use the folder with {owner} state")
+        })
     {
         report.problem(&format!("profile {profile}"), &error);
     }
 }
 
-/// What can be said about these settings without knowing the computer. `claude` is what Claude needs.
-fn check_config(config: &Config, claude: &[Rule]) -> Result<()> {
+/// What can be said about these settings without knowing the computer. `places` is what the agent needs.
+fn check_config(config: &Config, places: &[Rule]) -> Result<()> {
     let variables = Wanted::new(&config.env, CLAIMS)?;
     let variables = variables.find(iter::empty(), &|_, _| Ok(Vec::new()))?;
     let rules = [
         variables.combine(Vec::new()).rules,
-        files::places(config, Path::new(ANY_HOME), claude.to_vec())?,
+        files::places(config, Path::new(ANY_HOME), places.to_vec())?,
         caches::places(config)?,
         hotdesk_docker::rules(config.docker.enable.value),
         nix(config, None),
@@ -934,6 +960,10 @@ mod tests {
             "[files]\na = \"~/.claude/settings.json\"",
             "[files]\na = \"~/.claude.json\"",
             "[caches]\na = \"~/.claude/b\"",
+            "[files]\na = \"~/.gemini\"",
+            "[files]\na = \"~/.gemini/config/a\"",
+            "[files]\na = \"~/.hotdesk/.gemini/a\"",
+            "[caches]\na = \"~/.gemini/b\"",
             "[caches]\na = \"/x/../y\"",
             "[caches]\na = \"/x/.git\"",
             "[caches]\na = { path = \"a\", key = \":all\" }",

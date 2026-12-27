@@ -1,10 +1,8 @@
 # Antigravity
 
-**Planned, not yet implemented.**
-
 `hotdesk antigravity` launches Google's Antigravity CLI (`agy`) with your login, settings, and conversation
 history. Alongside [Claude Code](../claude/overview.md), it provides access to both Gemini and Claude models
-through a single Google account. Sessions can be resumed in a later VM or directly on the host.
+through a single Google account. Sessions can be resumed in a later VM.
 
 ```sh
 hotdesk antigravity             # start Antigravity in the current project
@@ -21,6 +19,22 @@ VM could modify.
 - [Login](login.md) covers how Antigravity receives its credentials.
 - [Settings](settings.md) covers which settings apply in the VM.
 - [Trust](trust.md) covers how project trust prompts are handled across VMs.
+
+## What is kept
+
+In the VM, `~/.gemini` is a folder of its own, in which everything links to the state folder on the host. This
+lets hotdesk add [information about the VM](settings.md#what-antigravity-knows-about-the-vm) without writing
+it to the host. Existing files and everything in the subfolders behave as on the host. A new file or folder
+directly in `~/.gemini` is lost with the VM.
+
+[Files](../../host-configuration/files.md) and [caches](../../storage/overview.md) from hotdesk's configuration
+cannot be placed in `~/.gemini`, as in Claude's folder. Put files into the state folder instead.
+
+So that Antigravity can store its data, hotdesk creates the subfolders `antigravity-cli`, `antigravity`, and
+`config` on the host if they are missing, also in an existing `~/.gemini`.
+
+Antigravity keeps a few things elsewhere, and these are not shared with the VM: logins of plugins in
+`~/.config/antigravity` are lost with the VM, and skills in `~/.agents/skills` on the host do not reach it.
 
 ## Models
 
@@ -46,8 +60,19 @@ that are only safe while all programs using them run on the same machine. A VM a
 VMs—are separate machines. A dedicated `state` folder isolates the VM from the host, but does not make concurrent
 sessions safe.
 
-Background processes that Antigravity starts—such as its shared server or remote control—stop when the session
-ends. Browser tools require a browser in the VM, which the image does not include.
+Everything that Antigravity starts in the VM ends with the session, also in the background. Browser tools
+require a browser in the VM, which the image does not include.
+
+## Not tested yet
+
+The tests use an API key and a mock of Google's service. What needs a Google account, or comes after accepting
+Google's terms of service, relies on Antigravity's documentation:
+
+- [trust prompts](trust.md), and whether the answer counts in later VMs and on the host
+- `auto` mode, and how commands leave Antigravity's own [sandbox](settings.md#permissions-and-the-sandbox)
+
+It is also untested whether Antigravity on the host can resume a session from a VM, which should work because
+both use the same folder.
 
 ## Later
 

@@ -21,14 +21,29 @@ on the host, nothing is passed.
 These variables are only passed to sessions, never to the VM that prepares a
 [dev shell](../dev-shells/preparing.md).
 
+## Variables of agents
+
+Some variables only mean something to one agent and can contain its login, for example `ANTHROPIC_API_KEY` for
+[Claude](../agents/claude/login.md#variables) and `GEMINI_API_KEY` for
+[Antigravity](../agents/antigravity/login.md#variables). A session only receives those of its own agent.
+Others are left out even if the configuration names them, so one file can contain the keys for both.
+
+This also applies if the project itself needs such a variable: a program that uses the Gemini API does not
+find `GEMINI_API_KEY` in a Claude session. Set the value under a name of your own, or let the program read the
+key from a file.
+
+hotdesk says which variables it leaves out if the profile or the project's file names them. For those in the
+section for all sessions, it only does so if you do not use the other agent. Whoever uses both agents has the
+variables of both there on purpose.
+
 ## Priority
 
 An explicitly named variable overrides both the dev shell and hotdesk's defaults. Setting it to `false` unsets
 it completely.
 
 A wildcard entry (`*`) only adds variables that are not already set by another source. It never forwards
-[agent variables](../agents/claude/login.md), preventing accidental credential leaks. Setting a wildcard entry
-to `false` only disables the matching entry from a lower-precedence source.
+[agent variables](#variables-of-agents), preventing accidental credential leaks. Setting a wildcard entry to
+`false` only disables the matching entry from a lower-precedence source.
 
-Reserved variables required for the session to function—such as `PATH`, `HOME`, and networking variables—cannot
-be overridden and fail with an error if named.
+Reserved variables required for the session to function—such as `PATH`, `HOME`, and networking
+variables—cannot be overridden and fail with an error if named.

@@ -5,41 +5,52 @@
 //! those of the user keep their meaning.
 //!
 //! An agent can write to the state, so nothing in it decides which files the next VM gets a copy
-//! of. The only exception is the Nix store, see [`store`]. Nothing that the settings name is run on
+//! of. The only exception is the Nix store, see [`Copies`]. Nothing that the settings name is run on
 //! the host.
 
 mod account;
 mod command;
-mod links;
-mod script;
 mod settings;
-mod store;
 mod trust;
 mod variables;
 
 use std::{
     env,
     ffi::OsString,
-    fmt::Write,
-    fs::{self, DirBuilder, OpenOptions},
-    io::{ErrorKind, Read},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    fs,
+    io::ErrorKind,
     path::{Path, PathBuf},
 };
 
 use anyhow::{Context, Result, ensure};
 use hotdesk_rules::{Access, File, HOME, Link, Mount, Rule};
-use rustix::fs::OFlags;
+use hotdesk_state_files::{Content, Copies, Places, copy_links, name_links, read};
 use serde_json::{Value, json};
 
-use crate::store::Copies;
-pub use crate::{
-    account::{Account, Address, Api},
-    command::Programs,
-};
+pub use crate::account::usual_address;
+pub use hotdesk_agent_account::{Account, Address, Api};
+pub use hotdesk_state_files::{Programs, create};
+pub use hotdesk_surroundings::Cache;
 
 /// What users and packages call the program
 pub const PROGRAM: &str = "claude";
+
+/// Where links are in the state, apart from the settings, which are handled on their own
+const LINKS: Places = Places {
+    folders: &[""],
+    // Folders with what the user has written. The others can be huge, and Claude itself fills them.
+    trees: &[
+        "agents",
+        "commands",
+        "hooks",
+        "output-styles",
+        "rules",
+        "skills",
+        "themes",
+        "workflows",
+    ],
+    skipped: &[SETTINGS],
+};
 
 const VARIABLE: &str = "CLAUDE_CONFIG_DIR";
 const SETTINGS: &str = "settings.json";
@@ -59,11 +70,8 @@ const TOKEN: &str = "CLAUDE_CODE_OAUTH_TOKEN";
 const MANAGED_SETTINGS: &str = "/etc/claude-code/managed-settings.json";
 const MANAGED_MEMORY: &str = "/etc/claude-code/CLAUDE.md";
 
-/// What Claude should know about the VM. Has to change together with what the VM can do.
-const SURROUNDINGS: &str = include_str!("surroundings.md");
-
-/// Added to the surroundings, followed by a list of the folders.
-const CACHES: &str = include_str!("caches.md");
+/// What is only true for Claude, as a part of what it should know about the VM
+const OWN_FILES: &str = include_str!("own-files.md");
 
 /// Where an administrator of the host limits what Claude may do: on macOS, and on Linux.
 const ORGANIZATION: [&str; 2] = ["Library/Application Support/ClaudeCode", "etc/claude-code"];
@@ -115,14 +123,6 @@ impl State {
     }
 }
 
-/// A folder in the VM that is kept for later VMs, but that the host does not see.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Cache {
-    pub path: PathBuf,
-    /// Whether other projects can use it, too
-    pub is_shared: bool,
-}
-
 /// What the rules depend on. All paths are those of the host and without links.
 #[derive(Debug)]
 pub struct Host<'a> {
@@ -166,20 +166,6 @@ pub struct Section {
     has_unknown_settings: bool,
 }
 
-/// Creates an empty folder for the state, as Claude Code itself would do. Returns whether it was
-/// missing.
-pub fn create(folder: &Path) -> Result<bool> {
-    if folder.exists() {
-        return Ok(false);
-    }
-    DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(folder)
-        .with_context(|| format!("cannot create {}", folder.display()))?;
-    Ok(true)
-}
-
 /// Whether a variable only means something to Claude, and may contain a login.
 pub fn decides(name: &str) -> bool {
     DECIDED
@@ -208,7 +194,10 @@ fn managed(caches: &[Cache]) -> Vec<Rule> {
     let settings = json!({ "sandbox": { "enabled": false } });
     vec![
         Rule::File(File::new(MANAGED_SETTINGS, settings.to_string())),
-        Rule::File(File::new(MANAGED_MEMORY, surroundings(caches))),
+        Rule::File(File::new(
+            MANAGED_MEMORY,
+            hotdesk_surroundings::text(OWN_FILES, caches),
+        )),
     ]
 }
 
@@ -341,26 +330,10 @@ pub fn rules(
 
     let mut copies = Copies::new(host.programs);
     section.add_settings(host, &target, &mut copies)?;
-    let broken = links::copy(host, &mut copies);
+    let broken = copy_links(host.state, &target, host.visible, &LINKS, &mut copies);
     section.warn_about_links(&broken);
     section.rules.extend(copies.into_files().map(Rule::File));
     Ok(section)
-}
-
-fn surroundings(caches: &[Cache]) -> String {
-    let mut text = SURROUNDINGS.to_owned();
-    if !caches.is_empty() {
-        text.push_str(CACHES);
-        for cache in caches {
-            let remark = if cache.is_shared {
-                ". Other projects of the user share it and see what is in it"
-            } else {
-                ""
-            };
-            let _ = writeln!(text, "  - `{}`{remark}", cache.path.display());
-        }
-    }
-    text
 }
 
 fn has_organization(system: &Path, home: &Path) -> bool {
@@ -538,22 +511,13 @@ impl Section {
     }
 
     fn warn_about_links(&mut self, broken: &[PathBuf]) {
-        const SHOWN: usize = 3;
         if broken.is_empty() {
             return;
-        }
-        let mut names: Vec<_> = broken
-            .iter()
-            .take(SHOWN)
-            .map(|path| path.display().to_string())
-            .collect();
-        if broken.len() > SHOWN {
-            names.push(format!("and {} more", broken.len() - SHOWN));
         }
         self.warnings.push(format!(
             "Claude cannot use these links in its folder, because they lead to something that the VM \
              does not get: {}",
-            names.join(", ")
+            name_links(broken)
         ));
     }
 }
@@ -573,42 +537,6 @@ fn linked_settings(host: &Host, path: &Path) -> String {
          Nix store, works",
         path.display()
     )
-}
-
-enum Content {
-    Missing,
-    File(Vec<u8>),
-    Link,
-    TooLarge,
-}
-
-/// Reads a file, but does not follow a link. An agent could have created it.
-fn read(path: &Path, limit: u64) -> Result<Content> {
-    // Without waiting for the other side of a named pipe
-    let flags = OFlags::NOFOLLOW | OFlags::NONBLOCK;
-    let opened = OpenOptions::new()
-        .read(true)
-        .custom_flags(flags.bits().cast_signed())
-        .open(path);
-    let file = match opened {
-        Ok(file) => file,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Content::Missing),
-        Err(_) if path.is_symlink() => return Ok(Content::Link),
-        Err(error) => return Err(error).with_context(|| format!("cannot read {}", path.display())),
-    };
-    let metadata = file.metadata()?;
-    if !metadata.is_file() {
-        // Claude cannot read it either.
-        return Ok(Content::Missing);
-    }
-    if metadata.len() > limit {
-        return Ok(Content::TooLarge);
-    }
-    let mut content = Vec::new();
-    file.take(limit)
-        .read_to_end(&mut content)
-        .with_context(|| format!("cannot read {}", path.display()))?;
-    Ok(Content::File(content))
 }
 
 #[cfg(test)]
@@ -726,23 +654,6 @@ mod tests {
         assert_eq!(section.content(&source.join(SETTINGS)).unwrap(), b"{}");
         let variable = Rule::Variable(VARIABLE.to_owned(), source.into());
         assert!(section.rules.contains(&variable));
-    }
-
-    #[test]
-    fn claude_learns_which_folders_are_caches() {
-        assert_eq!(surroundings(&[]), SURROUNDINGS);
-        let cache = |path: &str, is_shared| Cache {
-            path: path.into(),
-            is_shared,
-        };
-        let text = surroundings(&[
-            cache("/work/target", false),
-            cache("/home/agent/.a b", true),
-        ]);
-        assert!(text.starts_with(SURROUNDINGS));
-        assert!(text.ends_with(
-            "again.\n  - `/work/target`\n  - `/home/agent/.a b`. Other projects of the user share it and see what is in it\n"
-        ));
     }
 
     #[test]

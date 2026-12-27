@@ -3,6 +3,7 @@
 //! This only says what the user wants. Whether it is possible is decided by those who use it.
 
 mod binary_cache;
+mod built_in;
 mod delay;
 mod document;
 mod entry;
@@ -24,6 +25,7 @@ use std::{
 
 pub use crate::{
     binary_cache::BinaryCache,
+    built_in::BuiltIn,
     delay::Delay,
     document::Global,
     entry::{Cache, File, Kind, Mount, Port, Switch, Variable},
@@ -32,7 +34,7 @@ pub use crate::{
     key::Key,
     layer::Layer,
     memory::Memory,
-    profile::{Agent, Chosen, Limits, Profiles, is_name},
+    profile::{Agent, Chosen, Limits, Profiles, State, is_name},
 };
 
 /// Where a setting comes from.

@@ -1,9 +1,8 @@
 use std::collections::BTreeMap;
 
 use anyhow::{Context, Result, ensure};
+use hotdesk_release::Version;
 use serde::Deserialize;
-
-use crate::Version;
 
 /// The only name that hotdesk knows how to unpack
 const BINARY: &str = "claude.zst";

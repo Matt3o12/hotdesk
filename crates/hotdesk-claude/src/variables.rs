@@ -3,7 +3,6 @@
 use std::{
     borrow::Cow,
     ffi::{OsStr, OsString},
-    net::IpAddr,
     os::unix::ffi::OsStrExt,
 };
 
@@ -123,30 +122,7 @@ pub fn is_base_url(name: &str) -> bool {
 
 /// Whether Claude would look for its API in the VM, although it is on the host.
 pub fn is_local_api(name: &str, value: &str) -> bool {
-    is_base_url(name) && is_local(value)
-}
-
-/// The parts of a URL that say which server it means. The port is empty if there is none.
-pub fn host_and_port(url: &str) -> (&str, &str) {
-    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
-    let address = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let address = address.rsplit('@').next().unwrap_or_default();
-    let (host, rest) = match address.strip_prefix('[') {
-        Some(address) => address.split_once(']').unwrap_or((address, "")),
-        None => address.split_at(address.find(':').unwrap_or(address.len())),
-    };
-    (host, rest.strip_prefix(':').unwrap_or(rest))
-}
-
-/// Whether a URL leads to the computer itself.
-fn is_local(url: &str) -> bool {
-    let host = host_and_port(url).0.to_ascii_lowercase();
-    // A full name can end with a dot.
-    let host = host.strip_suffix('.').unwrap_or(&host);
-    match host.parse::<IpAddr>() {
-        Ok(address) => address.is_loopback() || address.is_unspecified(),
-        Err(_) => host == "localhost" || host.ends_with(".localhost"),
-    }
+    is_base_url(name) && hotdesk_agent_account::is_local(value)
 }
 
 /// Those that make sense in the VM.

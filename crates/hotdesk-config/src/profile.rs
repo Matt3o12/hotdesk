@@ -8,10 +8,7 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 
-use crate::{Layer, host_path::HostPath, layer::table};
-
-/// The profile that hotdesk brings. All others go back to it.
-const BUILT_IN: &str = "claude";
+use crate::{BuiltIn, Layer, host_path::HostPath, layer::table};
 
 table!(Table {
     inherits: Option<String>,
@@ -28,9 +25,9 @@ table!(Table {
 #[serde(transparent)]
 pub struct ProfileTable(Table);
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq)]
 struct Profile {
-    /// Nothing for the one that is built in
+    /// Nothing for those that are built in
     inherits: Option<String>,
     is_disabled: bool,
     state: Option<PathBuf>,
@@ -57,6 +54,16 @@ pub struct Limits {
     pub ask_in: Vec<String>,
 }
 
+/// A folder with the state of an agent that VMs can write to
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct State {
+    pub built_in: BuiltIn,
+    /// Nothing stands for the usual folder.
+    pub folder: Option<PathBuf>,
+    /// Whether the user has defined the profile that uses it
+    pub is_own: bool,
+}
+
 /// All profiles, also those that are disabled.
 #[derive(Debug)]
 pub struct Profiles(BTreeMap<String, Profile>);
@@ -64,6 +71,8 @@ pub struct Profiles(BTreeMap<String, Profile>);
 /// A profile together with those that it inherits from.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Chosen {
+    /// The agent that it starts
+    pub built_in: BuiltIn,
     /// From general to specific, each with the name of its profile
     pub layers: Vec<(String, Layer)>,
     /// The folder with the agent's state, if it is not the usual one
@@ -77,7 +86,8 @@ pub struct Chosen {
 
 impl Default for Profiles {
     fn default() -> Self {
-        Self(BTreeMap::from([(BUILT_IN.to_owned(), Profile::default())]))
+        let built_in = BuiltIn::ALL.map(|agent| (agent.name().to_owned(), Profile::default()));
+        Self(built_in.into())
     }
 }
 
@@ -93,7 +103,7 @@ impl Profiles {
             check_name("profile", &name)?;
             let (layer, inherits, enable, state, allowed_in, ask_in, version, package) =
                 table.split(folder, home);
-            if name == BUILT_IN {
+            if BuiltIn::from_name(&name).is_some() {
                 ensure!(
                     inherits.is_none(),
                     "the profile '{name}' is built in and cannot inherit from another"
@@ -101,7 +111,10 @@ impl Profiles {
             } else {
                 ensure!(
                     inherits.is_some(),
-                    "the profile '{name}' does not say what it starts. Add inherits = \"{BUILT_IN}\""
+                    "the profile '{name}' does not say what it starts. Add {}",
+                    BuiltIn::ALL
+                        .map(|agent| format!("inherits = \"{}\"", agent.name()))
+                        .join(" or ")
                 );
             }
             let agent = match (version, package) {
@@ -160,39 +173,57 @@ impl Profiles {
         self.0.keys().map(String::as_str)
     }
 
+    /// Whether the user has set something for this profile.
+    pub fn is_configured(&self, name: &str) -> bool {
+        let profile = self.0.get(name);
+        profile.is_some_and(|profile| *profile != Profile::default())
+    }
+
     /// Those that can be started.
     pub fn enabled(&self) -> impl Iterator<Item = &str> {
         let enabled = self.0.iter().filter(|(_, profile)| !profile.is_disabled);
         enabled.map(|(name, _)| name.as_str())
     }
 
-    /// The folders with the agent's state that VMs of any profile can write to, and whether the user has defined that
-    /// profile. Nothing stands for the usual folder. If only profiles that are disabled use that one, it is not here:
-    /// no VM gets it, and it belongs to the agent of the host. A folder that a disabled one names is, because the
-    /// user may have switched it off after it was used.
-    pub fn states(&self) -> impl Iterator<Item = (Option<PathBuf>, bool)> {
+    /// The folders with the agents' state that VMs of any profile can write to. If only disabled profiles use the usual
+    /// folder of an agent, it is not here: no VM gets it, and it belongs to the agent of the host. A folder that a
+    /// disabled one names is, because the user may have switched it off after it was used.
+    pub fn states(&self) -> impl Iterator<Item = State> {
         let states = self.0.iter().map(|(name, profile)| {
             let state = self.with_ancestors(name).unwrap_or_default();
-            let state = state.iter().find_map(|(_, profile)| profile.state.clone());
-            (profile.is_disabled, state, name != BUILT_IN)
+            let state = State {
+                built_in: self.built_in(Some(name)),
+                folder: state.iter().find_map(|(_, profile)| profile.state.clone()),
+                is_own: BuiltIn::from_name(name).is_none(),
+            };
+            (profile.is_disabled, state)
         });
         states
-            .filter(|(is_disabled, state, _)| !is_disabled || state.is_some())
-            .map(|(_, state, is_own)| (state, is_own))
+            .filter(|(is_disabled, state)| !is_disabled || state.folder.is_some())
+            .map(|(_, state)| state)
     }
 
-    /// What the user has chosen for this profile, with the name of the profile that says so. Without a name, it is the one
-    /// that is built in, also if that is disabled.
+    /// The agent that a profile starts. Without a name, or for one that does not exist, it is the default one.
+    pub fn built_in(&self, name: Option<&str>) -> BuiltIn {
+        let profiles = name.and_then(|name| self.with_ancestors(name).ok());
+        built_in(&profiles.unwrap_or_default())
+    }
+
+    /// Which version the user has chosen for this profile, with the name of the profile that says so. Without a name, it
+    /// is the default agent's, also if that is disabled.
     pub fn agent(&self, name: Option<&str>) -> Option<(&Agent, &str)> {
-        let profiles = self.with_ancestors(name.unwrap_or(BUILT_IN)).ok()?;
-        let mut profiles = profiles.into_iter();
+        let name = name.unwrap_or(BuiltIn::default().name());
+        let mut profiles = self.with_ancestors(name).ok()?.into_iter();
         profiles.find_map(|(name, profile)| Some((profile.agent.as_ref()?, name)))
     }
 
-    /// What each profile itself says about this, also if it is disabled, with its name
-    pub fn agents(&self) -> impl Iterator<Item = (&Agent, &str)> {
+    /// What each profile itself says about this, also if it is disabled, with the agent that it starts and its name
+    pub fn agents(&self) -> impl Iterator<Item = (BuiltIn, &Agent, &str)> {
         let profiles = self.0.iter();
-        profiles.filter_map(|(name, profile)| Some((profile.agent.as_ref()?, name.as_str())))
+        profiles.filter_map(|(name, profile)| {
+            let agent = profile.agent.as_ref()?;
+            Some((self.built_in(Some(name)), agent, name.as_str()))
+        })
     }
 
     /// Fails if there is no such profile, or if it is disabled.
@@ -206,9 +237,11 @@ impl Profiles {
                     .iter()
                     .find_map(|(_, profile)| profile.state.clone());
                 let limits = limits(&profiles);
+                let built_in = built_in(&profiles);
                 let layers = profiles.into_iter().rev();
                 return Ok(Chosen {
-                    is_own: name != BUILT_IN,
+                    built_in,
+                    is_own: BuiltIn::from_name(name).is_none(),
                     limits,
                     layers: layers
                         .map(|(name, profile)| (name.to_owned(), profile.layer.clone()))
@@ -242,6 +275,13 @@ impl Profiles {
         }
         Ok(found)
     }
+}
+
+/// The agent to which a profile goes back. Its ancestors come after it.
+fn built_in(profiles: &[(&str, &Profile)]) -> BuiltIn {
+    let last = profiles.last();
+    last.and_then(|(name, _)| BuiltIn::from_name(name))
+        .unwrap_or_default()
 }
 
 /// What the profiles say, the most specific first. Each of the two settings is inherited by itself.
@@ -286,16 +326,74 @@ mod tests {
         Profiles::new(tables, Path::new("/config"), Path::new("/home/me"))
     }
 
-    #[test]
-    fn claude_is_always_there() {
-        for profiles in [Profiles::default(), profiles("").unwrap()] {
-            assert_eq!(profiles.enabled().collect::<Vec<_>>(), ["claude"]);
-            assert_eq!(profiles.states().collect::<Vec<_>>(), [(None, false)]);
-            let chosen = profiles.choose("claude").unwrap();
-            assert_eq!(chosen.state, None);
-            assert!(!chosen.is_own);
-            assert_eq!(chosen.layers, [("claude".to_owned(), Layer::default())]);
+    fn usual(built_in: BuiltIn) -> State {
+        State {
+            built_in,
+            folder: None,
+            is_own: false,
         }
+    }
+
+    #[test]
+    fn both_agents_are_always_there() {
+        for profiles in [Profiles::default(), profiles("").unwrap()] {
+            let names: Vec<_> = profiles.enabled().collect();
+            assert_eq!(names, ["antigravity", "claude"]);
+            let states: Vec<_> = profiles.states().collect();
+            assert_eq!(states, [BuiltIn::Antigravity, BuiltIn::Claude].map(usual));
+            for built_in in BuiltIn::ALL {
+                let chosen = profiles.choose(built_in.name()).unwrap();
+                assert_eq!(chosen.built_in, built_in);
+                assert_eq!(chosen.state, None);
+                assert!(!chosen.is_own);
+                let layers = [(built_in.name().to_owned(), Layer::default())];
+                assert_eq!(chosen.layers, layers);
+            }
+            assert_eq!(profiles.built_in(None), BuiltIn::Claude);
+        }
+    }
+
+    #[test]
+    fn a_profile_starts_the_agent_that_it_goes_back_to() {
+        let profiles = profiles(
+            r#"
+            [antigravity]
+            state = "/a"
+            package = "/p"
+            [child]
+            inherits = "antigravity"
+            [grandchild]
+            inherits = "child"
+            [work]
+            inherits = "claude"
+            version = "stable"
+            "#,
+        )
+        .unwrap();
+        for (name, expected) in [
+            ("grandchild", BuiltIn::Antigravity),
+            ("work", BuiltIn::Claude),
+        ] {
+            let chosen = profiles.choose(name).unwrap();
+            assert_eq!(chosen.built_in, expected);
+            assert!(chosen.is_own);
+        }
+        let agents: Vec<_> = profiles
+            .agents()
+            .map(|(agent, _, name)| (agent, name))
+            .collect();
+        assert_eq!(
+            agents,
+            [
+                (BuiltIn::Antigravity, "antigravity"),
+                (BuiltIn::Claude, "work")
+            ]
+        );
+        // What one agent says never counts for the other one.
+        assert_eq!(profiles.agent(None), None);
+        assert_eq!(profiles.choose("work").unwrap().state, None);
+        let (_, name) = profiles.agent(Some("grandchild")).unwrap();
+        assert_eq!(name, "antigravity");
     }
 
     #[test]
@@ -321,7 +419,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             profiles.enabled().collect::<Vec<_>>(),
-            ["other", "work", "work-large"]
+            ["antigravity", "other", "work", "work-large"]
         );
         let chosen = profiles.choose("work-large").unwrap();
         assert!(chosen.is_own);
@@ -349,17 +447,26 @@ mod tests {
 
     #[test]
     fn a_state_counts_if_a_vm_may_have_it() {
-        let states = |content: &str| profiles(content).unwrap().states().collect::<Vec<_>>();
-        let named = |path: &str, is_own| (Some(PathBuf::from(path)), is_own);
+        let states = |content: &str| {
+            let content = format!("[antigravity]\nenable = false\n{content}");
+            let profiles = profiles(&content).unwrap();
+            profiles.states().collect::<Vec<_>>()
+        };
+        let of = |folder: Option<&str>, is_own| State {
+            folder: folder.map(PathBuf::from),
+            is_own,
+            ..usual(BuiltIn::Claude)
+        };
+        let named = |path, is_own| of(Some(path), is_own);
         let work = "[work]\ninherits = \"claude\"\nstate = \"/work\"";
-        assert_eq!(states(work), [(None, false), named("/work", true)]);
+        assert_eq!(states(work), [of(None, false), named("/work", true)]);
         assert_eq!(
             states(&format!("[claude]\nenable = false\n{work}\nenable = false")),
             [named("/work", true)]
         );
         assert_eq!(
             states("[claude]\nenable = false\n[own]\ninherits = \"claude\""),
-            [(None, true)]
+            [of(None, true)]
         );
         assert_eq!(
             states("[claude]\nstate = \"/a\"\n[own]\ninherits = \"claude\""),
@@ -440,15 +547,16 @@ mod tests {
         };
         assert_eq!(
             error("", "claud"),
-            "there is no profile named 'claud'. Available are: claude"
+            "there is no profile named 'claud'. Available are: antigravity, claude"
         );
-        let work = "[claude]\nenable = false\n[work]\ninherits = \"claude\"";
+        let none = "[antigravity]\nenable = false\n[claude]\nenable = false\n";
+        let work = &format!("{none}[work]\ninherits = \"claude\"");
         assert_eq!(
             error(work, "claude"),
             "the profile 'claude' is disabled. Available are: work"
         );
         assert_eq!(
-            error("[claude]\nenable = false", "claude"),
+            error(none, "claude"),
             "the profile 'claude' is disabled, and all others are disabled"
         );
     }
@@ -456,8 +564,12 @@ mod tests {
     #[test]
     fn mistakes_are_found_in_every_profile() {
         for (content, message) in [
-            ("[work]", "Add inherits = \"claude\""),
+            (
+                "[work]",
+                "Add inherits = \"claude\" or inherits = \"antigravity\"",
+            ),
             ("[claude]\ninherits = \"a\"", "built in"),
+            ("[antigravity]\ninherits = \"claude\"", "built in"),
             (
                 "[a]\ninherits = \"b\"",
                 "'a' inherits from 'b', which does not exist",

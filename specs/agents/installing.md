@@ -21,12 +21,15 @@ A [profile](../configuration/profiles.md) can choose a release channel or an exa
 version = "stable"
 ```
 
-`version` accepts `latest`, `stable`, or a version number such as `2.1.355`. An exact version is never
-updated. It is also the way back if a new version causes problems.
+For Claude Code, `version` accepts `latest`, `stable`, or a version number such as `2.1.355`. An exact version
+is never updated. It is also the way back if a new version causes problems. Antigravity [only offers
+`latest`](antigravity/installing.md#only-the-latest-version).
 
-hotdesk checks the vendor's signature before it uses a download. Very old versions have no signature and cannot be
-installed. The answer to which version is the newest is not signed, so an attacker who can forge the vendor's
-server could offer an older version, but never one that the vendor did not publish.
+hotdesk checks the vendor's signature before it uses a download of Claude Code. Very old versions have no
+signature and cannot be installed. The answer to which version is the newest is not signed, so an attacker who
+can forge the vendor's server could offer an older version, but never one that the vendor did not publish.
+Google does not sign Antigravity, so there hotdesk [only checks a
+checksum](antigravity/installing.md#no-signature).
 
 An old version of a channel is deleted soon after a newer one has replaced it. An exact version is deleted only
 once no session has used it for a while. Updating the agent from inside a

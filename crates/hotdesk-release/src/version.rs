@@ -1,7 +1,5 @@
 use std::fmt::{self, Display, Formatter};
 
-use anyhow::{Result, bail};
-
 /// A version number such as 2.1.355. It is safe as a part of a path or an address.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Version(String);
@@ -25,7 +23,7 @@ impl Display for Version {
     }
 }
 
-/// The vendor decides which version belongs to it at the moment.
+/// The vendor decides which version belongs to it at the moment. Not every vendor has all of them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Channel {
     Latest,
@@ -38,6 +36,11 @@ impl Channel {
             Self::Latest => "latest",
             Self::Stable => "stable",
         }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        let mut all = [Self::Latest, Self::Stable].into_iter();
+        all.find(|channel| channel.name() == name)
     }
 }
 
@@ -58,17 +61,9 @@ impl Display for Wanted {
 }
 
 impl Wanted {
-    pub fn parse(text: &str) -> Result<Self> {
-        Ok(match text {
-            "latest" => Self::Channel(Channel::Latest),
-            "stable" => Self::Channel(Channel::Stable),
-            _ => match Version::parse(text) {
-                Some(version) => Self::Exact(version),
-                None => bail!(
-                    "'{text}' is not a version of Claude Code. Possible are \"latest\", \"stable\" and numbers like \"2.1.355\""
-                ),
-            },
-        })
+    pub fn parse(text: &str) -> Option<Self> {
+        let channel = Channel::parse(text).map(Self::Channel);
+        channel.or_else(|| Version::parse(text).map(Self::Exact))
     }
 }
 
@@ -79,7 +74,7 @@ mod tests {
     #[test]
     fn a_version_cannot_be_a_path() {
         for valid in ["2.1.355", "0.0.0", "123456789.1.1"] {
-            let Wanted::Exact(version) = Wanted::parse(valid).unwrap() else {
+            let Some(Wanted::Exact(version)) = Wanted::parse(valid) else {
                 panic!("{valid}");
             };
             assert_eq!(version.to_string(), valid);
@@ -98,7 +93,7 @@ mod tests {
             "1234567890.1.1",
             "Latest",
         ] {
-            assert!(Wanted::parse(invalid).is_err(), "{invalid}");
+            assert!(Wanted::parse(invalid).is_none(), "{invalid}");
         }
     }
 }

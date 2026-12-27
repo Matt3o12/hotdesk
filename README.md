@@ -14,8 +14,8 @@ stay.
 > [!WARNING]
 > hotdesk is in active development and not ready for general use. Anything can change without notice.
 
-`hotdesk claude` and `hotdesk shell` open in a new VM that sees the project, has a network, and brings the tools of the
-project's Nix dev shell.
+`hotdesk claude`, `hotdesk antigravity` and `hotdesk shell` open in a new VM that sees the project, has a network, and
+brings the tools of the project's Nix dev shell.
 
 - Caches, Docker images and what Nix builds can be kept for later sessions.
 - Docker, VMs in the VM, and programs for Intel and AMD processors on a Mac are switched on when a project needs them.
@@ -37,8 +37,8 @@ The network is not restricted yet: a VM reaches everything that your computer ca
   project needs nothing that is specific to hotdesk.
 - **Easy to extend.** Caches and integrations are switched on per project.
 
-It runs on Macs with Apple silicon, and on ARM computers with Linux and KVM. Claude Code is the first supported
-agent.
+It runs on Macs with Apple silicon, and on ARM computers with Linux and KVM. The supported agents are
+Claude Code and Google's Antigravity.
 
 ## Installation
 
@@ -107,9 +107,10 @@ the first two, and finds the programs, including `hotdesk-connect`, through `PAT
 | `HOTDESK_CACHE_DIR`                                   | Where hotdesk stores its data. `~/.cache/hotdesk` if it is not set                                               |
 | `HOTDESK_STATE_DIR`                                   | Where hotdesk remembers your answers. `~/.local/state/hotdesk` if it is not set                                  |
 | `HOTDESK_PROJECT_CONFIG`                              | The [project file](specs/configuration/overview.md#project-file)                                                 |
-| `HOTDESK_DOCTOR_SERVER`                               | For tests: what `hotdesk doctor` connects to instead of the usual address of Claude's API                        |
+| `HOTDESK_DOCTOR_SERVER`                               | For tests: what `hotdesk doctor` connects to instead of the usual addresses of the agents' APIs                  |
 | `HOTDESK_CLAUDE_SERVER`                               | For tests: where hotdesk downloads Claude Code instead of the vendor's server                                    |
 | `HOTDESK_CLAUDE_KEY`                                  | For tests: a file with the public key that signs these downloads                                                 |
+| `HOTDESK_ANTIGRAVITY_SERVER`                          | For tests: where hotdesk downloads Antigravity instead of Google's servers                                       |
 
 ## License
 

@@ -1,7 +1,7 @@
 # Overview
 
-hotdesk runs a coding agent such as Claude Code inside a disposable Linux VM with access to the current
-project. Each session gets its own VM, which is deleted when the session ends.
+hotdesk runs a coding agent such as Claude Code or Antigravity inside a disposable Linux VM with access to the
+current project. Each session gets its own VM, which is deleted when the session ends.
 
 In its own VM, an agent can install packages and change the system freely. Most mistakes stay inside the VM
 and do not affect the host or other agents. If the project defines a Nix dev shell, its tools are available
@@ -69,7 +69,7 @@ interfering with another agent. It is not a security barrier against a malicious
 | [Command line](cli/overview.md)                      | Commands, options, running sessions, and environment checks                        |
 | [Configuration](configuration/overview.md)           | Config files, profiles, project groups, and the Home Manager module                |
 | [Host configuration](host-configuration/overview.md) | Host files, environment variables, and Git settings passed into the VM             |
-| [Agents](agents/overview.md)                         | Agent integrations, starting with Claude Code (login, settings, and trust)         |
+| [Agents](agents/overview.md)                         | Claude Code and Antigravity: installation, login, settings, and trust              |
 | [Dev shells](dev-shells/overview.md)                 | Providing project tools via Nix dev shells                                         |
 | [VM](vm/overview.md)                                 | Mounted folders, session shutdown, terminal handling, platforms, image, and kernel |
 | [Storage](storage/overview.md)                       | Persistent data across sessions: caches, Docker images, and Nix builds             |
@@ -81,8 +81,6 @@ interfering with another agent. It is not a security barrier against a malicious
 
 The next planned feature is a [network sandbox](networking/sandbox.md) that restricts VMs to allowed hosts and
 lets them use credentials [without seeing the secret](networking/secrets.md).
-
-[Antigravity](agents/antigravity/overview.md) is planned as the second agent, with Gemini and Claude models.
 
 Everything else listed under "Later" in the specs is an idea, not a commitment.
 

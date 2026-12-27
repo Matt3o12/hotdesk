@@ -38,12 +38,12 @@ Which of them run depends on the change:
 The tests are the same on both platforms, skipping only those for features the host does not support.
 
 The tests require no account and incur no API cost. Claude Code runs for real, but talks to a mock API server
-that returns fixed responses. The downloads of agents come from a local server too, with a signing key that only
-the tests use. No real credentials are used, no VM accesses the internet, and the user's configuration, caches,
-and login are left untouched.
+that returns fixed responses. So does Antigravity, with a mock of the Gemini API. The downloads of agents come
+from a local server too, and those of Claude Code are signed with a key that only the tests use. No real credentials are used, no VM
+accesses the internet, and the user's configuration, caches, and login are left untouched.
 
-The tests use a fixed version of Claude Code, while users get the newest one. With `HOTDESK_E2E_LATEST=1`, the
-tests first download the newest version from the vendor and use that instead.
+The tests use a fixed version of each agent, while users get the newest one. With `HOTDESK_E2E_LATEST=1`, the
+tests first download the newest version of Claude Code from the vendor and use that instead.
 
 Security guarantees are tested from an attacker's perspective, often as root inside the VM—for example,
 attempting to write to a read-only mount or planting files to expose extra host paths to the next VM.
@@ -55,7 +55,10 @@ caught by comparing the numbers.
 
 Automated tests cannot verify:
 
-- logging in to Claude and working against the real service
+- logging in to Claude or to a Google account, and working against the real services
+- Claude models in Antigravity, which only Google's service provides
+- everything in Antigravity that comes after accepting Google's terms of service, such as its trust prompt and
+  `auto` mode
 - downloading packages, container images, or other artifacts from the internet
 - interactive terminal behaviour and session URLs in a real browser
 

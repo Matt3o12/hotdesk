@@ -1,9 +1,9 @@
 //! Copies from the host's Nix store.
 //!
-//! Many people manage Claude's files with Nix, so that they are links into the store. The VM has a
+//! Many people manage the files of an agent with Nix, so that they are links into the store. The VM has a
 //! store of its own. A copy at the same path makes such links work there.
 //!
-//! This is the only place outside of Claude's state from which files are copied. An agent can create
+//! This is the only place outside of the agent's state from which files are copied. An agent can create
 //! links in the state and change settings that name files, so it can get anything from the store into
 //! the next VM. Every user of the host can read the store, so nothing secret should be in it, but
 //! private things can be.
@@ -19,8 +19,7 @@ use std::{
 use hotdesk_rules::File;
 
 use crate::{
-    Programs,
-    command::Check,
+    Check, Programs,
     script::{self, Interpreter},
 };
 
@@ -58,7 +57,7 @@ impl<'a> Copies<'a> {
         }
     }
 
-    #[cfg(test)]
+    /// Takes another folder for the store. Only for tests
     pub fn of(store: &'a Path, programs: &'a Programs) -> Self {
         Self {
             store,

@@ -1,26 +1,21 @@
 //! Everything that a session gets from the host.
 
-use std::{
-    env,
-    ffi::OsString,
-    fmt::Write,
-    fs, mem,
-    os::unix::ffi::OsStrExt,
-    path::{Path, PathBuf},
-};
+use std::{env, ffi::OsString, fmt::Write, fs, os::unix::ffi::OsStrExt, path::PathBuf};
 
 use anyhow::{Context, Result};
-use hotdesk_config::Config;
+use hotdesk_config::{BuiltIn, Config};
 use hotdesk_folders::Folders;
-use hotdesk_notice::notice;
 use hotdesk_rules::{Plan, Rule};
-use hotdesk_variables::{Claims, Combined, Found, Wanted};
+use hotdesk_state_files::Programs;
+use hotdesk_surroundings::Cache;
+use hotdesk_variables::{Combined, Found, Wanted};
 
 use crate::{
+    agent::program,
     caches,
-    configuration::Configuration,
     files::{Files, Reader},
     settings::Settings,
+    state::{AgentState, CLAIMS, Located, Login, Section, decides, places},
     trust::Trust,
 };
 
@@ -29,27 +24,20 @@ pub struct Planned {
     pub plan: Plan,
     /// The variables in the plan without those of the agent, which can contain its login
     pub shared_variables: Vec<(String, OsString)>,
-    /// A script that asks Claude at the end whether the user trusts the project
+    /// A script that asks the agent at the end whether the user trusts the project
     pub trust_question: Option<OsString>,
     pub warnings: Vec<String>,
     /// Only certain if the programs of the dev shell were known
     pub uncertain_warnings: Vec<String>,
-    /// What else is known about Claude. The rules and messages are no longer in it.
-    pub claude: hotdesk_claude::Section,
+    pub login: Login,
 }
-
-/// The core does not know which variables belong to a tool.
-pub const CLAIMS: Claims = Claims {
-    reserved: &[hotdesk_git::RESERVED, hotdesk_claude::RESERVED],
-    decided: &[hotdesk_claude::DECIDED],
-};
 
 /// What Git in the VM needs. Has to run Git on the host.
 pub fn git(
     config: &Config,
     settings: &Settings,
     folders: &Folders,
-    state: Option<&ClaudeState>,
+    state: Option<&AgentState>,
 ) -> Result<hotdesk_git::Section> {
     let state = state.map(|state| state.folder.as_path());
     let reach = hotdesk_git::Reach {
@@ -69,7 +57,7 @@ pub struct Inputs<'a> {
     settings: &'a Settings,
     folders: &'a Folders,
     /// Missing for a shell without a profile
-    state: Option<&'a ClaudeState>,
+    state: Option<&'a AgentState>,
     extensions: Vec<Rule>,
     pub trust: Trust,
     git: Vec<Rule>,
@@ -85,7 +73,7 @@ impl<'a> Inputs<'a> {
         config: &'a Config,
         settings: &'a Settings,
         folders: &'a Folders,
-        state: Option<&'a ClaudeState>,
+        state: Option<&'a AgentState>,
         git: Vec<Rule>,
         extensions: Vec<Rule>,
     ) -> Result<Self> {
@@ -98,19 +86,26 @@ impl<'a> Inputs<'a> {
             // The programs of the dev shell are missing, but they make no difference for places and names. The
             // secrets are not read yet.
             let found = variables.find(env::vars_os(), &|_, _| Ok(Vec::new()))?;
-            let claude = claude(settings, folders, state, &[], &[], &trust.known(), &found)?;
-            others.extend(claude.rules);
+            let agent = agent(settings, folders, state, &[], &[], &trust.known(), &found)?;
+            others.extend(agent.rules);
             let mut rules = [others.clone(), terminal()].concat();
             rules.retain(|rule| matches!(rule, Rule::Variable(..)));
             let plan = Plan::new(found.combine(rules).rules)?;
             hotdesk_ssh::check_variables(&plan.variables)?;
         }
+        // What is in the state now does not decide about it, or the same configuration could fail later. The rules of the
+        // agent say more about files next to the folder.
+        let places = state.map(|state| places(state.located.agent(), false));
+        let places = places.unwrap_or_default();
+        others.extend(places.clone());
         let files = Files::new(config, reader, &settings.home, others)?;
         let caches = caches::rules(
             config,
             folders,
             &[git.clone(), files.places(), extensions.clone()].concat(),
         )?;
+        // Without the other folders, because a project can be in the folder of the agent.
+        Plan::new([places, caches.clone()].concat())?;
         Ok(Self {
             settings,
             folders,
@@ -125,13 +120,21 @@ impl<'a> Inputs<'a> {
         })
     }
 
-    /// Reads the rest and combines everything. `programs` are those of the dev shell, and `agent` is what installs the
-    /// agent.
-    pub fn plan(&self, programs: &[String], agent: &[Rule]) -> Result<Planned> {
+    /// Fails if the agent does not have the login that its settings ask for. A dev shell could still set it.
+    pub fn check_login(&self) -> Result<()> {
+        match self.state.map(|state| state.located.agent()) {
+            None | Some(BuiltIn::Claude) => Ok(()),
+            Some(BuiltIn::Antigravity) => self.plan(&[], &[])?.login.check(),
+        }
+    }
+
+    /// Reads the rest and combines everything. `programs` are those of the dev shell, and `installed` is what
+    /// installs the agent.
+    pub fn plan(&self, programs: &[String], installed: &[Rule]) -> Result<Planned> {
         let variables = self.variables.find(env::vars_os(), &|file, max| {
             self.reader.open(file, max)?.read()
         })?;
-        let mut claude = claude(
+        let agent = agent(
             self.settings,
             self.folders,
             self.state,
@@ -140,7 +143,7 @@ impl<'a> Inputs<'a> {
             &self.trust.known(),
             &variables,
         )?;
-        let own = claude.rules.iter().filter_map(|rule| match rule {
+        let own = agent.rules.iter().filter_map(|rule| match rule {
             Rule::Variable(name, _) => Some(name.clone()),
             _ => None,
         });
@@ -148,12 +151,12 @@ impl<'a> Inputs<'a> {
         let rules = [
             self.folders.rules.clone(),
             self.git.clone(),
-            mem::take(&mut claude.rules),
+            agent.rules,
             terminal(),
             self.files.rules()?,
             self.caches.clone(),
             self.extensions.clone(),
-            agent.to_vec(),
+            installed.to_vec(),
         ]
         .concat();
         let Combined {
@@ -166,11 +169,11 @@ impl<'a> Inputs<'a> {
         let plan = Plan::new(rules)?;
         let mut shared_variables = plan.variables.clone();
         shared_variables.retain(|(name, _)| {
-            // What the user has set does not belong to Claude, unless it only means something there.
+            // What the user has set does not belong to the agent, unless it only means something there.
             let is_own = own.contains(name) && !exact.contains(name) && !matching.contains(name);
-            !is_own && !hotdesk_claude::decides(name)
+            !is_own && !BuiltIn::ALL.iter().any(|agent| decides(*agent, name))
         });
-        let mut warnings = mem::take(&mut claude.warnings);
+        let mut warnings = agent.warnings;
         if !plan.left_out.is_empty() {
             warnings.push(format!(
                 "{} other worktrees cannot be read in the VM, because there are too many",
@@ -180,105 +183,44 @@ impl<'a> Inputs<'a> {
         Ok(Planned {
             plan,
             shared_variables,
-            trust_question: claude.trust_question.take(),
+            trust_question: agent.trust_question,
             warnings,
-            uncertain_warnings: mem::take(&mut claude.uncertain_warnings),
-            claude,
+            uncertain_warnings: agent.uncertain_warnings,
+            login: agent.login,
         })
-    }
-}
-
-/// Claude's state folder, and the same without links
-pub struct ClaudeState {
-    state: hotdesk_claude::State,
-    pub folder: PathBuf,
-    /// What the user may not expect
-    pub warning: Option<String>,
-    /// Whether Claude also gets its variables from the environment of the host
-    uses_host: bool,
-}
-
-/// `named` is the folder that the profile names. `uses_host` is whether the environment of the host decides about
-/// what the configuration does not name.
-pub fn claude_state(
-    settings: &Settings,
-    folders: &Folders,
-    named: Option<&Path>,
-    uses_host: bool,
-) -> Result<ClaudeState> {
-    let state = hotdesk_claude::State::locate(&settings.home, named, uses_host)?;
-    let folder = folders
-        .state(&state.folder)
-        .context("cannot use the folder with Claude's state")?;
-    let warning = (folder != state.folder).then(|| {
-        format!(
-            "Claude's state in {} is {} in reality",
-            state.folder.display(),
-            folder.display()
-        )
-    });
-    Ok(ClaudeState {
-        state,
-        folder,
-        warning,
-        uses_host,
-    })
-}
-
-/// The folders with Claude's state of all profiles. Agents can write to them, also if this session has another
-/// profile or none. They may not exist or be usable.
-pub fn claude_states(configuration: &Configuration, home: &Path) -> Vec<PathBuf> {
-    let locate = |named: &Option<PathBuf>, uses_host| {
-        hotdesk_claude::State::locate(home, named.as_deref(), uses_host)
-    };
-    let states = configuration.states.iter().flat_map(|(named, is_own)| {
-        // The variable of the host can be different in another terminal.
-        [locate(named, false), locate(named, !is_own)]
-    });
-    states.flatten().map(|state| state.folder).collect()
-}
-
-impl ClaudeState {
-    /// Creates the folder if it is missing.
-    pub fn create(&self) -> Result<()> {
-        if hotdesk_claude::create(&self.folder)? {
-            let folder = self.folder.display();
-            notice(format!("created {folder} for Claude's state"));
-        }
-        Ok(())
     }
 }
 
 /// Also for a shell with a profile, which has the same environment as an agent. Without a profile, there is
 /// nothing of the user in this. `programs` are those of the dev shell, and come before others with the same
 /// name.
-fn claude(
+fn agent(
     settings: &Settings,
     folders: &Folders,
-    state: Option<&ClaudeState>,
+    state: Option<&AgentState>,
     programs: &[String],
     caches: &[Rule],
     trust: &hotdesk_claude::Trust,
     variables: &Found,
-) -> Result<hotdesk_claude::Section> {
+) -> Result<Section> {
     let caches: Vec<_> = caches
         .iter()
         .filter_map(|rule| match rule {
-            Rule::Cache(cache) => Some(hotdesk_claude::Cache {
+            Rule::Cache(cache) => Some(Cache {
                 path: cache.target.clone(),
                 is_shared: crate::caches::is_shared(&cache.key),
             }),
             _ => None,
         })
         .collect();
-    let Some(ClaudeState {
-        state,
+    let Some(AgentState {
+        located,
         folder,
         uses_host,
         ..
     }) = state
     else {
-        return Ok(hotdesk_claude::without_account(&caches));
+        return Ok(hotdesk_claude::without_account(&caches).into());
     };
     let mut visible: Vec<_> = folders
         .rules
@@ -294,27 +236,37 @@ fn claude(
     } else {
         variables.exact().collect()
     };
+    let environment = environment.into_iter();
     let home = fs::canonicalize(&settings.home).unwrap_or_else(|_| settings.home.clone());
     // An image from somewhere else may not have this list.
     let mut of_image = fs::read_to_string(settings.image.join("programs")).unwrap_or_default();
     if !of_image.is_empty() {
-        let _ = writeln!(of_image, "/usr/local/bin/{}", hotdesk_claude::PROGRAM);
+        let _ = writeln!(of_image, "/usr/local/bin/{}", program(located.agent()));
     }
-    let programs = format!("{}\n{of_image}", programs.join("\n"));
-    hotdesk_claude::rules(
-        state,
-        &hotdesk_claude::Host {
-            home: &home,
-            project: &folders.project,
-            state: folder,
-            visible: &visible,
-            caches: &caches,
-            programs: &hotdesk_claude::Programs::new(&programs),
-        },
-        trust,
-        environment.into_iter(),
-        &variables.names(),
-    )
+    let programs = Programs::new(&format!("{}\n{of_image}", programs.join("\n")));
+    Ok(match located {
+        Located::Claude(state) => {
+            let host = hotdesk_claude::Host {
+                home: &home,
+                project: &folders.project,
+                state: folder,
+                visible: &visible,
+                caches: &caches,
+                programs: &programs,
+            };
+            hotdesk_claude::rules(state, &host, trust, environment, &variables.names())?.into()
+        }
+        Located::Antigravity(_) => {
+            let host = hotdesk_antigravity::Host {
+                home: &home,
+                state: folder,
+                visible: &visible,
+                caches: &caches,
+                programs: &programs,
+            };
+            hotdesk_antigravity::rules(&host, environment, &variables.names())?.into()
+        }
+    })
 }
 
 /// Only what a terminal needs. ssh passes on `TERM` itself.

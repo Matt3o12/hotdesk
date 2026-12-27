@@ -1,7 +1,8 @@
 # Agents
 
-hotdesk is designed to support multiple coding agents. Currently, it supports
-[Claude Code](claude/overview.md).
+hotdesk is designed to support multiple coding agents. Currently, it supports [Claude
+Code](claude/overview.md) and [Antigravity](antigravity/overview.md), Google's agent for Gemini and Claude
+models.
 
 Every agent integration follows the same model:
 
@@ -11,12 +12,8 @@ Every agent integration follows the same model:
   user can enable.
 - Multiple accounts and configurations are supported through [profiles](../configuration/profiles.md).
 
-hotdesk [installs agents](installing.md) separately from the VM image and keeps them up to date. You can also choose
-an exact version or your own Nix package.
-
-## What is planned
-
-[Antigravity](antigravity/overview.md), Google's agent for Gemini and Claude models, is the next agent.
+hotdesk [installs agents](installing.md) separately from the VM image and keeps them up to date. You can also
+choose your own Nix package or, for Claude Code, an exact version.
 
 ## Later
 

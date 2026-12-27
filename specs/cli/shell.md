@@ -16,7 +16,7 @@ Everything after `shell` is passed to the shell unchanged. `hotdesk bash` is ano
 By default, a plain shell receives no agent login, state, or environment variables, preventing accidental use
 of the wrong account. If the configuration sets an agent variable, hotdesk warns that it is omitted. You can
 still log in and start an agent manually inside the shell, and it will still be informed that it is running in
-a VM. Its version is the one of the built-in profile.
+a VM. Only Claude Code is installed there, in the version of the built-in profile.
 
 ## With a profile
 
@@ -25,5 +25,5 @@ hotdesk --profile claude-work shell
 ```
 
 Passing `--profile` starts the shell with that [profile's](../configuration/profiles.md) login and environment
-variables. Because you can run the agent from this shell, it is subject to the same
-[project group](../configuration/project-groups.md) restrictions as the profile itself.
+variables. Because you can run the agent from this shell, it is subject to the same [project
+group](../configuration/project-groups.md) restrictions as the profile itself.

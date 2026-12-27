@@ -2,14 +2,10 @@
 
 use std::ffi::OsStr;
 
+use hotdesk_state_files::{Check, Copies};
 use serde_json::{Map, Value};
 
-use crate::{
-    Host,
-    command::{self, Check},
-    store::Copies,
-    variables,
-};
+use crate::{Host, command, variables};
 
 /// Settings that are a command.
 const COMMANDS: &[&str] = &[

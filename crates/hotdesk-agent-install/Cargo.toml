@@ -1,25 +1,17 @@
 [package]
-name = "hotdesk-claude-install"
-description = "Keeps Claude installed, and updates it in the background"
+name = "hotdesk-agent-install"
+description = "Keeps agents installed, and updates them in the background"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
-[lib]
-name = "hotdesk_claude_install"
-path = "src/lib.rs"
-
-[[bin]]
-name = "hotdesk-update-claude"
-path = "src/main.rs"
-
 [dependencies]
 anyhow.workspace = true
 hotdesk-agents.workspace = true
-hotdesk-claude-release.workspace = true
 hotdesk-download.workspace = true
+hotdesk-release.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

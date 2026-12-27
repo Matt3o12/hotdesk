@@ -9,9 +9,11 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+hotdesk-agent-account.workspace = true
 hotdesk-rules.workspace = true
 hotdesk-ssh.workspace = true
-rustix.workspace = true
+hotdesk-state-files.workspace = true
+hotdesk-surroundings.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]

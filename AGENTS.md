@@ -47,7 +47,7 @@ Read `specs/overview.md` first, then the spec for the area you are changing.
   apart from the unit tests.
 - **End-to-end tests** use the real hotdesk in real VMs, and mock only services we do not
   control.
-- **Always mocked:** Claude's API and login, and downloads from vendors. No test uses the
+- **Always mocked:** the APIs and logins of agents, and downloads from vendors. No test uses the
   user's configuration, login or clipboard, and no test VM has internet access.
 
 Run only the end-to-end tests that a change needs:

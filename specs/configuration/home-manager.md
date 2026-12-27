@@ -23,9 +23,9 @@ inside NixOS or nix-darwin.
 ```
 
 `settings` uses the same schema as the [TOML file](overview.md#all-settings). If `settings` is empty and the
-module does not [choose a package](#claude-code) for Claude Code, it does not write a config file, leaving any
-manually managed file untouched. Configuration errors fail the
-build with the same diagnostics as `hotdesk doctor --config`, before anything is activated.
+module does not [choose a package](#claude-code) for an agent, it does not write a config file, leaving any
+manually managed file untouched. Configuration errors fail the build with the same diagnostics as `hotdesk
+doctor --config`, before anything is activated.
 
 macOS cannot build the Linux VM image natively and requires a [prebuilt image](../vm/image.md#building-it).
 Nix only fetches it from a binary cache if the builder used the exact same versions of hotdesk and its inputs.
@@ -77,6 +77,29 @@ a store path as text. In all these cases, the message suggests `pkgsLinux`.
 Claude Code is unfree, so the public Nix cache does not provide it. A Mac therefore needs a Linux builder or a
 private binary cache for the package, or `claude.package = null`.
 
+## Antigravity
+
+If you already install Antigravity with Home Manager, sessions use the same version without further
+configuration:
+
+```nix
+programs.antigravity-cli.enable = true;
+programs.hotdesk.enable = true;
+```
+
+Two options control this. They work like [those for Claude Code](#claude-code), including how the module finds
+the Linux version of a package on a Mac, and when the build fails:
+
+| Option                                 | Default                                                 |
+| -------------------------------------- | ------------------------------------------------------- |
+| `programs.hotdesk.antigravity.enable`  | The value of `programs.antigravity-cli.enable`          |
+| `programs.hotdesk.antigravity.package` | The Linux version of `programs.antigravity-cli.package` |
+
+With `antigravity.package = null`, hotdesk [downloads Antigravity](../agents/antigravity/installing.md)
+instead.
+
+`programs.antigravity`, without `-cli`, is the desktop app and has no effect on hotdesk.
+
 ## Several modules
 
 When multiple Home Manager modules set `programs.hotdesk.settings`, they are merged using Nix module semantics
@@ -112,11 +135,6 @@ programs.hotdesk.settings.env.MY_TOKEN.file = config.age.secrets.my-token.path;
 The folder that contains `secretsDir`, usually `~/.local/state`, has to exist, because agenix does not create it.
 After a login, the link only works once agenix has run. The decrypted secrets themselves stay in the temporary
 folder that agenix uses by default.
-
-## What is planned
-
-[Antigravity](../agents/antigravity/installing.md#home-manager) will get the same options as Claude Code, together with
-support for the agent itself.
 
 ## Later
 

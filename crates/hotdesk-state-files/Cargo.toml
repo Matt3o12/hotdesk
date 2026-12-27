@@ -1,0 +1,19 @@
+[package]
+name = "hotdesk-state-files"
+description = "Reads an agent's state folder on the host, and copies what links into the Nix store refer to"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+hotdesk-rules.workspace = true
+rustix.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

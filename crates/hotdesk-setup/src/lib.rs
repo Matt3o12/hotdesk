@@ -533,12 +533,57 @@ kept_1='one two'
     }
 }
 
-/// Runs a command for the VM on this computer, with `sh`. It only looks at a file and waits. What it asks the system is a
-/// function here, and there are no other programs.
+/// Runs commands for the VM on this computer, with `sh`. They only change a temporary folder. What they ask the system is
+/// a function here.
 #[cfg(test)]
 mod integration {
     use super::*;
-    use std::process::Command;
+    use hotdesk_rules::Link;
+    use std::{fs, process::Command};
+
+    /// An agent can choose the names of files in its state, and there are links with the same names.
+    #[test]
+    fn odd_names_of_links_stay_names() {
+        let folder = tempfile::tempdir().unwrap();
+        let inner = folder.path().join("in");
+        let names = [
+            "it's",
+            "\"",
+            "'; touch escaped; '",
+            "$(touch escaped)",
+            "`touch escaped`",
+            "\ntouch escaped\n",
+            "-rf",
+            "] || touch escaped",
+            "~",
+            "*",
+            "\\",
+        ];
+        #[cfg_attr(
+            not(target_os = "linux"),
+            expect(unused_mut, reason = "only Linux adds a name")
+        )]
+        let mut names: Vec<_> = names.map(OsString::from).into();
+        // Other systems do not allow this.
+        #[cfg(target_os = "linux")]
+        names.push(OsString::from_vec(b"\xff'\xfe".to_vec()));
+        let links = names.iter().map(|name| Link {
+            path: inner.join(name),
+            destination: Path::new("/missing").join(name),
+        });
+        let plan = Plan {
+            links: links.collect(),
+            ..Plan::default()
+        };
+        let mut command = Command::new("sh");
+        command.current_dir(&folder).arg("-c").arg(script(&plan).0);
+        assert!(command.status().unwrap().success());
+        for link in &plan.links {
+            assert_eq!(fs::read_link(&link.path).unwrap(), link.destination);
+        }
+        assert_eq!(fs::read_dir(&inner).unwrap().count(), names.len());
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+    }
 
     #[test]
     fn a_network_that_does_not_start_ends_the_wait() {

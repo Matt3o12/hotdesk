@@ -1,0 +1,15 @@
+[package]
+name = "hotdesk-release"
+description = "What is common to the versions of all agents, whoever publishes them"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+hotdesk-download.workspace = true
+
+[lints]
+workspace = true

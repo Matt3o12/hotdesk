@@ -1,4 +1,4 @@
-//! Keeps Claude installed, and updates it in the background.
+//! Keeps agents installed, and updates them in the background.
 //!
 //! A session never waits for an update: it gets the version that is there, and a program of its own looks for a newer
 //! one. That program outlives the session, because many are shorter than a download.
@@ -12,18 +12,13 @@ use std::{
 };
 
 use anyhow::{Context, Result};
+use hotdesk_agents::Progress as Turn;
 use hotdesk_agents::{Channel as Memory, Installed, Reason};
-use hotdesk_claude_release::{Channel, Releases};
-
-pub use hotdesk_agents::Progress as Turn;
-pub use hotdesk_claude_release::{Host, SERVER, Vendor, Version, Wanted};
-pub use hotdesk_download::{Programs, Progress};
-
-/// Keeps these apart from agents that come from somewhere else.
-const SOURCE: &str = "claude";
+use hotdesk_download::Progress;
+use hotdesk_release::{Channel, Releases, Version, Wanted};
 
 #[derive(Debug, Clone)]
-pub struct Installer<V = Vendor> {
+pub struct Installer<V> {
     /// The folder for the agents of all sources
     pub agents: PathBuf,
     pub vendor: V,
@@ -43,8 +38,8 @@ pub struct State {
 pub struct Listener<'a> {
     /// Called if another hotdesk installs something at the moment
     pub waiting: &'a dyn Fn(),
-    /// Called before a download, with the number of its bytes
-    pub started: &'a dyn Fn(&Version, u64),
+    /// Called before a download, with the number of its bytes if that is known
+    pub started: &'a dyn Fn(&Version, Option<u64>),
     pub progress: Progress<'a>,
 }
 
@@ -101,7 +96,9 @@ impl<V: Releases> Installer<V> {
     pub fn state(&self, wanted: &Wanted) -> Result<State> {
         let version = self.known(wanted);
         let installed = match version {
-            Some(version) if Installed::has(&self.agents, SOURCE, &version)? => Some(version),
+            Some(version) if Installed::has(&self.agents, self.vendor.source(), &version)? => {
+                Some(version)
+            }
             _ => None,
         };
         // An exact version needs nothing more once it is there, whoever has installed it.
@@ -134,30 +131,8 @@ impl<V: Releases> Installer<V> {
         self.install(&wanted, &listener).map(drop)
     }
 
-    fn installed(&self) -> Result<Installed> {
-        Installed::open(&self.agents, SOURCE)
-    }
-
-    fn memory(&self, wanted: &Wanted) -> Memory {
-        let name = match wanted {
-            Wanted::Exact(version) => version.as_str(),
-            Wanted::Channel(channel) => channel.name(),
-        };
-        Memory::new(&self.agents, &format!("{SOURCE}-{name}"))
-    }
-
-    /// The version that a session would use
-    fn known(&self, wanted: &Wanted) -> Option<String> {
-        match wanted {
-            Wanted::Exact(version) => Some(version.to_string()),
-            Wanted::Channel(_) => self.memory(wanted).read().version,
-        }
-    }
-}
-
-impl Installer {
-    /// Looks for a new version if it is time for that, and installs it. Does not wait for the result. `helper` is the
-    /// program of this crate.
+    /// Looks for a new version if it is time for that, and installs it. Does not wait for the result. `helper` is a
+    /// program that calls [`Installer::update`] with what [`from_arguments`] finds.
     pub fn update_in_background(&self, wanted: &Wanted, helper: &Path) -> Result<()> {
         self.background_update(wanted, helper)
             .map_or(Ok(()), run_in_background)
@@ -176,49 +151,55 @@ impl Installer {
         Some(command)
     }
 
-    /// For the program of this crate, see [`Installer::from_arguments`].
-    fn arguments(&self, channel: Channel) -> [OsString; 8] {
-        let Vendor {
-            server,
-            key,
-            tools: Host { programs, sqv },
-        } = &self.vendor;
-        [
+    /// See [`from_arguments`].
+    fn arguments(&self, channel: Channel) -> Vec<OsString> {
+        let mut arguments = vec![
+            self.vendor.source().into(),
             channel.name().into(),
             self.agents.clone().into(),
             self.mke2fs.clone().into(),
-            server.into(),
-            key.clone().unwrap_or_default().into(),
-            programs.curl.clone().into(),
-            programs.zstd.clone().into(),
-            sqv.clone().into(),
-        ]
+        ];
+        arguments.extend(self.vendor.arguments());
+        arguments
     }
 
-    /// Nothing if these are not the arguments that hotdesk gives to the program.
-    pub fn from_arguments(arguments: Vec<OsString>) -> Option<(Self, Channel)> {
-        let [channel, agents, mke2fs, server, key, curl, zstd, sqv] =
-            <[_; 8]>::try_from(arguments).ok()?;
-        let Ok(Wanted::Channel(channel)) = Wanted::parse(channel.to_str()?) else {
-            return None;
-        };
-        let installer = Self {
-            agents: agents.into(),
-            mke2fs: mke2fs.into(),
-            vendor: Vendor {
-                server: server.into_string().ok()?,
-                key: Some(key.into()).filter(|key: &PathBuf| !key.as_os_str().is_empty()),
-                tools: Host {
-                    programs: Programs {
-                        curl: curl.into(),
-                        zstd: zstd.into(),
-                    },
-                    sqv: sqv.into(),
-                },
-            },
-        };
-        Some((installer, channel))
+    fn installed(&self) -> Result<Installed> {
+        Installed::open(&self.agents, self.vendor.source())
     }
+
+    fn memory(&self, wanted: &Wanted) -> Memory {
+        let name = match wanted {
+            Wanted::Exact(version) => version.as_str(),
+            Wanted::Channel(channel) => channel.name(),
+        };
+        Memory::new(&self.agents, &format!("{}-{name}", self.vendor.source()))
+    }
+
+    /// The version that a session would use
+    fn known(&self, wanted: &Wanted) -> Option<String> {
+        match wanted {
+            Wanted::Exact(version) => Some(version.to_string()),
+            Wanted::Channel(_) => self.memory(wanted).read().version,
+        }
+    }
+}
+
+/// What the program in the background has to do. `vendor` finds the vendor by the name of its source, and gets the rest
+/// of the arguments. Nothing if these are not the arguments that hotdesk gives to the program.
+pub fn from_arguments<V: Releases>(
+    arguments: Vec<OsString>,
+    vendor: impl FnOnce(&str, Vec<OsString>) -> Option<V>,
+) -> Option<(Installer<V>, Channel)> {
+    let mut arguments = arguments.into_iter();
+    let source = arguments.next()?;
+    let channel = Channel::parse(arguments.next()?.to_str()?)?;
+    let (agents, mke2fs) = (arguments.next()?.into(), arguments.next()?.into());
+    let installer = Installer {
+        agents,
+        mke2fs,
+        vendor: vendor(source.to_str()?, arguments.collect())?,
+    };
+    Some((installer, channel))
 }
 
 /// Starts a program that has nothing to do with the terminal, and goes on after the session.
@@ -270,6 +251,14 @@ mod tests {
     }
 
     impl Releases for Fake {
+        fn source(&self) -> &'static str {
+            "claude"
+        }
+
+        fn arguments(&self) -> Vec<OsString> {
+            vec!["https://site".into(), "/curl".into()]
+        }
+
         fn newest(&self, _: Channel, _: &dyn Fn() -> bool) -> Result<Version> {
             let memory = Memory::new(&self.agents, "claude-latest");
             self.was_due.set(memory.read().is_due());
@@ -283,11 +272,11 @@ mod tests {
             version: &Version,
             target: &Path,
             _: &Path,
-            started: &dyn Fn(u64),
+            started: &dyn Fn(Option<u64>),
             _: Progress,
         ) -> Result<()> {
             self.answer()?;
-            started(7);
+            started(Some(7));
             Ok(fs::write(target, version.as_str())?)
         }
     }
@@ -358,30 +347,6 @@ mod tests {
 
     fn want(text: &str) -> Wanted {
         Wanted::parse(text).unwrap()
-    }
-
-    /// With the real vendor, whose programs do not exist
-    fn real(agents: &Path, key: Option<PathBuf>) -> Installer {
-        Installer {
-            agents: agents.to_owned(),
-            mke2fs: "/missing/mke2fs".into(),
-            vendor: Vendor {
-                server: "https://site".into(),
-                key,
-                tools: Host {
-                    programs: Programs {
-                        curl: "/missing/curl".into(),
-                        zstd: "/missing/zstd".into(),
-                    },
-                    sqv: "/missing/sqv".into(),
-                },
-            },
-        }
-    }
-
-    #[test]
-    fn the_folder_is_the_same() {
-        assert_eq!(hotdesk_agents::FOLDER, hotdesk_claude_release::FOLDER);
     }
 
     #[test]
@@ -467,22 +432,33 @@ mod tests {
 
     #[test]
     fn the_program_gets_everything_it_needs() {
-        for key in [None, Some(PathBuf::from("/key"))] {
-            let installer = real(Path::new("/agents"), key);
-            for channel in [Channel::Latest, Channel::Stable] {
-                let arguments = installer.arguments(channel);
-                let (found, same) = Installer::from_arguments(arguments.into()).unwrap();
-                assert_eq!(same, channel);
-                assert_eq!(format!("{found:?}"), format!("{installer:?}"));
-            }
+        let setup = Setup::new();
+        let installer = &setup.installer;
+        for channel in [Channel::Latest, Channel::Stable] {
+            let arguments = installer.arguments(channel);
+            let (found, same) = from_arguments(arguments, |source, rest| {
+                assert_eq!(source, "claude");
+                assert_eq!(rest, installer.vendor.arguments());
+                Some(Setup::new().installer.vendor)
+            })
+            .unwrap();
+            assert_eq!(same, channel);
+            assert_eq!(found.agents, installer.agents);
+            assert_eq!(found.mke2fs, installer.mke2fs);
         }
-        assert!(Installer::from_arguments(vec!["latest".into()]).is_none());
+        for wrong in [
+            &["claude", "latest"] as &[&str],
+            &["claude", "1.0.0", "a", "b"],
+        ] {
+            let wrong = wrong.iter().map(Into::into).collect();
+            assert!(from_arguments(wrong, |_, _| None::<Fake>).is_none());
+        }
     }
 
     #[test]
     fn a_session_only_starts_an_update_if_it_is_time_for_that() {
         let setup = Setup::new();
-        let installer = real(&setup.installer.agents, None);
+        let installer = &setup.installer;
         let command = |wanted| installer.background_update(&want(wanted), Path::new("/helper"));
         assert!(command("1.0.0").is_none());
         // Nothing is known about it yet.

@@ -17,6 +17,7 @@ mod projects;
 mod question;
 mod sessions;
 mod settings;
+mod state;
 mod trust;
 
 use std::{
@@ -43,8 +44,9 @@ use crate::{
     configuration::Configuration,
     dev_shell::{DevShell, Wish},
     extensions::{Extensions, extensions},
-    inputs::{ClaudeState, Inputs, claude_state, claude_states, git},
+    inputs::{Inputs, git},
     settings::Settings,
+    state::{AgentState, Login, unless_dev_shell},
 };
 
 fn main() -> ExitCode {
@@ -106,9 +108,10 @@ fn start(cli: &Cli) -> Result<Outcome> {
 }
 
 /// Runs a command in a VM.
-fn run(cli: &Cli, Program { is_agent, command }: &Program, settings: &Settings) -> Result<Outcome> {
+fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
     let configuration = Configuration::load(cli, &settings.home)?;
     let config = &configuration.config;
+    let (is_agent, command) = agent::command(configuration.built_in, program);
     let folders = folders(&configuration, &configuration.added, true, settings)?;
     mention(&folders);
     for message in configuration.notices(&|name| env::var_os(name)) {
@@ -116,7 +119,7 @@ fn run(cli: &Cli, Program { is_agent, command }: &Program, settings: &Settings) 
     }
     agent::check(&configuration)?;
     // A dev shell can take minutes. Find out before that whether the rest is possible.
-    let state = state(&configuration, settings, &folders)?;
+    let state = agent_state(&configuration, settings, &folders)?;
     let state = state.as_ref();
     let state_folder = state.map(|state| state.folder.as_path());
     let allowed = configuration.check_out_of_reach(&folders, state_folder)?;
@@ -133,9 +136,7 @@ fn run(cli: &Cli, Program { is_agent, command }: &Program, settings: &Settings) 
         rules: extensions,
     } = extensions(config, &settings.backend, builds_folder)?;
     let git = git(config, settings, &folders, state)?;
-    for warning in &git.warnings {
-        notice(warning);
-    }
+    git.warnings.iter().for_each(notice);
     let inputs = Inputs::new(config, settings, &folders, state, git.rules, extensions)?;
     let cache_disks = caches::Disks::new(settings, &folders);
 
@@ -151,6 +152,9 @@ fn run(cli: &Cli, Program { is_agent, command }: &Program, settings: &Settings) 
         nix: &extensions::nix(config, None),
         check: &|folder| folders.usable(folder, state_folder),
     };
+    if is_agent && !dev_shell::is_expected(&wish, &settings.home, &settings.git) {
+        inputs.check_login()?;
+    }
     loop {
         let agent = match agent::get(&configuration, settings, &signals, !is_agent)? {
             Ok(agent) => agent,
@@ -163,15 +167,14 @@ fn run(cli: &Cli, Program { is_agent, command }: &Program, settings: &Settings) 
             DevShell::Stopped(signal) => return Ok(Outcome::Stopped(signal)),
         };
         let planned = inputs.plan(&programs, &agent.rules)?;
-        for warning in planned.uncertain_warnings.iter().chain(&planned.warnings) {
-            notice(warning);
-        }
-        let (plan, shared_variables) = (planned.plan, planned.shared_variables);
-        // In a shell, nobody knows whether Claude has asked the user.
-        let question = planned.trust_question.filter(|_| *is_agent);
+        let warnings = planned.uncertain_warnings.iter().chain(&planned.warnings);
+        warnings.for_each(notice);
+        check_login(&planned.login, is_agent, disk.is_some())?;
+        // In a shell, nobody knows whether the agent has asked the user.
+        let question = planned.trust_question.filter(|_| is_agent);
         let tidying = tidy(&configuration, settings);
         let command = match disk {
-            Some(_) if *is_agent => hotdesk_dev_shell::inside(command.clone()),
+            Some(_) if is_agent => hotdesk_dev_shell::inside(command.clone()),
             _ => command.clone(),
         };
         let result = hotdesk_session::run(
@@ -182,8 +185,8 @@ fn run(cli: &Cli, Program { is_agent, command }: &Program, settings: &Settings) 
                 nested,
                 translator,
                 command,
-                plan: &plan,
-                shared_variables,
+                plan: &planned.plan,
+                shared_variables: planned.shared_variables,
                 allowed: allowed.clone(),
                 question: question.as_deref().map(|script| Question {
                     script,
@@ -247,25 +250,28 @@ fn finish_tidying(tidying: JoinHandle<Result<()>>) {
     }
 }
 
-/// Where Claude's state is, if there is a profile. Mentions what the user may not expect.
-fn state(
+/// Where the agent's state is, if there is a profile. Mentions what the user may not expect.
+fn agent_state(
     configuration: &Configuration,
     settings: &Settings,
     folders: &Folders,
-) -> Result<Option<ClaudeState>> {
-    if configuration.profile.is_none() {
-        return Ok(None);
-    }
-    let state = claude_state(
-        settings,
-        folders,
-        configuration.state.as_deref(),
-        !configuration.is_own_profile,
-    )?;
-    if let Some(warning) = &state.warning {
+) -> Result<Option<AgentState>> {
+    let state = AgentState::find(configuration, settings, folders)?;
+    if let Some(warning) = state.as_ref().and_then(|state| state.warning.as_ref()) {
         notice(warning);
     }
-    Ok(Some(state))
+    Ok(state)
+}
+
+/// Fails if the agent would end at once because of its login. A shell can be useful without that.
+fn check_login(login: &Login, is_agent: bool, has_dev_shell: bool) -> Result<()> {
+    match login.check() {
+        Err(error) if has_dev_shell => notice(unless_dev_shell(&error)),
+        Err(error) if is_agent => return Err(error),
+        Err(error) => notice(format!("the agent cannot start in this shell: {error:#}")),
+        Ok(()) => {}
+    }
+    Ok(())
 }
 
 /// The ports in the configuration, each with one of its names, and whether it is exclusive. Several can have the same
@@ -313,7 +319,7 @@ fn folders(
         other_worktrees: configuration.config.git.other_worktrees.value,
         home: &settings.home,
         own: &settings.own(),
-        states: &claude_states(configuration, &settings.home),
+        states: &state::all(configuration, &settings.home),
     };
     if has_project {
         hotdesk_folders::find(&request, &settings.git)

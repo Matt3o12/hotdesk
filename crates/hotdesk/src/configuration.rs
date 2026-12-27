@@ -13,8 +13,8 @@ use std::{
 
 use anyhow::{Context, Error, Result, anyhow, bail, ensure};
 use hotdesk_config::{
-    Agent, Chosen, Config, Global, Layer, Limits, Profiles, Setting, Source, Switch, Variable,
-    resolve,
+    Agent, BuiltIn, Chosen, Config, Global, Layer, Limits, Profiles, Setting, Source, State,
+    Switch, Variable, resolve,
 };
 use hotdesk_dev_shell::Choice;
 use hotdesk_folders::{Added, Folders, real};
@@ -23,6 +23,7 @@ use hotdesk_notice::printable;
 use crate::{
     cli::{COMMANDS, Cli, is_command},
     settings::{existing, path},
+    state::{Located, decides, is_used, overlaps},
 };
 
 const GLOBAL: &str = "HOTDESK_CONFIG";
@@ -48,17 +49,21 @@ pub struct Configuration {
     pub added: Vec<Added>,
     /// The name of the profile that counts
     pub profile: Option<String>,
-    /// Variables of an agent that a shell without a profile does not get, although the files set them
-    pub left_out: Vec<String>,
+    /// The agent of the profile, or the default one for a shell without a profile
+    pub built_in: BuiltIn,
+    /// Variables of agents that this session does not get, although the files set them: those of the other agents, and
+    /// without a profile those of all. Each with its source
+    pub left_out: Vec<(String, Source)>,
+    /// Whether the user has a profile for another agent than this one, and uses it
+    uses_others: bool,
     /// The folder with the agent's state, if the profile names one
     pub state: Option<PathBuf>,
-    /// Which version of the agent the session gets, and where that is written. A shell without a profile gets the same
-    /// as the built-in one. Nothing if it is the newest version
+    /// Which version of the agent the session gets, and where that is written. Nothing if it is the newest version
     pub agent: Option<(Agent, Source)>,
     /// The same for all profiles that say something about it
-    pub agents: Vec<(Agent, Source)>,
-    /// The folders with the state of all profiles, with whether the user has defined it, see [`Profiles::states`]
-    pub states: Vec<(Option<PathBuf>, bool)>,
+    pub agents: Vec<(BuiltIn, Agent, Source)>,
+    /// The folders with the state of all profiles, see [`Profiles::states`]
+    pub states: Vec<State>,
     /// Whether the user has defined the profile. It then gets no variables of the agent from the host, unless the
     /// configuration names them.
     pub is_own_profile: bool,
@@ -153,7 +158,9 @@ impl Configuration {
             dev_shell: Choice::default(),
             added: cli.added(),
             profile: None,
+            built_in: BuiltIn::default(),
             left_out: Vec::new(),
+            uses_others: false,
             state: None,
             agent: None,
             agents: Vec::new(),
@@ -167,16 +174,16 @@ impl Configuration {
         let profiles = configuration.add_global(home)?;
         configuration.states = profiles.states().collect();
         let file = &configuration.files.global;
-        let with_source = |(agent, name): (&Agent, &str)| {
-            let source = Source::Profile {
-                name: name.to_owned(),
-                file: file.clone(),
-            };
-            (agent.clone(), source)
+        let source = |name: &str| Source::Profile {
+            name: name.to_owned(),
+            file: file.clone(),
         };
         let agent = profiles.agent(profile.map(|(name, _)| name));
-        configuration.agent = agent.map(with_source);
-        configuration.agents = profiles.agents().map(with_source).collect();
+        configuration.agent = agent.map(|(agent, name)| (agent.clone(), source(name)));
+        let agents = profiles.agents();
+        configuration.agents = agents
+            .map(|(built_in, agent, name)| (built_in, agent.clone(), source(name)))
+            .collect();
         if let Some((name, is_agent)) = profile {
             let chosen = profiles.choose(name).map_err(|error| {
                 if is_agent {
@@ -192,9 +199,11 @@ impl Configuration {
             let folder = project.parent().unwrap_or(&project);
             configuration.add_layer(layer, folder, &Source::File(project.clone()), home)?;
         }
-        if configuration.profile.is_none() {
-            configuration.leave_out_agent();
-        }
+        let own = configuration.built_in;
+        configuration.uses_others = profiles
+            .enabled()
+            .any(|name| profiles.built_in(Some(name)) != own && is_used(&profiles, name, home));
+        configuration.leave_out_agents();
         // Variables and options cannot change anything about toolchains.
         hotdesk_toolchains::add_caches(&mut configuration.config)?;
         Ok(configuration)
@@ -226,6 +235,7 @@ impl Configuration {
 
     fn add_profile(&mut self, name: &str, chosen: Chosen, home: &Path) -> Result<()> {
         let Chosen {
+            built_in,
             layers,
             state,
             limits,
@@ -240,29 +250,52 @@ impl Configuration {
             self.add_layer(layer, &folder, &source, home)?;
         }
         self.profile = Some(name.to_owned());
+        self.built_in = built_in;
         self.state = state;
         self.limits = limits;
         self.is_own_profile = is_own;
         Ok(())
     }
 
-    /// The variables of an agent can contain a login, so nobody gets them who has not chosen a profile.
-    fn leave_out_agent(&mut self) {
-        let variables = &mut self.config.env.0;
-        for (name, setting) in variables.extract_if(.., |name, _| hotdesk_claude::decides(name)) {
+    /// The variables of an agent can contain a login, so nobody gets them who has not chosen a profile with this agent.
+    fn leave_out_agents(&mut self) {
+        let own = self.profile.as_ref().map(|_| self.built_in);
+        let mut others = BuiltIn::ALL.to_vec();
+        others.retain(|agent| Some(*agent) != own);
+        let is_left_out = |name: &String, _: &mut _| others.iter().any(|a| decides(*a, name));
+        for (name, setting) in self.config.env.0.extract_if(.., is_left_out) {
             if setting.value.0.is_some() {
-                self.left_out.push(name);
+                self.left_out.push((name, setting.source));
             }
         }
     }
 
     /// Which variables of the agent a session does not get, although the user may expect them.
     pub fn notices(&self, read: &dyn Fn(&str) -> Option<OsString>) -> Vec<String> {
-        let left_out = (!self.left_out.is_empty()).then(|| {
-            format!(
-                "a shell without a profile does not get {}. '--profile NAME' chooses one",
-                self.left_out.join(", ")
-            )
+        // Somebody who uses several agents has their variables in the section for all sessions. That is no mistake.
+        let is_told = |source: &Source| match source {
+            Source::Profile { .. } => true,
+            Source::File(file) => {
+                self.profile.is_none()
+                    || !self.uses_others
+                    || Some(file) == self.files.project.as_ref()
+            }
+            _ => self.profile.is_none(),
+        };
+        let left_out = self.left_out.iter().filter(|(_, source)| is_told(source));
+        let left_out: Vec<_> = left_out.map(|(name, _)| name.as_str()).collect();
+        let left_out = (!left_out.is_empty()).then(|| {
+            let names = left_out.join(", ");
+            match &self.profile {
+                Some(profile) => format!(
+                    "the profile '{profile}' does not get {names}, which belongs to another agent than {}. If \
+                     something else in the VM needs the value, set it under a name of your own",
+                    self.built_in
+                ),
+                None => format!(
+                    "a shell without a profile does not get {names}. '--profile NAME' chooses one"
+                ),
+            }
         });
         let notices = left_out.into_iter().chain(self.missing(read));
         notices.chain(self.without_effect()).collect()
@@ -278,7 +311,7 @@ impl Configuration {
                 matches!(setting.value, Switch(Some(Variable::Forward)))
                     && !name.contains('*')
                     && (matches!(setting.source, Source::Profile { .. })
-                        || hotdesk_claude::decides(name))
+                        || decides(self.built_in, name))
                     && read(name).is_none_or(|value| value.is_empty())
             })
             .map(|(name, _)| name.as_str())
@@ -301,7 +334,7 @@ impl Configuration {
                 matches!(setting.value, Switch(Some(Variable::Forward)))
                     && name.contains('*')
                     && (*name != "*" || matches!(setting.source, Source::Profile { .. }))
-                    && hotdesk_claude::overlaps(name)
+                    && overlaps(self.built_in, name)
             })
             .map(|(name, _)| format!("'{name}'"))
             .collect();
@@ -451,10 +484,11 @@ impl Configuration {
         ];
         if self.profile.is_some() {
             let uses_host = !self.is_own_profile;
-            let state = hotdesk_claude::State::locate(home, self.state.as_deref(), uses_host)?;
+            let state = Located::new(self.built_in, home, self.state.as_deref(), uses_host)?;
+            lines.push(format!("# Agent: {}", self.built_in));
             lines.push(format!(
                 "# Folder with the agent's state: {}",
-                state.folder.display()
+                state.folder().display()
             ));
             lines.push(format!(
                 "# The agent's variables from the host: {}",
@@ -482,10 +516,13 @@ impl Configuration {
             }
         }
         if !self.left_out.is_empty() {
-            lines.push(format!(
-                "# Only with a profile: {}",
-                self.left_out.join(", ")
-            ));
+            let reason = match &self.profile {
+                Some(_) => "Only for another agent",
+                None => "Only with a profile",
+            };
+            let names = self.left_out.iter().map(|(name, _)| name.as_str());
+            let names: Vec<_> = names.collect();
+            lines.push(format!("# {reason}: {}", names.join(", ")));
         }
         // They have no name.
         for option in self.added.iter().filter(|added| added.origin.is_none()) {
@@ -804,6 +841,8 @@ mod tests {
         };
         for args in [&["work"] as &[&str], &["--profile", "work", "shell"]] {
             let configuration = load(args).unwrap();
+            assert_eq!(configuration.built_in, BuiltIn::Claude);
+            assert_eq!(configuration.left_out, []);
             assert_eq!(configuration.state, Some(folder.path().join("work")));
             assert_eq!(
                 configuration.dev_shell.to_string(),
@@ -843,7 +882,8 @@ mod tests {
         let plain = load(&["shell"]).unwrap();
         assert_eq!((plain.config.cpus.value.get(), &plain.state), (1, &None));
         assert_eq!(plain.config.env.active().count(), 2);
-        assert_eq!(plain.left_out, ["ANTHROPIC_API_KEY"]);
+        assert_eq!(plain.left_out[0].0, "ANTHROPIC_API_KEY");
+        assert_eq!(plain.left_out.len(), 1);
         let shown = plain.show(Path::new("/home/me")).unwrap();
         assert!(!shown.contains("a key"), "{shown}");
         assert!(
@@ -854,11 +894,109 @@ mod tests {
         let error = |args: &[&str]| load(args).err().unwrap().to_string();
         assert_eq!(
             error(&["claude"]),
-            "the profile 'claude' is disabled. Available are: work. Commands are: shell, bash, exec, list, forward, config, cache, projects, doctor"
+            "the profile 'claude' is disabled. Available are: antigravity, work. Commands are: shell, bash, exec, list, forward, config, cache, projects, doctor"
         );
-        assert!(error(&["--profile", "a", "shell"]).ends_with("Available are: work"));
+        assert!(error(&["--profile", "a", "shell"]).ends_with("Available are: antigravity, work"));
         fs::write(&global, "[profiles.list]\ninherits = \"claude\"").unwrap();
         assert!(error(&["shell"]).contains("cannot be named 'list'"));
+    }
+
+    #[test]
+    fn an_agent_does_not_get_the_variables_of_another() {
+        let folder = tempfile::tempdir().unwrap();
+        let global = folder.path().join("global.toml");
+        fs::write(
+            &global,
+            "[env]\nANTHROPIC_API_KEY = \"a\"\nMINE = \"m\"\n\"GEMINI_*\" = { forward = true }\n\
+             [profiles.google]\ninherits = \"antigravity\"\n\
+             [profiles.google.env]\nGEMINI_API_KEY = \"g\"\nCLAUDE_CODE_X = \"c\"\n\
+             [profiles.work]\ninherits = \"claude\"\n[profiles.work.env]\nGEMINI_API_KEY = \"g\"",
+        )
+        .unwrap();
+        let project = folder.path().join("project.toml");
+        fs::write(&project, "[env]\nGEMINI_X = \"x\"\nCLAUDE_CODE_Y = \"y\"").unwrap();
+        for (profile, agent, kept, left_out, told) in [
+            (
+                Some("google"),
+                BuiltIn::Antigravity,
+                &["GEMINI_*", "GEMINI_API_KEY", "GEMINI_X", "MINE"] as &[&str],
+                &["ANTHROPIC_API_KEY", "CLAUDE_CODE_X", "CLAUDE_CODE_Y"] as &[&str],
+                "CLAUDE_CODE_X, CLAUDE_CODE_Y",
+            ),
+            (
+                Some("work"),
+                BuiltIn::Claude,
+                &["ANTHROPIC_API_KEY", "CLAUDE_CODE_Y", "MINE"],
+                &["GEMINI_*", "GEMINI_API_KEY", "GEMINI_X"],
+                "GEMINI_API_KEY, GEMINI_X",
+            ),
+            (
+                None,
+                BuiltIn::Claude,
+                &["MINE"],
+                &["ANTHROPIC_API_KEY", "CLAUDE_CODE_Y", "GEMINI_*", "GEMINI_X"],
+                "ANTHROPIC_API_KEY, CLAUDE_CODE_Y, GEMINI_*, GEMINI_X",
+            ),
+        ] {
+            let cli = Cli::parse_from(["hotdesk", "config"]);
+            let files = Files {
+                global: global.clone(),
+                folder: folder.path().to_owned(),
+                has_global: true,
+                project: Some(project.clone()),
+            };
+            let profile = profile.map(|name| (name, false));
+            let home = Path::new("/home/me");
+            let found = Configuration::from_files(&cli, profile, files, home).unwrap();
+            assert_eq!(found.built_in, agent);
+            assert!(found.config.env.0.keys().eq(kept), "{profile:?}");
+            let names = found.left_out.iter().map(|(name, _)| name.as_str());
+            assert!(names.eq(left_out.iter().copied()), "{:?}", found.left_out);
+            let notices = found.notices(&|_| None);
+            assert!(notices[0].contains(&format!(" {told}")), "{notices:?}");
+            assert!(!notices[0].contains(&format!(", {told}")), "{notices:?}");
+            let shown = found.show(home).unwrap();
+            assert!(shown.contains(&left_out.join(", ")), "{shown}");
+        }
+    }
+
+    #[test]
+    fn a_variable_of_an_agent_that_nobody_uses_is_mentioned() {
+        let folder = tempfile::tempdir().unwrap();
+        let global = folder.path().join("global.toml");
+        let told = |more: &str| {
+            fs::write(&global, format!("[env]\nGEMINI_API_KEY = \"g\"\n{more}")).unwrap();
+            let files = Files {
+                global: global.clone(),
+                folder: folder.path().to_owned(),
+                has_global: true,
+                project: None,
+            };
+            let cli = Cli::parse_from(["hotdesk", "claude"]);
+            let profile = Some(("claude", true));
+            let found = Configuration::from_files(&cli, profile, files, folder.path());
+            found.unwrap().notices(&|_| None)
+        };
+        let notices = told("");
+        assert_eq!(notices.len(), 1);
+        assert!(
+            notices[0].contains("GEMINI_API_KEY, which belongs")
+                && notices[0].contains("a name of your own"),
+            "{notices:?}"
+        );
+        assert_eq!(told("[profiles.antigravity]\nenable = false").len(), 1);
+        for used in [
+            "[profiles.antigravity]\nmemory = \"5G\"",
+            "[profiles.google]\ninherits = \"antigravity\"",
+        ] {
+            assert_eq!(told(used), [""; 0], "{used}");
+        }
+        // The desktop app has the same folder.
+        let state = folder.path().join(".gemini");
+        fs::create_dir(&state).unwrap();
+        assert_eq!(told("").len(), 1);
+        fs::create_dir(state.join("antigravity-cli")).unwrap();
+        assert_eq!(told(""), [""; 0]);
     }
 
     #[test]

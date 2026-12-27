@@ -28,7 +28,7 @@ let
       # Reads the user's configuration.
       git = lib.getExe gitMinimal;
       hotdesk-connect = lib.getExe' hotdesk "hotdesk-connect";
-      hotdesk-update-claude = lib.getExe' hotdesk "hotdesk-update-claude";
+      hotdesk-update-agent = lib.getExe' hotdesk "hotdesk-update-agent";
       mke2fs = lib.getExe' e2fsprogs "mke2fs";
       resize2fs = lib.getExe' e2fsprogs "resize2fs";
       # Checks signatures, and can do nothing else.

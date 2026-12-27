@@ -3,10 +3,15 @@
 
 use std::{env, path::Path, time::Duration};
 
-use hotdesk_claude::{Account, Address, Api};
+use hotdesk_agent_account::{Account, Address, Api};
+use hotdesk_config::BuiltIn;
 
 use super::{Report, Status};
-use crate::{caches::size, dev_shell::free_space};
+use crate::{
+    caches::size,
+    dev_shell::free_space,
+    state::{server_variables, usual_address},
+};
 
 /// The first session of a version copies the system, which is 1.3 GB. A dev shell with two common languages adds 0.6 GB,
 /// larger ones several times that, and what it downloads needs space at the same time. The rest is for the
@@ -16,7 +21,7 @@ const ENOUGH_SPACE: u64 = 5_000_000_000;
 /// Longer than a slow network needs, and short enough to wait for
 const LIMIT: Duration = Duration::from_secs(5);
 
-/// Replaces the usual address of Claude's API, so that tests do not need the internet. Sessions ignore it.
+/// Replaces the usual addresses of the agents' APIs, so that tests do not need the internet. Sessions ignore it.
 const SERVER: &str = "HOTDESK_DOCTOR_SERVER";
 
 /// Everything that hotdesk stores and that can become large is in `cache`: caches, dev shells and running sessions.
@@ -67,40 +72,37 @@ pub fn check_login(account: &Account, topic: &str, report: &mut Report) {
         } else {
             ""
         };
-        let text = format!("has no login yet. Claude asks for it in the VM{keychain}");
+        let text = format!("has no login yet. The agent asks for it in the VM{keychain}");
         report.add(Status::Info, topic, text);
     }
 }
 
-/// Connects to the server of each profile. Several can have the same.
-pub fn check_network(profiles: &[(String, Api)], report: &mut Report) {
+/// Connects to the server of each profile, which starts this agent. Several can have the same.
+pub fn check_network(profiles: &[(String, BuiltIn, Api)], report: &mut Report) {
     const TOPIC: &str = "network";
-    let usual = match env::var(SERVER) {
-        Ok(url) => Address::from_url(&url),
-        Err(_) => Some(Address::usual()),
-    };
-    let Some(usual) = usual else {
+    let other = env::var(SERVER).ok().map(|url| Address::from_url(&url));
+    if other == Some(None) {
         let text = format!("{SERVER} is not the address of a server");
         return report.add(Status::Warning, TOPIC, text);
-    };
-    let mut servers: Vec<(&Address, Vec<&str>)> = Vec::new();
-    for (profile, api) in profiles {
+    }
+    let other = other.flatten();
+    let mut servers: Vec<(Address, Vec<&str>)> = Vec::new();
+    for (profile, agent, api) in profiles {
+        let variable = server_variables(*agent);
         let address = match api {
-            Api::Usual => &usual,
-            Api::At(address) => address,
+            Api::Usual => other.clone().unwrap_or_else(|| usual_address(*agent)),
+            Api::At(address) => address.clone(),
             // Others are responsible for the first. The user is warned about the second if it looks like a mistake.
             Api::Cloud | Api::InVm => continue,
             Api::NotAscii => {
                 let text = format!(
-                    "the server in ANTHROPIC_BASE_URL was not checked, because its name is not ASCII (profile {profile})"
+                    "the server in {variable} was not checked, because its name is not ASCII (profile {profile})"
                 );
                 report.add(Status::Info, TOPIC, text);
                 continue;
             }
             Api::Unusable => {
-                let text = format!(
-                    "ANTHROPIC_BASE_URL is not the address of a server (profile {profile})"
-                );
+                let text = format!("{variable} is not the address of a server (profile {profile})");
                 report.add(Status::Warning, TOPIC, text);
                 continue;
             }

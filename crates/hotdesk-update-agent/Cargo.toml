@@ -1,0 +1,18 @@
+[package]
+name = "hotdesk-update-agent"
+description = "Looks for a new version of an agent while a session runs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+hotdesk-agent-install.workspace = true
+hotdesk-antigravity-release.workspace = true
+hotdesk-claude-release.workspace = true
+hotdesk-release.workspace = true
+
+[lints]
+workspace = true

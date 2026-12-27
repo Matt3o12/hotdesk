@@ -7,10 +7,10 @@
 //! See <https://code.claude.com/docs/en/setup> for the key and how the vendor describes this.
 
 mod manifest;
-mod version;
 
 use std::{
     env::consts::ARCH,
+    ffi::OsString,
     fs::{self, File},
     io,
     path::{Path, PathBuf},
@@ -21,18 +21,14 @@ use std::{
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use hotdesk_archive::Size;
 use hotdesk_download::{Missing, Programs, Progress};
+use hotdesk_release::{Channel, Releases, Version, Wanted};
 use sha2::{Digest, Sha256};
-
-pub use version::{Channel, Version, Wanted};
 
 /// Where the vendor publishes versions
 pub const SERVER: &str = "https://downloads.claude.ai/claude-code-releases";
 
 /// Its fingerprint is 31DD DE24 DDFA B679 F42D 7BD2 BAA9 29FF 1A7E CACE.
 const KEY: &str = include_str!("claude-code.asc");
-
-/// Where the disk has to be in the VM
-pub const FOLDER: &str = "/opt/hotdesk/agent";
 
 /// Starts the program in the VM.
 const START: &str = include_str!("claude.sh");
@@ -65,23 +61,31 @@ pub struct Host {
     pub sqv: PathBuf,
 }
 
-/// Where versions of Claude come from
-pub trait Releases {
-    /// Asks which version belongs to a channel.
-    ///
-    /// Nobody has signed the answer. Somebody in between can only hold back a version, or offer another one that the
-    /// vendor has signed.
-    fn newest(&self, channel: Channel, stopped: &dyn Fn() -> bool) -> Result<Version>;
+/// Reads what the user has written as the version.
+pub fn parse(text: &str) -> Result<Wanted> {
+    Wanted::parse(text).with_context(|| {
+        format!(
+            "'{text}' is not a version of Claude Code. Possible are \"latest\", \"stable\" and numbers like \"2.1.355\""
+        )
+    })
+}
 
-    /// Creates a disk with this version at `target`. The folder in which that is also gets other files.
-    fn create_disk(
-        &self,
-        version: &Version,
-        target: &Path,
-        mke2fs: &Path,
-        started: &dyn Fn(u64),
-        progress: Progress,
-    ) -> Result<()>;
+impl Vendor {
+    /// Nothing if these are not from [`Releases::arguments`].
+    pub fn from_arguments(arguments: Vec<OsString>) -> Option<Self> {
+        let [server, key, curl, zstd, sqv] = <[_; 5]>::try_from(arguments).ok()?;
+        Some(Self {
+            server: server.into_string().ok()?,
+            key: Some(key.into()).filter(|key: &PathBuf| !key.as_os_str().is_empty()),
+            tools: Host {
+                programs: Programs {
+                    curl: curl.into(),
+                    zstd: zstd.into(),
+                },
+                sqv: sqv.into(),
+            },
+        })
+    }
 }
 
 /// What the programs on the host do for this
@@ -98,9 +102,17 @@ pub trait Tools {
         stopped: &dyn Fn() -> bool,
     ) -> Result<()>;
     fn is_signed(&self, file: &Path, signature: &Path, key: &Path) -> Result<bool>;
+    /// Where the programs are
+    fn paths(&self) -> [&Path; 3];
 }
 
 impl<T: Tools> Releases for Vendor<T> {
+    fn source(&self) -> &'static str {
+        "claude"
+    }
+
+    /// Nobody has signed the answer. Somebody in between can only hold back a version, or offer another one that the
+    /// vendor has signed.
     fn newest(&self, channel: Channel, stopped: &dyn Fn() -> bool) -> Result<Version> {
         let url = format!("{}/{}", self.server, channel.name());
         let answer = self.tools.text(&url, stopped)?;
@@ -115,7 +127,7 @@ impl<T: Tools> Releases for Vendor<T> {
         version: &Version,
         target: &Path,
         mke2fs: &Path,
-        started: &dyn Fn(u64),
+        started: &dyn Fn(Option<u64>),
         progress: Progress,
     ) -> Result<()> {
         let folder = target.parent().context("the disk has no folder")?;
@@ -123,6 +135,15 @@ impl<T: Tools> Releases for Vendor<T> {
         create_disk(&program, target, mke2fs, progress.stopped)?;
         fs::remove_file(&program)?;
         Ok(())
+    }
+
+    fn arguments(&self) -> Vec<OsString> {
+        let mut arguments = vec![
+            self.server.clone().into(),
+            self.key.clone().unwrap_or_default().into(),
+        ];
+        arguments.extend(self.tools.paths().map(Into::into));
+        arguments
     }
 }
 
@@ -132,7 +153,7 @@ impl<T: Tools> Vendor<T> {
         &self,
         version: &Version,
         folder: &Path,
-        started: &dyn Fn(u64),
+        started: &dyn Fn(Option<u64>),
         progress: Progress,
     ) -> Result<PathBuf> {
         let platform = match ARCH {
@@ -154,7 +175,7 @@ impl<T: Tools> Vendor<T> {
             })?;
         let binary = manifest::binary(&manifest, version, platform)?;
 
-        started(binary.size);
+        started(Some(binary.size));
         let packed = folder.join("packed");
         let url = format!("{}/{version}/{platform}/{}", self.server, binary.name);
         self.tools.fetch(&url, &packed, binary.size, progress)?;
@@ -226,6 +247,10 @@ impl Tools for Host {
             .output()
             .with_context(|| format!("cannot run {}", self.sqv.display()))?;
         Ok(output.status.success())
+    }
+
+    fn paths(&self) -> [&Path; 3] {
+        [&self.programs.curl, &self.programs.zstd, &self.sqv]
     }
 }
 
@@ -321,6 +346,10 @@ mod tests {
             *self.key.borrow_mut() = fs::read_to_string(key)?;
             Ok(fs::read(file)? == fs::read(signature)?)
         }
+
+        fn paths(&self) -> [&Path; 3] {
+            ["curl", "zstd", "sqv"].map(Path::new)
+        }
     }
 
     impl Site {
@@ -354,7 +383,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let version = Version::parse("1.0.0").unwrap();
         let sizes = RefCell::new(Vec::new());
-        let started = |size| sizes.borrow_mut().push(size);
+        let started = |size: Option<u64>| sizes.borrow_mut().extend(size);
         let progress = Progress {
             done: &|_| {},
             stopped: &|| false,
@@ -439,8 +468,35 @@ mod tests {
     }
 
     #[test]
+    fn another_process_finds_the_same_place() {
+        for key in [None, Some(PathBuf::from("/key"))] {
+            let vendor = Vendor {
+                server: "https://site".into(),
+                key,
+                tools: Host {
+                    programs: Programs {
+                        curl: "/curl".into(),
+                        zstd: "/zstd".into(),
+                    },
+                    sqv: "/sqv".into(),
+                },
+            };
+            let same = Vendor::from_arguments(vendor.arguments()).unwrap();
+            assert_eq!(format!("{same:?}"), format!("{vendor:?}"));
+        }
+        assert!(Vendor::from_arguments(vec!["https://site".into()]).is_none());
+    }
+
+    #[test]
+    fn a_mistake_in_the_version_is_explained() {
+        assert_eq!(parse("2.1.355").unwrap().to_string(), "2.1.355");
+        let error = parse("newest").unwrap_err().to_string();
+        assert!(error.contains("not a version of Claude Code"), "{error}");
+    }
+
+    #[test]
     fn the_script_finds_the_program() {
-        assert!(START.contains(&format!("exec {FOLDER}/claude ")));
+        assert!(START.contains(&format!("exec {}/claude ", hotdesk_agents::FOLDER)));
     }
 }
 

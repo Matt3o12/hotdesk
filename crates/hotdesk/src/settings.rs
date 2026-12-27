@@ -4,7 +4,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use hotdesk_claude_install::{Host, Programs, SERVER, Vendor};
+use hotdesk_download::Programs;
 use hotdesk_repository::Git;
 use hotdesk_session::Tools;
 
@@ -26,9 +26,11 @@ pub struct Settings {
     pub mke2fs: PathBuf,
     pub tools: Tools,
     /// Where versions of Claude come from
-    pub vendor: Vendor,
-    /// Updates Claude in the background.
-    pub update_claude: PathBuf,
+    pub claude: hotdesk_claude_release::Vendor,
+    /// Where versions of Antigravity come from
+    pub antigravity: hotdesk_antigravity_release::Vendor,
+    /// Updates agents in the background.
+    pub update_agent: PathBuf,
 }
 
 impl Settings {
@@ -42,6 +44,10 @@ impl Settings {
             // Found through PATH
             None => Path::new(name).to_owned(),
         };
+        let programs = Programs {
+            curl: tool("curl"),
+            zstd: tool("zstd"),
+        };
         Ok(Self {
             home,
             cache,
@@ -51,18 +57,21 @@ impl Settings {
             backend: backend::new(tool),
             git: Git::new(tool("git")),
             mke2fs: tool("mke2fs"),
-            vendor: Vendor {
-                server: variable("HOTDESK_CLAUDE_SERVER")?.unwrap_or_else(|| SERVER.to_owned()),
+            claude: hotdesk_claude_release::Vendor {
+                server: variable("HOTDESK_CLAUDE_SERVER")?
+                    .unwrap_or_else(|| hotdesk_claude_release::SERVER.to_owned()),
                 key: path("HOTDESK_CLAUDE_KEY")?,
-                tools: Host {
-                    programs: Programs {
-                        curl: tool("curl"),
-                        zstd: tool("zstd"),
-                    },
+                tools: hotdesk_claude_release::Host {
+                    programs: programs.clone(),
                     sqv: tool("sqv"),
                 },
             },
-            update_claude: tool("hotdesk-update-claude"),
+            antigravity: hotdesk_antigravity_release::Vendor {
+                server: variable("HOTDESK_ANTIGRAVITY_SERVER")?
+                    .unwrap_or_else(|| hotdesk_antigravity_release::SERVER.to_owned()),
+                tools: programs,
+            },
+            update_agent: tool("hotdesk-update-agent"),
             tools: Tools {
                 ssh: tool("ssh"),
                 connect: tool("hotdesk-connect"),
