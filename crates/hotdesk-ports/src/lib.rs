@@ -76,8 +76,8 @@ const TRIES: [Duration; 5] = [
     Duration::from_secs(4),
 ];
 
-/// How long the end waits for connections that are just being handed over. That takes a few milliseconds, unless the other
-/// session hangs.
+/// How long the end waits for connections that are just being handed over. That takes a few milliseconds, or up to
+/// 100 ms if a client has only just connected and says nothing yet. It only takes longer if the other session hangs.
 const MAX_HANDING_OVER: Duration = Duration::from_millis(300);
 
 const STACK: usize = 256 << 10;

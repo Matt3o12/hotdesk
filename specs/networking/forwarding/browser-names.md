@@ -38,6 +38,8 @@ hijacking requests meant for those names.
   wrong session.
 - If a session hangs, requests to it fail after a few seconds and are not replayed later, keeping other sessions
   responsive.
+- A request that arrives at the very moment when the session that holds the port ends can fail, and works when it
+  is repeated.
 
 ## Later
 

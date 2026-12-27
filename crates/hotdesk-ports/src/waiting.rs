@@ -121,11 +121,13 @@ impl Waiting {
         false
     }
 
-    /// Whether some may just be on their way to another session
+    /// Whether some may just be on their way to another session. A client that has only just connected probably sends its
+    /// request in a moment.
     pub fn is_busy(&self) -> bool {
         let is_busy = |entry: &Entry| match entry.state {
             State::New | State::Reading | State::Passing(_) => !entry.is_dropped,
-            State::Silent | State::Queued => false,
+            State::Silent => entry.since.elapsed() < MIN_AGE,
+            State::Queued => false,
         };
         self.lock().0.iter().any(is_busy)
     }
@@ -244,6 +246,7 @@ impl Drop for Place {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::PATIENCE;
     use std::net::TcpListener;
 
     fn connection() -> (TcpStream, Arc<TcpStream>) {
@@ -303,6 +306,31 @@ mod tests {
         assert!(last.may_pass("b"));
         assert!(first[0].set(State::Queued));
         assert!(last.may_pass("a"));
+    }
+
+    #[test]
+    fn the_end_waits_for_requests_to_other_sessions() {
+        let waiting = Waiting::new(1);
+        let (_client, server) = connection();
+        let ticket = waiting.enter(&server);
+        let now = Instant::now();
+        // Does not get old during the test.
+        let new = now + PATIENCE;
+        let old = now.checked_sub(MIN_AGE).unwrap();
+        for (state, since, expected) in [
+            (State::New, old, true),
+            (State::Silent, new, true),
+            (State::Silent, old, false),
+            (State::Reading, old, true),
+            (State::Passing("a".to_owned()), old, true),
+            (State::Queued, new, false),
+        ] {
+            assert!(ticket.set(state.clone()));
+            waiting.lock().0[0].since = since;
+            assert_eq!(waiting.is_busy(), expected, "{state:?}");
+        }
+        drop(ticket);
+        assert!(!waiting.is_busy());
     }
 
     #[test]
