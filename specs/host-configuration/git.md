@@ -29,6 +29,22 @@ credentials, so pushing happens from the host.
 Aliases and other personal preferences are not copied. If you want them, [copy a file](files.md) to
 `~/.gitconfig` in the VM; it overrides hotdesk's generated config, though it still cannot enable signing.
 
+## Git LFS
+
+Git LFS works without any setup. Repositories that do not use it are left alone.
+
+In a repository that uses it, Git LFS adds its hooks, often as soon as Git looks at the files. They stay after
+the session. If the host has no Git LFS, `git push` then fails there with a message, until the user installs Git
+LFS or deletes the hook. This also prevents pushing a commit without its large files.
+
+Large files that the repository does not have yet come from its LFS server. Without a login, a private server
+refuses them. Git then reports an error for each of these files, but still completes the checkout. The small
+pointer files stay in the project, also on the host, and Git shows them as unchanged. Where the server can be
+reached with a login, `git lfs pull` gets the content.
+
+In a repository that is [mounted read-only](../vm/mounts.md#other-folders), Git LFS cannot write its temporary
+files. If the repository uses Git LFS, commands such as `git status` can therefore fail.
+
 ## Safety
 
 Because an agent can edit a repository's Git config—and Git executes arbitrary commands configured there—hotdesk

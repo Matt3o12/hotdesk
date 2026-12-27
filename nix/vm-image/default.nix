@@ -26,6 +26,8 @@
 #     saved in the background in /run/hotdesk/nix-builds, see /usr/lib/hotdesk/save-builds.
 #   - Starting hotdesk-package.service registers the paths in the Nix store that /opt/hotdesk/agent/registration
 #     describes. The daemon of Nix waits for it.
+#   - /etc/hotdesk/git/image has the settings for Git that programs in the image need. It only counts if the system's
+#     configuration includes it, which hotdesk writes.
 #   - Docker does not run. Starting docker.socket is enough: the first program that connects to it starts the
 #     rest. The user agent may use it. All data is in /var/lib/docker.
 #     It can be used in another VM.

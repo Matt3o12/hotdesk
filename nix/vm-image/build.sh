@@ -52,6 +52,9 @@ cp --no-preserve=mode,ownership "$registry" etc/nix/registry.json
 # Debian calls it differently, because of another package.
 ln -s /usr/bin/fdfind usr/local/bin/fd
 
+# Git LFS has written it, in another order each time. See etc/hotdesk/git/image.
+rm etc/gitconfig
+
 # Terminals that Debian only knows by other names.
 for package in $terminfo; do
   cp -rL --no-preserve=mode,ownership "$package/share/terminfo/." etc/terminfo/

@@ -20,6 +20,8 @@ use hotdesk_rules::{File, Rule};
 /// The system's configuration, so that a user's own one in the VM has priority.
 const CONFIG: &str = "/etc/gitconfig";
 const IGNORE: &str = "/etc/hotdesk/git/ignore";
+/// What programs in the image need, such as Git LFS. Git ignores it if an image does not have this file.
+const IMAGE: &str = "/etc/hotdesk/git/image";
 const IDENTITY: &str = "/etc/hotdesk/git/identity";
 
 /// Settings that have to win over a repository's own configuration. The keys are on the host.
@@ -102,7 +104,9 @@ pub fn rules(
 
     let default = Identity::parse(&default.values()?);
     let mut rules = Vec::new();
-    let mut config = b"[user]\n\tuseConfigOnly = true\n".to_vec();
+    // First, so that everything else has priority
+    let mut config = format!("[include]\n\tpath = {IMAGE}\n").into_bytes();
+    config.extend(b"[user]\n\tuseConfigOnly = true\n");
     config.extend(default.lines());
     // Files in a shared folder can seem to belong to somebody else for a moment.
     config.extend(b"[safe]\n\tdirectory = *\n");

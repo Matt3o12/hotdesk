@@ -1966,6 +1966,37 @@ class GitTest(ProjectTest):
                     self.assertNotIn("SIGNATURE", content)
                 self.assertEqual(self.git("fsck", "--strict", cwd=folder), "")
 
+    def test_large_files_with_git_lfs(self):
+        output = self.script(
+            """
+            hooks() { ls .git/hooks | grep -v sample || true; }
+            git commit -q --allow-empty -m new; git checkout -q HEAD~1; git checkout -q main; hooks
+            echo '*.bin filter=lfs diff=lfs merge=lfs -text' > .gitattributes
+            echo large > a.bin; git add .; hooks; git commit -qm large
+            git cat-file -p HEAD:a.bin | head -n 1; git log -1 --format=%an
+            git status --porcelain
+            # A folder can also be a server.
+            git init -q --bare ~/store; git push -q "file://$HOME/store" main > /dev/null 2>&1
+            git clone -q -b main "file://$HOME/store" ~/clone; cat ~/clone/a.bin
+            # Without a login, the server refuses the files.
+            rm -r ~/store/lfs
+            git clone -q -b main "file://$HOME/store" ~/without 2> /dev/null; cd ~/without
+            cat file; head -n 1 a.bin; git status --porcelain
+            # The configuration of the user has priority.
+            git config --global lfs.skipDownloadErrors false; rm a.bin
+            git checkout a.bin 2> /dev/null || echo refused
+            """,
+            cwd=self.repository(),
+        )
+        pointer = "version https://git-lfs.github.com/spec/v1"
+        self.assertEqual(
+            output.splitlines(),
+            [
+                *("post-checkout", "post-commit", "post-merge", "pre-push"),
+                *(pointer, "Global", "large", "first", pointer, "refused"),
+            ],
+        )
+
     def test_other_worktrees_are_read_only(self):
         main = self.repository()
         project = self.worktree(main, "project")

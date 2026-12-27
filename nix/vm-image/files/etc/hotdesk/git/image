@@ -1,0 +1,11 @@
+# What programs in the image need. hotdesk writes the system's configuration, which includes this file.
+
+# The same as "git lfs install --system"
+[filter "lfs"]
+	clean = git-lfs clean -- %f
+	smudge = git-lfs smudge -- %f
+	process = git-lfs filter-process
+	required = true
+[lfs]
+	# The VM has no login for the server. Otherwise, the first file that it does not get would stop a checkout halfway.
+	skipDownloadErrors = true
