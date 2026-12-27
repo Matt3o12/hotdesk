@@ -1,6 +1,6 @@
 //! Runs real programs: `sysctl` of macOS, and `true` as a vfkit that says nothing.
 
-use hotdesk_vfkit::Vfkit;
+use crate::Vfkit;
 use hotdesk_vm::Backend;
 
 #[test]

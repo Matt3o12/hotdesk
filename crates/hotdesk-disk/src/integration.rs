@@ -7,7 +7,7 @@ use std::{
     path::Path,
 };
 
-use hotdesk_disk::{Progress, Template, create, finish, is_clean};
+use crate::{Progress, Template, create, finish, is_clean};
 
 /// A number in the superblock of a file system
 fn superblock(disk: &Path, place: u64) -> io::Result<u32> {

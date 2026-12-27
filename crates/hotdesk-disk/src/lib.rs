@@ -8,6 +8,8 @@
 //! On macOS, the file system clones files. On Linux, the disk of a VM is a file with only the changes, see
 //! `overlay.rs`. Only the VM's process understands it, until [`finish`] has made a plain image of it.
 
+#[cfg(test)]
+mod integration;
 #[cfg(target_os = "linux")]
 mod overlay;
 

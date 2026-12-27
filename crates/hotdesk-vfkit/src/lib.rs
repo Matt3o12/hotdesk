@@ -1,5 +1,7 @@
 //! Describes VMs to vfkit, which runs them with Apple's Virtualization framework.
 
+#[cfg(test)]
+mod integration;
 mod shared;
 
 use std::{
