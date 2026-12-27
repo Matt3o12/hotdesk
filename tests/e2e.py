@@ -10326,6 +10326,9 @@ if __name__ == "__main__":
     signal.signal(signal.SIGINT, signal.default_int_handler)
     for number in signal.SIGHUP, signal.SIGQUIT, signal.SIGTERM:
         signal.signal(number, signal.SIG_DFL)
+    if os.environ.pop("HOTDESK_E2E_LATEST", "") and not AGENTS.exists():
+        # The only thing here that needs the internet. The ones that run in VMs still do not get there.
+        install_from("https://downloads.claude.ai/claude-code-releases", "")
     if not IS_MAC:
         leave_network()
     check_only_local()

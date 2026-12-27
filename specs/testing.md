@@ -25,6 +25,9 @@ that returns fixed responses. The downloads of agents come from a local server t
 the tests use. No real credentials are used, no VM accesses the internet, and the user's configuration, caches,
 and login are left untouched.
 
+The tests use a fixed version of Claude Code, while users get the newest one. With `HOTDESK_E2E_LATEST=1`, the
+tests first download the newest version from the vendor and use that instead.
+
 Security guarantees are tested from an attacker's perspective, often as root inside the VM—for example,
 attempting to write to a read-only mount or planting files to expose extra host paths to the next VM.
 
