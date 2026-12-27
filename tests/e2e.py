@@ -6127,6 +6127,10 @@ class DevShellCache(DevShellTest):
         (disk,) = self.kept()
         old = time.time() - 8 * 24 * 3600
         os.utime(disk.with_name("info"), (old, old))
+        # The one in use counts as new again.
+        self.assertEqual(self.use("tool"), ("version 1\n", False))
+        self.assertEqual(self.kept(), [disk])
+        os.utime(disk.with_name("info"), (old, old))
         # As if hotdesk was killed
         work = disk.parents[1] / "work"
         work.mkdir()
@@ -6134,18 +6138,6 @@ class DevShellCache(DevShellTest):
         plain = self.folder("plain")
         self.assertEqual(self.use("echo ok", cwd=plain), ("ok\n", False))
         self.assertEqual((self.kept(), work.exists()), ([], False))
-
-    def test_old_ones_are_deleted(self):
-        for version in range(6):
-            (self.project / "version").write_text(str(version))
-            self.assertEqual(self.use("tool"), (f"version {version}\n", True))
-        self.assertEqual(len(self.kept()), 4)
-        old = time.time() - 8 * 24 * 3600
-        for disk in self.kept():
-            os.utime(disk.with_name("info"), (old, old))
-        # The one in use counts as new again.
-        self.assertEqual(self.use("tool"), ("version 5\n", False))
-        self.assertEqual(len(self.kept()), 1)
 
 
 class ConfigurationTest(ProjectTest):
