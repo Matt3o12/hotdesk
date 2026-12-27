@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use hotdesk_agents::{FOLDER, Installed, Progress, SERIAL, rule};
+use hotdesk_agents::{FOLDER, Installed, Progress, Reason, SERIAL, rule};
 use hotdesk_config::Agent as Wanted;
 use hotdesk_notice::notice;
 use hotdesk_rules::Rule;
@@ -92,7 +92,8 @@ fn install_package(
         waiting: &|| notice("waiting for another hotdesk, which installs an agent"),
         stopped,
     };
-    installed.find_or_create(&package.display().to_string(), &progress, |disk| {
+    let id = package.display().to_string();
+    installed.find_or_create(&id, Reason::Chosen, &progress, |disk| {
         notice(format!(
             "preparing {} for VMs, once per version",
             package.display()

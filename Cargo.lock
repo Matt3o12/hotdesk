@@ -375,6 +375,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "hotdesk-claude-install"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "hotdesk-agents",
+ "hotdesk-claude-release",
+ "hotdesk-download",
+ "tempfile",
+]
+
+[[package]]
+name = "hotdesk-claude-release"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "hotdesk-archive",
+ "hotdesk-download",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+]
+
+[[package]]
 name = "hotdesk-clipboard"
 version = "0.1.0"
 dependencies = [
@@ -467,6 +491,14 @@ name = "hotdesk-docker"
 version = "0.1.0"
 dependencies = [
  "hotdesk-rules",
+]
+
+[[package]]
+name = "hotdesk-download"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "rustix",
 ]
 
 [[package]]

@@ -5,14 +5,19 @@
 //!
 //! This does not know where an agent comes from or what is on its disk.
 
+mod channel;
+
 use std::{
+    cell::Cell,
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use anyhow::{Context, Result};
 use hotdesk_prepared::{Entry, Keep, Prepared};
 use hotdesk_rules::Rule;
+
+pub use channel::{Channel, Checked};
 
 /// How the VM recognises the disk. The platform has to pass this on as its serial number.
 pub const SERIAL: &str = "hotdesk-agent";
@@ -22,13 +27,24 @@ pub const FOLDER: &str = "/opt/hotdesk/agent";
 
 const MOUNT: &str = include_str!("mount-agent.sh");
 
-/// The last version that somebody has used always stays, because there may be no internet when it is needed again.
+/// The version that a channel names now always stays as well, see [`clean`]. The last one that somebody has chosen stays
+/// too, because there may be no internet when it is needed again.
 const KEEP: Keep = Keep {
     at_least: 1,
     // Whoever has chosen some versions needs all of them, however many there are.
     at_most: usize::MAX,
-    unused: Duration::from_hours(30 * 24),
+    unused: UNUSED,
 };
+
+const UNUSED: Duration = Duration::from_hours(30 * 24);
+
+/// A version from a channel starts as if nobody had used it for this long. It only stays for another day once the channel
+/// does not name it, which also covers the moment before the channel does. A session that wants to start with it just
+/// when it is deleted looks for the newest one again.
+const ALREADY_UNUSED: Duration = Duration::from_hours(29 * 24);
+
+/// How long to wait before a file that is not complete counts as forgotten
+const FORGOTTEN: Duration = Duration::from_hours(1);
 
 /// Change this when disks are written differently.
 const FORMAT: u32 = 1;
@@ -41,6 +57,15 @@ pub struct Progress<'a> {
     pub stopped: &'a dyn Fn() -> bool,
 }
 
+/// Why somebody needs a version, which decides how long it stays
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reason {
+    /// The user has chosen exactly this one.
+    Chosen,
+    /// It is the newest one of a channel, see [`Channel`]. There are many of them, and nobody goes back to an old one.
+    Newest,
+}
+
 /// The installed agents that come from one source. Different sources never wait for each other.
 #[derive(Debug)]
 pub struct Installed(Prepared);
@@ -51,15 +76,32 @@ impl Installed {
         Prepared::open(all, Path::new(source)).map(Self)
     }
 
+    /// Fails if another hotdesk already installs something from this source, which is an update most of the time.
+    pub fn ensure_idle(&self) -> Result<()> {
+        let is_busy = Cell::new(false);
+        self.0.lock(&|| is_busy.set(true), &|| is_busy.get())?;
+        Ok(())
+    }
+
     /// The disk with exactly this agent, if it is installed. `id` has to stand for everything that decides about the
     /// content.
-    pub fn find(&self, id: &str) -> Result<Option<PathBuf>> {
+    pub fn find(&self, id: &str, reason: Reason) -> Result<Option<PathBuf>> {
         let entries = self.0.entries()?.into_iter();
         let mut fitting = entries.filter(|entry| entry.info == info(id));
         // One that was just deleted by somebody else does not count.
-        Ok(fitting
-            .find(|entry| entry.disk().is_some() && entry.touch().is_ok())
-            .and_then(|entry: Entry| entry.disk()))
+        let is_there = |entry: &Entry| {
+            entry.disk().is_some() && (reason == Reason::Newest || entry.touch().is_ok())
+        };
+        Ok(fitting.find(is_there).and_then(|entry| entry.disk()))
+    }
+
+    /// Whether this agent is installed. Changes nothing, not even how long it stays.
+    pub fn has(all: &Path, source: &str, id: &str) -> Result<bool> {
+        let Some(installed) = Prepared::existing(all, Path::new(source)) else {
+            return Ok(false);
+        };
+        let mut entries = installed.entries()?.into_iter();
+        Ok(entries.any(|entry| entry.info == info(id) && entry.disk().is_some()))
     }
 
     /// The same, but calls `create` with the place for the disk if it is not installed. If two need the same at
@@ -67,19 +109,23 @@ impl Installed {
     pub fn find_or_create(
         &self,
         id: &str,
+        reason: Reason,
         progress: &Progress,
         create: impl FnOnce(&Path) -> Result<()>,
     ) -> Result<PathBuf> {
-        if let Some(disk) = self.find(id)? {
+        if let Some(disk) = self.find(id, reason)? {
             return Ok(disk);
         }
         let lock = self.0.lock(progress.waiting, progress.stopped)?;
-        if let Some(disk) = self.find(id)? {
+        if let Some(disk) = self.find(id, reason)? {
             return Ok(disk);
         }
         let disk = lock.work()?.join("disk");
         create(&disk)?;
         let entry = lock.save(Some(&disk), &info(id))?;
+        if reason == Reason::Newest {
+            entry.set_used(SystemTime::now() - ALREADY_UNUSED)?;
+        }
         entry
             .disk()
             .context("the installed agent was deleted. Please try again")
@@ -92,7 +138,9 @@ fn info(id: &str) -> Vec<u8> {
 
 /// Deletes what nobody needs any more. Sessions that run are not affected.
 pub fn clean(all: &Path) -> Result<()> {
-    hotdesk_prepared::clean(all, &KEEP, &|_| false)
+    let newest = channel::clean(all)?;
+    let newest: Vec<_> = newest.iter().map(|version| info(version)).collect();
+    hotdesk_prepared::clean(all, &KEEP, &|info| newest.iter().any(|id| id == info))
 }
 
 /// Shows the disk in the VM, and makes `program` available for everyone. That is a name and its place in the VM.
@@ -120,7 +168,7 @@ mod tests {
     fn an_agent_is_only_installed_once() {
         let all = tempfile::tempdir().unwrap();
         let installed = Installed::open(all.path(), "a").unwrap();
-        assert_eq!(installed.find("1").unwrap(), None);
+        assert_eq!(installed.find("1", Reason::Chosen).unwrap(), None);
         let create = |content: &'static str| {
             move |disk: &Path| {
                 fs::write(disk, content)?;
@@ -128,32 +176,111 @@ mod tests {
             }
         };
         let disk = installed
-            .find_or_create("1", &PROGRESS, create("one"))
+            .find_or_create("1", Reason::Chosen, &PROGRESS, create("one"))
             .unwrap();
         assert_eq!(fs::read(&disk).unwrap(), b"one");
         let again = installed
-            .find_or_create("1", &PROGRESS, |_| bail!("again"))
+            .find_or_create("1", Reason::Chosen, &PROGRESS, |_| bail!("again"))
             .unwrap();
         assert_eq!(again, disk);
-        assert_eq!(installed.find("1").unwrap(), Some(disk));
-        assert_eq!(installed.find("2").unwrap(), None);
+        assert_eq!(installed.find("1", Reason::Chosen).unwrap(), Some(disk));
+        assert_eq!(installed.find("2", Reason::Chosen).unwrap(), None);
         let other = Installed::open(all.path(), "b").unwrap();
-        assert_eq!(other.find("1").unwrap(), None);
+        assert_eq!(other.find("1", Reason::Chosen).unwrap(), None);
     }
 
     #[test]
     fn a_failure_leaves_nothing() {
         let all = tempfile::tempdir().unwrap();
         let installed = Installed::open(all.path(), "a").unwrap();
-        let result = installed.find_or_create("1", &PROGRESS, |disk| {
+        let result = installed.find_or_create("1", Reason::Chosen, &PROGRESS, |disk| {
             fs::write(disk, "half")?;
             bail!("the connection was lost")
         });
         assert!(result.is_err());
-        assert_eq!(installed.find("1").unwrap(), None);
+        assert_eq!(installed.find("1", Reason::Chosen).unwrap(), None);
         let folder = fs::read_dir(all.path()).unwrap().next().unwrap().unwrap();
         let left = fs::read_dir(folder.path()).unwrap();
         let left: Vec<_> = left.map(|entry| entry.unwrap().file_name()).collect();
         assert_eq!(left, ["lock"]);
+    }
+
+    /// The versions that are installed after cleaning
+    fn left(all: &Path, versions: &[&str]) -> Vec<String> {
+        clean(all).unwrap();
+        let left = versions.iter().copied();
+        let left = left.filter(|version| Installed::has(all, "a", version).unwrap());
+        left.map(str::to_owned).collect()
+    }
+
+    fn install(installed: &Installed, id: &str, reason: Reason) {
+        let create = |disk: &Path| Ok(fs::write(disk, "")?);
+        installed
+            .find_or_create(id, reason, &PROGRESS, create)
+            .unwrap();
+    }
+
+    /// As if this much time has passed for all versions
+    fn wait(installed: &Installed, time: Duration) {
+        for folder in installed.0.entries().unwrap() {
+            let info = folder.disk().unwrap().with_file_name("info");
+            let used = fs::metadata(&info).unwrap().modified().unwrap();
+            folder.set_used(used - time).unwrap();
+        }
+    }
+
+    const DAY: Duration = Duration::from_hours(24);
+
+    #[test]
+    fn updates_do_not_delete_what_somebody_has_chosen() {
+        let all = tempfile::tempdir().unwrap();
+        let installed = Installed::open(all.path(), "a").unwrap();
+        let (latest, stable) = (
+            Channel::new(all.path(), "a-latest"),
+            Channel::new(all.path(), "a-stable"),
+        );
+        install(&installed, "stable", Reason::Newest);
+        stable.succeed("stable").unwrap();
+        for exact in ["e1", "e2", "e3", "e4", "e5"] {
+            install(&installed, exact, Reason::Chosen);
+        }
+        let all_versions = [
+            "stable", "e1", "e2", "e3", "e4", "e5", "l1", "l2", "l3", "l4", "l5", "l6",
+        ];
+        for new in ["l1", "l2", "l3", "l4", "l5", "l6"] {
+            wait(&installed, DAY + Duration::from_hours(1));
+            install(&installed, new, Reason::Newest);
+            latest.succeed(new).unwrap();
+            // Of the old ones, only those of the last day are left.
+            let expected = ["stable", "e1", "e2", "e3", "e4", "e5", new];
+            assert_eq!(left(all.path(), &all_versions), expected);
+        }
+
+        // One is still used, but not as a channel.
+        wait(&installed, 25 * DAY);
+        installed.find("e2", Reason::Chosen).unwrap().unwrap();
+        installed.find("l6", Reason::Newest).unwrap().unwrap();
+        assert_eq!(left(all.path(), &all_versions), ["stable", "e2", "l6"]);
+        // The last one stays.
+        wait(&installed, 100 * DAY);
+        assert_eq!(left(all.path(), &all_versions), ["stable", "e2", "l6"]);
+    }
+
+    #[test]
+    fn a_choice_of_a_version_from_a_channel_counts() {
+        let all = tempfile::tempdir().unwrap();
+        let installed = Installed::open(all.path(), "a").unwrap();
+        install(&installed, "1", Reason::Newest);
+        install(&installed, "1", Reason::Chosen);
+        install(&installed, "2", Reason::Newest);
+        wait(&installed, 2 * DAY);
+        assert_eq!(left(all.path(), &["1", "2"]), ["1"]);
+    }
+
+    #[test]
+    fn asking_whether_something_is_there_changes_nothing() {
+        let all = tempfile::tempdir().unwrap();
+        assert!(!Installed::has(all.path(), "a", "1").unwrap());
+        assert_eq!(fs::read_dir(all.path()).unwrap().count(), 0);
     }
 }
