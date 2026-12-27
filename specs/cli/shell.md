@@ -11,7 +11,7 @@ hotdesk shell -c 'make test'
 
 Everything after `shell` is passed to the shell unchanged.
 
-It is planned that [`hotdesk exec`](exec.md) opens a shell in a session that already runs.
+[`hotdesk exec`](exec.md) opens a shell in a session that already runs.
 
 By default, a plain shell receives no agent login, state, or environment variables, preventing accidental use
 of the wrong account. If the configuration sets an agent variable, hotdesk warns that it is omitted. You can

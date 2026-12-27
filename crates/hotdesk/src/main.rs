@@ -6,6 +6,7 @@ mod completion;
 mod configuration;
 mod dev_shell;
 mod doctor;
+mod exec;
 mod extensions;
 mod files;
 mod forward;
@@ -74,6 +75,9 @@ fn main() -> ExitCode {
 fn start(cli: &Cli) -> Result<Outcome> {
     match cli.task()? {
         Task::Run(program) => return run(cli, &program, &Settings::from_environment()?),
+        Task::Exec(command, session) => {
+            return exec::command(command, session, &Settings::from_environment()?);
+        }
         // This works everywhere, and without anything that a VM needs.
         Task::Config => {
             let home = settings::home()?;

@@ -84,6 +84,7 @@ fn command(global: &Global, keys: &[String], sessions: &[String], words: &[OsStr
         .mut_subcommand("projects", |projects| {
             projects.mut_subcommand("set", |set| set.mut_args(one_of("group", &groups)))
         })
+        .mut_subcommand("exec", |exec| exec.mut_args(one_of("vm", sessions)))
         .mut_subcommand("forward", |forward| {
             forward.mut_args(one_of("vm", sessions))
         })
@@ -96,6 +97,7 @@ fn command(global: &Global, keys: &[String], sessions: &[String], words: &[OsStr
     if has_profile {
         // It is only for these.
         command = command
+            .mut_subcommand("exec", |exec| exec.hide(true))
             .mut_subcommand("list", |list| list.hide(true))
             .mut_subcommand("forward", |forward| forward.hide(true))
             .mut_subcommand("cache", |cache| cache.hide(true))
@@ -170,7 +172,8 @@ mod tests {
     #[test]
     fn profiles_and_commands_come_first() {
         let commands = [
-            "cache", "config", "doctor", "forward", "list", "private", "projects", "shell", "work",
+            "cache", "config", "doctor", "exec", "forward", "list", "private", "projects", "shell",
+            "work",
         ];
         assert_eq!(completed(&[""]), commands);
         assert_eq!(completed(&["--memory", "2G", ""]), commands);
@@ -200,7 +203,10 @@ mod tests {
         assert_eq!(completed(&["projects", "f"]), ["forget"]);
         assert_eq!(completed(&["cache", ""]), ["cleanup", "delete", "list"]);
         assert_eq!(completed(&["projects", "l"]), ["list"]);
-        assert_eq!(completed(&["forward", "--vm", ""]), ["api", "main"]);
+        for command in ["exec", "forward"] {
+            assert_eq!(completed(&[command, "--vm", ""]), ["api", "main"]);
+        }
+        assert_eq!(completed(&["exec", "cat", "a"]), ["a-file", "a-folder/"]);
         assert_eq!(
             completed(&["cache", "delete", "--key", ""]),
             [":global", "team"]

@@ -19,6 +19,7 @@ the project, has a network, and brings the tools of the project's Nix dev shell.
 - Servers in a VM can be opened from the host, with `hotdesk forward` or the configuration.
 - On a Mac, images and files can be pasted into a session with Ctrl+V.
 - Profiles separate several accounts, and can be limited to some projects.
+- `hotdesk exec` opens another shell in a running session, for example to look around while an agent works.
 - `hotdesk list` shows the running sessions, and `hotdesk doctor` finds what is wrong with the computer or the configuration.
 - A [module](specs/configuration/home-manager.md) for Home Manager installs and configures hotdesk.
 

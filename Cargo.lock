@@ -279,6 +279,7 @@ dependencies = [
  "hotdesk-dev-shell",
  "hotdesk-dialog",
  "hotdesk-docker",
+ "hotdesk-exec",
  "hotdesk-files",
  "hotdesk-folders",
  "hotdesk-git",
@@ -500,6 +501,17 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "rustix",
+]
+
+[[package]]
+name = "hotdesk-exec"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "hotdesk-running",
+ "hotdesk-session",
+ "hotdesk-ssh",
+ "hotdesk-terminal",
 ]
 
 [[package]]

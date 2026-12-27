@@ -18,7 +18,7 @@ pub const SHELL: &str = "shell";
 
 /// All commands. A profile cannot have the same name.
 pub const COMMANDS: &[&str] = &[
-    SHELL, "list", "forward", "config", "cache", "projects", "doctor",
+    SHELL, "exec", "list", "forward", "config", "cache", "projects", "doctor",
 ];
 
 /// Whether a profile could not be started, because the name means something else.
@@ -34,6 +34,7 @@ pub fn is_command(name: &str) -> bool {
     override_usage = "hotdesk [OPTIONS] PROFILE [AGENT ARGUMENTS...]\n       hotdesk [OPTIONS] COMMAND",
     after_help = "Profiles:\n  claude  Claude Code. The global file can change or disable it, and add others\n\n\
                   Commands:\n  shell     Open a shell instead of an agent. Its arguments go to Bash\n  \
+                  exec      Run a command, or open another shell, in a running session\n  \
                   list      Show the running sessions\n  \
                   forward   Make a port of a running session available on this computer\n  \
                   config    Print the settings for a session here, and where each one comes from\n  \
@@ -93,6 +94,19 @@ pub struct Cli {
 
 #[derive(Debug, clap::Subcommand)]
 enum Start {
+    /// Run a command, or open another shell, in the VM of a running session
+    #[command(
+        hide = true,
+        override_usage = "hotdesk exec [OPTIONS] [COMMAND [ARGUMENTS...]]"
+    )]
+    Exec {
+        /// Name of the session, as 'hotdesk list' shows it [default: that of the current project]
+        #[arg(long, value_name = "NAME", value_hint = ValueHint::Other)]
+        vm: Option<String>,
+        /// What to run, with its arguments. Without it, a shell opens
+        #[arg(value_name = "COMMAND", trailing_var_arg = true, value_hint = ValueHint::AnyPath)]
+        command: Vec<OsString>,
+    },
     /// Show the running sessions
     #[command(hide = true)]
     List,
@@ -223,6 +237,11 @@ pub enum ProjectsAction {
     Cleanup(How),
 }
 
+/// The command that opens a shell in a VM.
+pub fn shell() -> Vec<OsString> {
+    ["bash", "--login"].map(OsString::from).into()
+}
+
 /// Runs in a VM.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Program {
@@ -234,6 +253,8 @@ pub struct Program {
 /// What to do.
 pub enum Task<'a> {
     Run(Program),
+    /// Run a command in a running session, or open a shell if it is empty. The text is the name of the session.
+    Exec(&'a [OsString], Option<&'a str>),
     /// Show the running sessions.
     List,
     /// Make a port available, maybe only for this session. The text is the name of the session.
@@ -283,6 +304,10 @@ impl Cli {
             "--name is only for a session that starts"
         );
         let words = match &self.start {
+            Start::Exec { vm, command } => {
+                self.refuse_profile("exec")?;
+                return Ok(Task::Exec(command, vm.as_deref()));
+            }
             Start::List => {
                 self.refuse_profile("list")?;
                 return Ok(Task::List);
@@ -318,16 +343,13 @@ impl Cli {
             self.refuse_profile(&name.to_string_lossy())?;
         }
         // All profiles start the same agent, because there is only one.
-        let program: &[&str] = if is_agent {
-            &["claude"]
+        let mut command = if is_agent {
+            vec!["claude".into()]
         } else {
-            &["bash", "--login"]
+            shell()
         };
-        let program = program.iter().map(OsString::from);
-        Ok(Task::Run(Program {
-            is_agent,
-            command: program.chain(arguments.iter().cloned()).collect(),
-        }))
+        command.extend(arguments.iter().cloned());
+        Ok(Task::Run(Program { is_agent, command }))
     }
 
     /// The user could believe that the profile has an effect.
@@ -373,6 +395,37 @@ mod tests {
         };
         assert!(is_agent);
         assert_eq!(command, ["claude", "--memory", "1G", "--", "--help", ""]);
+    }
+
+    #[test]
+    fn everything_after_the_command_of_exec_belongs_to_it() {
+        for (args, name, command) in [
+            (&[] as &[&str], None, &[] as &[&str]),
+            (&["--vm", "a"], Some("a"), &[]),
+            (&["--vm=a", "make", "test"], Some("a"), &["make", "test"]),
+            (&["make", "--vm", "a"], None, &["make", "--vm", "a"]),
+            (&["make", "--help", "-h"], None, &["make", "--help", "-h"]),
+            (&["make", "--", "", "-x"], None, &["make", "--", "", "-x"]),
+            (&["--", "--vm", "a"], None, &["--vm", "a"]),
+            (&["exec", "exec"], None, &["exec", "exec"]),
+        ] {
+            let cli = parse(&[&["exec"], args].concat()).unwrap();
+            let Task::Exec(found, session) = cli.task().unwrap() else {
+                panic!("{args:?}");
+            };
+            assert_eq!(
+                (found, session),
+                (
+                    &command.iter().map(OsString::from).collect::<Vec<_>>()[..],
+                    name
+                )
+            );
+        }
+        let error = parse(&["exec", "--help"]).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::DisplayHelp);
+        for wrong in [&["exec", "--wrong"] as &[&str], &["exec", "--vm"]] {
+            assert!(parse(wrong).is_err());
+        }
     }
 
     #[test]
@@ -505,7 +558,7 @@ mod tests {
             assert!(cli.task().is_ok());
         }
         assert!(parse(&["--name", "A", "shell"]).is_err());
-        for command in ["list", "config", "cache", "projects", "doctor"] {
+        for command in ["exec", "list", "config", "cache", "projects", "doctor"] {
             let cli = parse(&["--name", "a", command]).unwrap();
             assert!(cli.task().is_err(), "{command}");
         }
@@ -577,7 +630,9 @@ mod tests {
             assert_eq!(profile(&args), Some(("work".into(), false)));
             assert!(parse(&args).unwrap().task().is_ok());
         }
-        for command in ["list", "cache", "projects", "doctor", "claude", "work"] {
+        for command in [
+            "exec", "list", "cache", "projects", "doctor", "claude", "work",
+        ] {
             let cli = parse(&["--profile", "work", command]).unwrap();
             let error = cli.task().err().unwrap().to_string();
             assert!(error.contains(&format!("not for '{command}'")), "{error}");

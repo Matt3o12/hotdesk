@@ -21,6 +21,7 @@ hotdesk-control.workspace = true
 hotdesk-dev-shell.workspace = true
 hotdesk-dialog.workspace = true
 hotdesk-docker.workspace = true
+hotdesk-exec.workspace = true
 hotdesk-files.workspace = true
 hotdesk-folders.workspace = true
 hotdesk-git.workspace = true

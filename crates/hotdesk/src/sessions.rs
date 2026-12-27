@@ -40,7 +40,8 @@ fn find<'a>(sessions: &'a [Contact], home: &Path) -> Result<&'a Contact> {
     let names: Vec<_> = found.iter().map(|one| one.session.name.as_str()).collect();
     match &found[..] {
         [] => bail!(
-            "no session of {} is running. 'hotdesk list' shows the others, and --vm chooses one of them",
+            "no session of {} is running. 'hotdesk list' shows the others, and --vm chooses one of them. \
+             A session that is still being prepared cannot be joined yet",
             project.display()
         ),
         [one] => Ok(one),

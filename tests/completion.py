@@ -121,6 +121,8 @@ def main():
             ("hotdesk do", "doctor"),
             ("hotdesk li", "list"),
             ("hotdesk for", "forward"),
+            ("hotdesk ex", "exec"),
+            ("hotdesk exec --v", "--vm"),
             ("hotdesk forward --v", "--vm"),
             ("hotdesk --na", "--name"),
             ("hotdesk doctor --c", "--config"),
