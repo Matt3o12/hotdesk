@@ -58,8 +58,13 @@
             inherit vm-image;
             guestPkgs = import nixpkgs {
               system = guests.${system};
-              # The tests run the real one. Nothing else in this flake is unfree.
-              config.allowUnfreePredicate = package: lib.getName package == "claude-code";
+              # The tests run the real ones. Nothing else in this flake is unfree.
+              config.allowUnfreePredicate =
+                package:
+                lib.elem (lib.getName package) [
+                  "antigravity-cli"
+                  "claude-code"
+                ];
             };
           };
         }

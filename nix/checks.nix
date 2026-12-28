@@ -71,6 +71,7 @@ in
         export HOME=$TMPDIR HOTDESK=${hotdesk}/bin/hotdesk
         # Only the tests with VMs need them.
         export HOTDESK_E2E_CLAUDE=/missing HOTDESK_E2E_CLAUDE_SERVER=/missing HOTDESK_E2E_PACKAGE=/missing
+        export HOTDESK_E2E_ANTIGRAVITY=/missing HOTDESK_E2E_ANTIGRAVITY_FILES=/missing
         python3 tests/configuration.py
       '';
 

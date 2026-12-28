@@ -44,6 +44,13 @@ let
     printf '#!%s\necho "skill runs"\n' "$SHELL" > $out/scripts/run
     chmod +x $out/scripts/run
   '';
+  # The same for Antigravity
+  antigravityFiles = runCommand "hotdesk-e2e-antigravity" { } ''
+    mkdir -p $out/skills
+    echo 'a rule from the store' > $out/AGENTS.md
+    echo '{ "modelProvider": "gemini" }' > $out/settings.json
+    ln -s ${skill} $out/skills/from-the-store
+  '';
   server = callPackage ./e2e-claude-server.nix { inherit (guestPkgs) claude-code; };
 
   # Stand-ins for a package with an agent. They depend on something that neither the image nor the host has.
@@ -62,6 +69,7 @@ let
       ln -s ${pkgs.hello}/bin/hello $out/bin/other
       printf '#!%s\ncat ${dependency}; ${pkgs.hello}/bin/hello "$@"\n' ${pkgs.runtimeShell} > $out/bin/claude
       chmod +x $out/bin/claude
+      ln -s claude $out/bin/agy
     '';
 in
 writeShellApplication {
@@ -75,6 +83,9 @@ writeShellApplication {
     export HOTDESK=${lib.getExe hotdesk} HOTDESK_E2E_IMAGE=${vm-image}
     export HOTDESK_E2E_TOOLS=${hotdesk.tools} HOTDESK_E2E_CLAUDE=${files}
     export HOTDESK_E2E_CLAUDE_SERVER=${server}
+    export HOTDESK_E2E_ANTIGRAVITY=${guestPkgs.antigravity-cli.src}
+    export HOTDESK_E2E_ANTIGRAVITY_VERSION=${guestPkgs.antigravity-cli.version}
+    export HOTDESK_E2E_ANTIGRAVITY_FILES=${antigravityFiles}
     export HOTDESK_E2E_PACKAGE=${agents.package} HOTDESK_E2E_PACKAGE_OF_HOST=${agents.ofHost}
     ${lib.optionalString stdenv.hostPlatform.isDarwin ''
       # The one without hotdesk's patches

@@ -1,5 +1,6 @@
-# A stand-in for Claude's API, for use inside a VM. It stores every request in a folder and answers
-# with "pong". If the last message is "run: COMMAND" or "read: PATH", it asks Claude to do this first.
+# A stand-in for Claude's API and the Gemini API, for use inside a VM. It stores every request in a folder and
+# answers with "pong". If the last message is "run: COMMAND", or "read: PATH" for Claude, it asks the agent to do this
+# first.
 use strict;
 use warnings;
 use IO::Socket::INET;
@@ -9,7 +10,7 @@ my $server = IO::Socket::INET->new(
     LocalAddr => "127.0.0.1", LocalPort => $port, Listen => 50, ReuseAddr => 1) or die "listen: $@";
 mkdir $folder or die "$folder: $!";
 
-sub answer {
+sub claude {
     my ($body) = @_;
     # The last message is the last one in the text. Results of a command come after it.
     my ($verb, $argument) = $body =~ /.*"(run|read): ((?:[^"\\]|\\.)*)"/s;
@@ -35,6 +36,19 @@ sub answer {
     return join "", map { "event: $_->[0]\ndata: {\"type\":\"$_->[0]\",$_->[1]}\n\n" } @events;
 }
 
+sub gemini {
+    my ($body) = @_;
+    my $part = '{"text":"pong"}';
+    # Antigravity puts marks around what the user has said.
+    if ($body =~ /.*USER_REQUEST\\u003e\\nrun: (.*?)\\n\\u003c/s && substr($body, $+[0]) !~ /"functionResponse"/) {
+        $part = '{"functionCall":{"name":"run_command","args":'
+            . "{\"CommandLine\":\"$1\",\"WaitMsBeforeAsync\":10000,\"toolSummary\":\"run\"}}}";
+    }
+    return "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[$part]},"
+        . '"finishReason":"STOP","index":0}],"usageMetadata":{"promptTokenCount":1,'
+        . "\"candidatesTokenCount\":1,\"totalTokenCount\":2}}\r\n\r\n";
+}
+
 my $count = 0;
 $SIG{CHLD} = "IGNORE";
 while (my $client = $server->accept) {
@@ -49,16 +63,19 @@ while (my $client = $server->accept) {
             $length = $1 if $header =~ /^content-length: *(\d+)/i;
         }
         read $client, my ($body), $length;
-        my $is_message = $request =~ m{^POST /v1/messages[? ]};
-        my $kind = $is_message ? "message" : "other";
+        my $answer =
+            $request =~ m{^POST /v1/messages[? ]} ? \&claude
+            : $request =~ m{^POST /v1beta/models/[^ ]+:streamGenerateContent} ? \&gemini
+            : undef;
+        my $kind = $answer ? "message" : "other";
         my $name = sprintf "%s/%s-%03d-%d", $folder, $kind, $count, $number++;
         open my $file, ">", $name or die;
         print $file $request, "\n", $body;
         close $file;
-        my ($type, $answer) =
-            $is_message ? ("text/event-stream", answer($body)) : ("application/json", "{}");
+        my ($type, $text) =
+            $answer ? ("text/event-stream", $answer->($body)) : ("application/json", "{}");
         print $client "HTTP/1.1 200 OK\r\nContent-Type: $type\r\n",
-            "Content-Length: ", length $answer, "\r\n\r\n", $answer;
+            "Content-Length: ", length $text, "\r\n\r\n", $text;
         $client->flush;
     }
     exit;

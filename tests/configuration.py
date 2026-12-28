@@ -139,7 +139,7 @@ class ConfigurationLimits(WithoutVm):
             ("claude", "the profile 'claude' is disabled"),
             ("wrok", "there is no profile named 'wrok'"),
         ):
-            message += ". Available are: work"
+            message += ". Available are: antigravity, work"
             with self.subTest(name):
                 refuse(
                     f"{message}. Commands are: shell, bash, exec, list, forward, config, cache, projects, doctor",

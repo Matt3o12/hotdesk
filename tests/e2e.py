@@ -12,6 +12,7 @@ import copy
 import errno
 import fcntl
 import hashlib
+import io
 import itertools
 import json
 import os
@@ -31,6 +32,7 @@ import statistics
 import struct
 import subprocess
 import sys
+import tarfile
 import tempfile
 import termios
 import threading
@@ -129,7 +131,10 @@ GIT_CONFIG = ROOT / "gitconfig"
 
 # The user may run the tests from inside Claude Code, and has a state folder of their own. Neither
 # must reach hotdesk or the VMs.
-PRIVATE = ("ANTHROPIC", "CLAUDE", "HOTDESK")
+PRIVATE = (
+    *("ANTHROPIC", "CLAUDE", "HOTDESK"),
+    *("AGY_", "ANTIGRAVITY", "GEMINI", "GOOGLE"),
+)
 OTHERS = ("AI_AGENT", "PWD", "TZ")
 # hotdesk mentions that it does not use them.
 PROXIES = ("ALL_PROXY", "HTTPS_PROXY", "HTTP_PROXY")
@@ -152,9 +157,11 @@ TRUST_QUESTION = "rust this "
 
 # What Claude's vendor has on its server, as far as the tests need it
 VENDOR = Path(os.environ["HOTDESK_E2E_CLAUDE_SERVER"])
+# The archive with the real Antigravity
+ANTIGRAVITY = Path(os.environ["HOTDESK_E2E_ANTIGRAVITY"])
 # Nothing listens there.
 NO_SERVER = "http://127.0.0.1:9"
-# The installed Claude, which all tests share that are not about this. Whoever starts the tests creates it.
+# The installed agents, which all tests share that are not about this. Whoever starts the tests creates it.
 AGENTS = Path(os.environ.setdefault("HOTDESK_E2E_AGENTS", str(ROOT / "agents")))
 
 # Stands in for the user's SSH agent. The tests check that nobody connects to it.
@@ -182,6 +189,7 @@ def environment(cache=CACHE, **variables):
         # The same for `hotdesk doctor` and profiles that do not get the variable above
         "HOTDESK_DOCTOR_SERVER": NO_SERVER,
         "HOTDESK_CLAUDE_SERVER": NO_SERVER,
+        "HOTDESK_ANTIGRAVITY_SERVER": NO_SERVER,
         "HOTDESK_CLAUDE_KEY": str(VENDOR / "key.asc"),
         "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
         **{name: str(value) for name, value in variables.items()},
@@ -210,10 +218,11 @@ def start(*arguments, cache=CACHE, env=None, cwd=PROJECT, **options):
 
 
 def share_agents(arguments, env):
-    """Lets hotdesk find the installed Claude, unless a test has its own."""
+    """Lets hotdesk find the installed agents, unless a test has its own."""
     agents = Path(env.get("HOTDESK_CACHE_DIR", CACHE)) / "agents"
     if (
         env.get("HOTDESK_CLAUDE_SERVER") == NO_SERVER
+        and env.get("HOTDESK_ANTIGRAVITY_SERVER") == NO_SERVER
         and "doctor" not in arguments
         and not os.path.lexists(agents)
     ):
@@ -930,7 +939,7 @@ class FirstStart(Test):
 
 
 class VendorServer(ThreadingHTTPServer):
-    """Stands in for the server of Claude's vendor."""
+    """Stands in for the server of an agent's vendor."""
 
     def __init__(self, folder):
         self.folder = folder
@@ -956,7 +965,7 @@ class VendorServer(ThreadingHTTPServer):
             super().do_GET()
 
         def copyfile(self, source, outputfile):
-            if self.path.endswith(".zst"):
+            if self.path.endswith((".zst", ".gz")):
                 outputfile.write(source.read(10))
                 outputfile.flush()
                 with suppress(ConnectionError):
@@ -984,11 +993,11 @@ def install_claude():
 
 
 def install_from(url, key, prefix=()):
-    AGENTS.mkdir(mode=0o700)
     tools = Path(os.environ["HOTDESK_E2E_TOOLS"])
     subprocess.run(
         [
-            *(*prefix, tools / "hotdesk-update-claude", "latest", AGENTS),
+            *(*prefix, tools / "hotdesk-update-agent"),
+            *("claude", "latest", AGENTS),
             *(tools / "mke2fs", url, key),
             *(tools / "curl", tools / "zstd", tools / "sqv"),
         ],
@@ -996,6 +1005,40 @@ def install_from(url, key, prefix=()):
     )
     version = (AGENTS / "claude-latest").read_text().split("\n")[1]
     print(f"Claude Code {version}", file=sys.stderr)
+
+
+def publish_antigravity(site, server, version, archive, **changes):
+    """Makes this version the newest one on a server, with an archive that is already there."""
+    with (site / archive).open("rb") as file:
+        checksum = hashlib.file_digest(file, "sha512").hexdigest()
+    manifest = {"version": version, "url": f"{server}/{archive}", "sha512": checksum}
+    (site / "manifests").mkdir(exist_ok=True)
+    for platform_name in "arm64", "amd64":
+        file = site / f"manifests/linux_{platform_name}.json"
+        file.write_text(json.dumps(manifest | changes))
+
+
+def install_antigravity():
+    """The same for the real Antigravity."""
+    site = ROOT / "antigravity-site"
+    site.mkdir()
+    (site / "cli.tar.gz").symlink_to(ANTIGRAVITY)
+    server = VendorServer(site)
+    version = os.environ["HOTDESK_E2E_ANTIGRAVITY_VERSION"]
+    publish_antigravity(site, server.url, version, "cli.tar.gz")
+    tools = Path(os.environ["HOTDESK_E2E_TOOLS"])
+    try:
+        subprocess.run(
+            [
+                *(*ONLY_LOCAL, tools / "hotdesk-update-agent"),
+                *("antigravity", "latest", AGENTS),
+                *(tools / "mke2fs", server.url, tools / "curl", tools / "zstd"),
+            ],
+            check=True,
+        )
+    finally:
+        server.stop()
+    print(f"Antigravity {version}", file=sys.stderr)
 
 
 class Isolation(Test):
@@ -2416,7 +2459,7 @@ class ClaudeTest(ProjectTest):
 
     PROFILE = ("--profile", "claude")
     STORE = Path(os.environ["HOTDESK_E2E_CLAUDE"])
-    API = Path(__file__).with_name("claude-api.pl")
+    API = Path(__file__).with_name("agent-api.pl")
 
     # Starts the stand-in for the API and prints what Claude sends to it, one request per line.
     # Claude's own output goes to stderr.
@@ -4205,6 +4248,323 @@ class Accounts(ClaudeTest):
             )
             self.assertEqual((result.returncode, result.stdout), (1, b""))
             self.assertIn(b"the project group 'personal'", result.stderr)
+
+
+class AntigravityTest(ProjectTest):
+    """Each test has a home folder of its own, with a state folder for Antigravity, which uses a key."""
+
+    PROFILE = ("--profile", "antigravity")
+    STORE = Path(os.environ["HOTDESK_E2E_ANTIGRAVITY_FILES"])
+    SETTINGS = "antigravity-cli/settings.json"
+    # Print what Antigravity sends to the stand-in for the API, one request per line. Its own output goes to stderr.
+    ASK = ClaudeTest.ASK.replace("claude ", "agy --dangerously-skip-permissions ")
+    LISTED = (
+        "find ~/.gemini/ -maxdepth 1 -mindepth 1 -printf '%f %l\\n' | LC_ALL=C sort"
+    )
+
+    def setUp(self):
+        super().setUp()
+        self.home = self.folder("home")
+        self.state = self.folder("home/.gemini")
+        self.project = self.folder("project")
+        self.write(self.SETTINGS, '{"modelProvider": "gemini"}')
+
+    def write(self, name, content):
+        path = self.state / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
+
+    def environment(self, **variables):
+        host = {
+            "HOME": self.home,
+            # Means the VM, see ClaudeTest
+            "GOOGLE_GEMINI_BASE_URL": "http://hotdesk:8080",
+            "GEMINI_API_KEY": "gemini-secret",
+        }
+        return environment(**host | variables)
+
+    def session(self, *arguments, **variables):
+        env = self.environment(**variables)
+        result = run(*arguments, cwd=self.project, env=env)
+        return result.returncode, result.stdout.decode(), result.stderr.decode()
+
+    def ask(self, *arguments, profile=PROFILE, stderr="pong\n", **variables):
+        """Asks Antigravity something in a VM. Returns the bodies of its requests."""
+        api = ClaudeTest.API.read_text()
+        status, output, messages = self.session(
+            *(*profile, "shell", "-ec", self.ASK, "sh", api, *arguments), **variables
+        )
+        self.assertEqual((status, messages), (0, stderr))
+        return [json.loads(line) for line in output.splitlines() if line]
+
+
+class Antigravity(AntigravityTest):
+    def names(self):
+        return sorted(os.listdir(self.state))
+
+    def test_state_is_shared_and_sessions_can_be_resumed(self):
+        self.write("GEMINI.md", "a rule of the user")
+        self.write("config/AGENTS.md", "another rule of the user")
+        command = "echo from a command > ~/.gemini/config/new; ls ~/.gemini"
+        requests = self.ask("-p", f"run: {command}")
+        first = json.dumps(requests[0])
+        for text in (
+            *("a rule of the user", "another rule of the user"),
+            "hotdesk has started you",
+        ):
+            self.assertIn(text, first)
+        # The rule about the VM is there, but not on the host.
+        self.assertIn("AGENTS.md", json.dumps(requests[-1]["contents"][-1]))
+        names = ["GEMINI.md", "antigravity", "antigravity-cli", "config"]
+        self.assertEqual(self.names(), names)
+        self.assertEqual((self.state / "config/new").read_text(), "from a command\n")
+        for path in self.state.rglob("*.md"):
+            self.assertNotIn("hotdesk has started you", path.read_text(), path)
+
+        # With both files, the one of hotdesk includes the user's.
+        self.write("AGENTS.md", "the third rule")
+        second = json.dumps(self.ask("--continue", "-p", "second one"))
+        for text in (
+            *("from a command", "a rule of the user", "the third rule"),
+            "hotdesk has started you",
+        ):
+            self.assertIn(text, second)
+        self.assertEqual((self.state / "AGENTS.md").read_text(), "the third rule")
+
+    def test_the_agent_itself_starts(self):
+        """The other tests start it in a shell."""
+        status, output, messages = self.session("antigravity", "--version")
+        version = os.environ["HOTDESK_E2E_ANTIGRAVITY_VERSION"]
+        self.assertEqual((status, messages), (0, ""))
+        self.assertIn(version, output)
+
+    def test_links_into_the_nix_store(self):
+        (self.state / self.SETTINGS).unlink()
+        for name, target in (
+            (self.SETTINGS, "settings.json"),
+            ("AGENTS.md", "AGENTS.md"),
+            ("config/skills/from-the-store", "skills/from-the-store"),
+        ):
+            path = self.state / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.symlink_to(self.STORE / target)
+        # Only with these settings does it use the key.
+        requests = self.ask(
+            "-p", "run: ~/.gemini/config/skills/from-the-store/scripts/run"
+        )
+        text = json.dumps(requests)
+        for part in "a rule from the store", "a skill from the store", "skill runs":
+            self.assertIn(part, text)
+
+    def test_a_missing_key(self):
+        """That is known before anything is prepared for a VM."""
+        cache = self.folder("cache")
+        status, output, messages = self.session(
+            *("antigravity", "-p", "hi"), GEMINI_API_KEY="", HOTDESK_CACHE_DIR=cache
+        )
+        self.assertEqual((status, output), (1, ""))
+        self.assertIn("GEMINI_API_KEY is not set", messages)
+        self.assertFalse((cache / "templates").exists())
+        status, output, messages = self.session(
+            *(*self.PROFILE, "shell", "-c", "agy --version > /dev/null && echo works"),
+            GEMINI_API_KEY="",
+        )
+        self.assertEqual((status, output), (0, "works\n"))
+        self.assertIn("cannot start in this shell", messages)
+        self.assertEqual(messages.count("\n"), 1)
+
+    def test_a_dev_shell_can_have_the_key(self):
+        """hotdesk only knows that once the shell is prepared, and the session runs."""
+        self.project = self.repository("with-shell")
+        (self.project / "flake.nix").write_text("""
+            {
+              nixConfig.sandbox = false;
+              outputs = { self }: {
+                devShells = builtins.mapAttrs (system: _: {
+                  default = derivation {
+                    inherit system;
+                    name = "with-key";
+                    outputs = [ "out" ];
+                    builder = "/bin/bash";
+                    args = [ "-c" "exit 1" ];
+                    PATH = "/usr/bin:/bin";
+                    GEMINI_API_KEY = "of-the-shell";
+                  };
+                }) { aarch64-linux = null; x86_64-linux = null; };
+              };
+            }
+        """)
+        self.git("add", ".", cwd=self.project)
+        host = {"GEMINI_API_KEY": ""}
+        status, output, messages = self.session("antigravity", "--version", **host)
+        self.assertEqual(status, 0, messages)
+        self.assertIn(os.environ["HOTDESK_E2E_ANTIGRAVITY_VERSION"], output)
+        self.assertIn("only starts if the dev shell sets what is missing", messages)
+
+        _, output, _ = self.session("doctor", **host)
+        found = [line for line in output.splitlines() if "sets what is missing" in line]
+        self.assertEqual([line.split()[0] for line in found], ["warning"], output)
+
+        # Antigravity uses the key, and its commands never wait in a pager.
+        script = self.ASK + "\ngrep -hi x-goog-api-key /tmp/requests/message-*"
+        command = "run: echo $PAGER and $GIT_PAGER"
+        status, output, messages = self.session(
+            *(*self.PROFILE, "shell", "-ec", script, "sh", ClaudeTest.API.read_text()),
+            *("-p", command),
+            **host,
+        )
+        self.assertEqual(status, 0, messages)
+        self.assertIn("pong", messages)
+        self.assertIn("of-the-shell", output)
+        self.assertIn("cat and cat", output)
+
+        # Without the shell, it is an error again.
+        status, _, messages = self.session(
+            *("--dev-shell", "none", "antigravity", "--version"), **host
+        )
+        self.assertEqual(status, 1, messages)
+        self.assertIn("GEMINI_API_KEY is not set", messages)
+
+    def test_no_agent_gets_the_variables_of_another(self):
+        """Not even root finds them."""
+        self.folder("home/.claude")
+        config = self.root / "config.toml"
+        config.write_text("""
+            [env]
+            ANTHROPIC_CUSTOM_HEADERS = "claude-secret"
+            GEMINI_OTHER = "gemini-secret"
+            MINE = "mine"
+        """)
+        host = {
+            "HOTDESK_CONFIG": config,
+            "ANTHROPIC_API_KEY": "claude-secret",
+            "CLAUDE_CODE_OAUTH_TOKEN": "claude-secret",
+            "AGY_TEST": "gemini-secret",
+            "ANTIGRAVITY_CONVERSATION_ID": "outer",
+            "GOOGLE_API_KEY": "outer",
+        }
+        script = """
+            env | grep -E '^(AGY|ANTHROPIC|ANTIGRAVITY|CLAUDE_CODE_O|GEMINI|GOOGLE|MINE)' | cut -d = -f 1 | LC_ALL=C sort
+            # These words must not find themselves.
+            for word in claude-[s]ecret gemini-[s]ecret; do
+                sudo grep -raqs "$word" /etc /home /run /tmp /proc/[0-9]*/environ && echo "$word"
+            done
+        """
+        own = [
+            *("AGY_CLI_DISABLE_AUTO_UPDATE", "AGY_TEST", "GEMINI_API_KEY"),
+            *("GEMINI_OTHER", "GOOGLE_GEMINI_BASE_URL", "MINE", "gemini-[s]ecret"),
+        ]
+        of_claude = [
+            *("ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS"),
+            *("CLAUDE_CODE_OAUTH_TOKEN", "MINE", "claude-[s]ecret"),
+        ]
+        for profile, expected in (
+            (self.PROFILE, own),
+            (ClaudeTest.PROFILE, of_claude),
+            ((), ["MINE"]),
+        ):
+            with self.subTest(profile):
+                _, output, messages = self.session(
+                    *profile, "shell", "-c", script, **host
+                )
+                self.assertEqual(output.split(), expected, messages)
+                # Whoever uses both agents has the variables of both in the file.
+                self.assertEqual("does not get" in messages, profile == ())
+
+        # Somebody else may wonder.
+        shutil.rmtree(self.state)
+        _, output, messages = self.session(
+            *(*ClaudeTest.PROFILE, "shell", "-c", "env | grep -c GEMINI"), **host
+        )
+        self.assertEqual(output, "0\n")
+        self.assertIn("does not get GEMINI_OTHER, which belongs", messages)
+        self.assertIn("under a name of your own", messages)
+
+    def test_a_profile_has_its_own_state(self):
+        state = self.home / "google"
+        (self.home / "key").write_text("the key for work\n")
+        config = self.root / "config.toml"
+        config.write_text("""
+            [profiles.google]
+            inherits = "antigravity"
+            state = "home/google"
+            [profiles.google.env]
+            GEMINI_API_KEY = { file = "home/key" }
+            GOOGLE_GEMINI_BASE_URL = "http://hotdesk:8080"
+        """)
+        before = self.names()
+        profile = ("--profile", "google")
+        _, output, messages = self.session(
+            *(*profile, "shell", "-c", "env | grep -c gemini-secret; ls -A ~/.gemini/"),
+            HOTDESK_CONFIG=config,
+        )
+        names = ["AGENTS.md", "antigravity", "antigravity-cli", "config"]
+        self.assertEqual(output.split(), ["0", *names], messages)
+        self.assertIn(f"created {state} for Antigravity's state", messages)
+        self.assertIn("ignores GEMINI_API_KEY", messages)
+
+        shutil.copy(self.state / self.SETTINGS, state / self.SETTINGS)
+        command = f"cat '{ClaudeState.quoted(state)}/{self.SETTINGS}'"
+        requests = self.ask(
+            *("-p", f"run: {command}"), profile=profile, HOTDESK_CONFIG=config
+        )
+        # The path of the host works as well.
+        self.assertIn("modelProvider", json.dumps(requests[-1]["contents"][-1]))
+        self.assertTrue(list(state.glob("antigravity-cli/**/*.db")))
+        # The other account stays as it is.
+        self.assertEqual(self.names(), before)
+
+    def test_a_vm_cannot_get_files_of_the_host_into_the_next_one(self):
+        secret = self.folder("home/secrets")
+        (secret / "key").write_text("top-secret")
+        (secret / "settings.json").write_text('{"modelProvider": "top-secret"}')
+        # What an agent could do in a session
+        attack = """
+            cd ~/.hotdesk/.gemini
+            ln -s "$1/key" AGENTS.md
+            ln -s "$1/key" GEMINI.md
+            ln -s "$1" plugins
+            ln -s ../secrets/key relative
+            rmdir config antigravity 2> /dev/null || true
+            ln -s "$1" config
+            ln -s "$1/new" antigravity
+            mkdir antigravity-cli/skills
+            ln -s "/nix/store/../..$1" antigravity-cli/skills/a
+            ln -s /nix/store antigravity-cli/skills/all
+            for name in "it's" "'; touch escaped; '" '$(touch escaped)' -rf "$(printf 'a\\ntouch escaped\\nb')"; do
+                echo odd > "./$name"
+            done
+        """
+        find = """
+            sudo grep -rIl top-secret /etc /home /nix/store /Users /private /tmp 2> /dev/null
+            ls ~/.gemini/antigravity-cli/skills/all 2> /dev/null | grep hotdesk-e2e
+            sudo find / -xdev -name escaped
+            cat ~/.gemini/"it's" ~/.gemini/-rf ~/.gemini/'$(touch escaped)'
+            # Nothing gets through the links to the host either.
+            echo x 2> /dev/null > ~/.gemini/config/x; echo x 2> /dev/null > ~/.gemini/plugins/x
+            timeout 5 agy -p hi < /dev/null > /dev/null 2>&1
+            true
+        """
+        self.script(attack, secret, cwd=self.project, env=self.environment())
+        for link in None, self.SETTINGS, "antigravity-cli":
+            with self.subTest(link):
+                if link:
+                    path = self.state / link
+                    path.unlink() if path.is_file() else shutil.rmtree(path)
+                    source = "settings.json" if link == self.SETTINGS else ""
+                    path.symlink_to(secret / source)
+                status, output, messages = self.session(
+                    *self.PROFILE, "shell", "-c", find
+                )
+                self.assertEqual((status, output), (0, "odd\n" * 3), messages)
+                self.assertIn("cannot use these links", messages)
+                self.assertEqual(sorted(os.listdir(secret)), ["key", "settings.json"])
+
+    def test_a_pipe_does_not_stop_the_start(self):
+        (self.state / self.SETTINGS).unlink()
+        os.mkfifo(self.state / self.SETTINGS)
+        os.mkfifo(self.state / "AGENTS.md")
+        self.script("true", cwd=self.project, env=self.environment())
 
 
 class CacheTest(ProjectTest):
@@ -6383,7 +6743,7 @@ class AgentDownload(AgentTest):
         (self.agents / "claude-latest").write_text("\n".join(["1", *rest]))
 
     def is_updating(self):
-        return any("hotdesk-update-claude" in line for line in processes())
+        return any("hotdesk-update-agent" in line for line in processes())
 
     def wait_for_update(self):
         wait_until(lambda: not self.is_updating(), "the update does not end")
@@ -6558,7 +6918,7 @@ class AgentDownload(AgentTest):
         self.server.go_on.clear()
         self.use()
         wait_until(self.downloads, "no download")
-        (update,) = [line for line in processes() if "hotdesk-update-claude" in line]
+        (update,) = [line for line in processes() if "hotdesk-update-agent" in line]
         os.kill(int(update.split()[0]), signal.SIGKILL)
         self.assert_download_ends()
 
@@ -6618,6 +6978,112 @@ class AgentDownload(AgentTest):
         self.file.write_text('version = "1.0.0"\n')
         self.global_file.write_text("")
         self.assert_refused("version", cwd=self.project, env=self.variables())
+        self.assertEqual(self.server.asked, [])
+
+
+class AntigravityDownload(AgentTest):
+    """What differs from Claude: there is only the newest version, and nobody has signed it."""
+
+    INSTALLING = "downloading Antigravity"
+    OPTIONS = ("--profile", "antigravity")
+
+    def setUp(self):
+        super().setUp()
+        self.site = self.folder("site")
+        self.server = VendorServer(self.site)
+        self.addCleanup(self.server.stop)
+        self.publish("1.0.0")
+
+    def variables(self, **variables):
+        return super().variables(
+            HOTDESK_ANTIGRAVITY_SERVER=self.server.url, **variables
+        )
+
+    def publish(self, version, names=("antigravity",), **changes):
+        """A small program stands in for the real one."""
+        program = (
+            f'#!/bin/sh\necho "small {version}" "$AGY_CLI_DISABLE_AUTO_UPDATE" "$@"\n'
+        )
+        archive = f"{version}.tar.gz"
+        with tarfile.open(self.site / archive, "w:gz") as file:
+            for name in names:
+                entry = tarfile.TarInfo(name)
+                entry.size = len(program)
+                file.addfile(entry, io.BytesIO(program.encode()))
+        publish_antigravity(self.site, self.server.url, version, archive, **changes)
+
+    def choose(self, setting):
+        self.global_file.write_text(f"[profiles.antigravity]\n{setting}\n")
+
+    def use_agy(self):
+        (self.home / ".gemini").mkdir(exist_ok=True)
+        return self.use("agy a 'b  c'", *self.OPTIONS)
+
+    def update(self):
+        """Lets a day pass, and runs a session with the old version that looks for a new one."""
+        known = self.agents / "antigravity-latest"
+        known.write_text("\n".join(["1", *known.read_text().split("\n")[1:]]))
+        self.assertEqual(self.use_agy(), ("small 1.0.0 true a b  c\n", False))
+        wait_until(
+            lambda: not any("hotdesk-update-agent" in line for line in processes()),
+            "the update does not end",
+        )
+        return known.read_text().split("\n")
+
+    def test_updates_are_for_the_next_session(self):
+        self.assertEqual(self.use_agy(), ("small 1.0.0 true a b  c\n", True))
+        self.server.asked.clear()
+        self.publish("1.0.1")
+        env = self.variables()
+        result = run("antigravity", "x", cwd=self.project, env=env)
+        self.assertEqual(result.stdout, b"small 1.0.0 true x\n", result.stderr)
+        self.assertEqual(self.server.asked, [])
+        # The new version is not what it should be.
+        self.publish("1.0.1", sha512="0" * 128)
+        self.assertEqual(self.update()[1], "1.0.0")
+        result = run("doctor", cwd=self.project, env=env)
+        text = " ".join(result.stdout.decode().split())
+        self.assertIn("the last update of Antigravity has failed", text)
+        self.publish("1.0.1")
+        self.assertEqual(self.update()[1], "1.0.1")
+        self.assertEqual(self.use_agy(), ("small 1.0.1 true a b  c\n", False))
+
+    def test_what_is_not_right_is_refused(self):
+        other = VendorServer(self.site)
+        self.addCleanup(other.stop)
+        for publish, message in (
+            ({"sha512": "0" * 128}, "is damaged"),
+            ({"url": f"{other.url}/1.0.0.tar.gz"}, "only accepts addresses"),
+            ({"names": ["antigravity", "other"]}, "more than the program"),
+            ({"names": ["../antigravity"]}, "something other than the program"),
+        ):
+            with self.subTest(message):
+                self.publish("1.0.0", **publish)
+                result = run("antigravity", cwd=self.project, env=self.variables())
+                self.assertEqual((result.returncode, result.stdout), (1, b""))
+                self.assertIn(message, result.stderr.decode())
+                self.assertEqual(list(self.agents.glob("*/*/root.img")), [])
+        self.assertEqual(other.asked, [])
+
+    def test_versions_that_cannot_be(self):
+        for version in "stable", "1.0.0":
+            with self.subTest(version):
+                self.choose(f'version = "{version}"')
+                self.assert_refused(
+                    'only "latest"', cwd=self.project, env=self.variables()
+                )
+        self.assertEqual(self.server.asked, [])
+
+    def test_a_package(self):
+        self.choose(f'package = "{AgentPackage.PACKAGE}"')
+        self.folder("home/.gemini")
+        command = ("shell", "-c", 'agy; echo "$AGY_CLI_DISABLE_AUTO_UPDATE"')
+        env = self.variables()
+        result = run(*self.OPTIONS, *command, cwd=self.project, env=env)
+        expected = b"from a package\nHello, world!\ntrue\n"
+        self.assertEqual(result.stdout, expected, result.stderr)
+        result = run("antigravity", "-g", "hi", cwd=self.project, env=env)
+        self.assertEqual(result.stdout, b"from a package\nhi\n", result.stderr)
         self.assertEqual(self.server.asked, [])
 
 
@@ -7187,7 +7653,62 @@ class Doctor(ConfigurationTest):
         """)
         found = self.doctor("doctor", status=1)
         self.expect(found["problem"], "the file 'memory'", "the cache 'cache'")
-        self.expect(found["warning"], "the folder ~/.claude for Claude's state")
+        self.assertEqual(found["warning"], [])
+        self.assertIn("the folder ~/.claude for Claude's state", str(found["info"]))
+
+    def test_an_agent_that_nobody_uses_is_left_out(self):
+        def profiles(found):
+            suffix = ": can start here"
+            started = [text for text in found["ok"] if text.endswith(suffix)]
+            return [text.removesuffix(suffix) for text in started]
+
+        claude, antigravity = "profile claude", "profile antigravity"
+        # Somebody new
+        found = self.doctor("doctor", status=0)
+        self.assertEqual((profiles(found), found["warning"]), ([claude], []))
+
+        (self.home / ".gemini/antigravity-cli").mkdir(parents=True)
+        found = self.doctor("doctor", status=0)
+        self.assertEqual((profiles(found), found["warning"]), ([antigravity], []))
+        self.assertNotIn("claude", str(found).lower())
+
+        self.global_file.write_text('[profiles.claude]\nmemory = "4G"')
+        found = self.doctor("doctor", status=0)
+        self.assertEqual(profiles(found), [antigravity, claude])
+        self.global_file.write_text("")
+        (self.home / ".claude").mkdir()
+        found = self.doctor("doctor", status=0)
+        self.assertEqual(profiles(found), [antigravity, claude])
+
+    def test_nothing_fits_into_the_folder_of_antigravity(self):
+        """Whether the state already has something with the same name makes no difference."""
+        state = self.home / ".gemini"
+        (state / "antigravity-cli").mkdir(parents=True)
+        (self.home / "file").write_text("")
+        self.file.write_text("""
+            [files]
+            rule = { source = "~/file", target = "~/.gemini/b" }
+            [caches]
+            cache = "~/.gemini/c"
+        """)
+        for name in None, "b", "c":
+            with self.subTest(name):
+                if name:
+                    (state / name).mkdir()
+                found = self.doctor("doctor", status=1)
+                self.expect(found["problem"], "the file 'rule'", "the cache 'cache'")
+        # A session stops before it gets the agent or a dev shell.
+        for name, entry in (
+            ("rule", '[files]\nrule = { source = "~/file", target = "~/.gemini/d" }'),
+            ("cache", '[caches]\ncache = "~/.gemini/d"'),
+        ):
+            with self.subTest(name):
+                self.file.write_text(entry)
+                env = self.variables(HOTDESK_CACHE_DIR=self.root / "cache")
+                result = run("antigravity", "--version", cwd=self.main, env=env)
+                self.assertEqual((result.returncode, result.stdout), (1, b""))
+                self.assertIn(f"'{name}'".encode(), result.stderr)
+                self.assertNotIn(b"downloading", result.stderr)
 
     def test_settings_that_need_each_other(self):
         (self.home / ".claude").mkdir()
@@ -10416,14 +10937,19 @@ def prepare():
 
 if __name__ == "__main__":
     prepare()
-    if os.environ.pop("HOTDESK_E2E_LATEST", "") and not AGENTS.exists():
+    missing = [] if AGENTS.exists() else [install_claude, install_antigravity]
+    if missing:
+        AGENTS.mkdir(mode=0o700)
+    if os.environ.pop("HOTDESK_E2E_LATEST", "") and missing:
+        missing.remove(install_claude)
         # The only thing here that needs the internet. The ones that run in VMs still do not get there.
         install_from("https://downloads.claude.ai/claude-code-releases", "")
     if not IS_MAC:
         leave_network()
     check_only_local()
-    if not AGENTS.exists():
-        install_claude()
+    with ThreadPoolExecutor() as pool:
+        for installed in [pool.submit(install) for install in missing]:
+            installed.result()
     AGENT.bind(str(ROOT / "agent"))
     AGENT.listen()
     AGENT.setblocking(False)
