@@ -40,7 +40,7 @@ Persistent data is mostly scoped to a repository, so all of its worktrees share 
   [storage](storage/overview.md) on the host.
 - Projects do not need to know about hotdesk. A standard dev shell is all that is required.
 - An agent cannot raise its own limits. Nothing a VM can write may expand what the next VM is allowed to do,
-  unless you [accept the change](configuration/project-files.md#accepting-a-file).
+  unless you [accept the change](configuration/project-files.md#accepting-the-files).
   The [trust model](#trust-model) documents the known exceptions.
 - Nix builds everything hotdesk ships: the CLI, the kernel, and the VM image.
 - Platforms, agents, and extensions sit behind small interfaces so new ones can be added without changing the

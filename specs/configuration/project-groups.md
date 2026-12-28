@@ -47,6 +47,8 @@ hotdesk projects cleanup --dry            # show saved assignments for missing f
 hotdesk projects cleanup --force          # remove them
 ```
 
+`forget` and `cleanup` also apply to [accepted project files](project-files.md#how-answers-are-stored).
+
 These commands only manage saved answers; they cannot override rules defined in the configuration file.
 
 ## What counts

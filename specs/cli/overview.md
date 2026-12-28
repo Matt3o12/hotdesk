@@ -27,29 +27,30 @@ not count as a project.
 
 ## Commands
 
-| Command    | Purpose                                                                                               |
-| ---------- | ----------------------------------------------------------------------------------------------------- |
-| `shell`    | Open an interactive [shell](shell.md) instead of an agent                                             |
-| `exec`     | Run a command or a shell [in a running session](exec.md)                                              |
-| `list`     | Show running [sessions](sessions.md)                                                                  |
-| `forward`  | Forward a [port](../networking/forwarding/overview.md) from a running session to the host             |
-| `config`   | Show the resolved [configuration](../configuration/overview.md) and where each value came from        |
-| `cache`    | Inspect and delete [persistent project data](../storage/cleanup.md)                                   |
-| `state`    | Inspect and delete the [state](../agents/state.md) that agents keep for VMs only                      |
-| `projects` | Inspect and update [project group assignments](../configuration/project-groups.md#changing-an-answer) |
-| `doctor`   | [Check](doctor.md) the host and configuration without starting a VM                                   |
+| Command    | Purpose                                                                                                           |
+| ---------- | ----------------------------------------------------------------------------------------------------------------- |
+| `shell`    | Open an interactive [shell](shell.md) instead of an agent                                                         |
+| `exec`     | Run a command or a shell [in a running session](exec.md)                                                          |
+| `list`     | Show running [sessions](sessions.md)                                                                              |
+| `forward`  | Forward a [port](../networking/forwarding/overview.md) from a running session to the host                         |
+| `config`   | Show the resolved [configuration](../configuration/overview.md) and where each value came from                    |
+| `cache`    | Inspect and delete [persistent project data](../storage/cleanup.md)                                               |
+| `state`    | Inspect and delete the [state](../agents/state.md) that agents keep for VMs only                                  |
+| `projects` | Inspect and update what hotdesk [remembers about projects](../configuration/project-groups.md#changing-an-answer) |
+| `doctor`   | [Check](doctor.md) the host and configuration without starting a VM                                               |
 
 ## Options
 
-| Option                           | Meaning                                                                                              |
-| -------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `--memory`, `--cpus`             | Override the [VM size](../vm/overview.md#size)                                                       |
-| `--add-dir FOLDER`               | [Mount an extra host folder](../vm/mounts.md#other-folders) (repeatable; append `:ro` for read-only) |
-| `--dev-shell SHELL`              | Use a different [dev shell](../dev-shells/overview.md#choosing-a-shell), or `none`                   |
-| `--refresh-dev-shell`            | [Rebuild the dev shell](../dev-shells/preparing.md#when-a-shell-is-prepared-again) from scratch      |
-| `--docker`, `--kvm`, `--rosetta` | Enable an [extension](../extensions/overview.md)                                                     |
-| `--name NAME`                    | Set the [session name](sessions.md#names)                                                            |
-| `--profile NAME`                 | Use a profile [for a shell](shell.md#with-a-profile), or inspect its resolved settings with `config` |
+| Option                           | Meaning                                                                                                             |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `--memory`, `--cpus`             | Override the [VM size](../vm/overview.md#size)                                                                      |
+| `--add-dir FOLDER`               | [Mount an extra host folder](../vm/mounts.md#other-folders) (repeatable; append `:ro` for read-only)                |
+| `--dev-shell SHELL`              | Use a different [dev shell](../dev-shells/overview.md#choosing-a-shell), or `none`                                  |
+| `--refresh-dev-shell`            | [Rebuild the dev shell](../dev-shells/preparing.md#when-a-shell-is-prepared-again) from scratch                     |
+| `--docker`, `--kvm`, `--rosetta` | Enable an [extension](../extensions/overview.md)                                                                    |
+| `--accept-project-files`         | Accept the [project files](../configuration/project-files.md#without-a-terminal) for one session without a question |
+| `--name NAME`                    | Set the [session name](sessions.md#names)                                                                           |
+| `--profile NAME`                 | Use a profile [for a shell](shell.md#with-a-profile), or inspect its resolved settings with `config`                |
 
 Command-line options apply to a single session and take precedence over all
 [configuration sources](../configuration/overview.md#sources).

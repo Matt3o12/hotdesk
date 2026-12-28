@@ -43,7 +43,7 @@ optional, but a path specified via `HOTDESK_CONFIG` must exist. On Nix systems, 
 ### Project files
 
 A project can contain a `hotdesk.toml` for everybody and a `hotdesk.local.toml` for you alone. Either can also be in
-another place. hotdesk asks you to [accept them](project-files.md#accepting-a-file) before it uses them for the first time
+another place. hotdesk asks you to [accept them](project-files.md#accepting-the-files) before it uses them for the first time
 and after each change.
 
 ## Protection against agents

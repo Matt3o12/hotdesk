@@ -54,6 +54,6 @@ hotdesk doctor --config config.toml
 
 This validates a single file in isolation, always parsed as a
 [global configuration file](../configuration/overview.md#global-file). You can pass a project config file too,
-though `doctor` will not flag profiles or project groups that are disallowed in project files. Because the
+though `doctor` will not flag settings that are disallowed in project files, such as profiles. Because the
 check does not depend on the local host or whether referenced paths exist, it can run during builds or CI, even
 for a different target machine.
