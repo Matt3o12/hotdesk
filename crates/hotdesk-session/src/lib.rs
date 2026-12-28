@@ -81,9 +81,9 @@ const TUNNELS_SOCKET: &str = "tun.sock";
 /// With less, the system in the VM does not start reliably.
 const MIN_MEMORY_MIB: u64 = 128;
 
-/// From the start of the VM until the login has succeeded. Usually this takes less than half a
-/// second, but the host may be busy.
-const START_TIMEOUT: Duration = Duration::from_secs(30);
+/// From the start of the VM's process until the login has succeeded. Usually this takes less than a second, also on a busy
+/// computer, so something is wrong if it does not. Whatever can take longer has to happen before or after that.
+const START_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Size of the VM's disk. More than the host has is fine, because it only uses space for what
 /// is written.
@@ -571,9 +571,6 @@ impl Prestart {
         hotdesk_proxy::start(&folder.join("net.sock"), files.proxy)
             .context("cannot provide a network for the VM")?;
         let tunnels = Tunnels::listen(&folder.join(TUNNELS_SOCKET), files.ports)?;
-        *deadline = Instant::now() + START_TIMEOUT;
-        let mut run = self.run;
-        let console = Console::new(run.start_vm(&self.launch.command)?);
         let ports = match setup.newcomer {
             Some(_) => {
                 let way = Way {
@@ -597,6 +594,10 @@ impl Prestart {
             }
             None => None,
         };
+        // Everything before this can take as long as it needs.
+        *deadline = Instant::now() + START_TIMEOUT;
+        let mut run = self.run;
+        let console = Console::new(run.start_vm(&self.launch.command)?);
         let mut vm = Vm {
             console,
             run,

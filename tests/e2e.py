@@ -879,6 +879,25 @@ class Ending(Test):
                 self.assertIn(message, result.stderr)
                 self.assertIn(b"did not confirm", result.stderr)
 
+    @manual("a change of the limit for the start of a VM")
+    def test_a_vm_that_hangs_at_the_start_is_given_up(self):
+        process = start("shell", "-c", "true")
+        wait_until(lambda: any((run / "vm").exists() for run in runs()), "no VM")
+        (run,) = runs()
+        wait_until(lambda: (run / "vm").read_text().strip(), "no process")
+        begin = time.monotonic()
+        os.kill(int((run / "vm").read_text().split()[0]), signal.SIGSTOP)
+        _, stderr = process.communicate(timeout=TIMEOUT)
+        self.assertEqual(process.returncode, 1)
+        message = b"the VM was not ready within 20 seconds, it was still "
+        self.assertIn(message, stderr)
+        # It depends on the computer how far the VM has come by then.
+        doing = stderr.split(message)[1]
+        steps = b"booting", b"being set up", b"logging the user in"
+        self.assertTrue(doing.startswith(steps), stderr)
+        self.assertGreater(time.monotonic() - begin, 15)
+        self.assertEqual(processes(), [])
+
     def test_vm_that_does_not_start(self):
         # As with a broken image. Its own kernel command line is needed to find the disk.
         original = Path(os.environ["HOTDESK_E2E_IMAGE"])

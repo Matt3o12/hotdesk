@@ -121,7 +121,7 @@ impl Vm<'_> {
         while !self.console.is_ready() {
             self.wait(Some(deadline))?;
             if Instant::now() >= deadline {
-                return Err(self.timeout());
+                return Err(self.timeout("booting"));
             }
         }
         Ok(())
@@ -157,7 +157,7 @@ impl Vm<'_> {
             }
             self.wait(Some(deadline))?;
             if Instant::now() >= deadline {
-                return Err(self.timeout());
+                return Err(self.timeout("being set up"));
             }
         }
     }
@@ -421,7 +421,7 @@ impl Vm<'_> {
             // Whether the login has succeeded only matters when time is up.
             if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
                 if !login.exists() {
-                    return Err(self.timeout());
+                    return Err(self.timeout("logging the user in"));
                 }
                 deadline = None;
             }
@@ -454,9 +454,10 @@ impl Vm<'_> {
         Ok(false)
     }
 
-    fn timeout(&self) -> End {
+    /// `doing` is how far the VM has come.
+    fn timeout(&self, doing: &str) -> End {
         self.lost(&format!(
-            "the VM was not ready within {} seconds",
+            "the VM was not ready within {} seconds, it was still {doing}",
             START_TIMEOUT.as_secs()
         ))
     }

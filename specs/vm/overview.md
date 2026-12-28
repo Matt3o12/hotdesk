@@ -9,6 +9,13 @@ hotdesk does not disrupt already-running VMs.
 If a VM crashes, reboots, or becomes unreachable, its session ends and hotdesk prints any diagnostic output
 reported by the VM. The next startup cleans up anything left behind by a crash.
 
+## Start
+
+Before a VM starts, hotdesk prepares what it needs, such as a [dev shell](../dev-shells/preparing.md) or a new version
+of the agent. This takes as long as it needs, and long steps show their progress. The VM itself then starts in a
+moment, even on a busy computer: if it does not, something is wrong, and hotdesk gives up and prints what the VM has
+reported.
+
 ## Size
 
 ```toml
