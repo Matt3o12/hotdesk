@@ -78,45 +78,48 @@ decide at the next start.
 
 Whoever can change a stored answer can give the next VM access to this computer. These rules protect them:
 
-- **Place:** answers are in `~/.local/state/hotdesk/accepted/` on the host, with one file for each worktree. Only your
+- **Place:** answers are in `~/.local/state/hotdesk/accepted/` on the host, with one file for each repository. Only your
   user can read or change them, and no VM can see them. hotdesk refuses to mount this folder or one that contains it. The
   states that agents keep for VMs only are in another folder next to it, and a VM only sees its own.
-- **Name:** a file is called `v1-HASH.json`. `HASH` is the SHA3-256 of the worktree's full path without symlinks, because a
-  path itself can be too long for a name. The hash protects nothing by itself: the path is also in the file and has to match.
-- **Version:** `v1` stands for the hash and the format together, and is also in the file. If either changes, the number
-  changes. An answer with an unknown version, or one that does not match its name, counts as none. A new answer replaces
-  those of older versions, so that they cannot come back.
+- **Name:** the file is named after the path of the repository's Git folder, or of the project without Git, as described in
+  [names of stored data](../storage/names.md).
 - **Content:** hotdesk stores the accepted settings themselves and the folders that their paths led to. It compares all of
   them, and also needs them to show what has changed.
-- **Assignment:** an answer belongs to one worktree of one repository. A new worktree only profits from an answer if its
-  repository confirms that the two belong together. For that, hotdesk looks for the newest answer of the same repository and
-  compares it like the worktree's own. If it matches, the new worktree gets an answer of its own. This confirmation is necessary so that an agent cannot claim the answers of another project by changing
-  Git's files.
+- **Assignment:** the file has an entry for each worktree in which you have accepted something. A worktree without an entry
+  is compared with the newest one, and gets an entry of its own if everything matches. The repository has to confirm that
+  the worktree belongs to it, so an agent cannot claim the answers of another project by changing Git's files.
 - **No gap between question and use:** hotdesk reads a file once, and uses exactly what it has shown to you. If an agent in
   another session changes the file while you read, this start is not affected, and the next one asks again.
 - **In case of doubt, hotdesk asks:** a missing, damaged or unreadable answer counts as none. hotdesk only stores an
   answer after a clear yes.
 
-For example, after you have accepted the `hotdesk.toml` of the worktree `/Users/you/code/shop/main`, this is in
-`~/.local/state/hotdesk/accepted/v1-936f15eb976cef19ec8409e7e19f3bd62fc1b542a596fd621690184e4407c1d8.json`:
+For example, a repository has the worktrees `main`, `feature1` and `feature2`, all with the same `hotdesk.toml`. You have
+only used hotdesk in `feature1` so far, and accepted the file there. This is then in
+`~/.local/state/hotdesk/accepted/v1-5a8e58c0eda15afe4c668a881d5be9b56bbf52ac814e1011f851d7ec6e36b286.json`:
 
 ```json
 {
   "version": 1,
   "repository": "/Users/you/code/shop/.git",
-  "worktree": "/Users/you/code/shop/main",
-  "accepted": "2026-12-28T17:40:00+01:00",
-  "files": [
-    {
-      "path": "/Users/you/code/shop/main/hotdesk.toml",
-      "content": "memory = \"8G\"\n\n[mounts]\nnotes = \"../notes\"\n",
-      "leads-to": { "../notes": "/Users/you/code/shop/notes" }
+  "worktrees": {
+    "/Users/you/code/shop/feature1": {
+      "accepted": "2026-12-28T17:40:00+01:00",
+      "files": [
+        {
+          "path": "hotdesk.toml",
+          "content": "memory = \"8G\"\n\n[mounts]\nnotes = \"../notes\"\n",
+          "leads-to": { "../notes": "/Users/you/code/shop/notes" }
+        }
+      ]
     }
-  ]
+  }
 }
 ```
 
-If the agent now changes `../notes` to `~/.ssh` in `hotdesk.toml`, the file no longer matches the answer, and the next
+If you now start hotdesk in `feature2` or `main`, it finds this file by the path of the repository, sees that nothing differs,
+and starts without asking.
+
+If an agent changes `../notes` to `~/.ssh` in `hotdesk.toml`, the file no longer matches the answer, and the next
 start asks. The agent cannot adapt the answer, because the VM only sees the worktree and not `~/.local/state/hotdesk`.
 
 The protection is against VMs. A program that runs directly on the host as your user, including an agent without hotdesk,

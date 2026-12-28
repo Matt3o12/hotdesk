@@ -33,5 +33,5 @@ bounded:
   tampering with future dev shells.
 - The host never executes stored VM artifacts and never inspects their contents.
 
-Stored data is keyed by project path. Moving a different project to the same path later will inherit whatever
+Stored data is [keyed by project path](names.md). Moving a different project to the same path later will inherit whatever
 was stored there.
