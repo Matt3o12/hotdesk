@@ -1,7 +1,7 @@
 use std::{
     collections::BTreeMap,
     num::NonZeroU32,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 use anyhow::Result;
@@ -25,6 +25,7 @@ pub struct Layer {
     pub kvm: Kvm,
     pub rosetta: Rosetta,
     pub docker: Docker,
+    pub cargo: Cargo,
     pub nix: Nix,
     pub paste: Paste,
     pub dialogs: Dialogs,
@@ -55,6 +56,14 @@ pub struct Rosetta {
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Docker {
     pub enable: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Cargo {
+    pub enable: Option<bool>,
+    #[serde(deserialize_with = "folder_in_project")]
+    pub target: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -95,6 +104,7 @@ macro_rules! table {
             kvm: $crate::layer::Kvm,
             rosetta: $crate::layer::Rosetta,
             docker: $crate::layer::Docker,
+            cargo: $crate::layer::Cargo,
             nix: $crate::layer::Nix,
             paste: $crate::layer::Paste,
             dialogs: $crate::layer::Dialogs,
@@ -117,6 +127,7 @@ macro_rules! table {
                     kvm: self.kvm,
                     rosetta: self.rosetta,
                     docker: self.docker,
+                    cargo: self.cargo,
                     nix: self.nix,
                     paste: self.paste,
                     dialogs: self.dialogs,
@@ -167,6 +178,22 @@ fn plain_folders<'de, D: Deserializer<'de>>(
         Ok(path)
     });
     paths.collect::<Result<_, _>>().map(Some)
+}
+
+/// Everything else about it is checked with the cache that is there.
+fn folder_in_project<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    let path = String::deserialize(deserializer)?;
+    let folder = Path::new(&path);
+    let is_inside = |part| matches!(part, Component::Normal(_) | Component::CurDir);
+    if path.starts_with('~') || folder.file_name().is_none() || !folder.components().all(is_inside)
+    {
+        return Err(D::Error::custom(
+            "this has to be a folder in the project, relative to its root, such as \"backend/target\"",
+        ));
+    }
+    Ok(Some(path))
 }
 
 fn active<T>(entries: &mut BTreeMap<String, Switch<T>>) -> impl Iterator<Item = &mut T> {
@@ -298,6 +325,20 @@ mod tests {
         assert_eq!(allow("[]").unwrap(), Some(Vec::new()));
         for wrong in ["\"/a\"", "[\"\"]", "[\"~other\"]", "[\"/a/../b\"]", "true"] {
             assert!(allow(wrong).is_err(), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn the_target_folder_of_cargo_is_in_the_project() {
+        let target = |text: &str| Ok::<_, anyhow::Error>(Layer::parse(text)?.cargo.target);
+        let expected = Some("backend/target".to_owned());
+        assert_eq!(
+            target("[cargo]\ntarget = \"backend/target\"").unwrap(),
+            expected
+        );
+        for wrong in ["", ".", "~/target", "/target", "../target", "a/../target"] {
+            let error = target(&format!("[cargo]\ntarget = \"{wrong}\"")).unwrap_err();
+            assert!(error.to_string().contains("in the project"), "{error}");
         }
     }
 

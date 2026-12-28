@@ -298,6 +298,7 @@ dependencies = [
  "hotdesk-running",
  "hotdesk-session",
  "hotdesk-ssh",
+ "hotdesk-toolchains",
  "hotdesk-trust",
  "hotdesk-variables",
  "hotdesk-vfkit",
@@ -737,6 +738,14 @@ name = "hotdesk-terminal"
 version = "0.1.0"
 dependencies = [
  "rustix",
+]
+
+[[package]]
+name = "hotdesk-toolchains"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "hotdesk-config",
 ]
 
 [[package]]

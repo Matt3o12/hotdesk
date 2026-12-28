@@ -7,7 +7,8 @@ use std::fmt::{Display, Write};
 use hotdesk_notice::{is_visible, printable};
 
 use crate::{
-    BinaryCache, Cache, Config, Entries, File, Kind, Mount, Port, Setting, Source, Switch, Variable,
+    BinaryCache, Cache, Cargo, Config, Entries, File, Kind, Mount, Port, Setting, Source, Switch,
+    Variable,
 };
 
 impl Config {
@@ -31,6 +32,7 @@ impl Config {
             kvm,
             rosetta,
             docker,
+            cargo,
             nix,
             paste,
             dialogs,
@@ -92,6 +94,7 @@ impl Config {
         ] {
             self::settings(&mut text, section, settings);
         }
+        show_cargo(&mut text, cargo);
         let folders = paste.allow.value.iter();
         let folders: Vec<_> = folders
             .map(|folder| quote(&folder.display().to_string()))
@@ -104,6 +107,13 @@ impl Config {
         settings(&mut text, "dialogs", &[("delay", &dialogs.delay)]);
         text
     }
+}
+
+fn show_cargo(text: &mut String, cargo: &Cargo) {
+    let Cargo { enable, target } = cargo;
+    settings(text, "cargo", &[("enable", enable)]);
+    let source = printable(&target.source.to_string());
+    let _ = writeln!(text, "target = {}  # {source}", quote(&target.value));
 }
 
 fn settings<T: Display>(text: &mut String, section: &str, settings: &[(&str, &Setting<T>)]) {
@@ -192,6 +202,9 @@ mod tests {
         enable = true
         [docker]
         enable = true
+        [cargo]
+        enable = true
+        target = "backend/target"
         [paste]
         allow = ["/a \"b\"", "/c"]
         [dialogs]
@@ -254,6 +267,10 @@ require = true  # default
 
 [docker]
 enable = true  # /x.toml
+
+[cargo]
+enable = true  # /x.toml
+target = "backend/target"  # /x.toml
 
 [paste]
 allow = ["/a \"b\"", "/c"]  # /x.toml

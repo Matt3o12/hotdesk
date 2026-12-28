@@ -5564,6 +5564,35 @@ class CacheWorktrees(CacheTest):
         self.assertEqual(self.listed("cleanup", "--dry"), expected)
 
 
+class Cargo(CacheTest):
+    """The extension [cargo]. Nothing is compiled, because only the folders matter."""
+
+    FOLDERS = "~/.cargo/registry ~/.cargo/git target"
+
+    def test_its_folders_are_kept(self):
+        self.configure("[cargo]\nenable = true")
+        # Whatever else Cargo writes into its folder is lost.
+        output = self.use(f"""
+            stat -c %U ~/.cargo {self.FOLDERS}
+            for folder in {self.FOLDERS}; do echo main > $folder/file; done
+            echo secret > ~/.cargo/credentials.toml
+        """)
+        self.assertEqual(output, "agent\n" * 4)
+        script = f"for folder in {self.FOLDERS}; do cat $folder/file; done; "
+        self.assertEqual(
+            self.use(f"{script}ls -A ~/.cargo"), "main\n" * 3 + "git\nregistry\n"
+        )
+
+        # Another worktree shares the downloads, and has a build output of its own.
+        tree = self.worktree(self.main, "tree")
+        output = self.use("cat ~/.cargo/*/file; ls -A target", cwd=tree)
+        self.assertEqual(output, "main\n" * 2)
+        self.use(
+            f"for folder in {self.FOLDERS}; do echo tree > $folder/file; done", tree
+        )
+        self.assertEqual(self.use(script), "tree\ntree\nmain\n")
+
+
 class CacheCommand(CacheTest):
     def test_delete_belongs_to_a_project_or_a_key(self):
         key = f"key-{self.root.stat().st_ino}"

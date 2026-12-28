@@ -195,6 +195,8 @@ impl Configuration {
         if configuration.profile.is_none() {
             configuration.leave_out_agent();
         }
+        // Variables and options cannot change anything about toolchains.
+        hotdesk_toolchains::add_caches(&mut configuration.config)?;
         Ok(configuration)
     }
 

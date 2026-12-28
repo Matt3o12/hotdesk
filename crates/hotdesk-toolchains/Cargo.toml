@@ -1,0 +1,15 @@
+[package]
+name = "hotdesk-toolchains"
+description = "The extensions for toolchains, such as [cargo]: caches that fit most projects"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+hotdesk-config.workspace = true
+
+[lints]
+workspace = true

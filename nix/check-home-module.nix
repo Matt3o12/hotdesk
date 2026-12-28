@@ -138,6 +138,7 @@ let
       exclusive = true;
     };
     dialogs.delay = 1.5;
+    cargo.enable = true;
     paste.allow = [ "~/Downloads" ];
     nix.caches.work = {
       url = "https://cache.example.org/main";
@@ -167,6 +168,7 @@ let
     ];
     mounts.notes = false;
     inherit (base)
+      cargo
       dialogs
       nix
       paste

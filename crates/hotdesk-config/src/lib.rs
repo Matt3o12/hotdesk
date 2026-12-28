@@ -40,6 +40,8 @@ pub use crate::{
 pub enum Source {
     /// hotdesk itself
     Default,
+    /// An extension that is on, by the name of its section
+    Extension(&'static str),
     File(PathBuf),
     /// In the global file
     Profile {
@@ -54,6 +56,7 @@ impl fmt::Display for Source {
     fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
         match self {
             Self::Default => formatter.write_str("default"),
+            Self::Extension(name) => write!(formatter, "the extension [{name}]"),
             Self::File(path) => path.display().fmt(formatter),
             Self::Profile { name, file } => {
                 write!(formatter, "{}, profile '{name}'", file.display())
@@ -132,6 +135,7 @@ pub struct Config {
     pub kvm: Kvm,
     pub rosetta: Rosetta,
     pub docker: Docker,
+    pub cargo: Cargo,
     pub nix: Nix,
     pub paste: Paste,
     pub dialogs: Dialogs,
@@ -165,6 +169,19 @@ pub struct Rosetta {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Docker {
     pub enable: Setting<bool>,
+}
+
+/// Whether Rust projects keep their downloads and builds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cargo {
+    pub enable: Setting<bool>,
+    /// The folder with the build output, relative to the project
+    pub target: Setting<String>,
+}
+
+impl Cargo {
+    /// Where Cargo builds in most projects
+    pub const TARGET: &str = "target";
 }
 
 /// Which files the user can paste.
@@ -212,6 +229,10 @@ impl Default for Config {
             docker: Docker {
                 enable: Setting::default(false),
             },
+            cargo: Cargo {
+                enable: Setting::default(false),
+                target: Setting::default(Cargo::TARGET.to_owned()),
+            },
             nix: Nix::default(),
             paste: Paste {
                 allow: Setting::default(Vec::new()),
@@ -239,6 +260,7 @@ impl Config {
             kvm,
             rosetta,
             docker,
+            cargo,
             nix,
             paste,
             dialogs,
@@ -260,6 +282,8 @@ impl Config {
         self.rosetta.enable.replace(rosetta.enable, source);
         self.rosetta.require.replace(rosetta.require, source);
         self.docker.enable.replace(docker.enable, source);
+        self.cargo.enable.replace(cargo.enable, source);
+        self.cargo.target.replace(cargo.target, source);
         self.nix.caches.replace(nix.caches, source);
         self.paste.allow.replace(paste.allow, source);
         self.dialogs.delay.replace(dialogs.delay, source);
