@@ -551,6 +551,16 @@ class Test(unittest.TestCase):
         self.addCleanup(self.assert_nothing_left)
         self.addCleanup(stop_started)
 
+    # A busy host can take longer than usual, and hotdesk says so then.
+    SAVING = (
+        r"hotdesk: saving [\w ]+ takes a moment\. Ctrl-C shows what is lost by "
+        r"quitting\n"
+    )
+
+    def messages(self, stderr):
+        """What hotdesk says, except that saving takes a moment."""
+        return re.sub(self.SAVING, "", stderr.decode(), count=1)
+
 
 class Pipes(Test):
     def test_exit_status(self):
@@ -4588,16 +4598,6 @@ class CacheTest(ProjectTest):
 
     def variables(self, **variables):
         return environment(HOTDESK_PROJECT_CONFIG=self.file, **variables)
-
-    # A busy host can take longer than usual, and hotdesk says so then.
-    SAVING = (
-        r"hotdesk: saving [\w ]+ takes a moment\. Ctrl-C shows what is lost by "
-        r"quitting\n"
-    )
-
-    def messages(self, stderr):
-        """What hotdesk says, except that saving takes a moment."""
-        return re.sub(self.SAVING, "", stderr.decode(), count=1)
 
     def use(self, script, cwd=None):
         """Runs a script in a VM with the caches. Neither may complain."""
@@ -9454,7 +9454,7 @@ class Exec(SessionTest):
         # The session has enough files left to save the caches.
         _, errors = session.communicate(b"\n", timeout=TIMEOUT)
         self.assertEqual(session.returncode, 0)
-        self.assertNotIn(b"lost", errors)
+        self.assertEqual(self.messages(errors), "")
         for process in running:
             process.communicate(timeout=TIMEOUT)
             self.assertEqual(process.returncode, 1)
