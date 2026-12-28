@@ -241,7 +241,12 @@ def share_agents(arguments, env):
 
 # What hotdesk says only because the computer is busy. That can happen in every test.
 SAVING = r"hotdesk: saving everything takes a moment\. Ctrl-C shows what is lost by quitting\n"
-BUSY = (SAVING, r"hotdesk: storing what was prepared takes a moment\n")
+BUSY = (
+    SAVING,
+    r"hotdesk: storing what was prepared takes a moment\n",
+    r"hotdesk: waiting for another hotdesk, which prepares the disk for new VMs\n",
+    r"hotdesk: waiting for another hotdesk, which cleans up after earlier sessions\n",
+)
 
 
 class Process(subprocess.Popen):

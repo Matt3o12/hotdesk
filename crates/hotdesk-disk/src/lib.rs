@@ -21,13 +21,16 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     thread::sleep,
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 use anyhow::{Context, Result, ensure};
 
 /// Templates of other versions are deleted when nobody used them for this long.
 const KEEP_UNUSED: Duration = Duration::from_hours(7 * 24);
+
+/// The user is told if waiting for somebody else takes longer.
+const NOTICEABLE: Duration = Duration::from_secs(1);
 
 /// Change this when templates are prepared differently.
 const FORMAT: u32 = 1;
@@ -48,6 +51,8 @@ pub struct Template<'a> {
 pub struct Progress<'a> {
     /// Called when a template has to be prepared first.
     pub preparing: &'a dyn Fn(),
+    /// Called once if somebody else does that, and it takes longer.
+    pub waiting: &'a dyn Fn(),
     /// Work ends with an error soon after this returns true.
     pub stopped: &'a dyn Fn() -> bool,
 }
@@ -139,11 +144,17 @@ impl Template<'_> {
             .write(true)
             .open(&path)
             .with_context(|| format!("cannot open {}", path.display()))?;
+        let start = Instant::now();
+        let mut is_mentioned = false;
         loop {
             match try_lock(&file) {
                 Ok(()) => return Ok(file),
                 Err(TryLockError::WouldBlock) => {
                     progress.check()?;
+                    if !is_mentioned && start.elapsed() > NOTICEABLE {
+                        is_mentioned = true;
+                        (progress.waiting)();
+                    }
                     sleep(Duration::from_millis(20));
                 }
                 Err(TryLockError::Error(error)) => {
@@ -360,6 +371,7 @@ mod tests {
 
     const QUIET: Progress = Progress {
         preparing: &|| {},
+        waiting: &|| {},
         stopped: &|| false,
     };
 
@@ -375,6 +387,7 @@ mod tests {
                         preparing: &|| {
                             prepared.fetch_add(1, Ordering::Relaxed);
                         },
+                        waiting: &|| {},
                         stopped: &|| false,
                     };
                     let target = setup.root.path().join(format!("disk{i}"));
@@ -417,10 +430,30 @@ mod tests {
     }
 
     #[test]
+    fn says_that_somebody_else_prepares_the_template() {
+        let setup = setup();
+        let template = setup.template();
+        fs::create_dir_all(&template.folder).unwrap();
+        let other = File::create(template.folder.join("lock")).unwrap();
+        other.lock().unwrap();
+        // The other one never finishes, so this only ends because of the message.
+        let is_told = std::cell::Cell::new(false);
+        let progress = Progress {
+            preparing: &|| {},
+            waiting: &|| is_told.set(true),
+            stopped: &|| is_told.get(),
+        };
+        let target = setup.root.path().join("disk");
+        assert!(template.clone_to(&target, &progress).is_err());
+        assert!(!target.exists());
+    }
+
+    #[test]
     fn stops_when_asked() {
         let setup = setup();
         let progress = Progress {
             preparing: &|| {},
+            waiting: &|| {},
             stopped: &|| true,
         };
         let target = setup.root.path().join("disk");

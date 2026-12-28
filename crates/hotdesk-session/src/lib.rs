@@ -557,6 +557,9 @@ impl Prestart {
                 &disk,
                 &Progress {
                     preparing: &|| notice("preparing the disk for new VMs, once per version"),
+                    waiting: &|| {
+                        notice("waiting for another hotdesk, which prepares the disk for new VMs");
+                    },
                     stopped: &|| signals.stop().is_some(),
                 },
             )?;

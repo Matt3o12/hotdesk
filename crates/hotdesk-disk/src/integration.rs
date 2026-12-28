@@ -50,6 +50,7 @@ fn a_template_is_as_large_as_its_disk() {
         };
         let progress = Progress {
             preparing: &|| {},
+            waiting: &|| {},
             stopped: &|| false,
         };
         template.clone_to(&path(target), &progress)

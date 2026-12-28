@@ -43,6 +43,9 @@ const STUCK: &str = "stuck\n";
 /// A file that is not ready
 const NEW: &str = "new";
 
+/// The user is told if waiting for another hotdesk takes longer.
+const NOTICEABLE: Duration = Duration::from_secs(1);
+
 /// Returns what a new run says about itself, given what the others say that are alive.
 pub type Describe<'a> = dyn Fn(&[Vec<u8>]) -> Result<Vec<u8>> + 'a;
 
@@ -438,6 +441,13 @@ pub fn remove_dead(runs: &Path, stopped: &dyn Fn() -> bool) -> Result<()> {
 /// While this lock is held, no run is created or removed by another process. That is why a
 /// folder without a lock in it is dead and not just incomplete.
 fn lock_all(runs: &Path, stopped: &dyn Fn() -> bool) -> Result<File> {
+    lock_and_tell(runs, stopped, &|| {
+        notice("waiting for another hotdesk, which cleans up after earlier sessions");
+    })
+}
+
+/// Calls `waiting` once if it takes longer.
+fn lock_and_tell(runs: &Path, stopped: &dyn Fn() -> bool, waiting: &dyn Fn()) -> Result<File> {
     DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -450,6 +460,8 @@ fn lock_all(runs: &Path, stopped: &dyn Fn() -> bool) -> Result<File> {
         .write(true)
         .open(&path)
         .with_context(|| format!("cannot open {}", path.display()))?;
+    let start = Instant::now();
+    let mut is_mentioned = false;
     loop {
         match file.try_lock() {
             Ok(()) => return Ok(file),
@@ -459,6 +471,10 @@ fn lock_all(runs: &Path, stopped: &dyn Fn() -> bool) -> Result<File> {
                     "another hotdesk does not release {}",
                     path.display()
                 );
+                if !is_mentioned && start.elapsed() > NOTICEABLE {
+                    is_mentioned = true;
+                    waiting();
+                }
                 sleep(Duration::from_millis(5));
             }
             Err(TryLockError::Error(error)) => {
@@ -946,6 +962,16 @@ mod tests {
         let expected: Vec<_> = (0..8).map(|number| [number]).collect();
         assert_eq!(sorted_descriptions(runs.path()), expected);
         drop(all);
+    }
+
+    #[test]
+    fn says_that_it_waits_for_somebody_else() {
+        let runs = tempfile::tempdir().unwrap();
+        let _guard = lock_all(runs.path(), &never).unwrap();
+        // The other one never finishes, so this only ends because of the message.
+        let is_told = std::cell::Cell::new(false);
+        let waiting = || is_told.set(true);
+        assert!(lock_and_tell(runs.path(), &|| is_told.get(), &waiting).is_err());
     }
 
     #[test]
