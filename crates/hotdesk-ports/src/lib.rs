@@ -574,6 +574,14 @@ mod tests {
 
     pub const PATIENCE: Duration = Duration::from_secs(20);
 
+    /// For tests that take all places. All tests share one process, and each connection has five threads here, with those
+    /// of the program and the VM. On a Mac with little memory, a process can only have 2048, so only few tests can use all
+    /// [`FILES`].
+    pub const FEW_FILES: usize = FILES / 10;
+
+    /// The places with [`FEW_FILES`]
+    pub const FEW_CONNECTIONS: usize = MAX_CONNECTIONS / 10;
+
     pub const fn shared(vm: u16) -> Wanted {
         Wanted {
             vm,
@@ -621,6 +629,7 @@ mod tests {
 
     /// Opens connections to a VM that is not there. `serve` is a program that listens on every port, except for 81.
     pub fn vm(
+        files: usize,
         serve: impl Fn(u16, TcpStream) + Send + Sync + 'static,
     ) -> (
         Tunnels,
@@ -628,7 +637,7 @@ mod tests {
     ) {
         let folder = tempfile::tempdir().unwrap();
         let socket = folder.path().join("s");
-        let tunnels = Tunnels::listen(&socket, FILES).unwrap();
+        let tunnels = Tunnels::listen(&socket, files).unwrap();
         let serve = Arc::new(serve);
         let connect = move || {
             let (host, mut asked) = UnixStream::pair()?;
@@ -659,8 +668,12 @@ mod tests {
     /// The program answers with the number of the port, and then sends everything back. Says when a connection has
     /// ended.
     fn ports() -> (Ports, Receiver<u16>) {
+        ports_with(FILES)
+    }
+
+    fn ports_with(files: usize) -> (Ports, Receiver<u16>) {
         let (sender, ended) = channel();
-        let (tunnels, connect) = vm(move |port, mut client: TcpStream| {
+        let (tunnels, connect) = vm(files, move |port, mut client: TcpStream| {
             client.write_all(&port.to_be_bytes()).unwrap();
             let mut buffer = [0; 100];
             while let Ok(length @ 1..) = client.read(&mut buffer) {
@@ -750,6 +763,7 @@ mod tests {
     /// The program sends without an end.
     fn endless() -> Ports {
         let (tunnels, connect) = vm(
+            FILES,
             |_, mut client: TcpStream| {
                 while client.write_all(&[0; 16384]).is_ok() {}
             },
@@ -828,7 +842,7 @@ mod tests {
 
     #[test]
     fn further_connections_wait_for_a_free_place() {
-        let (ports, ended) = ports();
+        let (ports, ended) = ports_with(FEW_FILES);
         for exclusive in [false, true] {
             let wanted = Wanted {
                 vm: 3000,
@@ -836,7 +850,7 @@ mod tests {
             };
             let port = ports.open(wanted, Some(free())).unwrap();
             let connect = || connect("127.0.0.1", port.host).unwrap();
-            let mut all: Vec<_> = (0..MAX_CONNECTIONS).map(|_| connect()).collect();
+            let mut all: Vec<_> = (0..FEW_CONNECTIONS).map(|_| connect()).collect();
             let mut waiting = TcpStream::connect(("127.0.0.1", port.host)).unwrap();
             waiting
                 .set_read_timeout(Some(Duration::from_millis(200)))
@@ -862,7 +876,9 @@ mod tests {
     #[test]
     fn a_panic_only_concerns_one_connection() {
         let calls = Mutex::new(0);
-        let (tunnels, open) = vm(|port, mut client| client.write_all(&port.to_be_bytes()).unwrap());
+        let (tunnels, open) = vm(FILES, |port, mut client| {
+            client.write_all(&port.to_be_bytes()).unwrap();
+        });
         let ports = new(tunnels, move || {
             let mut calls = calls.lock().unwrap_or_else(PoisonError::into_inner);
             *calls += 1;
@@ -927,7 +943,12 @@ mod tests {
     #[test]
     fn fewer_files_allow_fewer_connections() {
         let folder = tempfile::tempdir().unwrap();
-        for (files, expected) in [(0, 1), (FILES / 10, 20), (FILES, 200), (FILES * 2, 200)] {
+        for (files, expected) in [
+            (0, 1),
+            (FEW_FILES, FEW_CONNECTIONS),
+            (FILES, 200),
+            (FILES * 2, 200),
+        ] {
             let socket = folder.path().join(files.to_string());
             let tunnels = Tunnels::listen(&socket, files).unwrap();
             assert_eq!(tunnels.max_connections, expected);
@@ -938,6 +959,7 @@ mod tests {
     #[test]
     fn a_client_that_does_not_read_cannot_prevent_the_end() {
         let (tunnels, connect) = vm(
+            FILES,
             |_, mut client| {
                 while client.write_all(&[0; 10_000]).is_ok() {}
             },

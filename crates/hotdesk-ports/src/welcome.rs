@@ -393,7 +393,7 @@ mod tests {
     use crate::{
         Others, Port, Ports, Refusal, Shared, Tunnels, Wanted,
         address::tests::free,
-        tests::{PATIENCE, shared, vm},
+        tests::{FEW_CONNECTIONS, FEW_FILES, PATIENCE, shared, vm},
     };
     use std::{
         collections::BTreeMap,
@@ -420,8 +420,12 @@ mod tests {
         /// The server on each port waits for a request, and then answers with the name and the port. After that, it sends
         /// everything back.
         fn start(&self, name: &str) -> Arc<Ports> {
+            self.start_with(name, crate::FILES)
+        }
+
+        fn start_with(&self, name: &str, files: usize) -> Arc<Ports> {
             let text = name.to_owned();
-            let (tunnels, connect) = vm(move |port, mut client: TcpStream| {
+            let (tunnels, connect) = vm(files, move |port, mut client: TcpStream| {
                 let mut buffer = [0; 1000];
                 let mut is_first = true;
                 while let Ok(length @ 1..) = client.read(&mut buffer) {
@@ -732,11 +736,11 @@ mod tests {
     #[test]
     fn a_full_session_says_so() {
         let sessions = Sessions::default();
-        let (a, b) = (sessions.start("a"), sessions.start("b"));
+        let (a, b) = (sessions.start("a"), sessions.start_with("b", FEW_FILES));
         let number = free();
         let _first = a.open(shared(number), None).unwrap();
         let port = b.open(shared(number), None).unwrap();
-        let clients: Vec<_> = (0..crate::MAX_CONNECTIONS)
+        let clients: Vec<_> = (0..FEW_CONNECTIONS)
             .map(|_| {
                 let mut client = connect(port.host);
                 client.write_all(b"\0").unwrap();
