@@ -11,8 +11,11 @@ The agent sits down at a clean desk, works on your files, and leaves. The VM is
 deleted afterwards. Your project folder, the agent's own state and the caches
 stay.
 
-**Status:** early development. `hotdesk claude` and `hotdesk shell` open in a new VM that sees
-the project, has a network, and brings the tools of the project's Nix dev shell.
+> [!WARNING]
+> hotdesk is in active development and not ready for general use. Anything can change without notice.
+
+`hotdesk claude` and `hotdesk shell` open in a new VM that sees the project, has a network, and brings the tools of the
+project's Nix dev shell.
 
 - Caches, Docker images and what Nix builds can be kept for later sessions.
 - Docker, VMs in the VM, and programs for Intel and AMD processors on a Mac are switched on when a project needs them.
@@ -36,6 +39,32 @@ The network is not restricted yet: a VM reaches everything that your computer ca
 
 It runs on Macs with Apple silicon, and on ARM computers with Linux and KVM. Claude Code is the first supported
 agent.
+
+## Installation
+
+hotdesk is installed with Nix. The `stable` branch is only updated occasionally, while development happens on `main`.
+
+With [Home Manager](specs/configuration/home-manager.md), add the flake to your inputs:
+
+```nix
+inputs.hotdesk.url = "github:Matt3o12/hotdesk/stable";
+```
+
+Then import the module and switch hotdesk on:
+
+```nix
+imports = [ inputs.hotdesk.homeModules.default ];
+programs.hotdesk.enable = true;
+```
+
+To try it without installing it:
+
+```sh
+nix run github:Matt3o12/hotdesk/stable -- claude
+```
+
+There is no public binary cache yet, so Nix builds the VM's kernel and image itself. On a Mac, this needs an
+aarch64-linux builder. Do not let hotdesk follow another nixpkgs, because the image is only tested with its own.
 
 ## Specs
 
