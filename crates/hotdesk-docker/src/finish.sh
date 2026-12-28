@@ -1,9 +1,6 @@
 # Stops Docker at the end of a session, so that its images and the build cache are complete. Runs in
 # Docker's folder.
 
-# How long Docker may take once its containers are gone, in steps of 20 ms
-steps=1500
-
 # Without the socket, nobody starts it again.
 systemctl stop --no-block docker.socket docker.service
 while state=$(systemctl show --property ActiveState --value docker.service) &&
@@ -12,11 +9,6 @@ while state=$(systemctl show --property ActiveState --value docker.service) &&
   find /sys/fs/cgroup -type d -name 'docker-*.scope' 2> /dev/null | while read -r group; do
     { echo 1 > "$group/cgroup.kill"; } 2> /dev/null || :
   done
-  steps=$((steps - 1))
-  if [ "$steps" = 0 ]; then
-    echo "Docker has not stopped in time"
-    exit 1
-  fi
   sleep 0.02
 done
 # Docker only deletes this when it stops in an orderly way. The state says too little: it is also bad if Docker could not

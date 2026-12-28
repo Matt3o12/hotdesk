@@ -1,7 +1,8 @@
 # Runs as root in the VM at the end of a session. It makes the disks with the caches complete, and says "unchanged" or
 # "ready" for each of them, after its number. A disk is only complete if nothing uses it any more, so this stops
 # everything that still runs. If something goes wrong, it says why. For the disk of a service, the variable
-# finish_<number> contains the script that stops it, and kept_<number> the names of the folders that stay.
+# finish_<number> contains the script that stops it, and kept_<number> the names of the folders that stay. Each of these
+# scripts can run for as many seconds as the variable limit says.
 set -eu
 exec 2>&1
 cd /
@@ -70,10 +71,9 @@ while read -r number disk before; do
   if [ -z "$script" ] || is_unchanged "$number" "$disk" "$before"; then
     continue
   fi
-  # An agent can leave files there that make it wait for ever. The host only waits for 120 s, and then nothing is saved,
-  # not even the other disks.
+  # An agent can leave files there that make it wait for ever.
   status=0
-  answer=$(cd "$caches/$number/data" && timeout 60 sh -euc "$script" 2>&1 < /dev/null) || status=$?
+  answer=$(cd "$caches/$number/data" && timeout "${limit:?}" sh -euc "$script" 2>&1 < /dev/null) || status=$?
   if [ "$status" = 0 ]; then
     if [ "$answer" != unchanged ]; then
       # The next VM does this too. Here, it saves space.

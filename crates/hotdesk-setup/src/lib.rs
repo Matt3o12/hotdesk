@@ -8,6 +8,7 @@ use std::{
     iter,
     os::unix::ffi::OsStringExt,
     path::Path,
+    time::Duration,
 };
 
 use hotdesk_rules::{Access, Finish, HOME, Kept, Plan, USER};
@@ -199,9 +200,13 @@ pub fn needed<'a>(plan: &'a Plan, output: &[u8]) -> Vec<&'a Finish> {
 }
 
 /// A script for the end of a session with caches. It stops everything that still runs. [`Saved`] understands what it
-/// prints.
-pub fn save_caches(plan: &Plan) -> OsString {
-    let mut script = Script(OsString::new());
+/// prints. `services` is how long all services together may take to stop, so that there is time left for the disks.
+pub fn save_caches(plan: &Plan, services: Duration) -> OsString {
+    let count = u32::try_from(plan.service_data.len()).unwrap_or(u32::MAX);
+    let limit = services / count.max(1);
+    // Without any limit, "timeout" would wait for ever.
+    let limit = limit.max(Duration::from_millis(1)).as_secs_f64();
+    let mut script = Script(format!("limit={limit:.3}\n").into());
     for (position, kept) in plan.kept().into_iter().enumerate() {
         if let Kept::ServiceData(data) = kept {
             script.0.push(format!("finish_{position}="));
@@ -514,8 +519,11 @@ mod tests {
                 "start_caches"
             ]
         );
-        let script = save_caches(&plan).into_string().unwrap();
-        let variables = r#"finish_1='echo "it'\''s" done' 
+        let script = save_caches(&plan, Duration::from_millis(1500))
+            .into_string()
+            .unwrap();
+        let variables = r#"limit=1.500
+finish_1='echo "it'\''s" done' 
 kept_1='one two' 
 "#;
         assert_eq!(script, [variables, KEEP_ONLY, SAVE_CACHES].concat());

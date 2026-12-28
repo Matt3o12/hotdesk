@@ -18,7 +18,7 @@ use hotdesk_run::Run;
 use hotdesk_setup::Saved;
 use hotdesk_ssh::{Client, Connection, Program, SSH_ERROR, code, silent};
 
-use crate::{START_TIMEOUT, console::Console, ports::Open, signals::Signals};
+use crate::{START_TIMEOUT, console::Console, ports::Open, signals::Signals, storing::Storing};
 
 /// How long to look for the reason when the connection is lost.
 pub const LOST_TIMEOUT: Duration = Duration::from_secs(2);
@@ -26,23 +26,9 @@ pub const LOST_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long to wait for the end of what a VM has written whose process is gone.
 const LAST_OUTPUT_TIMEOUT: Duration = Duration::from_secs(1);
 
-/// How long the VM may take to finish writing to folders of the host. Usually this is a matter of
-/// milliseconds.
-const FLUSH_TIMEOUT: Duration = Duration::from_secs(10);
-
-/// How long the VM may take to stop everything that still runs and to finish writing to the disk with the
-/// caches. After a large build, that can be a lot.
-const SAVE_TIMEOUT: Duration = Duration::from_secs(120);
-
-/// How long the VM may take for each [`Finish`]. The user can end the wait at any time.
-const FINISH_TIMEOUT: Duration = Duration::from_secs(120);
-
 /// How long the process of a killed VM may take to end if there are caches to save. On a busy computer, one with much
 /// memory can need a while, and giving up loses them.
 const CACHES_KILL_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// The user is told if saving the caches takes longer.
-const NOTICEABLE: Duration = Duration::from_secs(1);
 
 /// How long the VM may take to answer a question at the end of a session. The user waits for this, and an
 /// agent could have replaced what the VM looks at with something that never ends.
@@ -50,9 +36,6 @@ const ANSWER_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// How often to look whether the host has stored the disk.
 const STORING_INTERVAL: Duration = Duration::from_millis(5);
-
-/// How long the VM may take to store what it still has in memory, and to shut down.
-const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// More than the setup of a VM has to say if it succeeds. Usually, that is nothing.
 const MAX_WARNINGS: usize = 10;
@@ -180,8 +163,12 @@ impl Vm<'_> {
     }
 
     /// Runs a script as root and returns what it writes. It has to succeed.
-    pub fn ask(&mut self, root: &Connection, script: &str) -> Result<Vec<u8>, End> {
-        let deadline = Instant::now() + SHUTDOWN_TIMEOUT;
+    pub fn ask(
+        &mut self,
+        root: &Connection,
+        script: &str,
+        storing: &mut Storing,
+    ) -> Result<Vec<u8>, End> {
         let mut client = Client::start(
             root.script(script.as_ref())
                 .stdin(Stdio::null())
@@ -194,9 +181,9 @@ impl Vm<'_> {
             if let Some(status) = client.exit()? {
                 break status;
             }
-            self.wait(Some(deadline))?;
-            if Instant::now() >= deadline {
-                return Err(self.lost("the VM takes too long to finish"));
+            self.wait(Some(storing.check()))?;
+            if storing.rest().is_zero() {
+                return Err(self.lost(TOO_LONG));
             }
         };
         // Both end with ssh.
@@ -215,11 +202,15 @@ impl Vm<'_> {
     }
 
     /// Shuts the VM down, so that its disk can be used again.
-    pub fn shut_down(&mut self, root: &Connection, script: &str) -> Result<(), End> {
-        self.ask(root, script)?;
+    pub fn shut_down(
+        &mut self,
+        root: &Connection,
+        script: &str,
+        storing: &mut Storing,
+    ) -> Result<(), End> {
+        self.ask(root, script, storing)?;
         let mut command = root.script("systemctl --no-block poweroff".as_ref());
         let mut client = Client::start(silent(&mut command))?;
-        let deadline = Instant::now() + SHUTDOWN_TIMEOUT;
         loop {
             // It does not matter how the connection ends, only that the VM does.
             client.exit()?;
@@ -229,10 +220,11 @@ impl Vm<'_> {
                 }
                 return Err(self.lost(&format!("the VM has stopped ({status})")));
             }
-            if Instant::now() >= deadline {
-                return Err(self.lost("the VM does not shut down"));
+            if storing.rest().is_zero() {
+                return Err(self.lost(TOO_LONG));
             }
-            if self.signals.wait(self.console.reader(), Some(deadline))? {
+            let wake = storing.check();
+            if self.signals.wait(self.console.reader(), Some(wake))? {
                 self.console.read();
             }
             if self.signals.stop().is_some() {
@@ -246,18 +238,27 @@ impl Vm<'_> {
 
     /// Lets the VM finish writing to folders of the host. Fails if it has not confirmed that. Returns what has something
     /// to do after that.
-    pub fn flush<'a>(&mut self, plan: &'a Plan, root: &Connection) -> Result<Vec<&'a Finish>> {
+    pub fn flush<'a>(
+        &mut self,
+        plan: &'a Plan,
+        root: &Connection,
+        storing: &mut Storing,
+    ) -> Result<Vec<&'a Finish>> {
         let script = hotdesk_setup::flush(plan);
-        let result = self.finish(&script, root, FLUSH_TIMEOUT, None)?;
+        let result = self.finish(&script, root, storing.half(), storing)?;
         ensure!(result.status?, "the VM could not store your folders");
         Ok(hotdesk_setup::needed(plan, &result.output))
     }
 
     /// Fails if not everything is done.
-    pub fn finish_part(&mut self, part: &Finish, root: &Connection) -> Result<()> {
-        let mut slow = Slow::new(part.title);
+    pub fn finish_part(
+        &mut self,
+        part: &Finish,
+        root: &Connection,
+        storing: &mut Storing,
+    ) -> Result<()> {
         let script = part.script.as_ref();
-        let result = self.finish(script, root, FINISH_TIMEOUT, Some(&mut slow))?;
+        let result = self.finish(script, root, storing.half(), storing)?;
         let is_done = result.status?;
         let output = String::from_utf8_lossy(&result.output);
         if let Some(reason) = output.lines().last() {
@@ -267,34 +268,38 @@ impl Vm<'_> {
         Ok(())
     }
 
-    /// Runs a script that finds something out at the end, and returns what it prints if it succeeds. Only fails if
-    /// the user does not want to wait.
-    pub fn answer(&mut self, script: &OsStr, root: &Connection) -> Option<Result<Vec<u8>>> {
-        let result = self.finish(script, root, ANSWER_TIMEOUT, None);
+    /// Runs a script that finds something out at the end, and returns what it prints if it succeeds.
+    pub fn answer(
+        &mut self,
+        script: &OsStr,
+        root: &Connection,
+        storing: &mut Storing,
+    ) -> Option<Vec<u8>> {
+        let result = self.finish(script, root, ANSWER_TIMEOUT.min(storing.half()), storing);
         if let Ok(Finished {
             status: Ok(true),
             output,
         }) = result
         {
-            return Some(Ok(output));
+            return Some(output);
         }
-        self.signals.check_over().err().map(Err)
+        None
     }
 
     /// Stops everything in the VM, and then the VM itself. `keep` receives each of the disks with caches that has
     /// changed, with its position. Returns those that are lost, because they are not complete, or because the user does
-    /// not want to wait. `title` is what the user calls all of them.
+    /// not want to wait.
     pub fn save_caches(
         &mut self,
         plan: &Plan,
         root: &Connection,
         disks: &[CacheDisk],
-        title: &str,
+        storing: &mut Storing,
         keep: &dyn Fn(usize, &Path) -> Result<()>,
     ) -> Result<Vec<(usize, Error)>> {
-        let mut slow = Slow::new(title);
-        let script = hotdesk_setup::save_caches(plan);
-        let result = self.finish(&script, root, SAVE_TIMEOUT, Some(&mut slow))?;
+        // Services come before the disks.
+        let script = hotdesk_setup::save_caches(plan, storing.half());
+        let result = self.finish(&script, root, storing.rest(), storing)?;
         let output = String::from_utf8_lossy(&result.output);
         let mut ready = Vec::new();
         let mut lost = Vec::new();
@@ -321,7 +326,7 @@ impl Vm<'_> {
         }
         // Otherwise, it could still write to them.
         let stopped = self.run.stop_vm_within(CACHES_KILL_TIMEOUT, &mut || {
-            slow.check();
+            storing.check();
             self.signals.is_over()
         });
         if let Err(error) = stopped {
@@ -334,7 +339,7 @@ impl Vm<'_> {
         }
         for (position, disk) in ready {
             let stored = store_disk(&disk.path, self.signals, || {
-                slow.check();
+                storing.check();
                 self.signals.check_over()
             });
             let kept = stored.and_then(|()| {
@@ -349,6 +354,14 @@ impl Vm<'_> {
         Ok(lost)
     }
 
+    /// Fails with the reason if the VM cannot do anything any more.
+    pub fn check_running(&mut self) -> Result<()> {
+        ensure!(self.run.vm_exit()?.is_none(), "the VM has stopped");
+        ensure!(!self.console.is_crashed(), "the VM has crashed");
+        ensure!(!self.console.is_restarted(), "the VM was restarted");
+        Ok(())
+    }
+
     /// Runs a script as root after the program has ended. This also happens after a signal. Only a
     /// forced exit ends it early, and then this fails.
     fn finish(
@@ -356,9 +369,9 @@ impl Vm<'_> {
         script: &OsStr,
         root: &Connection,
         timeout: Duration,
-        mut slow: Option<&mut Slow>,
+        storing: &mut Storing,
     ) -> Result<Finished> {
-        let deadline = Instant::now() + timeout;
+        let end = Instant::now() + timeout;
         let mut client = Client::start(
             root.script(script)
                 // Ctrl-C in the terminal should not end it.
@@ -373,25 +386,15 @@ impl Vm<'_> {
             if let Some(status) = client.exit()? {
                 break Ok(status.success());
             }
-            if Instant::now() >= deadline {
-                break Err(anyhow!(
-                    "the VM has not finished within {} seconds",
-                    timeout.as_secs()
-                ));
+            if Instant::now() >= end {
+                break Err(anyhow!(TOO_LONG));
             }
-            let wake = slow.as_mut().and_then(|slow| slow.check());
-            let wake = wake.map_or(deadline, |wake| wake.min(deadline));
+            let wake = storing.check().min(end);
             if self.signals.wait(self.console.reader(), Some(wake))? {
                 self.console.read();
             }
-            if self.run.vm_exit()?.is_some() {
-                break Err(anyhow!("the VM has stopped"));
-            }
-            if self.console.is_crashed() {
-                break Err(anyhow!("the VM has crashed"));
-            }
-            if self.console.is_restarted() {
-                break Err(anyhow!("the VM was restarted"));
+            if let Err(reason) = self.check_running() {
+                break Err(reason);
             }
         };
         // The output ends with ssh.
@@ -474,39 +477,8 @@ struct Finished {
     output: Vec<u8>,
 }
 
-/// Tells the user once if saving the caches takes long.
-struct Slow {
-    title: String,
-    start: Instant,
-    is_mentioned: bool,
-}
-
-impl Slow {
-    fn new(title: &str) -> Self {
-        Self {
-            title: title.to_owned(),
-            start: Instant::now(),
-            is_mentioned: false,
-        }
-    }
-
-    /// Returns when to call this again.
-    fn check(&mut self) -> Option<Instant> {
-        if self.is_mentioned {
-            return None;
-        }
-        let time = self.start + NOTICEABLE;
-        if Instant::now() < time {
-            return Some(time);
-        }
-        self.is_mentioned = true;
-        notice(format!(
-            "saving {} takes a moment. Ctrl-C shows what is lost by quitting",
-            self.title
-        ));
-        None
-    }
-}
+/// Why something is not stored
+const TOO_LONG: &str = "the VM has not finished in time";
 
 /// Makes the disk of a stopped VM ready to be kept. `check` fails if the user does not want to wait. The work
 /// goes on by itself then, but can do no harm, because the disk has no other name yet.

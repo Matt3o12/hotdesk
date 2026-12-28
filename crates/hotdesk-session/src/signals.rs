@@ -138,12 +138,25 @@ fn is_ignored(signal: i32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{
+        io::Write,
+        thread::{sleep, spawn},
+        time::Duration,
+    };
 
     impl Signals {
         /// Without real signals, which would reach all tests.
         pub fn for_tests() -> Self {
+            let (wake, mut sender) = UnixStream::pair().unwrap();
+            wake.set_nonblocking(true).unwrap();
+            // Otherwise, the end of a child process would wake up whoever waits. Ends with the other side.
+            spawn(move || {
+                while sender.write_all(&[0]).is_ok() {
+                    sleep(Duration::from_millis(5));
+                }
+            });
             Self {
-                wake: UnixStream::pair().unwrap().0,
+                wake,
                 stop: Arc::default(),
                 ending: Arc::new(Ending::new()),
                 for_ending: Mutex::default(),
@@ -152,6 +165,10 @@ mod tests {
 
         pub fn force_exit(&self) {
             self.ending.force();
+        }
+
+        pub fn step(&self) -> Step {
+            self.ending.step()
         }
     }
 }

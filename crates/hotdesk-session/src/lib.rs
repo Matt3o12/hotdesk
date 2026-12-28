@@ -9,7 +9,11 @@ mod names;
 mod paste;
 mod ports;
 mod signals;
+mod storing;
 mod vm;
+
+#[cfg(test)]
+mod integration;
 
 use std::{
     cell::RefCell,
@@ -30,7 +34,7 @@ use hotdesk_notice::notice;
 use hotdesk_paste::Input;
 use hotdesk_ports::Tunnels;
 pub use hotdesk_ports::Wanted;
-use hotdesk_rules::{Access, Finish, Kept, Mount, Plan, USER, key_title};
+use hotdesk_rules::{Access, Kept, Mount, Plan, USER, key_title};
 use hotdesk_run::{Run, State as RunState, find, remove_dead};
 use hotdesk_running::{Newcomer, PREPARING, Session, new_id};
 use hotdesk_ssh::{Client, Connection, Program};
@@ -45,6 +49,7 @@ use crate::names::Sessions;
 use crate::ports::Way;
 use crate::{
     console::Console,
+    storing::{Left, Storing, store},
     vm::{CacheDisk, End, Vm, store_disk},
 };
 pub use crate::{
@@ -192,15 +197,8 @@ pub enum Outcome {
 struct State {
     /// The program has started, or was about to.
     connected: bool,
-    /// The VM did not confirm that everything is stored in the folders of the host.
-    unsaved: bool,
-    /// What the VM says to the question at the end.
-    /// It is an error if the user did not want to wait.
-    answer: Option<Result<Vec<u8>>>,
-    /// Messages about what the VM has not finished
-    unfinished: Vec<String>,
-    /// Which disks of [`Plan::kept`] are lost, and why
-    lost: Vec<(usize, String)>,
+    /// What the VM says to the question at the end
+    answer: Option<Vec<u8>>,
     /// The terminal belongs to hotdesk again.
     has_left: bool,
 }
@@ -262,30 +260,11 @@ pub fn run(setup: &Setup, signals: &Signals) -> Result<Outcome> {
 
     let ended_by_itself = matches!(result, Ok(End::Program(_))) && signals.stop().is_none();
     state.leave(&terminal, ended_by_itself);
-    if state.unsaved {
-        let folders = "What programs have written last may be missing in your folders";
-        let others = setup.plan.finishes.iter().map(|finish| finish.loss);
-        let losses = ending::list(std::iter::once(folders).chain(others));
-        notice(format!(
-            "the VM did not confirm that everything is stored. {losses}"
-        ));
-    }
-    if let Some(Err(_)) = state.answer {
-        notice("what the next session should remember is lost, because you did not want to wait");
-    }
-    for message in &state.unfinished {
-        notice(message);
-    }
-    for (what, reason) in summarize(&state.lost, &setup.plan.kept()) {
-        notice(format!(
-            "{what} are not saved: {reason}. The next one starts with those from before"
-        ));
-    }
     // Otherwise, there is another start.
     if !matches!(&result, Err(error) if error.is::<DiskGone>()) {
         signals.begin_step(Step::CLEANING_UP);
     }
-    if let (Some(question), Some(Ok(answer))) = (&setup.question, state.answer) {
+    if let (Some(question), Some(answer)) = (&setup.question, state.answer) {
         (question.answer)(&answer);
     }
     outcome(result, signals)
@@ -716,6 +695,8 @@ fn run_in_vm(
     // Other programs in the VM end before it stores everything.
     door.close();
     state.connected = login.exists();
+    let mut storing =
+        Storing::new("saving everything takes a moment. Ctrl-C shows what is lost by quitting");
     signals.set_vm(vm.run.vm_process()?);
     signals.begin_step(if state.connected {
         Step::storing(title, &setup.plan.finishes)
@@ -736,44 +717,15 @@ fn run_in_vm(
     // From now on, there can be messages, and Ctrl-C belongs to hotdesk.
     let ended_by_itself = matches!(end, End::Program(_)) && signals.stop().is_none();
     state.leave(terminal, ended_by_itself);
-    let flushed = match end {
-        End::Program(_) | End::Stopped => vm.flush(setup.plan, &root),
-        End::VmLost(_) => Err(anyhow!("the VM was lost")),
+    let left = Left {
+        plan: setup.plan,
+        question: setup.question.as_ref(),
+        caches,
+        disks: &cache_disks,
+        is_lost: matches!(end, End::VmLost(_)),
+        tell: &|message| notice(message),
     };
-    state.unsaved = flushed.is_err();
-    // Otherwise, the VM does not answer.
-    if !state.unsaved {
-        let parts = flushed.as_deref().unwrap_or_default();
-        if let Some(question) = &setup.question {
-            signals.begin_step(Step::asking(title, parts));
-            state.answer = vm.answer(question.script, &root);
-        }
-        state.unfinished = finish_parts(parts, title, &mut vm, &root, signals);
-        signals.begin_step(title.map_or(Step::CLEANING_UP, Step::saving));
-    }
-    // This stops everything in the VM, so it comes last.
-    if let Some(caches) = caches {
-        let keep = |position: usize, disk: &Path| match kept.get(position) {
-            Some(kept) => (caches.keep)(*kept, disk),
-            None => Ok(()),
-        };
-        let what = title.unwrap_or_default();
-        let lost =
-            flushed.and_then(|_| vm.save_caches(setup.plan, &root, &cache_disks, what, &keep));
-        state.lost = match lost {
-            Ok(lost) => lost
-                .into_iter()
-                .map(|(position, reason)| (position, format!("{reason:#}")))
-                .collect(),
-            Err(reason) => (0..kept.len())
-                .map(|position| (position, format!("{reason:#}")))
-                .collect(),
-        };
-        // Otherwise, nobody has said yet what is lost.
-        if !state.unsaved && state.lost.is_empty() {
-            signals.begin_step(Step::CLEANING_UP);
-        }
-    }
+    state.answer = store(&left, &mut vm, &root, &mut storing);
     Ok(end)
 }
 
@@ -810,26 +762,6 @@ fn start_program(
         input.start(client.0.id());
     }
     Ok((client, input))
-}
-
-/// `title` stands for what the session saves after this, if anything. Returns messages about what is not finished.
-fn finish_parts(
-    parts: &[&Finish],
-    title: Option<&str>,
-    vm: &mut Vm,
-    root: &Connection,
-    signals: &Signals,
-) -> Vec<String> {
-    let messages = parts.iter().enumerate().filter_map(|(position, part)| {
-        let others = parts.get(position + 1..).unwrap_or_default();
-        signals.begin_step(Step::finishing(part, others, title));
-        let reason = vm.finish_part(part, root).err()?;
-        let Finish { title, loss, .. } = part;
-        Some(format!(
-            "{title} is not saved completely: {reason:#}. {loss}"
-        ))
-    });
-    messages.collect()
 }
 
 fn prepare_in_vm(setup: &Setup, preparation: &Preparation, signals: &Signals) -> Result<End> {
@@ -880,16 +812,22 @@ fn prepare_in_vm(setup: &Setup, preparation: &Preparation, signals: &Signals) ->
         Ok(End::Program(0)) => {}
         Ok(end) | Err(end) => return Ok(end),
     }
+    let mut storing = Storing::new("storing what was prepared takes a moment");
     let result = match vm
-        .ask(&root, &format!("cat {}", preparation.result))
-        .and_then(|result| vm.shut_down(&root, preparation.finish).map(|()| result))
-    {
+        .ask(&root, &format!("cat {}", preparation.result), &mut storing)
+        .and_then(|result| {
+            vm.shut_down(&root, preparation.finish, &mut storing)
+                .map(|()| result)
+        }) {
         Ok(result) => result,
         Err(end) => return Ok(end),
     };
-    let check = || match signals.stop() {
-        Some(_) => Err(End::Stopped),
-        None => Ok(()),
+    let check = || {
+        storing.check();
+        match signals.stop() {
+            Some(_) => Err(End::Stopped),
+            None => Ok(()),
+        }
     };
     if let Err(end) = store_disk(&disk, signals, check) {
         return Ok(end);
@@ -986,7 +924,8 @@ mod tests {
         assert_eq!(lasting_oddities(cache.path(), describe), []);
 
         // The same for one that has just ended
-        drop(lock);
+        // Otherwise, a process that another test is just starting could still hold it for a moment.
+        lock.unlock().unwrap();
         assert_eq!(
             lasting_oddities(cache.path(), || {}),
             [Oddity::OnlyFiles(None)]

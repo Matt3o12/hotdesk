@@ -166,7 +166,7 @@ impl Ending {
         self.is_over.load(Ordering::SeqCst)
     }
 
-    fn step(&self) -> Step {
+    pub fn step(&self) -> Step {
         let step = self.step.lock().unwrap_or_else(PoisonError::into_inner);
         step.clone().unwrap_or(Step::CLEANING_UP)
     }

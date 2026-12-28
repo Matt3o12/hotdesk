@@ -11,7 +11,7 @@ Only locally built outputs (and sources fetched during those builds) are persist
 re-fetched from its upstream cache. The VM's Nix store as a whole is discarded on exit so an agent cannot
 tamper with tools or the agent binary used by later sessions.
 
-Nix does not block waiting for uploads to finish. When a session exits, hotdesk waits up to a few minutes for
+Nix does not block waiting for uploads to finish. When a session exits, hotdesk [waits](../vm/ending.md) for
 any remaining build outputs to finish saving.
 
 If a saved build is missing or corrupted, Nix transparently rebuilds it. If the build cache cannot be used at

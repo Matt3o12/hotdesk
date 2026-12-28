@@ -239,9 +239,32 @@ def share_agents(arguments, env):
             agents.symlink_to(AGENTS)
 
 
+# What hotdesk says only because the computer is busy. That can happen in every test.
+SAVING = r"hotdesk: saving everything takes a moment\. Ctrl-C shows what is lost by quitting\n"
+BUSY = (SAVING, r"hotdesk: storing what was prepared takes a moment\n")
+
+
+class Process(subprocess.Popen):
+    """A hotdesk whose messages do not depend on how busy the computer is."""
+
+    def communicate(self, *arguments, **options):
+        stdout, stderr = super().communicate(*arguments, **options)
+        for message in BUSY:
+            # It says each of them only once.
+            stderr = stderr and re.sub(message.encode(), b"", stderr, count=1)
+        return stdout, stderr
+
+    def message(self):
+        """The next line that does not depend on it."""
+        while True:
+            line = self.stderr.readline().decode()
+            if not any(re.fullmatch(message, line) for message in BUSY):
+                return line
+
+
 def popen(command, env, cwd=PROJECT, **options):
     share_agents(command, env)
-    process = subprocess.Popen(
+    process = Process(
         command,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
@@ -558,16 +581,6 @@ class Test(unittest.TestCase):
         # Run last, in the opposite order.
         self.addCleanup(self.assert_nothing_left)
         self.addCleanup(stop_started)
-
-    # A busy host can take longer than usual, and hotdesk says so then.
-    SAVING = (
-        r"hotdesk: saving [\w ]+ takes a moment\. Ctrl-C shows what is lost by "
-        r"quitting\n"
-    )
-
-    def messages(self, stderr):
-        """What hotdesk says, except that saving takes a moment."""
-        return re.sub(self.SAVING, "", stderr.decode(), count=1)
 
 
 class Pipes(Test):
@@ -2006,16 +2019,12 @@ class Folders(ProjectTest):
                 self.assertEqual(content.rstrip(b"\0"), b"mapped")
                 self.assertEqual((project / "last").read_text(), "last\n")
 
-    def test_an_endless_flush_is_given_up(self):
+    def test_nobody_has_to_wait_for_an_endless_flush(self):
         script = """
             sudo sh -c 'printf "#!/bin/sh\\nsleep 100\\n" > /usr/local/bin/sync
                 chmod +x /usr/local/bin/sync'
         """
-        result = run("shell", "-c", script)
-        self.assertEqual(result.returncode, 0)
-        self.assertIn(b"did not confirm", result.stderr)
-
-        # A second signal shortens this, but not the first one, and not closing a window.
+        # A second signal ends the wait, but not the first one, and not closing a window.
         process = start("shell", "-c", f"({script}); echo done")
         self.assertEqual(process.stdout.readline(), b"done\n")
         for number in signal.SIGINT, signal.SIGHUP:
@@ -4612,7 +4621,7 @@ class CacheTest(ProjectTest):
         result = run(
             *("shell", "-ec", script), cwd=cwd or self.main, env=self.variables()
         )
-        messages = self.messages(result.stderr)
+        messages = result.stderr.decode()
         self.assertEqual((result.returncode, messages), (0, ""), result.stdout)
         return result.stdout.decode()
 
@@ -4629,7 +4638,7 @@ class CacheTest(ProjectTest):
         """Lets a session go on that waits for input, and returns its messages."""
         _, stderr = process.communicate(b"\n", timeout=TIMEOUT)
         self.assertEqual(process.returncode, status, stderr)
-        return self.messages(stderr)
+        return stderr.decode()
 
     def cache(self, *arguments, status=0, cwd=None):
         result = run("cache", *arguments, env=environment(), cwd=cwd or self.main)
@@ -4771,9 +4780,25 @@ class CacheSaving(CacheTest):
                 )
                 process.send_signal(number)
                 _, stderr = process.communicate(timeout=TIMEOUT)
-                messages = self.messages(stderr)
+                messages = stderr.decode()
                 self.assertEqual((process.returncode, messages), (-number, ""))
                 self.assertEqual(self.use("cat rust/target/file"), f"{number.name}\n")
+
+    def test_caches_are_saved_even_if_folders_are_not(self):
+        script = """
+            echo new > rust/target/file
+            sudo tee /usr/local/bin/sync > /dev/null << 'END'
+#!/bin/sh
+[ "$2" != -- ] || exit 1
+exec /usr/bin/sync "$@"
+END
+            sudo chmod +x /usr/local/bin/sync
+            echo ready; read -r _
+        """
+        messages = self.end(self.start(script))
+        self.assertIn("did not confirm", messages)
+        self.assertNotIn("are not saved", messages)
+        self.assertEqual(self.use("cat rust/target/file"), "new\n")
 
     def test_a_lost_vm_keeps_the_old_cache(self):
         self.use("echo old > rust/target/file")
@@ -4872,7 +4897,7 @@ class NixBuilds(CacheTest):
         self.assertTrue(is_new)
         self.assertEqual(self.build(), (False, result))
         stdout, stderr = running.communicate(b"\n", timeout=TIMEOUT)
-        self.assertEqual((running.returncode, self.messages(stderr)), (0, ""))
+        self.assertEqual((running.returncode, stderr.decode()), (0, ""))
         lines = stdout.decode().splitlines()
         self.assertEqual(
             (lines[0], lines[1] + "\n", lines[2]), ("found", result, "built")
@@ -5150,7 +5175,7 @@ class NixBuilds(CacheTest):
         self.assertEqual((result.returncode, result.stdout), (0, b"works\n"))
         self.assertIn(
             "this session cannot use or keep what Nix builds",
-            self.messages(result.stderr),
+            result.stderr.decode(),
         )
 
     def test_a_crash_only_loses_what_is_not_saved(self):
@@ -5188,7 +5213,7 @@ class NixBuilds(CacheTest):
         """
         result = run("shell", "-ec", script, cwd=self.main, env=self.variables())
         self.assertEqual(result.returncode, 0)
-        self.assertEqual(self.messages(result.stderr), "")
+        self.assertEqual(result.stderr.decode(), "")
 
     def test_a_failure_is_mentioned(self):
         result = run(
@@ -5202,7 +5227,7 @@ class NixBuilds(CacheTest):
         )
         self.assertEqual(result.returncode, 0)
         self.assertEqual(
-            self.messages(result.stderr),
+            result.stderr.decode(),
             "hotdesk: what Nix has built is not saved completely: no space. "
             "Nix has to build again what is not saved yet\n",
         )
@@ -5229,7 +5254,7 @@ class ForcedExit(CacheTest):
         process.send_signal(signal.SIGINT)
         time.sleep(0.05)
         process.send_signal(signal.SIGTERM)
-        message = process.stderr.readline().decode()
+        message = process.message()
         self.assertIn(f"hotdesk: still {doing}. Pressing Ctrl-C again quits", message)
         self.assertIn(loss, message)
         for _ in range(repeated):
@@ -5259,7 +5284,7 @@ class ForcedExit(CacheTest):
                 else:
                     # This ends the session, and does not count.
                     process.send_signal(signal.SIGTERM)
-                self.assertIn(b"saving the caches", process.stderr.readline())
+                self.assertRegex(process.stderr.readline().decode(), SAVING)
                 # Once for longer than the second in which no signal counts
                 repeated = 20 if has_ended else 5
                 loss = "stay as they were"
@@ -5275,7 +5300,7 @@ class ForcedExit(CacheTest):
         process.stdin.write(b"\n")
         process.stdin.flush()
         doing = "saving the caches and the Docker images"
-        self.assertIn(doing.encode(), process.stderr.readline())
+        self.assertRegex(process.stderr.readline().decode(), SAVING)
         self.interrupt(process, doing, "stay as they were")
         self.assertIn("are not saved: a further signal", self.force(process))
         output = self.use(f"{images}; cat rust/target/file")
@@ -5301,7 +5326,7 @@ class ForcedExit(CacheTest):
         process.stdin.write(b"\n")
         process.stdin.flush()
         doing = "saving what Nix has built"
-        self.assertIn(doing.encode(), process.stderr.readline())
+        self.assertRegex(process.stderr.readline().decode(), SAVING)
         self.interrupt(process, doing, "the caches of this session are lost")
         self.assertIn("Nix has to build again", self.force(process))
         self.assertEqual(self.use("cat rust/target/file"), "old\n")
@@ -5317,7 +5342,7 @@ class ForcedExit(CacheTest):
         process = self.start(script)
         process.stdin.write(b"\n")
         process.stdin.flush()
-        time.sleep(1)
+        self.assertRegex(process.stderr.readline().decode(), SAVING)
         doing = "making sure that your folders contain everything"
         self.interrupt(process, doing, loss)
         process.send_signal(signal.SIGINT)
@@ -5331,7 +5356,7 @@ class ForcedExit(CacheTest):
         with Terminal(*command, cwd=self.main, **variables) as terminal:
             terminal.expect("ready")
             terminal.send("\r")
-            terminal.expect("saving the caches")
+            terminal.expect("saving everything")
             terminal.send("\x03")
             terminal.expect("again quits at once")
             # Long enough for the message
@@ -5389,7 +5414,7 @@ class ForcedExit(CacheTest):
                 begin = time.monotonic()
                 process.stdin.write(b"\n")
                 process.stdin.flush()
-                self.assertRegex(process.stderr.readline().decode(), self.SAVING)
+                self.assertRegex(process.stderr.readline().decode(), SAVING)
                 if case == "forced":
                     self.interrupt(process, "saving the caches", "stay as they were")
                     process.send_signal(signal.SIGINT)
@@ -8952,7 +8977,7 @@ class Sessions(SessionTest):
         self.assertEqual(process.stdout.readline(), b"ready\n")
         process.stdin.write(b"\n")
         process.stdin.flush()
-        self.assertIn(b"saving the Docker images", process.stderr.readline())
+        self.assertRegex(process.stderr.readline().decode(), SAVING)
         self.assertEqual(self.list(), [["main", str(self.main), "shell"]])
         self.assertEqual(self.sessions_in_doctor(), [])
         process.kill()
@@ -9482,7 +9507,7 @@ class Exec(SessionTest):
         # The session has enough files left to save the caches.
         _, errors = session.communicate(b"\n", timeout=TIMEOUT)
         self.assertEqual(session.returncode, 0)
-        self.assertEqual(self.messages(errors), "")
+        self.assertEqual(errors.decode(), "")
         for process in running:
             process.communicate(timeout=TIMEOUT)
             self.assertEqual(process.returncode, 1)
@@ -9606,7 +9631,7 @@ class Exec(SessionTest):
         # It does not wait for the caches.
         _, errors = process.communicate(timeout=TIMEOUT)
         self.assertEqual(errors.decode(), f"{self.ENDED}\n")
-        self.assertIn(b"saving the caches", session.stderr.readline())
+        self.assertRegex(session.stderr.readline().decode(), SAVING)
         self.assertEqual(
             self.refused("true"), "hotdesk: the session 'main' is already ending\n"
         )

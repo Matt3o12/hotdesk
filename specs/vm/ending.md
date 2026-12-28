@@ -4,7 +4,13 @@ A session ends when the agent or shell exits. hotdesk flushes project files to t
 [persistent data](../storage/overview.md) for future sessions, and deletes the VM. Usually this finishes too
 quickly to notice.
 
-If the host does not confirm within the timeout that all files have been flushed, hotdesk reports a warning.
+On a busy computer, this can take longer. hotdesk then says so and waits, but the VM does not get time without
+end: after several minutes, hotdesk gives up on what the VM has not stored yet and reports it. No part can use
+up the time of the others. If storing the project files fails or hangs, hotdesk still saves the persistent data,
+as long as the VM runs.
+
+What hotdesk itself does with the finished data has no time limit, because giving up would lose it. Pressing
+Ctrl+C twice ends the wait at any time, as described below.
 
 ## Leaving early
 
