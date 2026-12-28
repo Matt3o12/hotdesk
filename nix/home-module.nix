@@ -15,27 +15,47 @@ let
   guest = lib.replaceStrings [ "darwin" ] [ "linux" ] system;
   toml = pkgs.formats.toml { };
 
+  # All single values in the settings, with their place. The same settings are possible in a profile.
+  valuesIn =
+    at: value:
+    if lib.isAttrs value && !lib.isStringLike value then
+      lib.concatLists (lib.mapAttrsToList (name: valuesIn (at ++ [ name ])) value)
+    else if lib.isList value then
+      lib.concatMap (valuesIn at) value
+    else
+      [
+        {
+          inherit at value;
+          place = if lib.take 1 at == [ "profiles" ] then lib.drop 2 at else at;
+        }
+      ];
+  # The names of the settings with such a value
+  settingsWhere =
+    condition:
+    lib.concatMapStringsSep ", " (found: lib.showOption found.at) (
+      lib.filter condition (valuesIn [ ] cfg.settings)
+    );
+  isIn = section: place: lib.take 1 place == [ section ];
+  isEnvFile = place: isIn "env" place && lib.length place == 3 && lib.last place == "file";
+
   # Which settings would put a file into the Nix store that may be secret. Everybody can read what is there. Nix
   # copies whatever a path of its own names, which is only useful for `files`.
-  leaks =
-    at: value:
-    let
-      inherit (lib) head last length;
-      # The same settings are possible in a profile.
-      place = if lib.take 1 at == [ "profiles" ] then lib.drop 2 at else at;
-      isFile = lib.take 1 place == [ "files" ];
-      isSecret = length place == 3 && head place == "env" && last place == "file";
-      isStored = lib.hasPrefix builtins.storeDir (toString value);
-    in
-    if lib.isStringLike value then
-      lib.optional (builtins.isPath value && !isFile || isSecret && isStored) (lib.showOption at)
-    else if lib.isAttrs value then
-      lib.concatLists (lib.mapAttrsToList (name: leaks (at ++ [ name ])) value)
-    else if lib.isList value then
-      lib.concatMap (leaks at) value
-    else
-      [ ];
-  leaking = leaks [ ] cfg.settings;
+  leaking = settingsWhere (
+    { place, value, ... }:
+    lib.isStringLike value
+    && (
+      builtins.isPath value && !isIn "files" place
+      || isEnvFile place && lib.hasPrefix builtins.storeDir (toString value)
+    )
+  );
+
+  # Which paths only make sense in a shell. The values of variables are not paths.
+  forShell = settingsWhere (
+    { place, value, ... }:
+    lib.isString value
+    && (!isIn "env" place || isEnvFile place)
+    && builtins.match ".*([$][({A-Za-z_]|`).*" value != null
+  );
 
   claude = config.programs.claude-code or { };
   suggestion = ''
@@ -88,11 +108,16 @@ let
 
   # An assertion would come too late for somebody who only evaluates the file.
   written =
-    lib.throwIf (leaking != [ ])
+    lib.throwIf (leaking != "")
       ''
-        programs.hotdesk.settings: Nix would copy what ${lib.concatStringsSep ", " leaking} names into its store, where everybody can read it.
+        programs.hotdesk.settings: Nix would copy what ${leaking} names into its store, where everybody can read it.
         Write the path as a text in quotes that is not in the store, such as "~/.secrets/token".''
-      (toml.generate "config.toml" settings);
+      (
+        lib.throwIf (forShell != "") ''
+          programs.hotdesk.settings: ${forShell} contains a shell expression, but hotdesk does not run paths through a shell.
+          Write the path itself, which can start with "~/". The default paths of agenix are such expressions. This changes them:
+            age.secretsDir = "''${config.xdg.stateHome}/agenix";'' (toml.generate "config.toml" settings)
+      );
 
   checked = pkgs.runCommandLocal "hotdesk-config.toml" { } ''
     ${lib.getExe cfg.package} doctor --config ${written}

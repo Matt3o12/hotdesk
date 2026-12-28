@@ -128,6 +128,8 @@ let
       state = "~/.local/state/claude/work";
       allowed-in = [ "work" ];
       env.TOKEN.file = "~/.secrets/token";
+      # Not a path, so nobody expects that something replaces this.
+      env.PROMPT = "$(pwd) $ ";
     };
     project-groups.work = [ "~/dev/work" ];
     mounts.notes.path = "~/notes";
@@ -194,6 +196,11 @@ assert isRefused [ { env.TOKEN.file = "${secret}"; } ];
 assert isRefused [ { profiles.claude.env.TOKEN.file = toString secret; } ];
 assert isRefused [ { profiles.claude.state = ./.; } ];
 assert isRefused [ { project-groups.work = [ ./. ]; } ];
+# Paths for a shell. The first two are what agenix uses unless it is told otherwise.
+assert isRefused [ { env.TOKEN.file = "$(/bin/getconf DARWIN_USER_TEMP_DIR)/agenix/token"; } ];
+assert isRefused [ { profiles.claude.env.TOKEN.file = "\${XDG_RUNTIME_DIR}/agenix/token"; } ];
+assert isRefused [ { env.TOKEN.file = "`pwd`/token"; } ];
+assert isRefused [ { files.npm = "$HOME/.npmrc"; } ];
 # The Linux version of a package is in the nixpkgs that it comes from, however it gets into the configuration.
 assert hasLinuxVersion claude-code linux.claude-code;
 assert hasLinuxVersion (otherNixpkgs "aarch64-darwin").claude-code

@@ -100,6 +100,19 @@ literal string in `settings`.
 `files` is the one exception: it may copy a non-secret file from the Nix store (such as a config file next to
 your Nix configuration), provided you set `target`, because the VM has its own Nix store.
 
+hotdesk does not run paths through a shell, so the build fails if a path contains a shell expression such as
+`$HOME` or `$(...)`. The default paths of agenix are such expressions. Give it a fixed folder for its links
+instead, and use its paths as usual:
+
+```nix
+age.secretsDir = "${config.xdg.stateHome}/agenix";
+programs.hotdesk.settings.env.MY_TOKEN.file = config.age.secrets.my-token.path;
+```
+
+The folder that contains `secretsDir`, usually `~/.local/state`, has to exist, because agenix does not create it.
+After a login, the link only works once agenix has run. The decrypted secrets themselves stay in the temporary
+folder that agenix uses by default.
+
 ## Later
 
 - Dedicated NixOS and nix-darwin modules, if they offer capabilities beyond Home Manager
