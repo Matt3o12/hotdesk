@@ -22,3 +22,10 @@ hotdesk does not bundle a hypervisor inside the VM; projects bring the hyperviso
 On macOS, nested virtualization requires Apple silicon M3 or newer and macOS 15 or newer. On Linux, both the
 CPU and host kernel must support nested virtualization (which few ARM machines do). A hotdesk VM cannot pass
 KVM down another level to a VM inside it.
+
+## Limits
+
+All VMs on a Mac that run VMs of their own share a limited resource, including those of other programs. If it is
+used up, macOS ends one of them without a warning, and what is not stored yet is lost. hotdesk's VMs need little of
+it, so several sessions can run VMs at the same time. It can still happen with many such sessions, or next to other
+programs that run nested VMs.

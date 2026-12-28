@@ -1,5 +1,5 @@
 # The kernel of the VMs: everything built in, no modules. Its configuration is ours; the
-# version, source and patches come from nixpkgs.
+# version, source and other patches come from nixpkgs.
 #
 # A new kernel series needs a new configuration: run `make olddefconfig` in its source with
 # the old one, and check what changed. The result is $out/Image.
@@ -22,8 +22,13 @@ assert lib.assertMsg (lib.hasInfix "\n# CONFIG_VSOCKETS_LOOPBACK is not set\n" (
     version
     modDirVersion
     src
-    kernelPatches
     ;
+  kernelPatches = upstream.kernelPatches ++ [
+    {
+      name = "few-vmids";
+      patch = ./few-vmids.patch;
+    }
+  ];
   configfile = ./config;
 }).overrideAttrs
   {

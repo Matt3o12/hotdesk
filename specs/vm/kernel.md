@@ -10,9 +10,9 @@ trade-off is that missing kernel features cannot be loaded dynamically at runtim
 The kernel enables only what the supported [platforms](platforms.md) and
 [extensions](../extensions/overview.md) require.
 
-Kernel sources come from nixpkgs, so security patches arrive with regular flake updates; only the kernel
-configuration is maintained by hotdesk. The kernel is built and cached
-[just like the image](image.md#building-it).
+Kernel sources come from nixpkgs, so security patches arrive with regular flake updates. hotdesk maintains the
+kernel configuration and one small patch, which works around [a limit on Macs](../extensions/kvm.md#limits). The
+kernel is built and cached [just like the image](image.md#building-it).
 
 Set `HOTDESK_KERNEL` to test or override the kernel.
 

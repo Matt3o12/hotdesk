@@ -1,0 +1,31 @@
+Let KVM use few VMIDs, so that VMs in several hotdesk VMs do not crash the Mac's hypervisor.
+
+KVM gives each VM a new VMID, and only starts again from the beginning when it has used all of them, up to 65535. Apple's
+hypervisor keeps an address space for each VMID that was used, until the outer VM ends. The whole Mac has 128 of them. If
+none is left, it does not free one, but ends the outer VM with a failed assertion (VcpuStateManager::set_pstate).
+
+With this patch, KVM has 15 VMIDs, 31 in a VM with more than 14 CPUs, and 63 with more than 30. That is enough: vCPUs of one VM
+share a VMID, and only VMs that are running on a CPU at this moment have to keep theirs. KVM needs one more than there are
+CPUs, and never uses VMID 0. Starting again costs a flush of the TLB, as it always does.
+
+License: GPL-2.0, like Linux itself. This file is not covered by hotdesk's license.
+
+Can be removed once macOS frees address spaces.
+
+--- a/arch/arm64/kvm/vmid.c
++++ b/arch/arm64/kvm/vmid.c
+@@ -175,6 +175,14 @@
+ int __init kvm_arm_vmid_alloc_init(void)
+ {
+ 	kvm_arm_vmid_bits = kvm_get_vmid_bits();
++	/*
++	 * Apple's hypervisor keeps an address space for each VMID that was
++	 * used, has 128 of them for the whole Mac, and crashes without one.
++	 * In protected mode, the VMIDs do not come from here.
++	 */
++	if (!is_protected_kvm_enabled())
++		kvm_arm_vmid_bits = min_t(unsigned int, kvm_arm_vmid_bits,
++					  max(4, order_base_2(num_possible_cpus() + 2)));
+ 
+ 	/*
+ 	 * Expect allocation after rollover to fail if we don't have
