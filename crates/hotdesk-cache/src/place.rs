@@ -5,8 +5,8 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-use anyhow::{Context, Result, bail, ensure};
-use hotdesk_rules::{Cache, HOME, Rule};
+use anyhow::{Context, Result, anyhow, bail, ensure};
+use hotdesk_rules::{Cache, HOME, Rule, cache_title, cache_way_out};
 
 /// What the places depend on. All paths are free of links, and the same in the VM as on the host.
 #[derive(Debug)]
@@ -20,13 +20,27 @@ pub struct Places<'a> {
 
 /// Turns an entry of the configuration into a rule. The key says who shares the cache. `~` is the home folder in the VM, and a
 /// relative path starts at the project. [`hotdesk_rules::Plan`] checks whether it fits to the other rules.
-pub fn rule(name: &str, path: &str, key: &str, places: &Places) -> Result<Rule> {
-    checked_rule(name, path, key, places, &check_folders)
+///
+/// `extension` is the one that adds the cache, if the user has not.
+pub fn rule(
+    name: &str,
+    path: &str,
+    key: &str,
+    extension: Option<&'static str>,
+    places: &Places,
+) -> Result<Rule> {
+    checked_rule(name, path, key, extension, places, &check_folders)
 }
 
 /// The same without looking at the folders of this computer.
-pub fn rule_anywhere(name: &str, path: &str, key: &str, places: &Places) -> Result<Rule> {
-    checked_rule(name, path, key, places, &|_, _| Ok(()))
+pub fn rule_anywhere(
+    name: &str,
+    path: &str,
+    key: &str,
+    extension: Option<&'static str>,
+    places: &Places,
+) -> Result<Rule> {
+    checked_rule(name, path, key, extension, places, &|_, _| Ok(()))
 }
 
 /// `check` gets the place and the project if one contains the other.
@@ -34,6 +48,7 @@ fn checked_rule(
     name: &str,
     path: &str,
     key: &str,
+    extension: Option<&'static str>,
     places: &Places,
     check: &dyn Fn(&Path, &Path) -> Result<()>,
 ) -> Result<Rule> {
@@ -51,9 +66,15 @@ fn checked_rule(
                 key: key.to_owned(),
                 target,
                 within,
+                extension,
+                file: None,
             })
         })
-        .with_context(|| format!("the cache '{name}' cannot be at '{path}'"))
+        .map_err(|error| {
+            let title = cache_title(name, extension);
+            let way_out = cache_way_out(name, extension);
+            anyhow!("{title} cannot be at '{path}': {error:#}{way_out}")
+        })
 }
 
 /// The name is also that of a folder.
@@ -172,7 +193,7 @@ mod tests {
                 current: &self.project.join("rust/src"),
                 git_dirs: &[self.project.join(".bare")],
             };
-            match rule("name", path, ":repo", &places)? {
+            match rule("name", path, ":repo", None, &places)? {
                 Rule::Cache(cache) => Ok(cache),
                 other => bail!("{other:?}"),
             }
@@ -235,6 +256,26 @@ mod tests {
             let error = format!("{:#}", host.place("Target").unwrap_err());
             assert!(error.contains("in reality"), "{error}");
         }
+    }
+
+    #[test]
+    fn a_cache_of_an_extension_can_be_switched_off() {
+        let host = host();
+        let places = Places {
+            project: &host.project,
+            current: &host.project,
+            git_dirs: &[],
+        };
+        let error = rule("a", "link", ":repo", Some("tool"), &places).unwrap_err();
+        let link = host.project.join("link");
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "the cache 'a', which the extension [tool] adds, cannot be at 'link': {} is a link. 'a = false' under \
+                 [caches] in the project file switches it off",
+                link.display()
+            )
+        );
     }
 
     #[test]

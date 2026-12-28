@@ -48,13 +48,13 @@ pub fn rules(config: &Config, folders: &Folders, others: &[Rule]) -> Result<Vec<
     let rules = config.caches.active();
     let rules = rules
         .map(|(name, cache, source)| {
-            rule(name, cache, source, &|name, path| {
+            rule(name, cache, source, |extension| {
                 let key = match cache.key {
                     // Then it is the same, and shares the disk with the others.
                     Key::Worktree if folders.repository().is_none() => &Key::Repo,
                     ref key => key,
                 };
-                hotdesk_cache::rule(name, path, &key.to_string(), &places)
+                hotdesk_cache::rule(name, &cache.path, &key.to_string(), extension, &places)
             })
         })
         .collect::<Result<Vec<_>>>()?;
@@ -72,13 +72,22 @@ fn rule(
     name: &str,
     cache: &Cache,
     source: &Source,
-    copy: &dyn Fn(&str, &str) -> Result<Rule>,
+    copy: impl FnOnce(Option<&'static str>) -> Result<Rule>,
 ) -> Result<Rule> {
-    let Cache { path, kind, .. } = cache;
-    let rule = match kind {
-        Kind::Copy => copy(name, path),
+    let extension = match source {
+        Source::Extension(extension) => Some(*extension),
+        _ => None,
     };
-    let rule = rule.with_context(|| format!("in the configuration in {source}"));
+    let mut rule = match cache.kind {
+        Kind::Copy => copy(extension),
+    };
+    // An extension is in no file, and the message names it.
+    if extension.is_none() {
+        rule = rule.with_context(|| format!("in the configuration in {source}"));
+        if let Ok(Rule::Cache(cache)) = &mut rule {
+            cache.file = Some(source.to_string());
+        }
+    }
     Section::Caches.explain(name, rule)
 }
 
@@ -102,8 +111,14 @@ pub fn places(config: &Config) -> Result<Vec<Rule>> {
             current: project,
             git_dirs: &[],
         };
-        rule(name, cache, source, &|name, path| {
-            hotdesk_cache::rule_anywhere(name, path, &cache.key.to_string(), &places)
+        rule(name, cache, source, |extension| {
+            hotdesk_cache::rule_anywhere(
+                name,
+                &cache.path,
+                &cache.key.to_string(),
+                extension,
+                &places,
+            )
         })
     });
     rules.collect()

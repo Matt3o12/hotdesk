@@ -100,6 +100,30 @@ pub struct Cache {
     pub target: PathBuf,
     /// The home folder or the project, whichever contains the target. No other mounted folder may do that.
     pub within: PathBuf,
+    /// The extension that adds it. The user has not written it then, and may not know it.
+    pub extension: Option<&'static str>,
+    /// Otherwise, the file that lists it, for messages
+    pub file: Option<String>,
+}
+
+/// What messages call a cache.
+pub fn cache_title(name: &str, extension: Option<&str>) -> String {
+    match extension {
+        Some(extension) => {
+            format!("the cache '{name}', which the extension [{extension}] adds,")
+        }
+        None => format!("the cache '{name}'"),
+    }
+}
+
+/// What to do if a cache of an extension is not possible, for the end of a message.
+pub fn cache_way_out(name: &str, extension: Option<&str>) -> String {
+    match extension {
+        Some(_) => {
+            format!(". '{name} = false' under [caches] in the project file switches it off")
+        }
+        None => String::new(),
+    }
 }
 
 /// What a service in the VM has stored, and later sessions get again. It has a disk of its own.
@@ -283,20 +307,34 @@ impl Plan {
             name,
             target,
             within,
+            extension,
             ..
         } = &cache;
         let place = target.display();
+        let title = cache_title(name, *extension);
+        let way_out = cache_way_out(name, *extension);
         for other in &self.caches {
             ensure!(
                 other.name != *name,
                 "there are two caches with the name '{name}'"
             );
-            ensure!(
-                !overlap(&other.target, target),
-                "the caches '{}' and '{name}' cannot contain each other: {} and {place}",
-                other.name,
-                other.target.display()
-            );
+            if overlap(&other.target, target) {
+                let own = match (other.extension, extension) {
+                    (None, Some(_)) => Some(other),
+                    (Some(_), None) => Some(&cache),
+                    _ => None,
+                };
+                let own = own.map_or_else(String::new, |own| {
+                    let file = own.file.as_deref().unwrap_or("the configuration");
+                    format!(". Otherwise, remove '{}' in {file}", own.name)
+                });
+                bail!(
+                    "{} and {title} cannot contain each other: {} and {place}{}{way_out}{own}",
+                    cache_title(&other.name, other.extension),
+                    other.target.display(),
+                    cache_way_out(&other.name, other.extension)
+                );
+            }
         }
         let folder = folders.iter().find(|folder| {
             folder.starts_with(target)
@@ -308,7 +346,7 @@ impl Plan {
             folder.or_else(|| file.chain(link).find(|other| overlap(other, target)))
         {
             bail!(
-                "the cache '{name}' cannot be at {place}, because hotdesk needs {} for something else",
+                "{title} cannot be at {place}, because hotdesk needs {} for something else{way_out}",
                 other.display()
             );
         }
@@ -671,6 +709,8 @@ mod tests {
             key: ":repo".into(),
             target: target.into(),
             within: within.into(),
+            extension: None,
+            file: None,
         })
     }
 
@@ -745,6 +785,42 @@ mod tests {
     }
 
     #[test]
+    fn a_cache_of_an_extension_can_be_switched_off() {
+        let added = || {
+            let Rule::Cache(cache) = cache("added", "/p/target") else {
+                unreachable!()
+            };
+            let extension = Some("tool");
+            Rule::Cache(Cache { extension, ..cache })
+        };
+        let own = || {
+            let Rule::Cache(cache) = cache("own", "/p/target/a") else {
+                unreachable!()
+            };
+            let file = Some("/config".to_owned());
+            Rule::Cache(Cache { file, ..cache })
+        };
+        for (rules, is_own) in [
+            (vec![added(), writable("/p/target/b")], false),
+            (vec![added(), own()], true),
+            (vec![own(), added()], true),
+        ] {
+            let message = error([vec![writable("/p")], rules].concat());
+            for part in [
+                "'added', which the extension [tool] adds,",
+                "'added = false' under [caches] in the project file",
+            ] {
+                assert!(message.contains(part), "{message}");
+            }
+            assert_eq!(
+                message.ends_with("remove 'own' in /config"),
+                is_own,
+                "{message}"
+            );
+        }
+    }
+
+    #[test]
     fn which_files_the_vm_sees() {
         let plan = Plan::new(vec![
             writable("/work/project"),
@@ -755,6 +831,8 @@ mod tests {
                 key: "key".to_owned(),
                 target: "/work/project/target".into(),
                 within: "/work/project".into(),
+                extension: None,
+                file: None,
             }),
         ])
         .unwrap();

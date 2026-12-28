@@ -222,6 +222,8 @@ mod tests {
                 key: ":repo".into(),
                 target: "/home/agent/.cache/a".into(),
                 within: HOME.into(),
+                extension: None,
+                file: None,
             }),
             Rule::Placeholder("/tree/.git".into()),
             Rule::Variable("A".into(), "/free".into()),

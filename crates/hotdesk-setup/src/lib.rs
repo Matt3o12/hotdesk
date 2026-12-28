@@ -444,6 +444,8 @@ mod tests {
             key: key.into(),
             target: target.into(),
             within: "/p".into(),
+            extension: None,
+            file: None,
         };
         let mounts = vec![Mount::same_path(Path::new("/p"), Access::Writable)];
         let without = Plan {
@@ -492,6 +494,8 @@ mod tests {
                 key: ":repo".into(),
                 target: "/p/a".into(),
                 within: "/p".into(),
+                extension: None,
+                file: None,
             }],
             service_data: vec![ServiceData {
                 name: "it",

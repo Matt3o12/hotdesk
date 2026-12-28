@@ -894,6 +894,30 @@ mod tests {
     }
 
     #[test]
+    fn a_cache_in_the_way_of_an_extension_says_what_to_do() {
+        let cargo = |caches: &str| found(&format!("[cargo]\nenable = true\n[caches]\n{caches}"));
+        for (own, name) in [
+            ("a = \"target\"", "cargo-target"),
+            ("a = \"target/debug\"", "cargo-target"),
+            // It is in the way of two.
+            ("a = \"~/.cargo\"\ncargo-git = false", "cargo-registry"),
+        ] {
+            let found = cargo(own);
+            assert_eq!(found.len(), 1, "{found:?}");
+            for part in ["remove 'a' in /", &format!("'{name} = false'"), "[cargo]"] {
+                assert!(found[0].1.contains(part), "{part}: {found:?}");
+            }
+            assert_eq!(cargo(&format!("{own}\n{name} = false")), []);
+        }
+        assert_eq!(
+            cargo("cargo-target = \"backend/target\"\na = \"target\""),
+            []
+        );
+        let found = cargo("[files]\na = \"~/.cargo/registry/a\"");
+        assert!(found[0].1.contains("'cargo-registry = false'"), "{found:?}");
+    }
+
+    #[test]
     fn some_things_are_wrong_on_every_computer() {
         let content = |line: &str| {
             format!(

@@ -282,6 +282,8 @@ mod tests {
             key: ":repo".into(),
             target: "/home/agent/.a".into(),
             within: "/home/agent".into(),
+            extension: None,
+            file: None,
         })])
         .unwrap();
         let backend = crate::backend::new(|name| name.into());
