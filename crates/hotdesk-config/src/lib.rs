@@ -177,6 +177,8 @@ pub struct Cargo {
     pub enable: Setting<bool>,
     /// The folder with the build output, relative to the project
     pub target: Setting<String>,
+    /// Whether new worktrees start with a copy of it
+    pub copy_target: Setting<bool>,
 }
 
 impl Cargo {
@@ -232,6 +234,7 @@ impl Default for Config {
             cargo: Cargo {
                 enable: Setting::default(false),
                 target: Setting::default(Cargo::TARGET.to_owned()),
+                copy_target: Setting::default(false),
             },
             nix: Nix::default(),
             paste: Paste {
@@ -284,6 +287,7 @@ impl Config {
         self.docker.enable.replace(docker.enable, source);
         self.cargo.enable.replace(cargo.enable, source);
         self.cargo.target.replace(cargo.target, source);
+        self.cargo.copy_target.replace(cargo.copy_target, source);
         self.nix.caches.replace(nix.caches, source);
         self.paste.allow.replace(paste.allow, source);
         self.dialogs.delay.replace(dialogs.delay, source);

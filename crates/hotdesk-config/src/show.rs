@@ -59,7 +59,14 @@ impl Config {
             Variable::File(path) => format!("{{ file = {} }}", quote(&path.display().to_string())),
             Variable::Forward => "{ forward = true }".to_owned(),
         });
-        section(&mut text, "caches", caches, |Cache { path, kind, key }| {
+        section(&mut text, "caches", caches, |cache| {
+            // The extension that copies it says so in its section.
+            let Cache {
+                path,
+                kind,
+                key,
+                is_copied: _,
+            } = cache;
             let Kind::Copy = kind;
             let (path, key) = (quote(path), quote(&key.to_string()));
             format!("{{ path = {path}, type = \"copy\", key = {key} }}")
@@ -110,10 +117,25 @@ impl Config {
 }
 
 fn show_cargo(text: &mut String, cargo: &Cargo) {
-    let Cargo { enable, target } = cargo;
-    settings(text, "cargo", &[("enable", enable)]);
-    let source = printable(&target.source.to_string());
-    let _ = writeln!(text, "target = {}  # {source}", quote(&target.value));
+    let Cargo {
+        enable,
+        target,
+        copy_target,
+    } = cargo;
+    let target = Setting {
+        value: quote(&target.value),
+        source: target.source.clone(),
+    };
+    let [enable, copy_target] = [enable, copy_target].map(|setting| Setting {
+        value: setting.value.to_string(),
+        source: setting.source.clone(),
+    });
+    let all = [
+        ("enable", &enable),
+        ("target", &target),
+        ("copy-target", &copy_target),
+    ];
+    settings(text, "cargo", &all);
 }
 
 fn settings<T: Display>(text: &mut String, section: &str, settings: &[(&str, &Setting<T>)]) {
@@ -205,6 +227,7 @@ mod tests {
         [cargo]
         enable = true
         target = "backend/target"
+        copy-target = true
         [paste]
         allow = ["/a \"b\"", "/c"]
         [dialogs]
@@ -271,6 +294,7 @@ enable = true  # /x.toml
 [cargo]
 enable = true  # /x.toml
 target = "backend/target"  # /x.toml
+copy-target = true  # /x.toml
 
 [paste]
 allow = ["/a \"b\"", "/c"]  # /x.toml

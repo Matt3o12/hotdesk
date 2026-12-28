@@ -59,11 +59,12 @@ pub struct Docker {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Cargo {
     pub enable: Option<bool>,
     #[serde(deserialize_with = "folder_in_project")]
     pub target: Option<String>,
+    pub copy_target: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]

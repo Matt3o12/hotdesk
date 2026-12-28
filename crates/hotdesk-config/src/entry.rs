@@ -180,6 +180,10 @@ pub struct Cache {
     pub kind: Kind,
     #[serde(default)]
     pub key: Key,
+    /// Whether it starts with a copy in a new worktree, and not empty. Only an extension can say this, and only with the
+    /// key for a single worktree.
+    #[serde(skip)]
+    pub is_copied: bool,
 }
 
 /// What happens to a cache when several sessions use it.
@@ -200,6 +204,7 @@ impl Entry for Cache {
             path: text.to_owned(),
             kind: Kind::default(),
             key: Key::default(),
+            is_copied: false,
         })
     }
 

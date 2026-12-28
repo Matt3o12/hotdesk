@@ -106,6 +106,19 @@ pub struct Cache {
     pub file: Option<String>,
 }
 
+/// The key of caches of a worktree that new worktrees start with a copy of. They need a disk of their own, because it is
+/// copied as a whole. Nobody can write this key into a file.
+pub const COPIED: &str = ":worktree-copy";
+
+/// How messages tell the caches with this key apart from the others.
+pub fn key_title(key: &str) -> String {
+    if key == COPIED {
+        "that new worktrees get a copy of".to_owned()
+    } else {
+        format!("with the key '{key}'")
+    }
+}
+
 /// What messages call a cache.
 pub fn cache_title(name: &str, extension: Option<&str>) -> String {
     match extension {

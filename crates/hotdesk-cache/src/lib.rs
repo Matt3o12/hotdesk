@@ -73,7 +73,8 @@ impl Caches {
     }
 
     /// Creates a disk for a session: a copy of what was saved last, or an empty one. The target has to be on
-    /// the same volume.
+    /// the same volume. If new worktrees start with a copy of this one, a new worktree gets what was saved last for any
+    /// other one of the project, see [`Owner::Worktree`]. A worktree is not new if it has saved other caches.
     pub fn open(&self, owner: &Owner, target: &Path, mke2fs: &Path) -> Result<Ticket> {
         self.create()?;
         let lock = self.lock()?;
@@ -89,8 +90,11 @@ impl Caches {
             fs::write(folder.join(GENERATION), &generation)?;
             generation
         };
-        let disk = folder.join(DISK);
-        if disk.exists() {
+        let mut disk = Some(folder.join(DISK)).filter(|disk| disk.exists());
+        if disk.is_none() && self.is_new(owner) {
+            disk = self.newest_copied(owner.project())?;
+        }
+        if let Some(disk) = disk {
             // Nobody can delete or replace it until this is done.
             hotdesk_disk::clone(&disk, target)?;
         } else {
@@ -202,6 +206,44 @@ impl Caches {
             deleted.extend(space.map(|space| Saved { owner, space }));
         }
         Ok(deleted)
+    }
+
+    /// Whether it is for a worktree that gets a copy, and that has saved nothing else before. Otherwise, its files can be
+    /// older than the builds of another one, which a build tool would then take as up to date.
+    fn is_new(&self, owner: &Owner) -> bool {
+        let Owner::Worktree {
+            project,
+            folder,
+            is_copied: true,
+        } = owner
+        else {
+            return false;
+        };
+        let others = Owner::Worktree {
+            project: project.clone(),
+            folder: folder.clone(),
+            is_copied: false,
+        };
+        !self.of(&others).join(DISK).exists()
+    }
+
+    /// The disk that was saved last for any worktree of the project, of those that new worktrees get a copy of.
+    fn newest_copied(&self, project: Option<&Path>) -> Result<Option<PathBuf>> {
+        let disks = self.folders()?.into_iter().filter_map(|(folder, owner)| {
+            let is_candidate = matches!(
+                owner,
+                Owner::Worktree {
+                    is_copied: true,
+                    ..
+                }
+            ) && owner.project() == project;
+            // Without this, somebody wanted to delete it.
+            read_generation(&folder).filter(|_| is_candidate)?;
+            let disk = folder.join(DISK);
+            let time = disk.metadata().ok()?.modified().ok()?;
+            Some((time, disk))
+        });
+        Ok(disks.max().map(|(_, disk)| disk))
     }
 
     /// The folders of all owners, also of those for which nothing was saved
@@ -529,6 +571,15 @@ mod tests {
         Owner::Worktree {
             project: PROJECT_A.into(),
             folder: folder.into(),
+            is_copied: false,
+        }
+    }
+
+    fn copied(folder: &str) -> Owner {
+        Owner::Worktree {
+            project: PROJECT_A.into(),
+            folder: folder.into(),
+            is_copied: true,
         }
     }
 
@@ -541,6 +592,7 @@ mod tests {
             &[
                 Owner::Project(PROJECT_A.into()),
                 worktree("/tree"),
+                copied("/tree"),
                 worktree(PROJECT_A),
                 Owner::Project("/work/b".into()),
             ],
@@ -556,11 +608,11 @@ mod tests {
             assert_eq!(host.content_for(owner), format!("{owner:?}"));
         }
         // Those that other projects can use are left alone.
-        assert_eq!(host.delete(PROJECT_A).len(), 3);
-        assert_eq!(host.owners(), [&owners[..2], &owners[5..]].concat());
+        assert_eq!(host.delete(PROJECT_A).len(), 4);
+        assert_eq!(host.owners(), [&owners[..2], &owners[6..]].concat());
         let is_global = |owner: &Owner| *owner == shared[0];
         assert_eq!(host.caches.delete(is_global).unwrap().len(), 1);
-        assert_eq!(host.owners(), [&owners[1..2], &owners[5..]].concat());
+        assert_eq!(host.owners(), [&owners[1..2], &owners[6..]].concat());
     }
 
     #[test]
@@ -579,5 +631,54 @@ mod tests {
         assert_eq!(host.owners().len(), 2);
         let worktrees = host.caches.worktrees(Path::new(PROJECT_A)).unwrap();
         assert_eq!(worktrees.len(), 2);
+    }
+
+    #[test]
+    fn a_new_worktree_can_start_with_a_copy_of_what_was_saved_last() {
+        let host = host();
+        let (a, b) = (
+            host.open_for(&copied("/a"), "a"),
+            host.open_for(&copied("/b"), "b"),
+        );
+        // The order of the ends counts, and not when something was written.
+        fs::write(host.path("a"), "a").unwrap();
+        assert!(host.save(&b, "b", "b"));
+        assert!(host.caches.save(&a, &host.path("a")).unwrap());
+        assert_eq!(host.content_for(&copied("/new")), "a");
+        assert_eq!(host.content_for(&copied("/b")), "b");
+        // Nothing was saved for the new one so far.
+        assert_eq!(host.owners().len(), 2);
+        // The deletion of the newest one was interrupted.
+        fs::remove_file(a.folder.join(GENERATION)).unwrap();
+        assert_eq!(host.content_for(&copied("/new")), "b");
+        fs::write(a.folder.join(GENERATION), &a.generation).unwrap();
+        // Not for another repository
+        let other = Owner::Worktree {
+            project: "/work/b".into(),
+            folder: "/c".into(),
+            is_copied: true,
+        };
+        assert_eq!(host.content_for(&other), "new");
+        // It is its own copy from now on.
+        let new = host.open_for(&copied("/new"), "new");
+        assert!(host.save(&new, "new", "changed"));
+        assert_eq!(host.content_for(&copied("/a")), "a");
+
+        // Other caches of a worktree never get into a copy, and start empty.
+        let others = host.open_for(&worktree("/a"), "others");
+        assert!(host.save(&others, "others", "others"));
+        assert_eq!(host.content_for(&copied("/other")), "changed");
+        assert_eq!(host.content_for(&worktree("/other")), "new");
+    }
+
+    #[test]
+    fn a_worktree_that_has_saved_caches_gets_no_copy() {
+        let host = host();
+        for (name, owner) in [("a", copied("/a")), ("old", worktree("/old"))] {
+            let ticket = host.open_for(&owner, name);
+            assert!(host.save(&ticket, name, name));
+        }
+        assert_eq!(host.content_for(&copied("/old")), "new");
+        assert_eq!(host.content_for(&copied("/new")), "a");
     }
 }

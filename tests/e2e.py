@@ -5592,6 +5592,26 @@ class Cargo(CacheTest):
         )
         self.assertEqual(self.use(script), "tree\ntree\nmain\n")
 
+    def test_a_new_worktree_can_start_with_a_copy(self):
+        self.configure("""
+            [cargo]
+            enable = true
+            target = "backend/target"
+            copy-target = true
+            [caches]
+            other = { path = "other", key = ":worktree" }
+        """)
+        self.use("echo main | tee backend/target/file other/file")
+        tree = self.worktree(self.main, "tree")
+        # Nothing else of the first worktree comes with it.
+        script = "cat backend/target/file; ls -A other"
+        self.assertEqual(self.use(script, tree), "main\n")
+        self.assertEqual(
+            self.use("sudo ls /run/hotdesk/caches/*/ | grep -c other", tree), "1\n"
+        )
+        self.use("echo tree > backend/target/file", tree)
+        self.assertEqual(self.use(script), "main\nfile\n")
+
 
 class CacheCommand(CacheTest):
     def test_delete_belongs_to_a_project_or_a_key(self):

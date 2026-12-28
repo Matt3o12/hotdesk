@@ -52,8 +52,32 @@ tools-target = { path = "tools/target", key = ":worktree" }
 An entry replaces the whole default, not only the path, so a build folder needs `key = ":worktree"` as well.
 Otherwise, all worktrees of the repository share it, which [can lead to wrong builds](../storage/caches/sharing.md).
 
-If `cargo-target` is replaced there, `target` under `[cargo]` has no effect. hotdesk reports that as an error if both
-are in the same file.
+If `cargo-target` is replaced there, `target` and `copy-target` under `[cargo]` have no effect. hotdesk reports that
+as an error if both are in the same file.
+
+## Starting with a copy
+
+In large projects, a full `target` folder for each worktree can be too much. New worktrees can start with a copy of
+the one that another worktree of the repository saved last:
+
+```toml
+[cargo]
+enable = true
+copy-target = true  # default: false
+```
+
+The first build is faster, and the copy needs little extra space until files change, if the host's file system can
+clone files, as on macOS.
+
+This is off by default because it can lead to wrong builds. Cargo decides by modification times what to compile
+again. If the files of the new worktree are older than the copied build, Cargo takes the build of the other branch as
+up to date, without a warning. To be sure, run `cargo clean -p NAME` in the new worktree for each of the project's
+own crates. The builds of its dependencies stay.
+
+Only `target` is copied, and none of the other caches of the worktree. Changing the setting counts as a new cache, so
+no worktree goes on with the `target` that it had. The old one stays on the host until you
+[delete](../storage/cleanup.md) everything that is stored for the project. A worktree that already has saved caches
+with the key `:worktree` starts with an empty `target` instead of a copy.
 
 ## Limits
 

@@ -13,6 +13,8 @@ use sha2::{Digest, Sha256};
 const KEY: &str = "key";
 const PROJECT: &str = "project";
 const WORKTREE: &str = "worktree";
+/// Exists if new worktrees start with a copy
+const COPIED: &str = "copied";
 const SERVICE: &str = "service";
 
 /// All sessions with the same one share the disk.
@@ -22,8 +24,13 @@ pub enum Owner {
     Key(String),
     /// All worktrees of a repository. A project without Git counts as one too.
     Project(PathBuf),
-    /// A single worktree
-    Worktree { project: PathBuf, folder: PathBuf },
+    /// A single worktree. It has a second disk for caches that new worktrees start with a copy of. That way, a copy never
+    /// contains anything of the others.
+    Worktree {
+        project: PathBuf,
+        folder: PathBuf,
+        is_copied: bool,
+    },
     /// What a service has stored in the VMs of a project, for all of its worktrees
     Service { project: PathBuf, name: String },
 }
@@ -45,8 +52,16 @@ impl Owner {
         let text = match self {
             Self::Key(key) => [b"\0key\0", key.as_bytes()].concat(),
             Self::Project(project) => project.as_os_str().as_bytes().to_vec(),
-            Self::Worktree { project, folder } => [
-                b"\0worktree\0",
+            Self::Worktree {
+                project,
+                folder,
+                is_copied,
+            } => [
+                if *is_copied {
+                    b"\0copied worktree\0".as_slice()
+                } else {
+                    b"\0worktree\0"
+                },
                 project.as_os_str().as_bytes(),
                 b"\0",
                 folder.as_os_str().as_bytes(),
@@ -73,7 +88,11 @@ impl Owner {
             Self::Worktree {
                 project,
                 folder: worktree,
+                is_copied,
             } => {
+                if *is_copied {
+                    fs::write(folder.join(COPIED), "")?;
+                }
                 fs::write(folder.join(WORKTREE), worktree.as_os_str().as_bytes())?;
                 fs::write(folder.join(PROJECT), project.as_os_str().as_bytes())?;
             }
@@ -99,7 +118,11 @@ impl Owner {
             return Some(Self::Service { project, name });
         }
         Some(match path(WORKTREE) {
-            Some(folder) => Self::Worktree { project, folder },
+            Some(worktree) => Self::Worktree {
+                project,
+                folder: worktree,
+                is_copied: folder.join(COPIED).exists(),
+            },
             None => Self::Project(project),
         })
     }
@@ -111,9 +134,10 @@ mod tests {
 
     #[test]
     fn owners_are_told_apart_and_read_again() {
-        let worktree = |project: &str, folder: &str| Owner::Worktree {
+        let worktree = |project: &str, folder: &str, is_copied| Owner::Worktree {
             project: project.into(),
             folder: folder.into(),
+            is_copied,
         };
         let service = |project: &str, name: &str| Owner::Service {
             project: project.into(),
@@ -124,9 +148,10 @@ mod tests {
             Owner::Key(":global".into()),
             Owner::Project("a".into()),
             Owner::Project("/a".into()),
-            worktree("/a", "/a"),
-            worktree("/a", "/b"),
-            worktree("/b", "/a"),
+            worktree("/a", "/a", false),
+            worktree("/a", "/a", true),
+            worktree("/a", "/b", false),
+            worktree("/b", "/a", false),
             service("/a", "/b"),
             service("/a", "b"),
         ];
@@ -141,9 +166,17 @@ mod tests {
     }
 
     #[test]
-    fn caches_from_before_there_were_keys_are_found() {
+    fn caches_of_earlier_versions_are_found() {
         // printf /work/a | sha256sum
         let name = "d7f974724669154805c7dcd4ad9230c730b85513365eff06ffb6b8a3d9aa8a4e";
         assert_eq!(Owner::Project("/work/a".into()).id(), name);
+        // printf '\0worktree\0/work/a\0/tree' | sha256sum
+        let name = "5f24addb0958e179fd6e7a34658efe0c6e213b0d2047f84e5ee01c7c7eabab8b";
+        let worktree = Owner::Worktree {
+            project: "/work/a".into(),
+            folder: "/tree".into(),
+            is_copied: false,
+        };
+        assert_eq!(worktree.id(), name);
     }
 }

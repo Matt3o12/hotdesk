@@ -13,11 +13,15 @@ fail() {
 
 # $1: the number of the disk, $2: the key of its caches. What follows is about this disk, until start_caches.
 open_caches() {
+  title="the caches with the key '$2'"
+  remedy="'hotdesk cache delete'"
   case $2 in
-    :repo | :worktree) remedy="'hotdesk cache delete'" ;;
+    :repo | :worktree) ;;
+    # Nobody has written this one.
+    :worktree-copy) title="the caches that new worktrees get a copy of" ;;
     *) remedy="'hotdesk cache delete --key $2'" ;;
   esac
-  open_disk "$1" "the caches with the key '$2'"
+  open_disk "$1" "$title"
 }
 
 # $1: the number of the disk, $2: what the user calls its content

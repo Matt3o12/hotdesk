@@ -15,7 +15,7 @@ use hotdesk_config::{Cache, Config, Key, Kind, Section, Source};
 use hotdesk_folders::{Folders, NOWHERE, real};
 use hotdesk_notice::{notice, printable};
 use hotdesk_repository::Repository;
-use hotdesk_rules::{HOME, Kept, Plan, Rule};
+use hotdesk_rules::{COPIED, HOME, Kept, Plan, Rule, key_title};
 use hotdesk_session::Signals;
 use hotdesk_vm::check_devices;
 use unicode_normalization::UnicodeNormalization;
@@ -49,12 +49,8 @@ pub fn rules(config: &Config, folders: &Folders, others: &[Rule]) -> Result<Vec<
     let rules = rules
         .map(|(name, cache, source)| {
             rule(name, cache, source, |extension| {
-                let key = match cache.key {
-                    // Then it is the same, and shares the disk with the others.
-                    Key::Worktree if folders.repository().is_none() => &Key::Repo,
-                    ref key => key,
-                };
-                hotdesk_cache::rule(name, &cache.path, &key.to_string(), extension, &places)
+                let key = key(cache, folders.repository().is_some());
+                hotdesk_cache::rule(name, &cache.path, &key, extension, &places)
             })
         })
         .collect::<Result<Vec<_>>>()?;
@@ -66,6 +62,16 @@ pub fn rules(config: &Config, folders: &Folders, others: &[Rule]) -> Result<Vec<
         check_devices(plan.mounts.len(), disks)?;
     }
     Ok(rules)
+}
+
+/// Caches with the same one share a disk.
+fn key(cache: &Cache, has_worktrees: bool) -> String {
+    match &cache.key {
+        // Then it is the same, and shares the disk with the others.
+        Key::Worktree if !has_worktrees => Key::Repo.to_string(),
+        Key::Worktree if cache.is_copied => COPIED.to_owned(),
+        key => key.to_string(),
+    }
 }
 
 fn rule(
@@ -112,13 +118,7 @@ pub fn places(config: &Config) -> Result<Vec<Rule>> {
             git_dirs: &[],
         };
         rule(name, cache, source, |extension| {
-            hotdesk_cache::rule_anywhere(
-                name,
-                &cache.path,
-                &cache.key.to_string(),
-                extension,
-                &places,
-            )
+            hotdesk_cache::rule_anywhere(name, &cache.path, &key(cache, true), extension, &places)
         })
     });
     rules.collect()
@@ -161,12 +161,17 @@ impl<'a> Disks<'a> {
                 return Ok(Owner::Service { project, name });
             }
         };
+        let worktree = |is_copied| Owner::Worktree {
+            project: project.clone(),
+            folder: self.folders.project.clone(),
+            is_copied,
+        };
+        if key == COPIED {
+            return Ok(worktree(true));
+        }
         Ok(match key.parse().map_err(Error::msg)? {
             Key::Repo => Owner::Project(project),
-            Key::Worktree => Owner::Worktree {
-                project,
-                folder: self.folders.project.clone(),
-            },
+            Key::Worktree => worktree(false),
             key @ (Key::Global | Key::Own(_)) => Owner::Key(key.to_string()),
         })
     }
@@ -189,7 +194,7 @@ impl<'a> Disks<'a> {
             let which = match kept {
                 Kept::ServiceData(data) => data.title.to_owned(),
                 Kept::Caches(key) if tickets.len() > 1 => {
-                    format!("the caches with the key '{key}'")
+                    format!("the caches {}", key_title(key))
                 }
                 Kept::Caches(_) => "the caches".to_owned(),
             };
@@ -382,8 +387,17 @@ fn describe(owner: &Owner, lists: &mut Lists) -> String {
     let name = match owner {
         Owner::Key(key) => printable(key),
         Owner::Project(project) => path(project),
-        Owner::Worktree { project, folder } => {
-            format!("{}  worktree {}", path(project), path(folder))
+        Owner::Worktree {
+            project,
+            folder,
+            is_copied,
+        } => {
+            let copied = if *is_copied {
+                ", copied to new ones"
+            } else {
+                ""
+            };
+            format!("{}  worktree {}{copied}", path(project), path(folder))
         }
         Owner::Service { project, name } if name == hotdesk_docker::NAME => {
             format!("{}  Docker images", path(project))

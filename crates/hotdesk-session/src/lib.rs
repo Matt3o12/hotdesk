@@ -30,7 +30,7 @@ use hotdesk_notice::notice;
 use hotdesk_paste::Input;
 use hotdesk_ports::Tunnels;
 pub use hotdesk_ports::Wanted;
-use hotdesk_rules::{Access, Finish, Kept, Mount, Plan, USER};
+use hotdesk_rules::{Access, Finish, Kept, Mount, Plan, USER, key_title};
 use hotdesk_run::{Run, State as RunState, find, remove_dead};
 use hotdesk_running::{Newcomer, PREPARING, Session, new_id};
 use hotdesk_ssh::{Client, Connection, Program};
@@ -320,7 +320,7 @@ fn summarize<'a>(lost: &'a [(usize, String)], kept: &[Kept]) -> Vec<(String, &'a
             let what = title(&[kept]);
             let what = match kept {
                 Kept::Caches(key) if has_keys => {
-                    format!("{what} of this session with the key '{key}'")
+                    format!("{what} of this session {}", key_title(key))
                 }
                 _ => format!("{what} of this session"),
             };
@@ -921,7 +921,7 @@ fn read_cmdline(image: &Path) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hotdesk_rules::ServiceData;
+    use hotdesk_rules::{COPIED, ServiceData};
     use std::fs::File;
 
     #[test]
@@ -955,6 +955,11 @@ mod tests {
         assert_eq!(
             lost(&all[..2], &[(1, "full"), (0, "gone")]),
             [a, "the caches of this session with the key ':repo': gone"]
+        );
+        let copied = [Kept::Caches(":repo"), Kept::Caches(COPIED)];
+        assert_eq!(
+            lost(&copied, &[(1, "full")]),
+            ["the caches of this session that new worktrees get a copy of: full"]
         );
         assert_eq!(
             lost(&all, &[(0, "full"), (1, "full"), (2, "full")]),
