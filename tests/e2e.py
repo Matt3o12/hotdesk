@@ -10582,7 +10582,9 @@ END
 
     def memory(self, session):
         """In KB"""
-        command = ["ps", "-o", "rss=", "-p", str(session.pid)]
+        # Only the one of the system may do that on a Mac.
+        ps = "/bin/ps" if IS_MAC else "ps"
+        command = [ps, "-o", "rss=", "-p", str(session.pid)]
         return int(subprocess.run(command, capture_output=True, check=True).stdout)
 
     def test_names_go_on_without_the_first_session(self):
