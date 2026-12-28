@@ -14,6 +14,7 @@ let
   crates = [
     "hotdesk-bridge"
     "hotdesk-chunks"
+    "hotdesk-wake"
   ];
   isOther = name: lib.hasPrefix "hotdesk-" name && !lib.elem name crates;
 

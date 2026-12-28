@@ -110,6 +110,7 @@ hotdesk-trust.path = "crates/hotdesk-trust"
 hotdesk-variables.path = "crates/hotdesk-variables"
 hotdesk-vfkit.path = "crates/hotdesk-vfkit"
 hotdesk-vm.path = "crates/hotdesk-vm"
+hotdesk-wake.path = "crates/hotdesk-wake"
 
 # Warnings are enough here, because `nix flake check` turns them into errors.
 [workspace.lints.rust]

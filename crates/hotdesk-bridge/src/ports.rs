@@ -51,7 +51,7 @@ fn handle(mut host: UnixStream, connect: &impl Fn() -> io::Result<UnixStream>) -
     let mut tunnel = connect()?;
     tunnel.write_all(&secret)?;
     answer(host, 1)?;
-    pass_on(&program, &tunnel, Reader::new(&tunnel))
+    pass_on(&program, &tunnel, Reader::of(&tunnel))
 }
 
 /// The host has to close the connection first, because macOS drops what is still on its way.

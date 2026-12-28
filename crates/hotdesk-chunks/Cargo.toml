@@ -8,6 +8,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+hotdesk-wake.workspace = true
 socket2.workspace = true
 
 [lints]

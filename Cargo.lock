@@ -440,6 +440,7 @@ dependencies = [
 name = "hotdesk-chunks"
 version = "0.1.0"
 dependencies = [
+ "hotdesk-wake",
  "socket2",
 ]
 
@@ -713,6 +714,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "hotdesk-vm",
+ "hotdesk-wake",
  "tempfile",
 ]
 
@@ -885,6 +887,13 @@ name = "hotdesk-vm"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "rustix",
+]
+
+[[package]]
+name = "hotdesk-wake"
+version = "0.1.0"
+dependencies = [
  "rustix",
 ]
 

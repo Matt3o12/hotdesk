@@ -20,6 +20,7 @@ use std::{
 
 use anyhow::{Context, Result};
 use hotdesk_vm::greet;
+use hotdesk_wake::Wakeable;
 
 /// How much can wait for a client. ssh only allows the other side to send 2 MB before it has used them, but if each byte
 /// comes in a packet of its own, that is almost 50 times as much. Only a VM that does not follow the rules sends more, and
@@ -105,7 +106,7 @@ fn pass_on(client: &UnixStream, vm: &UnixStream, max: usize) -> io::Result<()> {
     scope(|scope| {
         let builder = || Builder::new().stack_size(STACK);
         let to_vm = builder().spawn_scoped(scope, || {
-            let _ = io::copy(&mut &*client, &mut &*vm);
+            let _ = io::copy(&mut Wakeable(client), &mut &*vm);
             // An SSH client that sends nothing more is gone.
             let _ = vm.shutdown(Shutdown::Both);
         });
@@ -124,7 +125,7 @@ fn pass_on(client: &UnixStream, vm: &UnixStream, max: usize) -> io::Result<()> {
         }
         let mut buffer = vec![0; 64 << 10];
         loop {
-            let length = match (&*vm).read(&mut buffer) {
+            let length = match Wakeable(vm).read(&mut buffer) {
                 Err(error) if error.kind() == ErrorKind::Interrupted => continue,
                 Ok(0) | Err(_) => break,
                 Ok(length) => length,

@@ -2,7 +2,12 @@
 //! largest number says that the connection is broken. This can also follow after the end, if the other
 //! side is still sending.
 
-use std::io::{self, BufRead, BufReader, ErrorKind, IoSlice, Read, Write};
+use std::{
+    io::{self, BufRead, BufReader, ErrorKind, IoSlice, Read, Write},
+    os::unix::net::UnixStream,
+};
+
+use hotdesk_wake::Wakeable;
 
 const END: u32 = 0;
 const BROKEN: u32 = u32::MAX;
@@ -84,6 +89,13 @@ pub struct Reader<R> {
     /// What is missing of the current chunk.
     rest: usize,
     state: State,
+}
+
+impl<'a> Reader<Wakeable<'a>> {
+    /// For [`pass_on`](crate::pass_on), where another thread may shut the tunnel down in the meantime.
+    pub fn of(tunnel: &'a UnixStream) -> Self {
+        Self::new(Wakeable(tunnel))
+    }
 }
 
 impl<R: Read> Reader<R> {

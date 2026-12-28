@@ -12,6 +12,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use hotdesk_wake::Wakeable;
+
 use crate::{
     breaker::Breaker,
     chunks::{MAX_DATA, Reader, Writer},
@@ -52,11 +54,7 @@ const LIMITS: Limits = Limits {
 ///
 /// If the connection breaks on one side, it is reset on the other one. For this, the caller has to close
 /// `peer` and all copies of it afterwards. To end a connection early, there is [`pass_on_until`].
-pub fn pass_on(
-    peer: &TcpStream,
-    tunnel: &UnixStream,
-    chunks: Reader<&UnixStream>,
-) -> io::Result<()> {
+pub fn pass_on(peer: &TcpStream, tunnel: &UnixStream, chunks: Reader<Wakeable>) -> io::Result<()> {
     pass_on_with(peer, tunnel, chunks, &Breaker::default(), LIMITS)
 }
 
@@ -65,7 +63,7 @@ pub fn pass_on(
 pub fn pass_on_until(
     peer: &TcpStream,
     tunnel: &UnixStream,
-    chunks: Reader<&UnixStream>,
+    chunks: Reader<Wakeable>,
     breaker: &Breaker,
 ) -> io::Result<()> {
     let _watch = breaker
@@ -77,7 +75,7 @@ pub fn pass_on_until(
 fn pass_on_with(
     peer: &TcpStream,
     tunnel: &UnixStream,
-    chunks: Reader<&UnixStream>,
+    chunks: Reader<Wakeable>,
     breaker: &Breaker,
     limits: Limits,
 ) -> io::Result<()> {
@@ -118,7 +116,7 @@ fn pass_on_with(
 }
 
 /// Ends a tunnel that leads nowhere, after an answer that says why. The answer still arrives.
-pub fn refuse(tunnel: &UnixStream, mut chunks: Reader<&UnixStream>) -> io::Result<()> {
+pub fn refuse(tunnel: &UnixStream, mut chunks: Reader<Wakeable>) -> io::Result<()> {
     Writer::new(tunnel).end()?;
     // The other side may still be sending. If its data stayed unread, Linux would drop the answer.
     discard(tunnel, &mut chunks, LIMITS.grace, || 0)?;
@@ -206,7 +204,7 @@ impl Connection<'_> {
     }
 
     /// Fails if the tunnel is broken, or silent for too long.
-    fn receive(&self, mut chunks: Reader<&UnixStream>, result: Sender<bool>) -> io::Result<()> {
+    fn receive(&self, mut chunks: Reader<Wakeable>, result: Sender<bool>) -> io::Result<()> {
         let mut last_data = None;
         let is_delivered = self.copy_to_peer(&mut chunks, &mut last_data)?;
         self.has_received_all.store(true, Ordering::Relaxed);
@@ -250,7 +248,7 @@ impl Connection<'_> {
     /// Returns whether the peer got everything until the end, or until the other side broke off.
     fn copy_to_peer(
         &self,
-        chunks: &mut Reader<&UnixStream>,
+        chunks: &mut Reader<Wakeable>,
         last_data: &mut Option<Instant>,
     ) -> io::Result<bool> {
         let mut silence = Silence::default();
@@ -317,7 +315,7 @@ impl Silence {
 /// for some time.
 fn discard(
     tunnel: &UnixStream,
-    chunks: &mut Reader<&UnixStream>,
+    chunks: &mut Reader<Wakeable>,
     grace: Duration,
     progress: impl Fn() -> usize,
 ) -> io::Result<()> {
@@ -367,7 +365,7 @@ mod tests {
     fn start(peer: TcpStream, tunnel: UnixStream, limits: Limits) -> JoinHandle<io::Result<()>> {
         thread::spawn(move || {
             let breaker = Breaker::default();
-            pass_on_with(&peer, &tunnel, Reader::new(&tunnel), &breaker, limits)
+            pass_on_with(&peer, &tunnel, Reader::of(&tunnel), &breaker, limits)
         })
     }
 
@@ -672,7 +670,7 @@ mod tests {
         breaker: &Breaker,
     ) -> JoinHandle<io::Result<()>> {
         let breaker = breaker.clone();
-        thread::spawn(move || pass_on_until(&peer, &tunnel, Reader::new(&tunnel), &breaker))
+        thread::spawn(move || pass_on_until(&peer, &tunnel, Reader::of(&tunnel), &breaker))
     }
 
     #[test]
@@ -748,7 +746,7 @@ mod tests {
         writer.write_all(b"early").unwrap();
         writer.end().unwrap();
         let thread = thread::spawn(move || {
-            let mut chunks = Reader::new(&vm);
+            let mut chunks = Reader::of(&vm);
             chunks.read_exact(&mut [0; 4]).unwrap();
             pass_on(&inside, &vm, chunks)
         });
@@ -767,7 +765,7 @@ mod tests {
         let thread = start(inside, vm, SHORT);
         let refusal = thread::spawn(move || {
             Writer::new(&host).write_all(b"no").unwrap();
-            refuse(&host, Reader::new(&host))
+            refuse(&host, Reader::of(&host))
         });
         (&program).write_all(&data(1_000_000)).unwrap();
         program.shutdown(Shutdown::Write).unwrap();

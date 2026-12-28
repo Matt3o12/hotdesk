@@ -658,7 +658,7 @@ mod tests {
                 let bridge = TcpStream::connect(listener.local_addr()?)?;
                 let (program, _) = listener.accept()?;
                 spawn(move || serve(port, program));
-                pass_on(&bridge, &tunnel, Reader::new(&tunnel))
+                pass_on(&bridge, &tunnel, Reader::of(&tunnel))
             });
             Ok(host)
         };

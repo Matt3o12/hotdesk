@@ -34,7 +34,7 @@ fn serve_with(
     let accept = || Ok(listener.accept()?.0);
     let handle = |program: TcpStream| {
         // The program only learns that the connection is closed.
-        let _ = connect().and_then(|host| pass_on(&program, &host, Reader::new(&host)));
+        let _ = connect().and_then(|host| pass_on(&program, &host, Reader::of(&host)));
     };
     accept_all(accept, &handle, max_connections);
 }

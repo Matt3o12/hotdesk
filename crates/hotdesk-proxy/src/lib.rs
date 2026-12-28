@@ -89,7 +89,7 @@ fn serve(listener: UnixListener, max_connections: usize) -> io::Result<()> {
 
 fn handle(client: &UnixStream) -> io::Result<()> {
     client.set_read_timeout(Some(TIMEOUT))?;
-    let mut input = Reader::new(client);
+    let mut input = Reader::of(client);
     match open(&mut input, &mut Writer::new(client)) {
         // Some do not wait for the answer, so the buffer may already have more.
         Ok(server) => pass_on(&server, client, input),

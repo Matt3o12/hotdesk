@@ -343,7 +343,7 @@ impl Inner {
         };
         if let Some(client) = connection.client() {
             let _ = SockRef::from(&*client).set_linger(None);
-            let _ = pass_on_until(&client, &tunnel, Reader::new(&tunnel), &connection.breaker);
+            let _ = pass_on_until(&client, &tunnel, Reader::of(&tunnel), &connection.breaker);
             before_close(&client);
         }
         Ok(())
