@@ -72,8 +72,16 @@ HOTDESK = [*ONLY_LOCAL, os.environ["HOTDESK"]]
 # Generous, because the host may be busy. Nothing waits this long if all is well.
 TIMEOUT = 40
 
-# Each one usually has one VM, and rarely up to four.
-GROUPS_AT_ONCE = 5
+
+def groups_at_once():
+    """How many groups of tests run at the same time. Each one usually has one VM, and rarely up to four."""
+    chosen = os.environ.get("HOTDESK_E2E_GROUPS")
+    if chosen:
+        return max(1, int(chosen))
+    memory = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") >> 30
+    return max(1, min(5, os.cpu_count() // 3, memory // 6))
+
+
 # They start first. Otherwise, everything would wait for one of them at the end.
 LONGEST = ("DevShells", "NixBuilds", "Dialogs", "DockerImages", "ForcedExit")
 
@@ -10928,7 +10936,7 @@ def run_groups():
         if result.returncode != 0:
             failed.append(name)
 
-    with ThreadPoolExecutor(GROUPS_AT_ONCE) as pool:
+    with ThreadPoolExecutor(groups_at_once()) as pool:
         groups = {pool.submit(run_group, name): name for name in names}
         try:
             for group in as_completed(groups):

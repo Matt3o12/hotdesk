@@ -35,6 +35,9 @@ Which of them run depends on the change:
   changes, or if there is another good reason, such as a bug. Each one says which change makes it worth running. Some
   of them try all cases of something of which the normal suite only tries a few.
 
+Several groups of tests run at the same time. How many depends on the processors and the memory of the computer, so
+that a small one is not overloaded. `HOTDESK_E2E_GROUPS` sets another number.
+
 The tests are the same on both platforms, skipping only those for features the host does not support.
 
 The tests require no account and incur no API cost. Claude Code runs for real, but talks to a mock API server
