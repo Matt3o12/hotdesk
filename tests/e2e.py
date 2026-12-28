@@ -7422,8 +7422,12 @@ def supports_nesting():
     kernel can tell."""
     if not IS_MAC:
         check_extension, arm_el2 = 0xAE03, 240
-        with open("/dev/kvm", "rb") as kvm:
-            return fcntl.ioctl(kvm, check_extension, arm_el2) > 0
+        try:
+            with open("/dev/kvm", "rb") as kvm:
+                return fcntl.ioctl(kvm, check_extension, arm_el2) > 0
+        except OSError:
+            # The tests of the configuration load this file, too, and need no VMs.
+            return False
     command = ["/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string"]
     chip = subprocess.check_output(command).decode()
     release = int(platform.mac_ver()[0].split(".")[0])
