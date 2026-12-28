@@ -65,8 +65,8 @@ swapped out during VM startup are also rejected. Known gaps remain:
 - A dev shell from [a branch or a commit](../dev-shells/versions.md#protection-of-the-host) is read from Git data that
   an agent in another session could replace at that moment.
 - A path passed via `--add-dir` may traverse a symlink an agent can modify; hotdesk prints the resolved target
-  so you can verify it. In a configuration file, such a symlink is an error because it is not reviewed on every
-  run.
+  so you can verify it. In a configuration file, such a symlink is an error because you do not see its target on
+  every run.
 
 ## Known problem
 

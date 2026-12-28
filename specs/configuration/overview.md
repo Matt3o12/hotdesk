@@ -27,11 +27,11 @@ Configuration is merged from lowest to highest precedence:
 1. Built-in defaults
 2. The [global file](#global-file), for user-wide or machine-wide settings
 3. The selected [profile](profiles.md), defined in the global file
-4. The [project file](#project-file), for project-specific settings
+4. The [project files](project-files.md), for project-specific settings, first the shared and then your own
 5. Environment variables: `HOTDESK_MEMORY`, `HOTDESK_CPUS`, and `HOTDESK_DEV_SHELL`
 6. Command-line [options](../cli/overview.md#options)
 
-Both config files accept the same settings, except that profiles and project groups are only allowed in the
+All these files accept the same settings, except that profiles and project groups are only allowed in the
 global file.
 
 ### Global file
@@ -40,29 +40,24 @@ hotdesk reads `~/.config/hotdesk/config.toml`, or the path given by `HOTDESK_CON
 optional, but a path specified via `HOTDESK_CONFIG` must exist. On Nix systems, the
 [Home Manager module](home-manager.md) can generate this file.
 
-### Project file
+### Project files
 
-A project configuration file is pointed to by `HOTDESK_PROJECT_CONFIG`, for example via a project's `.envrc`:
-
-```sh
-export HOTDESK_PROJECT_CONFIG=~/code/my-project.hotdesk.toml
-```
-
-The file must live outside the project (for example, alongside its folder). hotdesk never searches for a
-configuration file inside the project itself, because an agent can write there.
+A project can contain a `hotdesk.toml` for everybody and a `hotdesk.local.toml` for you alone. Either can also be in
+another place. hotdesk asks you to [accept them](project-files.md#accepting-a-file) before it uses them for the first time
+and after each change.
 
 ## Protection against agents
 
 If an agent could edit a configuration file, it could grant the next VM access to more of the host. hotdesk
-therefore refuses to start if any configuration file lies inside a worktree of the repository, inside the state
+therefore refuses to start if the global file lies inside a worktree of the repository, inside the state
 folder of any [profile](profiles.md), or inside any other folder writable by the VM. Symlinks along the path to
-a configuration file are checked the same way.
+it are checked the same way. [Project files](project-files.md) may be in such a folder, because you accept every change.
 
 This applies even when the global file does not exist yet, because an agent could create it. To work on
 `~/.config` itself, point `HOTDESK_CONFIG` to a file outside it (an empty file is fine).
 
 hotdesk does not know which other folders sessions of another project can write to—or could write to
-[earlier](../host-configuration/files.md#links). If a configuration file lives in one of those folders, an agent
+[earlier](../host-configuration/files.md#links). If the global file lives in one of those folders, an agent
 there may have modified it.
 
 ## Rules

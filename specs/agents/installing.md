@@ -58,7 +58,7 @@ reuse the result. Like a download, it is deleted once it has not been used for a
 
 A profile cannot set both `version` and `package`. Profiles inherit the choice, so setting it for `claude` is
 enough for all profiles based on it. A profile that sets one of them replaces what it inherits. A
-[project file](../configuration/overview.md#project-file) cannot set either.
+[project file](../configuration/project-files.md) cannot set either.
 
 ## Protection against agents
 
