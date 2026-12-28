@@ -2,7 +2,7 @@ name: Check
 
 on:
   push:
-    branches: [main]
+    branches: [main, stable]
   pull_request:
   workflow_dispatch:
 
@@ -10,14 +10,34 @@ permissions:
   contents: read
 
 jobs:
-  check:
+  # hotdesk runs on ARM, but hosted runners of that kind cannot start VMs. Those with Intel can, but hotdesk does not run
+  # there yet. So none of them runs the end-to-end tests.
+  linux:
     strategy:
       fail-fast: false
       matrix:
-        # Hosted Mac runners cannot start VMs, but they can build the command.
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-24.04-arm, ubuntu-latest]
     runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v7
-      - uses: cachix/install-nix-action@v32
+    steps: &steps
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      # Keeps what was built for the next run. Without it, everything only takes longer.
+      - uses: Mic92/hestia@3810628b712e04690a9b526954d6036ed3240410 # v3.2.0
+        continue-on-error: true
+        with:
+          version: v3.2.0
+          upstream-cache-filter: true
       - run: nix flake check --print-build-logs
+      # The checks do not need them, so only this shows whether they can still be built.
+      - if: runner.os == 'Linux' && runner.arch == 'ARM64'
+        run: |
+          # Building the image needs user namespaces, which Ubuntu only allows for some programs.
+          sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=0
+          nix build --no-link --print-build-logs .#vm-kernel .#vm-image
+
+  # Takes the longest for the same checks, so only what is about to be used has to pass it. It does find mistakes that the
+  # others do not.
+  mac:
+    if: github.ref == 'refs/heads/stable' || github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+    steps: *steps

@@ -2,22 +2,24 @@
 
 Most of hotdesk can only be verified with a real VM, so tests are split into two levels:
 
-| Level          | Covers                                                                                                                                       | Command           | Runs                                           |
-| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | ----------------- | ---------------------------------------------- |
-| **Checks**     | Formatting, lints, unit tests, configuration and project groups, shell completion, the Home Manager module, links, and examples in the specs | `nix flake check` | In CI, on Linux and macOS                      |
-| **End to end** | The real CLI with real VMs                                                                                                                   | `nix run .#e2e`   | Before a merge, those that a change can affect |
+| Level          | Covers                                                                                                                                       | Command           | Runs                                            |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | ----------------- | ----------------------------------------------- |
+| **Checks**     | Formatting, lints, unit tests, configuration and project groups, shell completion, the Home Manager module, links, and examples in the specs | `nix flake check` | In CI, on Linux, and for `stable` also on macOS |
+| **End to end** | The real CLI with real VMs                                                                                                                   | `nix run .#e2e`   | Before a merge, those that a change can affect  |
 
 New behaviour comes with a test at the lowest level that can verify it.
 
-The fast checks do not start a VM or build the kernel and image. Only the end-to-end tests catch regressions
-in the kernel or image.
+The fast checks do not start a VM or build the kernel and image. CI builds these two as well, which shows that
+they can still be built. Only the end-to-end tests show whether they work.
+
+CI keeps the results of earlier builds to save time. It also passes without them.
 
 ## End-to-end tests
 
 These tests drive hotdesk the way a user does, through the CLI and, where relevant, a real terminal. They
 require a host that can run VMs: a [supported](vm/platforms.md) Mac or Linux machine, or a hotdesk VM with
-[KVM](extensions/kvm.md). Because hosted CI runners usually lack VM support, a developer runs them on such a
-computer.
+[KVM](extensions/kvm.md). No hosted CI runner is both supported by hotdesk and able to run VMs, so a developer
+runs them on such a computer.
 
 Which of them run depends on the change:
 
@@ -59,4 +61,4 @@ Automated tests cannot verify:
 
 ## Later
 
-- Booting the image in Linux CI to catch a broken kernel or image without a developer's machine
+- Running the end-to-end tests in CI once hotdesk supports x86_64, because hosted runners of that kind can run VMs
