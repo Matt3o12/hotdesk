@@ -14,12 +14,26 @@ enable = true
 | [Docker](docker.md)   | Build and run containers inside the VM                         | Off       |
 | [KVM](kvm.md)         | Run nested VMs inside the VM                                   | Off       |
 | [Rosetta](rosetta.md) | Run `amd64` (Intel/AMD) binaries inside a VM on macOS          | Off       |
+| [Cargo](cargo.md)     | Persist downloads and builds of Rust projects                  | Off       |
 
 Pass `--docker`, `--kvm`, or `--rosetta` to enable an extension for a single session regardless of the
 configuration file. The extension's other settings still apply. There is no flag to disable an extension from
 the command line.
 
 Extensions are built into hotdesk; there is no public plugin interface.
+
+## Toolchains
+
+Some extensions, such as [Cargo](cargo.md), only provide good defaults for a toolchain. For most projects,
+enabling one is all the configuration that is needed.
+
+A toolchain extension does not install the toolchain, which comes from the project's
+[dev shell](../dev-shells/overview.md). It mainly sets up [caches](../storage/caches/overview.md) with fixed
+names. It can have a few settings for what is typical for the toolchain. Everything else is changed under
+`[caches]`, where a project can replace or switch off each of these caches.
+
+These extensions are never enabled automatically, and they have no command-line flag, because a project either
+uses a toolchain or does not.
 
 ## If the host does not support it
 
@@ -29,8 +43,6 @@ extension instead, allowing one configuration to work across different machines.
 
 ## Later
 
-- **Cargo:** a `[cargo]` extension that sets up standard Rust [caches](../storage/caches/overview.md) without
-  having to configure paths manually
-- **Rust:** a shared compiler cache service on the host for concurrent VMs
+- **More toolchains:** the same kind of defaults for Node, Python, Go and others
 - **Node:** a shared package cache or local mirror
 - **Browser:** a headless browser controllable by the agent

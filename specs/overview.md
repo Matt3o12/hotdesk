@@ -74,7 +74,7 @@ interfering with another agent. It is not a security barrier against a malicious
 | [VM](vm/overview.md)                                 | Mounted folders, session shutdown, terminal handling, platforms, image, and kernel |
 | [Storage](storage/overview.md)                       | Persistent data across sessions: caches, Docker images, and Nix builds             |
 | [Networking](networking/overview.md)                 | Network access and forwarding VM ports to the host                                 |
-| [Extensions](extensions/overview.md)                 | Built-in extensions: Nix, Docker, KVM, and Rosetta                                 |
+| [Extensions](extensions/overview.md)                 | Built-in extensions: Nix, Docker, KVM, Rosetta, and Cargo                          |
 | [Testing](testing.md)                                | How hotdesk is tested                                                              |
 
 ## What is planned
