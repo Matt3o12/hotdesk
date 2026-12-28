@@ -5324,8 +5324,8 @@ class CacheKeys(CacheTest):
         tree = self.worktree(self.main, "linked")
         other = self.repository("other")
         self.fill("main")
-        # Nothing was saved for this one, so it starts with a copy.
-        self.assertEqual(self.content(tree), ["main"] * 4)
+        # Nothing was saved for this one.
+        self.assertEqual(self.content(tree), ["main", "-", "main", "main"])
         self.fill("linked", tree)
         self.assertEqual(self.content(), ["linked", "main", "linked", "linked"])
         self.assertEqual(self.content(other), ["-", "-", "linked", "linked"])
@@ -5436,20 +5436,18 @@ class CacheWorktrees(CacheTest):
         self.use(f"echo {folder.name} | tee build/file other/file", folder)
 
     def test_the_main_one_and_a_new_one(self):
-        trees = [self.worktree(self.main, name) for name in ("a", "b", "c")]
-        self.fill(trees[0])
+        """The main one is a worktree too, and a new one starts empty."""
+        tree, new = [self.worktree(self.main, name) for name in ("a", "b")]
+        self.fill(tree)
         self.fill(self.main)
-        # The last one counts, and the main one is a worktree too. Looking does not save anything.
-        for _ in range(2):
-            self.assertEqual(self.use("cat build/file", trees[1]), "main\n")
-            self.assertEqual(self.use("cat build/file", trees[0]), "a\n")
-        self.fill(trees[0])
-        self.assertEqual(self.use("cat build/file", trees[2]), "a\n")
+        self.assertEqual(self.use("cat other/file; ls -A build", new), "main\n")
+        self.assertEqual(self.use("cat build/file"), "main\n")
+        self.assertEqual(self.use("cat build/file", tree), "a\n")
         self.assertEqual(
             self.listed(),
             [
                 str(self.main),
-                f"{self.main}  worktree {trees[0]}",
+                f"{self.main}  worktree {tree}",
                 f"{self.main}  worktree {self.main}",
             ],
         )

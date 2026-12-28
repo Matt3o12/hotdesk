@@ -6,7 +6,7 @@ Without caches, every session starts from a cold build.
 ```toml
 [caches]
 cargo-registry = "~/.cargo/registry"
-build = "target"
+build = { path = "target", key = ":worktree" }
 ```
 
 Each cache has a name and a VM path, either under the home folder or inside the project (relative paths resolve

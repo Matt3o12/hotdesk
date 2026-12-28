@@ -73,7 +73,7 @@ impl Caches {
     }
 
     /// Creates a disk for a session: a copy of what was saved last, or an empty one. The target has to be on
-    /// the same volume. For a new worktree, it is a copy of what was saved last for any worktree of the project.
+    /// the same volume.
     pub fn open(&self, owner: &Owner, target: &Path, mke2fs: &Path) -> Result<Ticket> {
         self.create()?;
         let lock = self.lock()?;
@@ -89,11 +89,8 @@ impl Caches {
             fs::write(folder.join(GENERATION), &generation)?;
             generation
         };
-        let mut disk = Some(folder.join(DISK)).filter(|disk| disk.exists());
-        if disk.is_none() && matches!(owner, Owner::Worktree { .. }) {
-            disk = self.newest_worktree(owner.project())?;
-        }
-        if let Some(disk) = disk {
+        let disk = folder.join(DISK);
+        if disk.exists() {
             // Nobody can delete or replace it until this is done.
             hotdesk_disk::clone(&disk, target)?;
         } else {
@@ -205,20 +202,6 @@ impl Caches {
             deleted.extend(space.map(|space| Saved { owner, space }));
         }
         Ok(deleted)
-    }
-
-    /// The disk that was saved last for any worktree of the project.
-    fn newest_worktree(&self, project: Option<&Path>) -> Result<Option<PathBuf>> {
-        let disks = self.folders()?.into_iter().filter_map(|(folder, owner)| {
-            let is_candidate =
-                matches!(owner, Owner::Worktree { .. }) && owner.project() == project;
-            // Without this, somebody wanted to delete it.
-            read_generation(&folder).filter(|_| is_candidate)?;
-            let disk = folder.join(DISK);
-            let time = disk.metadata().ok()?.modified().ok()?;
-            Some((time, disk))
-        });
-        Ok(disks.max().map(|(_, disk)| disk))
     }
 
     /// The folders of all owners, also of those for which nothing was saved
@@ -581,40 +564,20 @@ mod tests {
     }
 
     #[test]
-    fn a_new_worktree_starts_with_what_was_saved_last() {
+    fn a_new_worktree_starts_empty() {
         let host = host();
-        let repository = host.open(PROJECT_A, "1");
-        assert!(host.save(&repository, "1", "of all"));
+        for (name, owner) in [
+            ("1", Owner::Project(PROJECT_A.into())),
+            ("2", worktree("/a")),
+        ] {
+            let ticket = host.open_for(&owner, name);
+            assert!(host.save(&ticket, name, name));
+        }
         assert_eq!(host.content_for(&worktree("/new")), "new");
-        let (a, b) = (
-            host.open_for(&worktree("/a"), "a"),
-            host.open_for(&worktree("/b"), "b"),
-        );
-        // The order of the ends counts, and not when something was written.
-        fs::write(host.path("a"), "a").unwrap();
-        assert!(host.save(&b, "b", "b"));
-        assert!(host.caches.save(&a, &host.path("a")).unwrap());
-        assert_eq!(host.content_for(&worktree("/new")), "a");
-        assert_eq!(host.content_for(&worktree("/b")), "b");
-        // Nothing was saved for it so far.
-        assert_eq!(host.owners().len(), 3);
-        assert_eq!(
-            host.caches.worktrees(Path::new(PROJECT_A)).unwrap().len(),
-            3
-        );
-        // The deletion of the newest one was interrupted.
-        fs::remove_file(a.folder.join(GENERATION)).unwrap();
-        assert_eq!(host.content_for(&worktree("/new")), "b");
-        fs::write(a.folder.join(GENERATION), &a.generation).unwrap();
-        // Not for another repository
-        let other = Owner::Worktree {
-            project: "/work/b".into(),
-            folder: "/c".into(),
-        };
-        assert_eq!(host.content_for(&other), "new");
-        // It is its own copy from now on.
-        let new = host.open_for(&worktree("/new"), "new");
-        assert!(host.save(&new, "new", "changed"));
-        assert_eq!(host.content_for(&worktree("/a")), "a");
+        assert_eq!(host.content_for(&worktree("/a")), "2");
+        // Nothing was saved for the new one so far.
+        assert_eq!(host.owners().len(), 2);
+        let worktrees = host.caches.worktrees(Path::new(PROJECT_A)).unwrap();
+        assert_eq!(worktrees.len(), 2);
     }
 }

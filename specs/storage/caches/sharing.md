@@ -20,9 +20,12 @@ models = { path = "~/.cache/models", key = "ml" }    # custom shared key
 
 Built-in keys start with a colon so a typo fails with an error instead of silently creating a custom key.
 
-`:worktree` fits build directories like `target`: sessions in different worktrees avoid overwriting each
-other's builds at the cost of extra disk space. A brand-new worktree is seeded from whichever worktree in the
-repository saved most recently.
+`:repo` fits downloads, but not build folders. Build tools such as Cargo decide by modification times what is up to
+date, so a session could take the build of another branch as its own, without a warning.
+
+`:worktree` fits build folders such as `target`, because sessions in different worktrees do not replace each other's
+builds. This needs more disk space. In a new worktree, such a cache starts empty. With a copy of another worktree's
+builds, there would be the same danger as with `:repo`.
 
 `:global` fits immutable package downloads that are identical across projects. Note that any projects sharing a
 key can read and modify each other's cached files, even across different
