@@ -2,6 +2,7 @@
 
 A [dev shell](overview.md) is prepared once before the first session that needs it, so subsequent sessions
 start without invoking Nix. Preparation can take a few minutes, and progress is shown live.
+There is no time limit for Nix, even if it prints nothing for a long time. Ctrl+C stops the preparation.
 
 Each session receives its own copy of the prepared shell. Concurrent sessions can use the same shell without
 interfering with one another.

@@ -6193,6 +6193,26 @@ class DevShells(DevShellTest):
         process.communicate(b"\n", timeout=TIMEOUT)
         self.assertEqual(process.returncode, 0)
 
+    @manual("a change of the limits at the start of a session")
+    def test_a_preparation_can_take_long(self):
+        """Longer than the start of a VM may take. Nix does not have to say anything."""
+        silent, talking = self.project, self.repository("talking")
+        self.write_flake(talking)
+        talk = "for i in $(seq 35); do echo step $i >&2; sleep 1; done"
+        for project, wait in (silent, "sleep 35"), (talking, talk):
+            (project / "build.sh").write_text(f"{wait}\n{self.BUILD}")
+            self.git("add", ".", cwd=project)
+        begin = time.monotonic()
+        started = [
+            start("shell", "-c", "tool", cwd=project, env=self.environment())
+            for project in (silent, talking)
+        ]
+        for process in started:
+            stdout, stderr = process.communicate(timeout=3 * TIMEOUT)
+            self.assertEqual((process.returncode, stdout), (0, b"version 1\n"), stderr)
+            self.assertIn(self.PREPARING, stderr.decode())
+        self.assertGreater(time.monotonic() - begin, 35)
+
     def test_tools_variables_and_functions_are_there(self):
         script = """
             tool; greet; type -P tool; python3
