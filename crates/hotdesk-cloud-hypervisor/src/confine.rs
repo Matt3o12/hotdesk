@@ -59,11 +59,50 @@ fn new_ruleset() -> Result<RulesetCreated> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, io::ErrorKind, thread};
+    use std::{
+        fs,
+        io::{self, ErrorKind},
+        thread,
+    };
+
+    /// Whether a process that Landlock confines can move files between folders here if its rules allow everything.
+    ///
+    /// It cannot if something around it uses Landlock, too, and has not allowed this, even if that has no rules for files at
+    /// all. The sandbox of Nix is like that, depending on its version. No rules of ours can change it.
+    fn can_move_between_folders() -> bool {
+        let root = tempfile::tempdir().unwrap();
+        let path = |name: &str| root.path().join(name);
+        fs::create_dir(path("sub")).unwrap();
+        fs::write(path("file"), "").unwrap();
+        let folder = File::open(root.path()).unwrap();
+        let everything = AccessFs::from_all(VERSION);
+        let moved = thread::scope(|scope| {
+            let moving = scope.spawn(|| {
+                let rules = new_ruleset().unwrap();
+                let rules = rules.add_rule(PathBeneath::new(folder.as_fd(), everything));
+                rules.unwrap().restrict_self().unwrap();
+                fs::rename(path("file"), path("sub/file"))
+            });
+            moving.join().unwrap()
+        });
+        match moved {
+            Ok(()) => true,
+            Err(error) if error.kind() == ErrorKind::CrossesDevices => false,
+            Err(error) => panic!("{error}"),
+        }
+    }
 
     #[test]
     fn nothing_outside_of_the_folder_can_be_used() {
-        for writable in [true, false] {
+        let moved = if can_move_between_folders() {
+            None
+        } else {
+            Some(ErrorKind::CrossesDevices)
+        };
+        for (writable, expected) in [
+            (true, [None, moved, None, None]),
+            (false, [Some(ErrorKind::PermissionDenied); 4]),
+        ] {
             let root = tempfile::tempdir().unwrap();
             let path = |name: &str| root.path().join(name);
             fs::create_dir_all(path("shared/sub")).unwrap();
@@ -72,7 +111,7 @@ mod tests {
             }
             let folder = File::open(path("shared")).unwrap();
             // It applies to a single thread and those that it starts, so the other tests go on as usual.
-            let result = thread::scope(|scope| {
+            let results = thread::scope(|scope| {
                 scope
                     .spawn(|| {
                         confine(&folder, writable).unwrap();
@@ -96,12 +135,14 @@ mod tests {
                             fs::create_dir(path("shared/new")),
                             fs::remove_file(path("shared/other")),
                         ]
-                        .map(|result| result.is_ok())
                     })
                     .join()
                     .unwrap()
             });
-            assert_eq!(result, [writable; 4]);
+            let kinds = results
+                .each_ref()
+                .map(|result| result.as_ref().err().map(io::Error::kind));
+            assert_eq!(kinds, expected, "{results:?}");
             assert_eq!(fs::read(path("secret")).unwrap(), b"content");
         }
     }
