@@ -147,7 +147,7 @@ fn pass_on(client: &UnixStream, vm: &UnixStream, max: usize) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::thread::spawn;
+    use std::{thread::spawn, time::Instant};
 
     /// Returns a client and the server that it is connected to.
     fn connected(max: usize) -> (UnixStream, UnixStream) {
@@ -182,7 +182,12 @@ mod tests {
     fn a_server_that_sends_too_much_is_disconnected() {
         let (mut client, mut server) = connected(1000);
         let data = vec![0; 100_000];
-        assert!((0..100).any(|_| server.write_all(&data).is_err()));
+        // On macOS, this only fails once the relay has closed the connection, which is a moment after it has given up.
+        let start = Instant::now();
+        while server.write_all(&data).is_ok() {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            sleep(Duration::from_millis(1));
+        }
         assert!(client.read_to_end(&mut Vec::new()).unwrap() < 10_000_000);
     }
 
