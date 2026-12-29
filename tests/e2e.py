@@ -6545,9 +6545,9 @@ class CacheKeys(CacheTest):
         self.assertEqual(self.content()[3], "-")
 
     def test_the_format_of_a_repository_stays_the_same(self):
-        """Caches from before there were keys have exactly these files."""
+        """Another version with the same number in the name finds exactly these files."""
         self.fill("old")
-        name = hashlib.sha256(os.fsencode(self.main)).hexdigest()
+        name = "v1-" + hashlib.sha3_256(os.fsencode(self.main)).hexdigest()
         folder = CACHE / "caches" / name
         files = sorted(path.name for path in folder.iterdir())
         self.assertEqual(files, ["copy.img", "generation", "project"])

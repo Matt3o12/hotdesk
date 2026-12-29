@@ -13,10 +13,10 @@ use hotdesk_agent_account::{Account, Address};
 use hotdesk_config::{BuiltIn, Instructions, Key, Profiles, State as Named, StateChoice};
 use hotdesk_folders::Folders;
 use hotdesk_notice::notice;
-use hotdesk_owner::Owner;
 use hotdesk_rules::Rule;
 use hotdesk_state_files::Kept;
 use hotdesk_states::{InUse, Place, States};
+use hotdesk_stored::Owner;
 use hotdesk_variables::Claims;
 
 use crate::{configuration::Configuration, settings::Settings};

@@ -6,8 +6,8 @@
 //!   lock                       held for a moment by whoever creates, lists or deletes a state
 //!   new                        a state that is being created
 //!   deleted-<state>            one that is being deleted
-//! A state is in `v1-<hash>`. The version counts for the name and for what is in the folder. The hash has no secret in it,
-//! so what it stands for is in the folder as well, and has to match.
+//! A state is in `v1-<hash>`, see [`hotdesk_stored`]. If something does not match, hotdesk leaves it alone and no session
+//! starts, because nobody can create a state again.
 //!
 //!   <state>/agent              the name of the agent
 //!   <state>/project, ...       who shares it, see [`Owner`]
@@ -18,21 +18,17 @@ mod remove;
 mod size;
 
 use std::{
-    fs::{self, DirBuilder, File, TryLockError},
+    fs::{self, File, TryLockError},
     io::{self, ErrorKind},
-    os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
-    thread::sleep,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use hotdesk_owner::Owner;
-use sha3::{Digest, Sha3_256};
+use hotdesk_stored::{Owner, create_folder, lock, open_lock};
 
 pub use crate::size::Size;
 
-const VERSION: &str = "v1-";
 const LOCK: &str = "lock";
 const NEW: &str = "new";
 const DELETED: &str = "deleted-";
@@ -72,7 +68,7 @@ impl Place {
     fn name(&self) -> String {
         // The name of an agent contains no zero.
         let text = [self.agent.as_bytes(), b"\0", &self.owner.text()].concat();
-        format!("{VERSION}{:x}", Sha3_256::digest(text))
+        hotdesk_stored::name(&text)
     }
 
     fn write(&self, folder: &Path) -> Result<()> {
@@ -80,9 +76,10 @@ impl Place {
         self.owner.write(folder)
     }
 
+    /// Nothing if that is not certain, for whatever reason. Nobody uses or deletes the folder then.
     fn read(folder: &Path) -> Option<Self> {
         Some(Self {
-            owner: Owner::read(folder)?,
+            owner: Owner::read(folder).ok()??,
             agent: fs::read_to_string(folder.join(AGENT)).ok()?,
         })
     }
@@ -135,7 +132,7 @@ impl States {
                 .and_then(|()| File::open(&self.folder)?.sync_all())
                 .with_context(|| format!("cannot create {}", folder.display()))?;
         }
-        let lock = open_lock(&folder)?;
+        let lock = open_lock(&folder.join(LOCK))?;
         // Only somebody with the other lock can have it for himself.
         lock.try_lock_shared()
             .with_context(|| format!("cannot use {}", folder.display()))?;
@@ -150,7 +147,7 @@ impl States {
             let is_used = {
                 // Without this lock, a session that starts just now would fail.
                 let _lock = self.lock()?;
-                match open_lock(&folder) {
+                match open_lock(&folder.join(LOCK)) {
                     Ok(lock) => matches!(lock.try_lock(), Err(TryLockError::WouldBlock)),
                     // Somebody has just deleted it.
                     Err(_) if !folder.exists() => continue,
@@ -221,7 +218,7 @@ impl States {
                     continue;
                 }
                 check(&folder, place)?;
-                let lock = open_lock(&folder)?;
+                let lock = open_lock(&folder.join(LOCK))?;
                 match lock.try_lock() {
                     Ok(()) => held.push((folder, lock)),
                     Err(TryLockError::WouldBlock) => {
@@ -273,21 +270,7 @@ impl States {
     }
 
     fn lock(&self) -> Result<File> {
-        let lock = open_lock(&self.folder)?;
-        let start = Instant::now();
-        loop {
-            match lock.try_lock() {
-                Ok(()) => return Ok(lock),
-                Err(TryLockError::WouldBlock) => {}
-                Err(TryLockError::Error(error)) => return Err(error.into()),
-            }
-            ensure!(
-                start.elapsed() < LOCK_TIMEOUT,
-                "another hotdesk has used the states in {} for too long",
-                self.folder.display()
-            );
-            sleep(Duration::from_millis(5));
-        }
+        lock(&self.folder.join(LOCK), LOCK_TIMEOUT)
     }
 }
 
@@ -308,15 +291,6 @@ fn check(folder: &Path, place: &Place) -> Result<()> {
     Ok(())
 }
 
-fn open_lock(folder: &Path) -> Result<File> {
-    let path = folder.join(LOCK);
-    let mut options = File::options();
-    options.write(true).create(true).truncate(false);
-    options
-        .open(&path)
-        .with_context(|| format!("cannot open {}", path.display()))
-}
-
 /// Writes everything in a folder to the disk. No VM has seen it yet, so there are no links to anything else.
 fn sync(folder: &Path) -> io::Result<()> {
     for entry in fs::read_dir(folder)? {
@@ -328,14 +302,6 @@ fn sync(folder: &Path) -> io::Result<()> {
         }
     }
     File::open(folder)?.sync_all()
-}
-
-fn create_folder(folder: &Path) -> Result<()> {
-    DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(folder)
-        .with_context(|| format!("cannot create {}", folder.display()))
 }
 
 #[cfg(test)]

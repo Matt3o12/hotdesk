@@ -1,0 +1,53 @@
+//! What all data has in common that hotdesk stores for projects, repositories and worktrees.
+//!
+//! It is in a file or folder with the name `v1-<hash>`. The version counts for the name and for what is stored there. The
+//! hash has no secret in it, so everybody could create such a name. What it stands for is therefore stored as well, and has
+//! to match, see [`Owner`].
+
+mod files;
+mod lock;
+mod owner;
+
+use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+use sha3::{Digest, Sha3_256};
+
+pub use crate::{
+    files::{create_folder, read, write},
+    lock::{lock, open_lock},
+    owner::Owner,
+};
+
+/// Of the names and of all formats. Whoever changes it has to make sure that new answers of the user also delete those of
+/// the versions before. Otherwise, an old permission could come back.
+pub const VERSION: u32 = 1;
+
+/// The name for data that belongs to this, for example to the full path of a project.
+pub fn name(text: &[u8]) -> String {
+    format!("v{VERSION}-{:x}", Sha3_256::digest(text))
+}
+
+/// Whether this is a name from before there were versions. Such data is ignored, and stays until the user deletes it.
+pub fn has_no_version(name: &OsStr) -> bool {
+    let is_digit = |byte: &u8| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
+    name.len() == 64 && name.as_bytes().iter().all(is_digit)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_have_a_version() {
+        // printf /Users/you/code/shop/main | openssl dgst -sha3-256
+        let expected = "v1-936f15eb976cef19ec8409e7e19f3bd62fc1b542a596fd621690184e4407c1d8";
+        let found = name(b"/Users/you/code/shop/main");
+        assert_eq!(found, expected);
+        assert!(!has_no_version(found.as_ref()));
+        let old = "0123456789abcdef".repeat(4);
+        assert!(has_no_version(old.as_ref()));
+        for other in ["", "a", &"a".repeat(63), &old.to_uppercase()] {
+            assert!(!has_no_version(other.as_ref()), "{other}");
+        }
+    }
+}

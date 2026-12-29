@@ -3,6 +3,7 @@
 The first argument is the folder `share` of the package. The shells and hotdesk are found through PATH.
 """
 
+import hashlib
 import os
 import pty
 import select
@@ -99,7 +100,8 @@ def main():
         config = Path(folder) / "config.toml"
         config.write_text(CONFIG)
         for name in ":global", "team":
-            cache = Path(folder) / "caches" / name
+            owner = hashlib.sha3_256(f"\0key\0{name}".encode()).hexdigest()
+            cache = Path(folder) / "caches" / f"v1-{owner}"
             cache.mkdir(parents=True)
             (cache / "key").write_text(name)
             (cache / "copy.img").write_text("")

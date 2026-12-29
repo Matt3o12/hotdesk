@@ -11,8 +11,8 @@ publish.workspace = true
 anyhow.workspace = true
 hotdesk-builds.workspace = true
 hotdesk-disk.workspace = true
-hotdesk-owner.workspace = true
 hotdesk-rules.workspace = true
+hotdesk-stored.workspace = true
 rustix.workspace = true
 
 [dev-dependencies]

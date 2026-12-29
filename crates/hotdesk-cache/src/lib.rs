@@ -3,6 +3,8 @@
 //! All caches with the same owner are on one disk. A session gets a clone of it, which replaces the saved one at the
 //! end. The host never looks at what is on it, because an agent decides about that.
 //!
+//! An owner's folder is `v1-<hash>`, see [`hotdesk_stored`]. If somebody else is in it, it is replaced.
+//!
 //!   lock                     held for a moment by whoever uses the rest
 //!   <owner>/project          the project's path. Missing if several projects can share the disk
 //!   <owner>/worktree         the path of the worktree, if it belongs to a single one
@@ -18,19 +20,19 @@
 mod place;
 
 use std::{
-    fs::{self, DirBuilder, File, TryLockError},
+    fs::{self, File},
     io::{ErrorKind, Read},
-    os::unix::fs::{DirBuilderExt, MetadataExt},
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
-    thread::sleep,
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, SystemTime},
 };
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use hotdesk_builds::Builds;
+use hotdesk_stored::{create_folder, lock};
 
 pub use crate::place::{Places, rule, rule_anywhere};
-pub use hotdesk_owner::Owner;
+pub use hotdesk_stored::Owner;
 
 /// It cannot grow later. This only limits what a project can have at once, because space is only used for
 /// what is written.
@@ -78,13 +80,12 @@ impl Caches {
         self.create()?;
         let lock = self.lock()?;
         let folder = self.of(owner);
-        create_folder(&folder)?;
+        claim(&folder, owner)?;
         let generation = if let Some(generation) = read_generation(&folder) {
             generation
         } else {
             // Left behind if deleting was interrupted
             remove(&folder.join(DISK))?;
-            owner.write(&folder)?;
             let generation = random()?;
             fs::write(folder.join(GENERATION), &generation)?;
             generation
@@ -126,11 +127,7 @@ impl Caches {
     pub fn create_builds(&self, owner: &Owner) -> Result<Builds> {
         self.create()?;
         let _lock = self.lock()?;
-        let folder = self.of(owner);
-        if Owner::read(&folder).as_ref() != Some(owner) {
-            create_folder(&folder)?;
-            owner.write(&folder)?;
-        }
+        claim(&self.of(owner), owner)?;
         Ok(self.builds(owner))
     }
 
@@ -254,13 +251,16 @@ impl Caches {
         let mut found = Vec::new();
         for entry in entries {
             let folder = entry?.path();
-            found.extend(Owner::read(&folder).map(|owner| (folder, owner)));
+            let owner = Owner::read(&folder)?;
+            // Others are from another version, or damaged.
+            let owner = owner.filter(|owner| folder == self.of(owner));
+            found.extend(owner.map(|owner| (folder, owner)));
         }
         Ok(found)
     }
 
     fn of(&self, owner: &Owner) -> PathBuf {
-        self.folder.join(owner.id())
+        self.folder.join(owner.name())
     }
 
     fn create(&self) -> Result<()> {
@@ -273,31 +273,26 @@ impl Caches {
     }
 
     fn lock(&self) -> Result<File> {
-        let path = self.folder.join(LOCK);
-        let file = File::options()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(&path)
-            .with_context(|| format!("cannot open {}", path.display()))?;
-        let start = Instant::now();
-        loop {
-            match file.try_lock() {
-                Ok(()) => return Ok(file),
-                Err(TryLockError::WouldBlock) => {
-                    ensure!(
-                        start.elapsed() < LOCK_TIMEOUT,
-                        "another hotdesk does not release {}",
-                        path.display()
-                    );
-                    sleep(Duration::from_millis(5));
-                }
-                Err(TryLockError::Error(error)) => {
-                    return Err(error).with_context(|| format!("cannot lock {}", path.display()));
-                }
-            }
-        }
+        lock(&self.folder.join(LOCK), LOCK_TIMEOUT)
     }
+}
+
+/// Creates the folder for this owner. If it belongs to another one or is damaged, it is deleted before. Fails if nobody can
+/// say that, because the caches in it may be those of this owner.
+fn claim(folder: &Path, owner: &Owner) -> Result<()> {
+    if Owner::read(folder)?.as_ref() == Some(owner) {
+        return Ok(());
+    }
+    if folder.symlink_metadata().is_ok() {
+        // First what a VM can have made hard to delete
+        if is_shared(folder) {
+            Builds::new(folder.join(BUILDS)).clear()?;
+        }
+        fs::remove_dir_all(folder)
+            .with_context(|| format!("cannot delete {}", folder.display()))?;
+    }
+    create_folder(folder)?;
+    owner.write(folder)
 }
 
 /// It does not have to exist.
@@ -308,14 +303,6 @@ fn remove(file: &Path) -> Result<()> {
         }
         _ => Ok(()),
     }
-}
-
-fn create_folder(folder: &Path) -> Result<()> {
-    DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(folder)
-        .with_context(|| format!("cannot create {}", folder.display()))
 }
 
 /// Whether sessions use what is in there at the same time, instead of a copy.
@@ -368,7 +355,7 @@ fn exclude_from_backups(_: &Path) -> rustix::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::thread;
+    use std::{os::unix::fs::symlink, thread};
     use tempfile::TempDir;
 
     const PROJECT_A: &str = "/work/a";
@@ -530,6 +517,59 @@ mod tests {
     }
 
     #[test]
+    fn caches_that_do_not_match_are_not_used() {
+        let host = host();
+        let owner = Owner::Project(PROJECT_A.into());
+        for (disk, stored) in [("1", "/work/b"), ("2", "")] {
+            let old = host.open(PROJECT_A, disk);
+            assert!(host.save(&old, disk, "one"));
+            fs::write(old.folder.join("project"), stored).unwrap();
+            assert_eq!(host.owners(), [] as [Owner; 0]);
+            assert_eq!(host.delete("/work/b"), []);
+            assert_eq!(host.content(PROJECT_A), "new");
+            assert!(!host.save(&old, "late", "two"));
+
+            let builds = host.caches.create_builds(&owner).unwrap();
+            builds.open().unwrap();
+            fs::write(builds.folder().join("a"), "a").unwrap();
+            fs::write(old.folder.join("project"), stored).unwrap();
+            host.caches.create_builds(&owner).unwrap();
+            assert!(!builds.folder().exists());
+        }
+        // From before there were versions
+        let old = host.caches.folder.join("0123456789abcdef".repeat(4));
+        fs::create_dir(&old).unwrap();
+        owner.write(&old).unwrap();
+        fs::write(old.join(DISK), "old").unwrap();
+        host.delete(PROJECT_A);
+        assert!(!host.caches.contains(|_| true).unwrap());
+        assert_eq!(host.content(PROJECT_A), "new");
+        assert!(old.join(DISK).exists());
+    }
+
+    #[test]
+    fn caches_survive_an_owner_that_cannot_be_read() {
+        let host = host();
+        let ticket = host.open(PROJECT_A, "1");
+        assert!(host.save(&ticket, "1", "one"));
+        let owner = Owner::Project(PROJECT_A.into());
+        // Reading it fails for every user, also for root.
+        let file = ticket.folder.join("project");
+        fs::remove_file(&file).unwrap();
+        symlink("project", &file).unwrap();
+        let result = host
+            .caches
+            .open(&owner, &host.path("2"), Path::new("mke2fs"));
+        let error = format!("{:#}", result.unwrap_err());
+        assert!(error.contains("cannot read"), "{error}");
+        assert!(host.caches.create_builds(&owner).is_err());
+        assert!(host.caches.list().is_err());
+        fs::remove_file(&file).unwrap();
+        owner.write(&ticket.folder).unwrap();
+        assert_eq!(host.content(PROJECT_A), "one");
+    }
+
+    #[test]
     fn two_can_delete_at_once() {
         let host = host();
         host.open(PROJECT_A, "1");
@@ -538,7 +578,7 @@ mod tests {
         thread::scope(|scope| {
             let second = scope.spawn(|| host.delete(PROJECT_A));
             // It waits by now, and the first one is done.
-            sleep(Duration::from_millis(50));
+            thread::sleep(Duration::from_millis(50));
             fs::remove_dir_all(folder).unwrap();
             drop(lock);
             assert_eq!(second.join().unwrap(), []);

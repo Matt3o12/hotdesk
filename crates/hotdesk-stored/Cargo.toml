@@ -1,6 +1,6 @@
 [package]
-name = "hotdesk-owner"
-description = "Says who shares what hotdesk keeps between sessions"
+name = "hotdesk-stored"
+description = "How everything is named and written that hotdesk stores for projects, and to whom it belongs"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,7 +9,8 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-sha2.workspace = true
+rustix.workspace = true
+sha3.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -11,8 +11,8 @@ use anyhow::{Context, Result, ensure};
 use hotdesk_config::Key;
 use hotdesk_folders::real;
 use hotdesk_notice::printable;
-use hotdesk_owner::Owner;
 use hotdesk_repository::Repository;
+use hotdesk_stored::Owner;
 use unicode_normalization::UnicodeNormalization;
 
 use crate::{

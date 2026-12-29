@@ -201,8 +201,9 @@ mod tests {
         assert_eq!(installed.find("1", Reason::Chosen).unwrap(), None);
         let folder = fs::read_dir(all.path()).unwrap().next().unwrap().unwrap();
         let left = fs::read_dir(folder.path()).unwrap();
-        let left: Vec<_> = left.map(|entry| entry.unwrap().file_name()).collect();
-        assert_eq!(left, ["lock"]);
+        let mut left: Vec<_> = left.map(|entry| entry.unwrap().file_name()).collect();
+        left.sort();
+        assert_eq!(left, ["lock", "project"]);
     }
 
     /// The versions that are installed after cleaning

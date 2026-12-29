@@ -10,7 +10,7 @@ publish.workspace = true
 [dependencies]
 anyhow.workspace = true
 hotdesk-config.workspace = true
-sha2.workspace = true
+hotdesk-stored.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

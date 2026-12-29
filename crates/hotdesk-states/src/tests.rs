@@ -201,7 +201,7 @@ fn no_session_starts_while_a_state_is_deleted() {
         let place = &claude;
         let end_others = || {
             **start.borrow_mut() = Some(scope.spawn(move || states.open(place, &nothing)));
-            sleep(Duration::from_millis(50));
+            std::thread::sleep(Duration::from_millis(50));
             Ok(())
         };
         states

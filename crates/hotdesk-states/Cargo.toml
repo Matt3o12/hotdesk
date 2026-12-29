@@ -9,9 +9,8 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-hotdesk-owner.workspace = true
+hotdesk-stored.workspace = true
 rustix.workspace = true
-sha3.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

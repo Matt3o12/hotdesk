@@ -5,13 +5,15 @@
 //! project contains its path. Deleting the file is enough to be asked again.
 
 use std::{
-    fs::{self, DirBuilder},
-    os::unix::{ffi::OsStrExt, fs::DirBuilderExt},
+    os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, Result};
-use sha2::{Digest, Sha256};
+use anyhow::Result;
+use hotdesk_stored::{create_folder, name, read, write};
+
+/// More than any path
+const MAX_SIZE: u64 = 1 << 16;
 
 /// The answers in one folder.
 #[derive(Debug, Clone)]
@@ -26,27 +28,24 @@ impl Trusted {
     }
 
     pub fn contains(&self, project: &Path) -> bool {
-        fs::read(self.file(project)).is_ok_and(|path| path == project.as_os_str().as_bytes())
+        let path = project.as_os_str().as_bytes();
+        read(&self.file(project), MAX_SIZE).is_ok_and(|found| found.as_deref() == Some(path))
     }
 
     pub fn add(&self, project: &Path) -> Result<()> {
-        DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&self.folder)
-            .and_then(|()| fs::write(self.file(project), project.as_os_str().as_bytes()))
-            .with_context(|| format!("cannot write to {}", self.folder.display()))
+        create_folder(&self.folder)?;
+        write(&self.file(project), project.as_os_str().as_bytes())
     }
 
     fn file(&self, project: &Path) -> PathBuf {
-        let name = Sha256::digest(project.as_os_str().as_bytes());
-        self.folder.join(format!("{name:x}"))
+        self.folder.join(name(project.as_os_str().as_bytes()))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn only_the_same_project_is_trusted() {
@@ -60,6 +59,10 @@ mod tests {
         for other in ["/work", "/work/project/sub", "/work/project2"] {
             assert!(!trusted.contains(Path::new(other)), "{other}");
         }
+        fs::write(trusted.file(project), "/work/other").unwrap();
+        assert!(!trusted.contains(project));
+        trusted.add(project).unwrap();
+        assert!(trusted.contains(project));
         fs::remove_file(trusted.file(project)).unwrap();
         assert!(!trusted.contains(project));
     }

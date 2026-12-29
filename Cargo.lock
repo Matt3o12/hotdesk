@@ -346,7 +346,6 @@ dependencies = [
  "hotdesk-nix",
  "hotdesk-nix-package",
  "hotdesk-notice",
- "hotdesk-owner",
  "hotdesk-ports",
  "hotdesk-prepared",
  "hotdesk-projects",
@@ -360,6 +359,7 @@ dependencies = [
  "hotdesk-ssh",
  "hotdesk-state-files",
  "hotdesk-states",
+ "hotdesk-stored",
  "hotdesk-surroundings",
  "hotdesk-toolchains",
  "hotdesk-trust",
@@ -459,8 +459,8 @@ dependencies = [
  "anyhow",
  "hotdesk-builds",
  "hotdesk-disk",
- "hotdesk-owner",
  "hotdesk-rules",
+ "hotdesk-stored",
  "rustix",
  "tempfile",
 ]
@@ -704,15 +704,6 @@ name = "hotdesk-notice"
 version = "0.1.0"
 
 [[package]]
-name = "hotdesk-owner"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "sha2",
- "tempfile",
-]
-
-[[package]]
 name = "hotdesk-paste"
 version = "0.1.0"
 dependencies = [
@@ -744,7 +735,7 @@ name = "hotdesk-prepared"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "sha2",
+ "hotdesk-stored",
  "tempfile",
 ]
 
@@ -754,7 +745,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "hotdesk-config",
- "sha2",
+ "hotdesk-stored",
  "tempfile",
 ]
 
@@ -892,7 +883,16 @@ name = "hotdesk-states"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "hotdesk-owner",
+ "hotdesk-stored",
+ "rustix",
+ "tempfile",
+]
+
+[[package]]
+name = "hotdesk-stored"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
  "rustix",
  "sha3",
  "tempfile",
@@ -925,7 +925,7 @@ name = "hotdesk-trust"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "sha2",
+ "hotdesk-stored",
  "tempfile",
 ]
 

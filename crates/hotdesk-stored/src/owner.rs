@@ -3,12 +3,14 @@
 use std::{
     ffi::OsString,
     fs,
+    io::ErrorKind,
     os::unix::ffi::{OsStrExt, OsStringExt},
     path::{Path, PathBuf},
 };
 
-use anyhow::Result;
-use sha2::{Digest, Sha256};
+use anyhow::{Context, Result};
+
+use crate::name;
 
 const KEY: &str = "key";
 const PROFILE: &str = "profile";
@@ -49,12 +51,12 @@ impl Owner {
         }
     }
 
-    /// The name of its folder with caches. That of a project is the same as before there were others.
-    pub fn id(&self) -> String {
-        format!("{:x}", Sha256::digest(self.text()))
+    /// The name for something that belongs to it, see [`name`].
+    pub fn name(&self) -> String {
+        name(&self.text())
     }
 
-    /// Different for each owner
+    /// Different for each owner. That of a project is its path.
     pub fn text(&self) -> Vec<u8> {
         // No path contains a zero, so none of these can be the same as another.
         match self {
@@ -113,36 +115,56 @@ impl Owner {
         Ok(())
     }
 
-    /// Nothing if this folder is something else.
-    pub fn read(folder: &Path) -> Option<Self> {
-        let path = |name: &str| {
-            let content = fs::read(folder.join(name)).ok()?;
-            Some(PathBuf::from(OsString::from_vec(content)))
+    /// Nothing if this folder is missing, damaged or something else. Whoever looks for a certain owner has to compare the
+    /// result with it. Fails if nobody can say that, because the system does not let hotdesk read a file.
+    pub fn read(folder: &Path) -> Result<Option<Self>> {
+        let content = |name: &str| read(&folder.join(name));
+        let text = |name: &str| anyhow::Ok(content(name)?.map(String::from_utf8));
+        // Something else in one of them is damage, and does not make this the folder of another owner.
+        if let Some(key) = text(KEY)? {
+            return Ok(key.ok().map(Self::Key));
+        }
+        if let Some(name) = text(PROFILE)? {
+            return Ok(name.ok().map(Self::Profile));
+        }
+        let path = |content| PathBuf::from(OsString::from_vec(content));
+        let Some(project) = content(PROJECT)?.map(path) else {
+            return Ok(None);
         };
-        if let Ok(key) = fs::read_to_string(folder.join(KEY)) {
-            return Some(Self::Key(key));
+        if let Some(name) = text(SERVICE)? {
+            return Ok(name.ok().map(|name| Self::Service { project, name }));
         }
-        if let Ok(name) = fs::read_to_string(folder.join(PROFILE)) {
-            return Some(Self::Profile(name));
-        }
-        let project = path(PROJECT)?;
-        if let Ok(name) = fs::read_to_string(folder.join(SERVICE)) {
-            return Some(Self::Service { project, name });
-        }
-        Some(match path(WORKTREE) {
+        Ok(Some(match content(WORKTREE)?.map(path) {
             Some(worktree) => Self::Worktree {
                 project,
                 folder: worktree,
-                is_copied: folder.join(COPIED).exists(),
+                is_copied: content(COPIED)?.is_some(),
             },
             None => Self::Project(project),
-        })
+        }))
+    }
+}
+
+/// Nothing if there is no such file.
+fn read(file: &Path) -> Result<Option<Vec<u8>>> {
+    match fs::read(file) {
+        Ok(content) => Ok(Some(content)),
+        Err(error)
+            if matches!(
+                error.kind(),
+                ErrorKind::NotFound | ErrorKind::NotADirectory | ErrorKind::IsADirectory
+            ) =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error).with_context(|| format!("cannot read {}", file.display())),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::symlink;
 
     #[test]
     fn owners_are_told_apart_and_read_again() {
@@ -171,26 +193,29 @@ mod tests {
         ];
         for (position, owner) in owners.iter().enumerate() {
             let folder = tempfile::tempdir().unwrap();
-            assert_eq!(Owner::read(folder.path()), None);
+            assert_eq!(Owner::read(folder.path()).unwrap(), None);
             owner.write(folder.path()).unwrap();
-            assert_eq!(Owner::read(folder.path()).as_ref(), Some(owner));
-            let same = owners.iter().position(|other| other.id() == owner.id());
+            assert_eq!(Owner::read(folder.path()).unwrap().as_ref(), Some(owner));
+            let same = owners.iter().position(|other| other.name() == owner.name());
             assert_eq!(same, Some(position));
         }
     }
 
     #[test]
-    fn caches_of_earlier_versions_are_found() {
-        // printf /work/a | sha256sum
-        let name = "d7f974724669154805c7dcd4ad9230c730b85513365eff06ffb6b8a3d9aa8a4e";
-        assert_eq!(Owner::Project("/work/a".into()).id(), name);
-        // printf '\0worktree\0/work/a\0/tree' | sha256sum
-        let name = "5f24addb0958e179fd6e7a34658efe0c6e213b0d2047f84e5ee01c7c7eabab8b";
-        let worktree = Owner::Worktree {
-            project: "/work/a".into(),
-            folder: "/tree".into(),
-            is_copied: false,
-        };
-        assert_eq!(worktree.id(), name);
+    fn a_file_that_cannot_be_read_is_not_a_missing_one() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = |name| folder.path().join(name);
+        assert_eq!(Owner::read(&path("missing")).unwrap(), None);
+        Owner::Project("/a".into()).write(folder.path()).unwrap();
+        assert_eq!(Owner::read(&path(PROJECT)).unwrap(), None);
+        // Fails for every user, also for root
+        for name in [WORKTREE, SERVICE, PROFILE, KEY] {
+            symlink(name, path(name)).unwrap();
+            assert!(Owner::read(folder.path()).is_err(), "{name}");
+            fs::remove_file(path(name)).unwrap();
+        }
+        // This is damage, and not another owner.
+        fs::write(path(KEY), b"\xff").unwrap();
+        assert_eq!(Owner::read(folder.path()).unwrap(), None);
     }
 }

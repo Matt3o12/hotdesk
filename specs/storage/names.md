@@ -26,6 +26,9 @@ stored with the data as well, and has to match. If it does not, or if the versio
 data. It asks again, or builds or downloads what is missing. Where a missing answer would allow more, as with project
 groups, no session starts. The same applies to agents' states, because they cannot be created again.
 
+If hotdesk cannot find out whose data it is, for example because the system does not let it read the stored path, it reports
+that and does not delete the data.
+
 New answers replace those of older versions, so that an old permission cannot come back. Data from before this scheme is
 not taken over. It stays until you delete it.
 

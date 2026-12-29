@@ -1,21 +1,28 @@
 //! What the user has answered: the group of each project that the configuration does not assign.
 //!
 //! A file for each project contains the group and the path. Whatever cannot be read or understood is an error. If
-//! it counted as missing, a project of one client could be answered again, for the wrong group.
+//! it counted as missing, a project of one client could be answered again, for the wrong group. Only answers from before
+//! there were versions are ignored, see [`hotdesk_stored`].
 
 use std::{
     collections::BTreeMap,
     ffi::OsStr,
-    fs::{self, DirBuilder, File},
-    io::{ErrorKind, Write},
-    os::unix::{ffi::OsStrExt, fs::DirBuilderExt},
+    fs::{self, File},
+    io::ErrorKind,
+    os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
-    process,
+    time::Duration,
 };
 
 use anyhow::{Context, Result, ensure};
 use hotdesk_config::is_name;
-use sha2::{Digest, Sha256};
+use hotdesk_stored::{create_folder, has_no_version};
+
+/// Others only hold the lock for a moment.
+const LOCK_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// More than any path and group
+const MAX_SIZE: u64 = 1 << 16;
 
 /// The answers in one folder.
 #[derive(Debug, Clone)]
@@ -43,18 +50,20 @@ impl Answers {
         for entry in entries {
             let entry = entry.with_context(|| format!("cannot read {}", self.folder.display()))?;
             // Never an answer. It can be left over from a write that was interrupted.
-            if entry.file_name().as_bytes().starts_with(b".") {
+            let name = entry.file_name();
+            if name.as_bytes().starts_with(b".") || has_no_version(&name) {
                 continue;
             }
             let file = entry.path();
-            let (project, group) = read(&file).with_context(|| {
+            let answer = read(&file).with_context(|| {
                 format!(
                     "{} should contain the project group of a project, but cannot be used. If you delete it, hotdesk \
                      asks again",
                     file.display()
                 )
             })?;
-            answers.insert(project, group);
+            // Somebody may have just deleted it.
+            answers.extend(answer);
         }
         Ok(answers)
     }
@@ -78,35 +87,15 @@ impl Answers {
         self.read()
     }
 
-    /// Creates the folder if it is missing. Others only hold the lock for a moment.
+    /// Creates the folder if it is missing.
     fn lock(&self) -> Result<File> {
-        let lock = || {
-            DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(&self.folder)?;
-            let file = File::options()
-                .create(true)
-                .truncate(false)
-                .write(true)
-                .open(self.folder.join(".lock"))?;
-            file.lock()?;
-            Ok::<_, std::io::Error>(file)
-        };
-        lock().with_context(|| format!("cannot write to {}", self.folder.display()))
+        create_folder(&self.folder)?;
+        hotdesk_stored::lock(&self.folder.join(".lock"), LOCK_TIMEOUT)
     }
 
     fn write(&self, project: &Path, group: &str) -> Result<()> {
         let content = [group.as_bytes(), b"\n", project.as_os_str().as_bytes()].concat();
-        // Another hotdesk could read a file that is only half written.
-        let new = self.folder.join(format!(".new-{}", process::id()));
-        let write = || {
-            let mut file = File::create(&new)?;
-            file.write_all(&content)?;
-            file.sync_all()?;
-            fs::rename(&new, self.folder.join(name(project)))
-        };
-        write().with_context(|| format!("cannot write to {}", self.folder.display()))
+        hotdesk_stored::write(&self.folder.join(name(project)), &content)
     }
 
     /// Returns whether there was an answer.
@@ -120,14 +109,14 @@ impl Answers {
     }
 }
 
-/// Paths can contain everything, and can be too long for a name.
 fn name(project: &Path) -> String {
-    format!("{:x}", Sha256::digest(project.as_os_str().as_bytes()))
+    hotdesk_stored::name(project.as_os_str().as_bytes())
 }
 
-fn read(file: &Path) -> Result<(PathBuf, String)> {
-    ensure!(fs::symlink_metadata(file)?.is_file(), "it is not a file");
-    let content = fs::read(file)?;
+fn read(file: &Path) -> Result<Option<(PathBuf, String)>> {
+    let Some(content) = hotdesk_stored::read(file, MAX_SIZE)? else {
+        return Ok(None);
+    };
     let mut parts = content.splitn(2, |byte| *byte == b'\n');
     let group = parts.next().unwrap_or_default();
     let project = Path::new(OsStr::from_bytes(parts.next().unwrap_or_default()));
@@ -136,7 +125,7 @@ fn read(file: &Path) -> Result<(PathBuf, String)> {
         is_name(group) && file.file_name() == Some(OsStr::new(&name(project))),
         "it is damaged"
     );
-    Ok((project.to_owned(), group.to_owned()))
+    Ok(Some((project.to_owned(), group.to_owned())))
 }
 
 #[cfg(test)]
@@ -229,8 +218,16 @@ mod tests {
         symlink(folder.path().join("moved"), &file).unwrap();
         assert!(answers.read().is_err());
         fs::remove_file(&file).unwrap();
-        fs::write(answers.folder.join("other"), "work\n/a").unwrap();
-        assert!(answers.read().is_err());
+        let later = name(project).replace("v1", "v2");
+        for other in ["other", &later] {
+            let other = answers.folder.join(other);
+            fs::write(&other, "work\n/a").unwrap();
+            assert!(answers.read().is_err(), "{}", other.display());
+            fs::remove_file(other).unwrap();
+        }
+        let earlier = "0123456789abcdef".repeat(4);
+        fs::write(answers.folder.join(earlier), "work\n/a").unwrap();
+        assert!(answers.read().unwrap().is_empty());
     }
 
     #[test]

@@ -353,7 +353,7 @@ class ProjectGroups(WithoutVm):
 
     def test_an_answer_that_the_configuration_overrides(self):
         # An answer cannot win over it, whoever has written it.
-        name = hashlib.sha256(os.fsencode(self.work)).hexdigest()
+        name = "v1-" + hashlib.sha3_256(os.fsencode(self.work)).hexdigest()
         self.answers.mkdir(parents=True)
         (self.answers / name).write_text(f"personal\n{self.work}")
         self.expect(self.REFUSED, "private", self.work)

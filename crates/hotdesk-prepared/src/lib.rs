@@ -3,8 +3,10 @@
 //! A disk is written once, by a VM that hotdesk started for this purpose. Sessions only get clones of
 //! it. They do not depend on the original, so a disk can be deleted at any time.
 //!
-//! Each project has a folder of its own, and never sees the disks of another one:
+//! Each project has a folder of its own with the name `v1-<hash>`, see [`hotdesk_stored`], and never sees the disks of
+//! another one:
 //!
+//!   <project>/project       the project's path. If it is not the right one, nothing in the folder counts
 //!   <project>/lock          held while a disk is prepared
 //!   <project>/work          files for that, only for the holder of the lock
 //!   <project>/new           a result that is not complete, in the same way
@@ -13,16 +15,16 @@
 //!     root.img              missing if there was nothing to prepare
 
 use std::{
-    fs::{self, DirBuilder, File, FileTimes, TryLockError},
+    fs::{self, File, FileTimes, TryLockError},
     io::{ErrorKind, Write},
-    os::unix::{ffi::OsStrExt, fs::DirBuilderExt},
+    os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
     thread::sleep,
     time::{Duration, Instant, SystemTime},
 };
 
 use anyhow::{Context, Result, ensure};
-use sha2::{Digest, Sha256};
+use hotdesk_stored::{Owner, create_folder, lock, open_lock};
 
 /// Which results of a project [`clean`] leaves alone. Those that were used last come first.
 #[derive(Debug, Clone, Copy)]
@@ -36,6 +38,9 @@ pub struct Keep {
 
 /// Whoever deletes old results holds a lock only for a moment, which is not worth mentioning.
 const SHORT: Duration = Duration::from_millis(500);
+
+/// For a folder that nobody else can use yet
+const CLAIMING: Duration = Duration::from_secs(5);
 
 const INFO: &str = "info";
 const DISK: &str = "root.img";
@@ -67,19 +72,28 @@ pub struct Preparing<'a> {
 impl Prepared {
     /// Uses a folder in `all`. The project's path tells it apart from others.
     pub fn open(all: &Path, project: &Path) -> Result<Self> {
-        let folder = folder(all, project);
-        DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&folder)
-            .with_context(|| format!("cannot create {}", folder.display()))?;
+        let owner = Owner::Project(project.to_owned());
+        let folder = all.join(owner.name());
+        let is_known = || anyhow::Ok(Owner::read(&folder)?.as_ref() == Some(&owner));
+        if !is_known()? {
+            create_folder(&folder)?;
+            let _lock = lock(&folder.join(LOCK), CLAIMING)?;
+            // Another hotdesk may have done this.
+            if !is_known()? {
+                for entry in entries(&folder)? {
+                    entry.delete()?;
+                }
+                owner.write(&folder)?;
+            }
+        }
         Ok(Self { folder })
     }
 
-    /// The same without changing anything. There is nothing if nobody has used the folder yet.
+    /// The same without changing anything. There is nothing if nobody has used the folder yet, or if it cannot be read.
     pub fn existing(all: &Path, project: &Path) -> Option<Self> {
-        let folder = folder(all, project);
-        folder.is_dir().then_some(Self { folder })
+        let owner = Owner::Project(project.to_owned());
+        let folder = all.join(owner.name());
+        (Owner::read(&folder).ok()?? == owner).then_some(Self { folder })
     }
 
     /// All results, and those that were used last first.
@@ -157,7 +171,7 @@ impl Preparing<'_> {
     fn empty(&self, name: &str) -> Result<PathBuf> {
         let folder = self.prepared.folder.join(name);
         remove(&folder)?;
-        DirBuilder::new().mode(0o700).create(&folder)?;
+        create_folder(&folder)?;
         Ok(folder)
     }
 
@@ -193,13 +207,6 @@ impl Drop for Preparing<'_> {
     }
 }
 
-fn folder(all: &Path, project: &Path) -> PathBuf {
-    all.join(format!(
-        "{:x}",
-        Sha256::digest(project.as_os_str().as_bytes())
-    ))
-}
-
 /// Deletes the results of all projects that nobody keeps, and what is left of a preparation that was killed.
 /// Projects for which something is prepared have to wait for the next time. `is_needed` gets what the caller has stored
 /// about a result, and can keep more of them.
@@ -214,6 +221,11 @@ pub fn clean(all: &Path, keep: &Keep, is_needed: &dyn Fn(&[u8]) -> bool) -> Resu
             continue;
         }
         let project = project.path();
+        // Others are from another version, or damaged, or nobody can say whose they are.
+        let owner = Owner::read(&project).ok().flatten();
+        if owner.is_none_or(|owner| project != all.join(owner.name())) {
+            continue;
+        }
         let Some(_lock) = try_lock(&project)? else {
             continue;
         };
@@ -233,12 +245,7 @@ pub fn clean(all: &Path, keep: &Keep, is_needed: &dyn Fn(&[u8]) -> bool) -> Resu
 /// The lock of a project, unless somebody holds it.
 fn try_lock(project: &Path) -> Result<Option<File>> {
     let path = project.join(LOCK);
-    let lock = File::options()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(&path)
-        .with_context(|| format!("cannot open {}", path.display()))?;
+    let lock = open_lock(&path)?;
     match lock.try_lock() {
         Ok(()) => Ok(Some(lock)),
         Err(TryLockError::WouldBlock) => Ok(None),
@@ -345,6 +352,21 @@ mod tests {
         entry.delete().unwrap();
         assert_eq!(infos(&project), NONE);
         assert_eq!(entry.disk(), None);
+    }
+
+    #[test]
+    fn a_folder_that_belongs_to_somebody_else_does_not_count() {
+        let all = tempfile::tempdir().unwrap();
+        for stored in ["/b", ""] {
+            let project = open(&all, "/a");
+            save(&project, "info", 9);
+            fs::write(project.folder.join("project"), stored).unwrap();
+            assert!(Prepared::existing(all.path(), Path::new("/a")).is_none());
+            clean(all.path(), &KEEP, &|_| false).unwrap();
+            assert_eq!(infos(&project), ["info"]);
+            assert_eq!(infos(&open(&all, "/a")), NONE);
+            assert!(Prepared::existing(all.path(), Path::new("/a")).is_some());
+        }
     }
 
     #[test]
