@@ -6953,11 +6953,18 @@ class DevShellTest(ClaudeTest):
     PREPARING = "preparing the dev shell"
 
     def setUp(self):
+        # Each one is a whole disk, and there are many tests. Runs last, when no VM uses them any more.
+        self.addCleanup(self.delete_dev_shells)
         super().setUp()
         self.project.rmdir()
         self.project = self.repository("project")
         self.write_flake(self.project)
         self.git("add", ".", cwd=self.project)
+
+    def delete_dev_shells(self):
+        # Not every test prepares one. A failure must not stay hidden, because the disk would fill up.
+        if (CACHE / "dev-shells").exists():
+            shutil.rmtree(CACHE / "dev-shells")
 
     def write_flake(self, folder):
         (folder / "listed").mkdir(parents=True)
