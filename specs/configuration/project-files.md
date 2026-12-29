@@ -246,8 +246,10 @@ running outside hotdesk—can edit saved answers, just like your global configur
   - If you start hotdesk in a subfolder, an agent can delete the project's `.git` or create a new `.git` inside
     that subfolder. The subfolder then looks like its own new project, so the parent project's files no longer
     apply.
-  - If a worktree nested inside its main worktree has only ever been started with `--accept-project-files`, it
-    has no saved answer. If an agent deletes its `.git`, it becomes part of the main worktree.
+  - A worktree or submodule inside a larger project has no saved answer if no session was ever started in it, or
+    only with `--accept-project-files`. If an agent deletes its `.git` and hides that from Git, it becomes part of
+    the larger project. The same happens to an unrelated repository inside the project, even if the agent hides
+    nothing, and to a submodule while Git cannot read `.gitmodules`, for example during a merge conflict.
   - If a VM can write to the folder containing a project, an agent can rename the project or create another
     folder next to it.
 

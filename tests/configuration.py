@@ -798,9 +798,16 @@ It also gets access to more:
             f"had answers of its own, but is now only a part of the project {self.main}"
         )
         (tree / ".git").unlink()
-        said = self.attempt(cwd=tree)
-        self.assertIn(lost, said)
-        self.assertIn(f"'git worktree repair' in {self.main} restores the .git", said)
+        for folder in tree, inner:
+            for options in (), ("--accept-project-files",):
+                with self.subTest(folder.name, options=options, listed=True):
+                    said = self.attempt(*options, cwd=folder)
+                    self.assertIn(f"{tree} is a worktree without its .git", said)
+                    self.assertIn("with 'git worktree repair'", said)
+                    self.assertNotIn(self.PASSED, said)
+        _, message = self.command("config", cwd=tree)
+        self.assertIn(f"{tree} {lost}", message)
+        self.assertEqual(self.stored(), before)
         self.git("worktree", "repair", cwd=self.main)
         self.starts(cwd=tree)
 
@@ -827,6 +834,37 @@ It also gets access to more:
         self.assertEqual(self.stored().keys(), {str(self.main)})
         for folder in tree, inner:
             self.assertIn(self.PASSED, self.attempt(cwd=folder))
+
+    def test_a_submodule_without_its_git_file(self):
+        """What the user has accepted for the larger project never counts for it, whether it has an answer or not."""
+        self.folder("home/secret")
+        self.write('[mounts]\nsecret = "~/secret"\n')
+        self.accept()
+        allow = ("-c", "protocol.file.allow=always")
+        source = self.repository("source")
+        module = self.main / "module"
+        self.git(*allow, "submodule", "add", "-q", source, "module", cwd=self.main)
+        self.git("commit", "-qam", "module", cwd=self.main)
+        for has_answer in False, True:
+            with self.subTest(has_answer=has_answer):
+                if has_answer:
+                    self.assertIn("is new to hotdesk", self.attempt(cwd=module))
+                before = self.stored()
+                (module / ".git").unlink()
+                for options in (), ("--accept-project-files",):
+                    said = self.attempt(*options, cwd=module)
+                    self.assertIn(f"{module} is a submodule without its .git", said)
+                    self.assertNotIn("git submodule", said)
+                    self.assertNotIn(self.PASSED, said)
+                # Not even a mistake in the files of the larger project is more important.
+                good = (self.main / "hotdesk.toml").read_text()
+                self.write("[broken")
+                self.assertIn("is a submodule without", self.attempt(cwd=module))
+                self.write(good)
+                self.assertEqual(self.stored(), before)
+                repair = ("submodule", "update", "--init")
+                self.git(*allow, *repair, cwd=self.main)
+        self.starts(cwd=module)
 
     def test_a_folder_becomes_a_part_of_a_new_repository(self):
         """Nobody has done anything wrong here."""

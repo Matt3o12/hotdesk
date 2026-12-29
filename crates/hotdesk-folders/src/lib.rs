@@ -234,6 +234,16 @@ pub fn check_current(current: &Path, home: &Path) -> Result<()> {
     })
 }
 
+/// Fails if this folder only belongs to its project because something has lost its `.git`. [`find`] fails for the same
+/// reason. This is for a caller that has to know it before that.
+pub fn check_git(current: &Path, home: &Path, git: &Git) -> Result<()> {
+    let current = fs::canonicalize(current).context("cannot use the current folder")?;
+    match Repository::open(project(&current, &real(home)))? {
+        Some(repository) => check_lost(&repository, &current, git),
+        None => Ok(()),
+    }
+}
+
 /// Fails if no VM on any computer may see this folder. Looks at nothing, so this is only certain for some folders.
 /// `home` stands for the home folder.
 pub fn check_anywhere(folder: &Path, home: &Path) -> Result<()> {
@@ -574,14 +584,15 @@ impl Folders {
 
 /// Fails if the project is only that large because something in it has lost its `.git`.
 fn check_lost(repository: &Repository, current: &Path, git: &Git) -> Result<()> {
-    let (what, folder, repair) = match repository.lost(current, git)? {
+    let (what, folder, how) = match repository.lost(current, git)? {
         None => return Ok(()),
-        Some(Lost::Worktree(folder)) => ("worktree", folder, "git worktree repair"),
-        Some(Lost::Submodule(folder)) => ("submodule", folder, "git submodule update --init"),
+        Some(Lost::Worktree(folder)) => ("worktree", folder, " with 'git worktree repair'"),
+        // Git's own command for it overwrites what is not committed.
+        Some(Lost::Submodule(folder)) => ("submodule", folder, ""),
     };
     bail!(
-        "{} is a {what} without its .git, so the VM could write to all of {project}. Repair it with \
-         '{repair}' in {project}, or start hotdesk there if that is what you want",
+        "{} is a {what} without its .git, so the VM could write to all of {project}. Restore the .git{how}, or start \
+         hotdesk in {project} if that is what you want",
         folder.display(),
         project = repository.folder.display()
     );

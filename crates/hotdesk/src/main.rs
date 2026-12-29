@@ -235,10 +235,13 @@ fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
 /// Asks the user about the files of the project if they are new. No setting in them has any effect before that.
 fn accepted_configuration(cli: &Cli, settings: &Settings) -> Result<Configuration> {
     let home = &settings.home;
-    let configuration = Configuration::load(cli, home)?;
     // Nothing would be remembered for a folder in which no session starts anyway.
     let current = env::current_dir().context("cannot use the current folder")?;
     hotdesk_folders::check_current(&current, home)?;
+    // If Git still knows how to repair the folder, that is better advice than what follows from the files or the
+    // answers of the larger project.
+    hotdesk_folders::check_git(&current, home, &settings.git)?;
+    let configuration = Configuration::load(cli, home)?;
     let is_accepted = cli.accept_project_files;
     accept::check(&configuration, is_accepted, &settings.state, home)?;
     Ok(configuration)
