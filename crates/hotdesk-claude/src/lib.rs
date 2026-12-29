@@ -31,8 +31,11 @@ use hotdesk_state_files::{
 };
 use serde_json::{Value, json};
 
-pub use crate::account::usual_address;
-pub use hotdesk_agent_account::{Account, Address, Api};
+pub use crate::{
+    account::usual_address,
+    variables::{forwarded, influence},
+};
+pub use hotdesk_agent_account::{Account, Address, Api, Influence};
 pub use hotdesk_state_files::{Programs, create};
 pub use hotdesk_surroundings::Cache;
 use hotdesk_surroundings::REPLACED;

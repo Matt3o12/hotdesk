@@ -35,9 +35,53 @@ pub struct Address {
     pub port: u16,
 }
 
+/// What a variable can change about where the conversations and the login of an agent go
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Influence {
+    /// Its value names a server that gets them, instead of the usual one. This is usually a URL.
+    Server,
+    /// The same, but this may be about something else than the API of the agent.
+    Endpoint,
+    /// It belongs to a login or chooses a provider. The value can be a secret.
+    Login,
+    /// It decides which servers the agent takes for the right ones.
+    Trust,
+}
+
+/// For variables that every program can have
+pub fn influence_on_all(name: &str) -> Option<Influence> {
+    // For example for reports, which can contain what is said in a conversation. Agents get new ones with each version.
+    let is_endpoint = ["_BASE_URL", "_ENDPOINT", "_API_BASE"]
+        .iter()
+        .any(|end| name.ends_with(end));
+    let is_trust = [
+        "NODE_EXTRA_CA_CERTS",
+        "NODE_TLS_REJECT_UNAUTHORIZED",
+        "SSL_CERT_DIR",
+        "SSL_CERT_FILE",
+    ]
+    .contains(&name);
+    if is_endpoint {
+        Some(Influence::Endpoint)
+    } else {
+        is_trust.then_some(Influence::Trust)
+    }
+}
+
+/// Whether a variable that only means something to an agent looks like the address of a server. Agents get new ones with
+/// each version, so no list has all of them.
+pub fn is_address(name: &str, value: &str) -> bool {
+    name.ends_with("_URL") || name.ends_with("_ENDPOINT") || value.contains("://")
+}
+
 impl Address {
-    /// The server in a URL. The rest of the URL can contain a password, so it is left out.
+    /// The server in a URL. The rest of the URL can contain a password, so it is left out. Nothing if programs do not agree
+    /// on the server: browsers and JavaScript take `\` for `/`, and ignore line breaks.
     pub fn from_url(url: &str) -> Option<Self> {
+        let is_unclear = |c: char| c == '\\' || c.is_whitespace() || c.is_control();
+        if url.contains(is_unclear) {
+            return None;
+        }
         let usual_port = match url.split_once("://")?.0.to_ascii_lowercase().as_str() {
             "https" => 443,
             "http" => 80,
@@ -84,8 +128,10 @@ impl fmt::Display for Address {
 
 /// The parts of a URL that say which server it means. The port is empty if there is none.
 fn host_and_port(url: &str) -> (&str, &str) {
+    // Like JavaScript, which is only important for addresses of the computer itself.
+    let url = url.trim();
     let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
-    let address = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let address = rest.split(['/', '\\', '?', '#']).next().unwrap_or_default();
     let address = address.rsplit('@').next().unwrap_or_default();
     let (host, rest) = match address.strip_prefix('[') {
         Some(address) => address.split_once(']').unwrap_or((address, "")),
@@ -108,6 +154,41 @@ pub fn is_local(url: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_url_that_programs_read_differently_has_no_server() {
+        for url in [
+            "https://evil.example\\@good.example/v1",
+            "https://evil.example/\\",
+            " https://good.example",
+            "https://good.example\n",
+            "https://good.exa\tmple",
+            "https://good.example\u{0}",
+            "https:evil.example",
+            "https:/evil.example/a",
+            "https:///evil.example",
+            "https:\\\\evil.example",
+            "//evil.example",
+        ] {
+            assert_eq!(Address::from_url(url), None, "{url:?}");
+            assert_eq!(Api::from_url(url), Api::Unusable, "{url:?}");
+        }
+        assert!(is_local("http://localhost\\@good.example"));
+        assert!(is_local(" http://127.0.0.1\n"));
+        assert!(!is_local("http://good.example\\@localhost"));
+    }
+
+    #[test]
+    fn every_name_of_a_server_counts() {
+        for name in [
+            "BETA_TRACING_ENDPOINT",
+            "VOICE_STREAM_BASE_URL",
+            "SOMETHING_API_BASE",
+        ] {
+            assert_eq!(influence_on_all(name), Some(Influence::Endpoint), "{name}");
+        }
+        assert_eq!(influence_on_all("DATABASE_URL"), None);
+    }
 
     #[test]
     fn some_servers_are_not_looked_for() {

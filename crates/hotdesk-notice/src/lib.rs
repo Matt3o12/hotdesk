@@ -30,7 +30,17 @@ pub fn is_visible(c: char) -> bool {
     // The standard library only escapes these, and characters that are special in Rust. It also
     // escapes accents, unless they follow a letter. File names on macOS often have them separately.
     matches!(c, '\'' | '"' | '\\')
-        || String::from_iter(['a', c]).escape_debug().nth(1) != Some('\\')
+        || !is_blank(c) && String::from_iter(['a', c]).escape_debug().nth(1) != Some('\\')
+}
+
+/// Characters that Unicode counts as letters, accents or symbols, but that nobody sees. These are the ones that programs
+/// ignore if they do not know them (`Default_Ignorable_Code_Point`), and some that are only empty space.
+fn is_blank(c: char) -> bool {
+    matches!(c,
+        '\u{34f}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180f}'
+        | '\u{2800}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{ffa0}' | '\u{fff0}'..='\u{fff8}'
+        | '\u{13441}' | '\u{13442}' | '\u{16fe4}' | '\u{1d159}' | '\u{e0000}'..='\u{e0fff}'
+    )
 }
 
 fn escape(text: &str, is_kept: impl Fn(char) -> bool) -> String {
@@ -61,5 +71,19 @@ mod tests {
             "\\u{1b}]52;c;aGk=\\u{7}\\r\\nhotdesk:\\t\\u{9b}\\u{202e}\\u{200b}\\u{e0041}"
         );
         assert_eq!(escape("a\n\x1b", |c| c == '\n'), "a\n\\u{1b}");
+    }
+
+    #[test]
+    fn what_looks_blank_is_not_visible() {
+        assert!(is_visible(' '));
+        let spaces = "\u{a0}\u{1680}\u{2000}\u{2003}\u{200a}\u{202f}\u{205f}\u{3000}";
+        let letters = "\u{115f}\u{1160}\u{17b4}\u{3164}\u{ffa0}";
+        let others =
+            "\u{2800}\u{34f}\u{ad}\u{200d}\u{2060}\u{feff}\u{fe0f}\u{180b}\u{1d159}\u{e0100}";
+        for c in [spaces, letters, others].concat().chars() {
+            assert!(!is_visible(c), "{c:?}");
+        }
+        // Those next to them
+        assert!("\u{2801}\u{1161}\u{3163}\u{ffa1}".chars().all(is_visible));
     }
 }

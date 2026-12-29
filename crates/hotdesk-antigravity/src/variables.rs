@@ -5,6 +5,8 @@ use std::{
     os::unix::ffi::OsStrExt,
 };
 
+use hotdesk_agent_account::{Influence, influence_on_all, is_address};
+
 /// Switches off the updater of Antigravity. The next session would not keep an update.
 pub const NO_UPDATES: &str = "AGY_CLI_DISABLE_AUTO_UPDATE";
 
@@ -36,6 +38,34 @@ const SURROUNDINGS: &[&str] = &[
 /// Whether somebody who names this variable has thought of the login at Google Cloud.
 pub fn is_cloud_login(name: &str) -> bool {
     name == CLOUD || name.starts_with(CLOUD_LOGIN) && name != BASE_URL
+}
+
+/// What names of variables about logins and certificates contain. Antigravity has no list of all its variables.
+const LOGIN_WORDS: &[&str] = &[
+    "ACCOUNT",
+    "AUTH",
+    "CREDENTIAL",
+    "HEADER",
+    "KEY",
+    "PROJECT",
+    "SECRET",
+    "TOKEN",
+];
+const CERTIFICATE: &str = "CERT";
+
+/// What a variable can change about where conversations and logins go.
+pub fn influence(name: &str, value: &str) -> Option<Influence> {
+    let is_own = OTHERS.contains(&name) || name.starts_with(PREFIX);
+    let is_login = LOGIN_WORDS.iter().any(|word| name.contains(word));
+    if is_own && is_address(name, value) {
+        Some(Influence::Server)
+    } else if is_cloud_login(name) || is_own && is_login {
+        Some(Influence::Login)
+    } else if is_own && name.contains(CERTIFICATE) {
+        Some(Influence::Trust)
+    } else {
+        influence_on_all(name)
+    }
 }
 
 /// Whether the value of a variable switches something on.
@@ -99,6 +129,30 @@ mod tests {
             result,
             kept.map(|(name, value)| (name.into(), value.into()))
         );
+    }
+
+    #[test]
+    fn it_is_known_what_can_lead_conversations_somewhere_else() {
+        use Influence::{Endpoint, Login, Server, Trust};
+        for (name, expected) in [
+            (BASE_URL, Some(Server)),
+            (GATEWAY_URL, Some(Server)),
+            ("OTEL_EXPORTER_OTLP_ENDPOINT", Some(Endpoint)),
+            (KEY, Some(Login)),
+            (CLOUD, Some(Login)),
+            ("AGY_LLM_GATEWAY_API_KEY", Some(Login)),
+            ("GOOGLE_APPLICATION_CREDENTIALS", Some(Login)),
+            ("GOOGLE_CLOUD_PROJECT", Some(Login)),
+            ("AGY_CA_CERT", Some(Trust)),
+            ("AGY_LLM_GATEWAY_CA_CERT", Some(Trust)),
+            ("SSL_CERT_FILE", Some(Trust)),
+            ("AGY_CLI_HIDE_LOGO", None),
+            ("API_KEY", None),
+            ("DATABASE_URL", None),
+        ] {
+            assert_eq!(influence(name, "1"), expected, "{name}");
+        }
+        assert_eq!(influence("AGY_NEW", "https://a"), Some(Server));
     }
 
     #[test]

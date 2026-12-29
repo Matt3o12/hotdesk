@@ -384,6 +384,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "hotdesk-access"
+version = "0.1.0"
+dependencies = [
+ "hotdesk-agent-account",
+ "hotdesk-config",
+ "hotdesk-notice",
+]
+
+[[package]]
 name = "hotdesk-agent-account"
 version = "0.1.0"
 

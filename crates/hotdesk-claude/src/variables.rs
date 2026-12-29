@@ -6,6 +6,7 @@ use std::{
     os::unix::ffi::OsStrExt,
 };
 
+use hotdesk_agent_account::{Influence, influence_on_all, is_address};
 use serde_json::Value;
 
 const PREFIXES: &[&str] = &["ANTHROPIC_", "CLAUDE_CODE_"];
@@ -170,6 +171,37 @@ pub fn is_cloud(name: &str, value: &OsStr) -> bool {
             .any(|off| value == *off)
 }
 
+/// What names a server besides [`BASE_URLS`] and the usual endings
+const SERVERS: &[&str] = &[
+    "ANTHROPIC_FOUNDRY_RESOURCE",
+    "CLAUDE_LOCAL_OAUTH_API_BASE",
+    "CLAUDE_LOCAL_OAUTH_APPS_BASE",
+    "CLAUDE_LOCAL_OAUTH_CONSOLE_BASE",
+    "SESSION_INGRESS_URL",
+];
+/// Every program for this cloud understands these. Some have the name of a service at the end.
+const CLOUD_SERVER: &str = "AWS_ENDPOINT_URL";
+/// Whose account pays, and sees what is said
+const PROJECT: &str = "ANTHROPIC_VERTEX_PROJECT_ID";
+
+/// What a variable can change about where conversations and logins go.
+pub fn influence(name: &str, value: &str) -> Option<Influence> {
+    let is_own = PREFIXES.iter().any(|prefix| name.starts_with(prefix));
+    let is_server = is_base_url(name)
+        || SERVERS.contains(&name)
+        || name.starts_with(CLOUD_SERVER)
+        || is_own && is_address(name, value);
+    // A login can have any name, so it is everything of Claude that is not known to be something else.
+    let is_login = name == PROJECT || is_cloud_login(name) || is_own && !is_harmless(name, value);
+    if is_server {
+        Some(Influence::Server)
+    } else if is_login {
+        Some(Influence::Login)
+    } else {
+        influence_on_all(name)
+    }
+}
+
 /// The value of a variable in the settings. Claude also accepts numbers, `true` and `false`.
 pub fn text(value: &Value) -> Option<Cow<'_, str>> {
     match value {
@@ -250,6 +282,44 @@ pub fn has_login(url: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn it_is_known_what_can_lead_conversations_somewhere_else() {
+        use Influence::{Endpoint, Login, Server, Trust};
+        for (expected, names) in [
+            (
+                Some(Server),
+                "ANTHROPIC_BASE_URL ANTHROPIC_BEDROCK_BASE_URL ANTHROPIC_FOUNDRY_BASE_URL \
+                 ANTHROPIC_FOUNDRY_RESOURCE ANTHROPIC_VERTEX_BASE_URL AWS_ENDPOINT_URL AWS_ENDPOINT_URL_STS \
+                 CLAUDE_CODE_NEW_URL CLAUDE_LOCAL_OAUTH_API_BASE CLAUDE_LOCAL_OAUTH_APPS_BASE \
+                 CLAUDE_LOCAL_OAUTH_CONSOLE_BASE SESSION_INGRESS_URL",
+            ),
+            (
+                Some(Endpoint),
+                "BETA_TRACING_ENDPOINT OTEL_EXPORTER_OTLP_ENDPOINT OTEL_EXPORTER_OTLP_LOGS_ENDPOINT \
+                 VOICE_STREAM_BASE_URL",
+            ),
+            (
+                Some(Login),
+                "ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_CUSTOM_HEADERS ANTHROPIC_VERTEX_PROJECT_ID \
+                 AWS_BEARER_TOKEN_BEDROCK AWS_PROFILE CLAUDE_CODE_NEW CLAUDE_CODE_OAUTH_TOKEN",
+            ),
+            (Some(Trust), "NODE_EXTRA_CA_CERTS SSL_CERT_FILE"),
+            (
+                None,
+                "ANTHROPIC_MODEL CLAUDE_CODE_MAX_OUTPUT_TOKENS DISABLE_TELEMETRY DATABASE_URL EDITOR",
+            ),
+        ] {
+            for name in names.split(' ') {
+                assert_eq!(influence(name, "1"), expected, "{name}");
+            }
+        }
+        for name in BASE_URLS.iter().chain(CLOUD) {
+            assert!(influence(name, "1").is_some(), "{name}");
+        }
+        assert_eq!(influence("ANTHROPIC_MODEL", "https://a"), Some(Server));
+        assert_eq!(influence("OTHER", "https://a"), None);
+    }
 
     #[test]
     fn only_what_makes_sense_in_the_vm_is_passed_on() {
