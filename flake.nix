@@ -12,10 +12,10 @@
       guests = {
         aarch64-darwin = "aarch64-linux";
         aarch64-linux = "aarch64-linux";
+        x86_64-linux = "x86_64-linux";
       };
+      # Each of them also has checks and a development shell.
       hosts = lib.attrNames guests;
-      # Systems with checks and a development shell. This includes those of CI runners.
-      systems = hosts ++ [ "x86_64-linux" ];
 
       forSystems = names: f: lib.genAttrs names (system: f nixpkgs.legacyPackages.${system});
 
@@ -68,9 +68,9 @@
 
       homeModules.default = import ./nix/home-module.nix self;
 
-      formatter = forSystems systems formatter;
+      formatter = forSystems hosts formatter;
 
-      checks = forSystems systems (
+      checks = forSystems hosts (
         pkgs:
         import ./nix/checks.nix {
           inherit pkgs;
@@ -82,7 +82,7 @@
         }
       );
 
-      devShells = forSystems systems (pkgs: {
+      devShells = forSystems hosts (pkgs: {
         default = pkgs.mkShell {
           packages = [
             pkgs.cargo
