@@ -14,6 +14,7 @@ use std::{
     fmt,
     io::{self, ErrorKind, IoSlice, IoSliceMut, Read, Write},
     mem::MaybeUninit,
+    net::Ipv4Addr,
     os::{
         fd::{AsFd, BorrowedFd, OwnedFd},
         unix::net::{UnixListener, UnixStream},
@@ -68,6 +69,9 @@ const RECEIVE: RecvFlags = RecvFlags::empty();
 pub struct Port {
     pub vm: u16,
     pub host: u16,
+    /// Everybody who can reach this address of the host can use it, too. Older versions do not have that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<Ipv4Addr>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,6 +81,13 @@ pub enum Request {
     Ports,
     /// Make a port available until this connection ends. Without a port on the host, the session chooses one.
     Forward { vm: u16, host: Option<u16> },
+    /// The same, but for everybody who can reach this address of the host. An older version would ignore the address in
+    /// the other request, but refuses this one.
+    ForwardToOthers {
+        vm: u16,
+        host: u16,
+        address: Ipv4Addr,
+    },
     /// Let the user run another program in the VM.
     Enter,
 }
@@ -367,7 +378,16 @@ mod tests {
     const PORT: Port = Port {
         vm: 3000,
         host: 3001,
+        address: None,
     };
+
+    /// What versions without addresses understand
+    #[derive(Deserialize)]
+    #[serde(rename_all = "kebab-case")]
+    #[expect(dead_code, reason = "it only matters whether it can be read")]
+    enum Old {
+        Forward { vm: u16, host: Option<u16> },
+    }
 
     const ID: &str = "5e55";
 
@@ -403,7 +423,7 @@ mod tests {
             let answer = match request {
                 Request::Ports => Answer::Ports(vec![PORT]),
                 Request::Forward { vm: 1, .. } => Answer::Refused("no".to_owned()),
-                Request::Forward { .. } => {
+                Request::Forward { .. } | Request::ForwardToOthers { .. } => {
                     let held = Held(sender.clone());
                     return (Answer::Forwarded(PORT), Vec::new(), Some(held));
                 }
@@ -554,8 +574,25 @@ mod tests {
         // The fields of versions that shared ports
         let old =
             r#"{"version":1,"message":{"ports":[{"vm":1,"host":2,"named":1,"exclusive":false}]}}"#;
-        let port = Port { vm: 1, host: 2 };
+        let port = Port {
+            vm: 1,
+            host: 2,
+            address: None,
+        };
         assert_eq!(parse(old.as_bytes()), Some(Answer::Ports(vec![port])));
+        // They must not open the port only for this computer instead.
+        let request = |request: Request| serde_json::to_string(&request).unwrap();
+        let local = request(Request::Forward {
+            vm: 1,
+            host: Some(2),
+        });
+        assert!(serde_json::from_str::<Old>(&local).is_ok(), "{local}");
+        let open = request(Request::ForwardToOthers {
+            vm: 1,
+            host: 2,
+            address: Ipv4Addr::UNSPECIFIED,
+        });
+        assert!(serde_json::from_str::<Old>(&open).is_err(), "{open}");
         // The socket is still there, but nobody listens any more.
         while ask(&socket, ID, Request::Ports).unwrap_err() != Failure::Missing {}
         fs::remove_file(&socket).unwrap();

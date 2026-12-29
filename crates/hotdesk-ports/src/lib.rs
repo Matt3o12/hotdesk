@@ -1,4 +1,4 @@
-//! Ports of the host that lead to a VM. Only the host itself can reach them.
+//! Ports of the host that lead to a VM. Only the host itself can reach them, unless the user wants something else.
 //!
 //! Each of them belongs to one session, and everything that arrives there is passed on unchanged.
 //!
@@ -12,7 +12,7 @@ mod tunnel;
 
 use std::{
     io::{self, ErrorKind},
-    net::{TcpListener, TcpStream},
+    net::{Ipv4Addr, TcpListener, TcpStream},
     os::{
         fd::{AsFd, BorrowedFd, OwnedFd},
         unix::net::UnixStream,
@@ -22,7 +22,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use hotdesk_chunks::{Reader, pass_on_until};
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
@@ -32,7 +32,7 @@ use socket2::SockRef;
 
 pub use crate::{address::is_free, tunnel::Tunnels};
 use crate::{
-    address::{Place as Address, choose, choose_all, take},
+    address::{Place as Address, choose, choose_all, command, next_free, take},
     connections::{Connection, Connections, before_close, wait_until_closed},
     places::{Place, Places},
 };
@@ -89,6 +89,8 @@ struct Way {
 pub struct Port {
     pub vm: u16,
     pub host: u16,
+    /// Everybody who can reach this address of the host can use it, too.
+    pub address: Option<Ipv4Addr>,
     connections: Arc<Connections>,
     /// Accepts connections until the file is closed. Nothing if it was stopped.
     accepting: Mutex<Option<(OwnedFd, JoinHandle<()>)>>,
@@ -112,21 +114,50 @@ impl Ports {
         }
     }
 
-    /// Makes a port available. Without a port of the host, it gets the one with the same number if possible, and otherwise
-    /// another one. If it is already available there, or anywhere without such a wish, this only returns another copy.
+    /// Makes a port available for this computer. Without a port of the host, it gets the one with the same number if
+    /// possible, and otherwise another one. If it is already available there, or anywhere without such a wish, this only
+    /// returns another copy.
     pub fn open(&self, vm: u16, host: Option<u16>) -> Result<Arc<Port>> {
+        self.open_at(vm, host, None)
+    }
+
+    /// The same for everybody who can reach this address of the host. [`Ipv4Addr::UNSPECIFIED`] means all of its IPv4
+    /// addresses.
+    pub fn open_to_others(&self, vm: u16, host: u16, address: Ipv4Addr) -> Result<Arc<Port>> {
+        self.open_at(vm, Some(host), Some(address))
+    }
+
+    fn open_at(&self, vm: u16, host: Option<u16>, address: Option<Ipv4Addr>) -> Result<Arc<Port>> {
         let (mut open, ports) = self.settled();
-        let fits = |port: &Arc<Port>| port.vm == vm && host.is_none_or(|host| port.host == host);
-        let found = ports.into_iter().filter(fits);
+        let same = ports.iter().filter(|port| port.vm == vm);
+        let same = same.filter(|port| host.is_none_or(|host| port.host == host));
+        let found = same.clone().filter(|port| port.address == address);
         // The same number is best.
         if let Some(port) = found.min_by_key(|port| port.host != vm) {
-            return Ok(port);
+            return Ok(Arc::clone(port));
         }
-        let address = match host {
-            Some(host) => take(host, vm)?,
+        // Everybody who asks gets what they have asked for, or nothing. Nobody would expect that somebody else opens or
+        // closes it for the network.
+        if let (Some(host), Some(port)) = (host, same.clone().next()) {
+            let reach = match port.address {
+                Some(address) => format!("under the address {address}"),
+                None => "only for this computer".to_owned(),
+            };
+            let other = next_free(host).map(|other| {
+                let command = command(other, vm, address);
+                format!(". '{command}' chooses another one")
+            });
+            bail!(
+                "port {host} of this computer already leads there, but {reach}{}",
+                other.unwrap_or_default()
+            );
+        }
+        drop(ports);
+        let place = match host {
+            Some(host) => take(host, vm, address)?,
             None => choose(vm)?,
         };
-        self.serve(vm, address, &mut open)
+        self.serve(vm, place, &mut open)
     }
 
     /// The same for several ports without a wish for the host, in the same order. Each of them must be there only once.
@@ -178,7 +209,7 @@ impl Ports {
     fn serve(&self, vm: u16, address: Address, open: &mut Vec<Entry>) -> Result<Arc<Port>> {
         let (stop, stopped) = UnixStream::pair().context("cannot open a port")?;
         let connections = Arc::new(Connections::default());
-        let host = address.port;
+        let (host, others) = (address.port, address.address);
         let (way, theirs) = (Arc::clone(&self.way), Arc::clone(&connections));
         let thread = Builder::new()
             .name("port".to_owned())
@@ -189,6 +220,7 @@ impl Ports {
         let port = Arc::new(Port {
             vm,
             host,
+            address: others,
             connections,
             accepting: Mutex::new(Some((stop.into(), thread))),
             _sockets: Arc::clone(&sockets),
@@ -512,6 +544,62 @@ mod tests {
         assert_eq!(ports.open(number, None).unwrap().host, other.host);
         let _same = ports.open(number, Some(number)).unwrap();
         assert_eq!(ports.open(number, None).unwrap().host, number);
+    }
+
+    #[test]
+    fn a_port_is_never_open_to_more_than_asked() {
+        let (ports, _ended) = ports();
+        let host = free();
+        let wide = Ipv4Addr::UNSPECIFIED;
+        let local = ports.open(host, Some(host)).unwrap();
+        let refused = |result: Result<Arc<Port>>| result.err().unwrap().to_string();
+        let error = refused(ports.open_to_others(host, host, wide));
+        assert!(error.contains("only for this computer"), "{error}");
+        assert!(error.contains("'hotdesk forward 0.0.0.0:"), "{error}");
+        assert!(error.contains(&format!(":{host}' chooses")), "{error}");
+        assert!(!error.contains(&format!(":{host}:")), "{error}");
+        assert_eq!(local.address, None);
+        drop(local);
+
+        let open = if cfg!(target_os = "linux") {
+            ports.open_to_others(host, host, wide).unwrap()
+        } else {
+            // It only claims to be open, because macOS could ask the user about it.
+            let mut place = take(host, host, None).unwrap();
+            place.address = Some(wide);
+            let (mut open, _) = ports.settled();
+            ports.serve(host, place, &mut open).unwrap()
+        };
+        assert_eq!(open.address, Some(wide));
+        let copy = ports.open_to_others(host, host, wide).unwrap();
+        assert!(Arc::ptr_eq(&open, &copy));
+        let error = refused(ports.open(host, Some(host)));
+        assert!(error.contains("under the address 0.0.0.0"), "{error}");
+        refused(ports.open_to_others(host, host, Ipv4Addr::new(192, 0, 2, 1)));
+        // Whoever has no wish gets one that is only for this computer.
+        let other = ports.open(host, None).unwrap();
+        assert_eq!(other.address, None);
+        assert_ne!(other.host, host);
+        for address in ["127.0.0.1", "::1"] {
+            assert_eq!(connect(address, host).unwrap().1, host);
+        }
+        drop((open, copy));
+        assert!(TcpStream::connect(("127.0.0.1", host)).is_err());
+    }
+
+    /// macOS could ask the user about this.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn everything_arrives_under_the_other_address() {
+        let (ports, _ended) = ports();
+        let other = crate::address::tests::OTHER;
+        for address in [Ipv4Addr::UNSPECIFIED, other] {
+            let host = free();
+            let _open = ports.open_to_others(3000, host, address).unwrap();
+            for reached in ["127.0.0.2", "127.0.0.1", "::1"] {
+                assert_eq!(connect(reached, host).unwrap().1, 3000);
+            }
+        }
     }
 
     /// The program sends without an end.

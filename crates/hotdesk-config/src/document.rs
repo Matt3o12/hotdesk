@@ -247,6 +247,12 @@ mod tests {
             ("[ports]\na = \"80\"", "without quotes"),
             ("[ports]\na = { host = 1 }", "unknown field `host`"),
             ("[ports]\na = {}", "missing field `port`"),
+            // Only the user can open a port to the network, with the command.
+            ("[ports]\na = \"0.0.0.0:80:80\"", "without quotes"),
+            (
+                "[ports]\na = { port = 1, address = \"0.0.0.0\" }",
+                "unknown field `address`",
+            ),
             (
                 "[ports]\na = { port = 1, exclusive = true }",
                 "unknown field `exclusive`",

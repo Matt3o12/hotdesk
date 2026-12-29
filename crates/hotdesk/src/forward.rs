@@ -15,14 +15,28 @@ pub fn command(port: Forwarding, name: Option<&str>, cache: &Path, home: &Path) 
     let contact = choose(&sessions, name, home)?;
     let name = &contact.session.name;
     let chosen = port.host.map(NonZeroU16::get);
-    let request = Request::Forward {
-        vm: port.vm.get(),
-        host: chosen,
+    let vm = port.vm.get();
+    let address = port.address;
+    let request = match (chosen, address) {
+        (Some(host), Some(address)) => Request::ForwardToOthers { vm, host, address },
+        _ => Request::Forward { vm, host: chosen },
     };
     let explain = |failure: Failure| anyhow!("the session '{name}' {failure}");
     let answered = contact.ask(request).map_err(explain)?;
     match &answered.answer {
-        Answer::Forwarded(port) => {
+        // Never say anything else about who can reach it.
+        Answer::Forwarded(port) if port.address == address => {
+            if let Some(address) = address {
+                let place = if address.is_unspecified() {
+                    "all IPv4 addresses".to_owned()
+                } else {
+                    format!("the address {address}")
+                };
+                notice(format!(
+                    "anyone on the network can use this server in the VM now, with port {} on {place} of this computer",
+                    port.host
+                ));
+            }
             let other = if chosen.is_some() || port.host == port.vm {
                 String::new()
             } else {

@@ -63,11 +63,12 @@ fn show(ports: Option<&[Port]>, show: impl Fn(Port) -> String) -> String {
 }
 
 /// In the form that 'hotdesk forward' understands
-fn in_command(Port { vm, host }: Port) -> String {
-    if vm == host {
-        vm.to_string()
-    } else {
-        format!("{host}:{vm}")
+fn in_command(Port { vm, host, address }: Port) -> String {
+    match address {
+        // Others can reach it.
+        Some(address) => format!("{address}:{host}:{vm}"),
+        None if vm == host => vm.to_string(),
+        None => format!("{host}:{vm}"),
     }
 }
 
@@ -114,6 +115,7 @@ fn duration(duration: Duration) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::Ipv4Addr;
 
     #[test]
     fn durations_are_short() {
@@ -132,7 +134,11 @@ mod tests {
 
     #[test]
     fn ports_look_like_on_the_command_line() {
-        let port = |vm, host| Port { vm, host };
+        let port = |vm, host| Port {
+            vm,
+            host,
+            address: None,
+        };
         let ports = [port(80, 8080), port(3000, 3001)];
         let same = [port(3000, 3000)];
         let shown = |ports| show(ports, in_command);
@@ -140,6 +146,11 @@ mod tests {
         assert_eq!(shown(None), "?");
         assert_eq!(shown(Some(&[])), "-");
         assert_eq!(shown(Some(&ports)), "8080:80, 3001:3000");
+        let open = Port {
+            address: Some(Ipv4Addr::UNSPECIFIED),
+            ..port(3000, 3000)
+        };
+        assert_eq!(shown(Some(&[open])), "0.0.0.0:3000:3000");
         let shown = show(Some(&ports), |port| url("a", port.host));
         assert_eq!(shown, "http://a.localhost:8080, http://a.localhost:3001");
     }

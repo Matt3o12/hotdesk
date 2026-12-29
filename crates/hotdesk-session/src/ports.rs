@@ -155,6 +155,19 @@ fn answer(ports: &Ports, door: &Door, request: &Request) -> (Answer, Vec<OwnedFd
     let describe = |port: &Port| hotdesk_control::Port {
         vm: port.vm,
         host: port.host,
+        address: port.address,
+    };
+    let forwarded = |port: Result<Arc<Port>>| match port {
+        Ok(port) => (
+            Answer::Forwarded(describe(&port)),
+            Vec::new(),
+            (Some(port), None),
+        ),
+        Err(error) => (
+            Answer::Refused(format!("{error:#}")),
+            Vec::new(),
+            (None, None),
+        ),
     };
     let answer = match request {
         Request::Enter => {
@@ -163,16 +176,16 @@ fn answer(ports: &Ports, door: &Door, request: &Request) -> (Answer, Vec<OwnedFd
             return (answer, end.into_iter().collect(), (None, place));
         }
         Request::Ports => Answer::Ports(ports.list().iter().map(|p| describe(p)).collect()),
-        Request::Forward { vm: 0, .. } | Request::Forward { host: Some(0), .. } => {
+        Request::Forward { vm: 0, .. }
+        | Request::Forward { host: Some(0), .. }
+        | Request::ForwardToOthers { vm: 0, .. }
+        | Request::ForwardToOthers { host: 0, .. } => {
             Answer::Refused("there is no port 0".to_owned())
         }
-        &Request::Forward { vm, host } => match ports.open(vm, host) {
-            Ok(port) => {
-                let answer = Answer::Forwarded(describe(&port));
-                return (answer, Vec::new(), (Some(port), None));
-            }
-            Err(error) => Answer::Refused(format!("{error:#}")),
-        },
+        &Request::Forward { vm, host } => return forwarded(ports.open(vm, host)),
+        &Request::ForwardToOthers { vm, host, address } => {
+            return forwarded(ports.open_to_others(vm, host, address));
+        }
     };
     (answer, Vec::new(), (None, None))
 }

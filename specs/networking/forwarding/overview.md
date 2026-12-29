@@ -77,10 +77,25 @@ Its ports are free again immediately, and hotdesk does not give them to another 
 any program on the host can use them, and so can a session that starts later. A browser tab that is still open
 may then reach a different server and send it the cookies of the old one.
 
+## Reaching a port from other devices
+
+By default, only your own computer can reach a forwarded port. To open one to your network, put an address in
+front of both ports:
+
+```sh
+hotdesk forward 0.0.0.0:3000:3000       # all IPv4 addresses of your computer
+hotdesk forward 192.168.1.20:3000:3000  # only this one
+```
+
+`localhost` keeps working as well. hotdesk prints a warning, because anyone on the network can then use the server
+in the VM. Configuration files cannot do this, so a port is never opened to the network by accident. Only IPv4
+addresses are supported.
+
 ## Who can use a port
 
-Forwarded ports are bound to loopback, so no other machine on the network can reach them, though any process on
-the host can. Until the [network](../overview.md) is restricted, that includes processes in other VMs.
+Unless you [open it to your network](#reaching-a-port-from-other-devices), a forwarded port is bound to loopback,
+so no other machine on the network can reach it, though any process on the host can. Until the
+[network](../overview.md) is restricted, that includes processes in other VMs.
 
 Websites that are open in your browser can also send requests to a forwarded port. hotdesk does not check which
 name or website a request comes from. As with any development server on your computer, protection against this

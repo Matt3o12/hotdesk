@@ -9797,6 +9797,11 @@ class SessionTest(ConfigurationTest):
         # What the list has said last about the addresses for the browser
         self.addresses = {}
 
+    def needs_the_network(self):
+        """Skips what other computers could reach."""
+        if IS_MAC:
+            self.skipTest("macOS could ask the user about it")
+
     def variables(self):
         return {**super().variables(), "HOTDESK_CACHE_DIR": str(self.cache)}
 
@@ -10620,6 +10625,18 @@ class Exec(SessionTest):
         self.end(self.begin())
 
 
+def own_address():
+    """The address that other computers use for this one. Without a network, there is none."""
+    # This sends nothing.
+    with (
+        socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe,
+        suppress(OSError),
+    ):
+        probe.connect(("192.0.2.1", 9))
+        return probe.getsockname()[0]
+    return None
+
+
 class Ports(SessionTest):
     """Ports of the VM on this computer."""
 
@@ -10676,14 +10693,8 @@ class Ports(SessionTest):
         self.assertEqual(self.ports(), {"main": str(port)})
         self.assertTrue(self.is_open(port))
         self.assertFalse(self.is_open(off))
-        # Not under the address that other computers use. Asking for it sends nothing.
-        address = None
-        probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        # Without a network, there is none.
-        with probe, suppress(OSError):
-            probe.connect(("192.0.2.1", 9))
-            address = probe.getsockname()[0]
-        if address:
+        # Not under the address that other computers use
+        if address := own_address():
             # macOS does not answer at all.
             with self.assertRaises((ConnectionRefusedError, TimeoutError)):
                 socket.create_connection((address, port), timeout=2).close()
@@ -10754,6 +10765,9 @@ class Ports(SessionTest):
         other = found.split(":")[0]
         self.assertTrue(self.is_open(int(other)))
         self.assertIn("'hotdesk forward 8081:3000'", self.refused("81:3000"))
+        # It fails before anything is open.
+        message = self.refused("0.0.0.0:81:3000")
+        self.assertIn("'hotdesk forward 0.0.0.0:8081:3000'", message)
         _, errors = session.communicate(b"\n", timeout=TIMEOUT)
         self.assertEqual(session.returncode, 0)
         self.assertEqual(
@@ -10889,6 +10903,60 @@ class Ports(SessionTest):
         self.assertEqual(self.ports(), {"main": "-", "main-2": "-"})
         self.end(second)
         self.end(other)
+
+    def test_an_address_needs_the_command(self):
+        """The warning, the list and what is refused. Nothing listens in the VM."""
+        port = str(self.free())
+        session = self.begin()
+        for wrong in f"0.0.0.0:{port}", f"[::]:{port}:{port}", f"a.org:{port}:{port}":
+            result = run("forward", wrong, cwd=self.main, env=self.variables())
+            self.assertEqual((result.returncode, result.stdout), (2, b""), wrong)
+        # Nobody has this address, which is only for documentation.
+        self.assertEqual(
+            self.refused(f"192.0.2.1:{port}:{port}"),
+            "hotdesk: this computer does not have the address 192.0.2.1\n",
+        )
+        self.assertFalse(self.is_open(port))
+
+        # These mean the same, so there is no warning.
+        for address in "localhost", "127.0.0.1":
+            command, text = self.forward(f"{address}:{port}:{port}")
+            self.assertIn(f"is available as localhost:{port}, ", text)
+            self.assertEqual(self.ports(), {"main": port})
+            # It stays as it is, whoever else asks.
+            message = self.refused(f"0.0.0.0:{port}:{port}")
+            self.assertIn("only for this computer", message)
+            self.assertRegex(
+                message, rf"'hotdesk forward 0\.0\.0\.0:\d+:{port}' chooses"
+            )
+            self.assertEqual(self.ports(), {"main": port})
+            command.terminate()
+            command.communicate(timeout=TIMEOUT)
+            wait_until(lambda: self.ports() == {"main": "-"}, "still open")
+
+        with self.subTest("open to the network"):
+            self.needs_the_network()
+            wide = f"0.0.0.0:{port}:{port}"
+            command, text = self.forward(wide)
+            self.assertEqual(
+                text,
+                "hotdesk: anyone on the network can use this server in the VM now, "
+                f"with port {port} on all IPv4 addresses of this computer\n",
+            )
+            self.assertIn(f"is available as localhost:{port}, ", command.line())
+            self.assertEqual(self.ports(), {"main": wide})
+            message = self.refused(f"{port}:{port}")
+            self.assertIn("under the address 0.0.0.0", message)
+            command.terminate()
+            command.communicate(timeout=TIMEOUT)
+            wait_until(lambda: self.ports() == {"main": "-"}, "still open")
+            self.assertFalse(self.is_open(port))
+        self.end(session)
+
+        self.file.write_text(f'[ports]\nweb = "0.0.0.0:{port}:{port}"')
+        result = run("shell", "-c", "true", cwd=self.main, env=self.variables())
+        self.assertEqual(result.returncode, 1)
+        self.assertFalse(self.is_open(port))
 
     def test_a_session_that_does_not_answer(self):
         session = self.begin()
@@ -11047,6 +11115,29 @@ class PortsWithServers(ServerTest):
             for address in "127.0.0.1", "::1":
                 with self.subTest(position=ports.index(port), address=address):
                     self.assertEqual(self.ask(port, "echo", b"hi", address), b"hi")
+        self.end(session)
+
+    def test_a_server_that_others_can_reach(self):
+        self.needs_the_network()
+        (inside, wide, one) = self.free(3)
+        session = self.serve('serve "$1" TCP4 ,bind=127.0.0.1', inside)
+        own = own_address()
+        for address, port in ("0.0.0.0", wide), (own, one):
+            # Without a network, only one of them is possible.
+            if not address:
+                continue
+            command = start(
+                *("forward", f"{address}:{port}:{inside}"),
+                cwd=self.main,
+                env=self.variables(),
+            )
+            self.assertIn("anyone on the network", command.line())
+            self.assertIn(f"localhost:{port}", command.line())
+            for reached in filter(None, ("127.0.0.1", "::1", own)):
+                with self.subTest(address=address, reached=reached):
+                    self.assertEqual(self.ask(port, "echo", b"hi", reached), b"hi")
+            command.terminate()
+            command.communicate(timeout=TIMEOUT)
         self.end(session)
 
     def test_a_server_that_starts_later(self):

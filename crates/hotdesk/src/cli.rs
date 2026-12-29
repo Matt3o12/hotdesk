@@ -1,6 +1,7 @@
 use std::{
     borrow::Cow,
     ffi::{OsStr, OsString},
+    net::Ipv4Addr,
     num::{NonZeroU16, NonZeroU32},
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
@@ -126,8 +127,9 @@ enum Start {
     /// Make a port of a running session available on this computer, until Ctrl-C or the end of the session
     #[command(hide = true)]
     Forward {
-        /// The port in the VM. Without one for this computer, it is the same there if possible
-        #[arg(value_name = "[PORT:]PORT_IN_VM", value_hint = ValueHint::Other)]
+        /// The port in the VM. Without one for this computer, it is the same there if possible. With an address of this
+        /// computer, or 0.0.0.0 for all of them, anyone on the network can use it, too
+        #[arg(value_name = "[[ADDRESS:]PORT:]PORT_IN_VM", value_hint = ValueHint::Other)]
         port: Forwarding,
         /// Name of the session, as 'hotdesk list' shows it [default: that of the current project]
         #[arg(long, value_name = "NAME", value_hint = ValueHint::Other)]
@@ -223,16 +225,25 @@ pub struct How {
 pub struct Forwarding {
     pub vm: NonZeroU16,
     pub host: Option<NonZeroU16>,
+    /// Others can reach it here, too. Only together with a port on the host
+    pub address: Option<Ipv4Addr>,
 }
 
 impl FromStr for Forwarding {
     type Err = &'static str;
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
-        let (host, vm) = match text.split_once(':') {
-            Some((host, vm)) => (Some(host), vm),
+        let (rest, vm) = match text.rsplit_once(':') {
+            Some((rest, vm)) => (Some(rest), vm),
             None => (None, text),
         };
+        let (address, host) = match rest.and_then(|rest| rest.rsplit_once(':')) {
+            Some((address, host)) => (Some(address), Some(host)),
+            None => (None, rest),
+        };
+        if host.is_some_and(|host| host == "localhost" || host.parse::<Ipv4Addr>().is_ok()) {
+            return Err("an address needs both ports, for example 0.0.0.0:3000:3000");
+        }
         let port = |text: &str| {
             text.parse()
                 .map_err(|_| "a port is a number from 1 to 65535, for example 3000 or 8080:3000")
@@ -240,7 +251,31 @@ impl FromStr for Forwarding {
         Ok(Self {
             vm: port(vm)?,
             host: host.map(port).transpose()?,
+            address: address.map(address_for_others).transpose()?.flatten(),
         })
+    }
+}
+
+/// Nothing if it means `localhost`, which is always possible.
+fn address_for_others(text: &str) -> Result<Option<Ipv4Addr>, &'static str> {
+    if text == "localhost" {
+        return Ok(None);
+    }
+    match text.parse::<Ipv4Addr>() {
+        Ok(Ipv4Addr::LOCALHOST) => Ok(None),
+        // Nobody else can reach the other addresses of the computer itself. Linux would also listen on those of groups,
+        // although nobody can connect to them.
+        Ok(address)
+            if address.is_loopback() || address.is_multicast() || address.is_broadcast() =>
+        {
+            Err(
+                "this address is not possible. An example is 0.0.0.0:3000:3000, for all IPv4 addresses of this computer",
+            )
+        }
+        Ok(address) => Ok(Some(address)),
+        Err(_) => Err(
+            "an address is 'localhost' or an IPv4 address of this computer, for example 0.0.0.0:3000:3000",
+        ),
     }
 }
 
@@ -718,13 +753,55 @@ mod tests {
             "1:2:3",
             "0:1",
             "-1",
-            "127.0.0.1:1:2",
+            "0.0.0.0",
+            "0.0.0.0:1",
+            "localhost:1",
+            "0.0.0.0:1:",
+            "0.0.0.0::1",
+            "0.0.0.0:0:1",
+            ":1:2",
+            "::1:1:2",
+            "[::1]:1:2",
+            ":::1:2",
+            "[::]:1:2",
+            "::ffff:0.0.0.0:1:2",
+            "example.org:1:2",
+            "*:1:2",
+            "127.0.0.2:1:2",
+            "224.0.0.1:1:2",
+            "255.255.255.255:1:2",
+            "0.0.0.0:1:2:3",
         ] {
             assert!(parse(&["forward", wrong]).is_err(), "{wrong}");
         }
         assert!(parse(&["forward"]).is_err());
         let cli = parse(&["--profile", "a", "forward", "1"]).unwrap();
         assert!(cli.task().is_err());
+    }
+
+    #[test]
+    fn a_port_can_be_open_to_others() {
+        let find = |text: &str| text.parse::<Forwarding>();
+        for (text, address) in [
+            ("8080:3000", None),
+            ("localhost:8080:3000", None),
+            ("127.0.0.1:8080:3000", None),
+            ("0.0.0.0:8080:3000", Some([0, 0, 0, 0])),
+            ("192.168.1.20:8080:3000", Some([192, 168, 1, 20])),
+        ] {
+            let found = find(text).unwrap();
+            assert_eq!(found.address, address.map(Ipv4Addr::from), "{text}");
+            assert_eq!(found.host.map(NonZeroU16::get), Some(8080));
+            assert_eq!(found.vm.get(), 3000);
+        }
+        for (text, reason) in [
+            ("0.0.0.0:3000", "needs both ports"),
+            ("localhost:3000", "needs both ports"),
+            ("[::]:3000:3000", "IPv4 address"),
+            ("my-computer:3000:3000", "IPv4 address"),
+        ] {
+            assert!(find(text).unwrap_err().contains(reason), "{text}");
+        }
     }
 
     #[test]
