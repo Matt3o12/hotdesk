@@ -50,7 +50,14 @@ Persistent data is mostly scoped to a repository, so all of its worktrees share 
 ## Trust model
 
 hotdesk protects against an agent's mistakes, such as deleting the wrong files, breaking the system, or
-interfering with another agent. It is not a security barrier against a malicious agent. These gaps are known:
+interfering with another agent. It also aims to limit what an agent can do after a prompt injection. Escaping
+the VM itself is hard, but the agent shares folders with your host, and anything it writes there may later run
+on your computer.
+
+Some features trade a little isolation for convenience. [Pasting](vm/pasting.md), for example, passes host files
+into the VM, but only when you press a key.
+
+These gaps are known:
 
 - The agent can modify the project and its Git data, for example adding a Git hook or changing a build script
   that the user later runs on the host. It can also influence
