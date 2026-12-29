@@ -12,6 +12,13 @@ const FOR_VMS: &str = include_str!("kept-for-vms.md");
 const LOST: &str = include_str!("lost.md");
 /// For the list of the agent, if [`hotdesk_state_files::hide`] hides its instructions
 pub const REPLACED: &str = include_str!("replaced.md");
+const SYSTEM: &str = include_str!("system.md");
+/// Computers with x86_64 need no translation for its programs. A VM has the same architecture as its host.
+const ROSETTA: &str = if cfg!(target_arch = "x86_64") {
+    ""
+} else {
+    include_str!("rosetta.md")
+};
 const REST: &str = include_str!("rest.md");
 
 /// Added at the end, followed by a list of the folders.
@@ -36,7 +43,7 @@ pub fn text(own: &str, kept: Kept, caches: &[Cache], instructions: Option<&str>)
         Kept::ForVms(_) => FOR_VMS,
         Kept::Lost => LOST,
     };
-    let mut text = [START, kept, own, REST].concat();
+    let mut text = [START, kept, own, SYSTEM, ROSETTA, REST].concat();
     if !caches.is_empty() {
         text.push_str(CACHES);
         for cache in caches {
@@ -65,8 +72,11 @@ mod tests {
     #[test]
     fn agents_learn_which_folders_are_caches() {
         let without = text("- Own\n", Kept::WithUser, &[], None);
-        assert_eq!(without, format!("{START}{WITH_USER}- Own\n{REST}"));
-        for part in [START, WITH_USER, FOR_VMS, LOST, REST, CACHES] {
+        assert_eq!(
+            without,
+            format!("{START}{WITH_USER}- Own\n{SYSTEM}{ROSETTA}{REST}")
+        );
+        for part in [START, WITH_USER, FOR_VMS, LOST, SYSTEM, REST, CACHES] {
             assert!(part.ends_with('\n'));
         }
         let cache = |path: &str, is_shared| Cache {
