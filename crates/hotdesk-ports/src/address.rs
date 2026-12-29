@@ -223,10 +223,23 @@ pub mod tests {
         (start..u16::MAX).find(|port| is_free(*port)).unwrap()
     }
 
-    /// A program that listens on this address
-    fn program(address: &str) -> (TcpListener, u16) {
+    /// Takes the address as another program does. On macOS, tests only listen on `localhost`, because the system could ask
+    /// the user about anything else. The port is taken without that, too.
+    fn occupy(address: &str, port: u16) -> io::Result<OwnedFd> {
+        let address = SocketAddr::new(address.parse().unwrap(), port);
+        if cfg!(target_os = "linux") || address.ip().is_loopback() {
+            return TcpListener::bind(address).map(Into::into);
+        }
+        let socket = Socket::new(Domain::for_address(address), Type::STREAM, None)?;
+        socket.set_reuse_address(true)?;
+        socket.bind(&address.into())?;
+        Ok(socket.into())
+    }
+
+    /// A program that has this address
+    fn program(address: &str) -> (OwnedFd, u16) {
         let port = free();
-        (TcpListener::bind((address, port)).unwrap(), port)
+        (occupy(address, port).unwrap(), port)
     }
 
     #[test]
@@ -247,32 +260,19 @@ pub mod tests {
             assert!(take(port, 1, None).is_err());
             // Neither does a program get it that starts later.
             for address in ["127.0.0.1", "::1", "0.0.0.0", "::"] {
-                let error = TcpListener::bind((address, port)).unwrap_err();
+                let error = occupy(address, port).unwrap_err();
                 assert_eq!(error.kind(), ErrorKind::AddrInUse, "{address}");
             }
             // It is free again at once, also after a connection.
             let client = TcpStream::connect(("127.0.0.1", port)).unwrap();
             drop(place);
             drop(client);
-            drop(TcpListener::bind((address, port)).unwrap());
+            drop(occupy(address, port).unwrap());
         }
     }
 
     /// An address of a computer with Linux that is not `localhost`, but that only itself can reach
     pub const OTHER: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 2);
-
-    /// Takes the address as another program does. On macOS, tests only listen on `localhost`, because the system could ask
-    /// the user about anything else. The port is taken without that, too.
-    fn occupy(address: &str, port: u16) -> io::Result<OwnedFd> {
-        let address = SocketAddr::new(address.parse().unwrap(), port);
-        if cfg!(target_os = "linux") || address.ip().is_loopback() {
-            return TcpListener::bind(address).map(Into::into);
-        }
-        let socket = Socket::new(Domain::for_address(address), Type::STREAM, None)?;
-        socket.set_reuse_address(true)?;
-        socket.bind(&address.into())?;
-        Ok(socket.into())
-    }
 
     #[test]
     fn others_only_reach_the_address_that_was_asked_for() {
@@ -325,8 +325,7 @@ pub mod tests {
     fn a_wider_port_is_all_or_nothing() {
         let other = cfg!(target_os = "linux").then_some(OTHER);
         for address in ["127.0.0.1", "::1", "0.0.0.0", "::"] {
-            let port = free();
-            let program = occupy(address, port).unwrap();
+            let (program, port) = program(address);
             for wanted in [Some(Ipv4Addr::UNSPECIFIED), other].into_iter().flatten() {
                 assert!(bind_all(port, Some(wanted)).is_err(), "{address}");
             }
@@ -365,7 +364,7 @@ pub mod tests {
         // It has all addresses, like every other one.
         assert_eq!(random.listeners.len(), 2);
         for address in ["127.0.0.1", "::1", "0.0.0.0", "::"] {
-            let error = TcpListener::bind((address, random.port)).unwrap_err();
+            let error = occupy(address, random.port).unwrap_err();
             assert_eq!(error.kind(), ErrorKind::AddrInUse, "{address}");
         }
     }

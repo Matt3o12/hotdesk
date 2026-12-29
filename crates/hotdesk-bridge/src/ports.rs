@@ -124,7 +124,12 @@ mod tests {
     #[test]
     fn programs_can_listen_on_either_address() {
         let (bridge, tunnels) = bridge();
-        for address in ["127.0.0.1:0", "[::1]:0", "0.0.0.0:0", "[::]:0"] {
+        let mut addresses = vec!["127.0.0.1:0", "[::1]:0"];
+        // macOS could ask the user about these, and this only runs in a VM anyway.
+        if cfg!(target_os = "linux") {
+            addresses.extend(["0.0.0.0:0", "[::]:0"]);
+        }
+        for address in addresses {
             let server = TcpListener::bind(address).unwrap();
             assert_eq!(ask(&bridge, server.local_addr().unwrap().port()), 1);
             let (mut program, _) = server.accept().unwrap();

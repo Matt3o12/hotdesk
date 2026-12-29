@@ -10645,10 +10645,17 @@ class Ports(SessionTest):
         return free_ports(1)[0]
 
     def takes(self, address, port=0):
-        """A program of the user that listens here. Returns it with its port."""
+        """A program of the user that has this address. Returns it with its port."""
         family = socket.AF_INET6 if ":" in address else socket.AF_INET
-        server = socket.create_server((address, port), family=family)
-        self.addCleanup(server.close)
+        if IS_MAC and address in ("0.0.0.0", "::"):
+            # It does not listen, because macOS could ask the user about that. The port is taken anyway.
+            server = socket.socket(family)
+            self.addCleanup(server.close)
+            server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            server.bind((address, port))
+        else:
+            server = socket.create_server((address, port), family=family)
+            self.addCleanup(server.close)
         return server, server.getsockname()[1]
 
     def is_open(self, port):
