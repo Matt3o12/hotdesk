@@ -8,10 +8,14 @@ Everything needed is compiled directly into the kernel with no loadable modules,
 trade-off is that missing kernel features cannot be loaded dynamically at runtime and require a kernel rebuild.
 
 The kernel enables only what the supported [platforms](platforms.md) and
-[extensions](../extensions/overview.md) require.
+[extensions](../extensions/overview.md) require, and what common programs expect.
 
 Protection against processor flaws such as Meltdown and Spectre is on, as in a standard Linux kernel, even if it costs
 some speed.
+
+The kernel also makes it harder to attack itself and the programs in the VM. The agent can become root anyway, but a
+browser that it uses must be able to keep websites inside its own sandbox. Protection that costs too much speed is
+left out.
 
 Kernel sources come from nixpkgs, so security patches arrive with regular flake updates. hotdesk maintains the
 kernel configuration and one small patch, which works around [a limit on Macs](../extensions/kvm.md#limits). The

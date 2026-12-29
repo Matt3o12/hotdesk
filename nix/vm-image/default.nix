@@ -115,7 +115,7 @@ let
     # Undone by hotdesk-settle.service once the VM is ready.
     "rcupdate.rcu_expedited=1"
     "maxcpus=4"
-    # The kernel also has SELinux, which Debian does not set up.
+    # Only this one, even if a kernel has others, such as SELinux, which Debian does not set up.
     "lsm=landlock"
   ];
 in
