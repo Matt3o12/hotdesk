@@ -1450,7 +1450,10 @@ class Network(Test):
                 my $s = connection($ARGV[0]);
                 sysread $s, my $data, 4;
                 syswrite $s, "some";
+                my @old = split " ", `pgrep -f ^/usr/lib/hotdesk/bridge`;
                 system "sudo", "pkill", "-9", "-f", "^/usr/lib/hotdesk/bridge" and die;
+                # pkill does not wait for the end. Until then, the old one can still accept the next connection.
+                select undef, undef, undef, 0.01 while grep { -e "/proc/$_" } @old;
             }
         """
         output = self.script(
