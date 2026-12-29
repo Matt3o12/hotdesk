@@ -17,7 +17,8 @@ behaviour. The agent can run `docker` without `sudo`.
 [Images and build caches](../storage/docker.md) persist across sessions. Running containers are terminated
 immediately when the session ends, as if power were cut.
 
-Running or building `amd64` (Intel/AMD) images on Apple silicon requires [Rosetta](rosetta.md).
+Running or building `amd64` (Intel/AMD) images on Apple silicon requires [Rosetta](rosetta.md). On x86_64 machines,
+they run natively.
 
 ## Network
 

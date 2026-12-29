@@ -1,7 +1,8 @@
 # Platforms
 
-hotdesk supports Apple silicon Macs and ARM64 Linux machines. Behaviour is identical on both platforms except
-where noted below. x86_64 is not yet supported, though nothing in the architecture prevents adding it.
+hotdesk supports Apple silicon Macs, and Linux machines with ARM64 or x86_64 processors. Behaviour is identical on
+all of them except where noted below. A VM always has the same processor architecture as its host.
+Programs for 32-bit processors do not run in the VM.
 
 If hotdesk is killed abruptly, its VM ends at once. If macOS does not react, this can take about five seconds.
 
@@ -37,6 +38,8 @@ required; hotdesk refuses to start without it.
 
 hotdesk also runs inside a hotdesk VM with [KVM](../extensions/kvm.md) enabled. Nested VMs only start quickly
 when the outer host uses huge pages for memory.
+
+On x86_64, hotdesk has only been tested with AMD processors so far. Those from Intel should work too.
 
 ### Safety
 

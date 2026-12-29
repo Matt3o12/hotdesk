@@ -19,7 +19,8 @@ left out.
 
 Kernel sources come from nixpkgs, so security patches arrive with regular flake updates. hotdesk maintains a
 kernel configuration for each processor architecture and one small patch, which works around
-[a limit on Macs](../extensions/kvm.md#limits) and is only used on ARM64. The kernel is built and cached [just like the image](image.md#building-it).
+[a limit on Macs](../extensions/kvm.md#limits) and is only used on ARM64. The kernel is built and cached
+[just like the image](image.md#building-it).
 
 Set `HOTDESK_KERNEL` to test or override the kernel.
 

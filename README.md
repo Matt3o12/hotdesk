@@ -38,7 +38,7 @@ The network is not restricted yet: a VM reaches everything that your computer ca
   project needs nothing that is specific to hotdesk.
 - **Easy to extend.** Caches and integrations are switched on per project.
 
-It runs on Macs with Apple silicon, and on ARM computers with Linux and KVM. The supported agents are
+It runs on Macs with Apple silicon, and on ARM64 and x86_64 computers with Linux and KVM. The supported agents are
 Claude Code and Google's Antigravity.
 
 ## Installation
@@ -88,7 +88,7 @@ nix run .#e2e    # end-to-end tests, which start real VMs on this computer
 nix run .#e2e -- --smoke  # only the most important ones
 ```
 
-The VM's kernel and image need an aarch64-linux builder:
+The VM's kernel and image need a Linux builder with the architecture of the VM, which is `aarch64-linux` for Macs:
 
 ```sh
 nix build .#packages.aarch64-linux.vm-kernel

@@ -18,8 +18,7 @@ CI keeps the results of earlier builds to save time. It also passes without them
 
 These tests drive hotdesk the way a user does, through the CLI and, where relevant, a real terminal. They
 require a host that can run VMs: a [supported](vm/platforms.md) Mac or Linux machine, or a hotdesk VM with
-[KVM](extensions/kvm.md). No hosted CI runner is both supported by hotdesk and able to run VMs, so a developer
-runs them on such a computer.
+[KVM](extensions/kvm.md). They do not run in CI yet, so a developer runs them on such a computer.
 
 Which of them run depends on the change:
 
@@ -67,4 +66,4 @@ Automated tests cannot verify:
 
 ## Later
 
-- Running the end-to-end tests in CI once hotdesk supports x86_64, because hosted runners of that kind can run VMs
+- Running the end-to-end tests in CI on x86_64, because hosted runners of that kind can run VMs

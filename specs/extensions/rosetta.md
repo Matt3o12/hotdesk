@@ -19,7 +19,8 @@ automatically, whereas standalone downloaded binaries often do not.
 ## Requirements
 
 Requires macOS 26 or newer on Apple silicon. If Rosetta is not yet installed, hotdesk explains how to install
-it. Long-term availability depends on Apple's future support for Rosetta on macOS.
+it. x86_64 machines do not need it. Long-term availability depends on Apple's future support for Rosetta on
+macOS.
 
 ## Limits
 
