@@ -1,10 +1,10 @@
-//! How commands and other sessions talk to a running session, over a Unix socket.
+//! How commands talk to a running session, over a Unix socket.
 //!
 //! Sessions of different versions of hotdesk run at once. Each message is a line of JSON with the version of these
 //! rules, which only changes if an older program would misunderstand something. A request that a session does not know is
 //! answered as such.
 //!
-//! Open files, such as connections, can belong to a message. Then both sides have them.
+//! Open files can belong to an answer. Then both sides have them.
 //!
 //! Whoever can open the socket can ask for everything here. It belongs into a folder that only the user can open, and
 //! that no VM can see.
@@ -44,8 +44,8 @@ const MAX_QUESTION: usize = 64 << 10;
 /// too much for a program.
 const MAX_ANSWER: usize = 32 << 20;
 
-/// More files than any message has
-const MAX_FILES: usize = 8;
+/// How many files a message can have
+const MAX_FILES: usize = 1;
 
 /// More commands than anybody runs at the same time. Further ones are refused.
 const MAX_CONNECTIONS: usize = 100;
@@ -68,12 +68,6 @@ const RECEIVE: RecvFlags = RecvFlags::empty();
 pub struct Port {
     pub vm: u16,
     pub host: u16,
-    /// The port under which the name of the session leads to it. Older versions have no names.
-    #[serde(default)]
-    pub named: Option<u16>,
-    /// Everything there is only for this session, so it has no name.
-    #[serde(default)]
-    pub exclusive: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -82,20 +76,7 @@ pub enum Request {
     /// Which ports are available on the host?
     Ports,
     /// Make a port available until this connection ends. Without a port on the host, the session chooses one.
-    /// An older version has no names, so there each port is as if it were exclusive.
-    Forward {
-        vm: u16,
-        host: Option<u16>,
-        #[serde(default)]
-        exclusive: bool,
-    },
-    /// Who listens on this port of the host? Each session that can do it has the same sockets, so nobody else can take the
-    /// port when one of them ends.
-    Listeners { port: u16 },
-    /// Take back a connection that comes with this. It has arrived at this port of the host, which was yours before.
-    Return { port: u16 },
-    /// Take over a connection for this port of the VM, which comes with this.
-    Connection { port: u16 },
+    Forward { vm: u16, host: Option<u16> },
     /// Let the user run another program in the VM.
     Enter,
 }
@@ -105,16 +86,6 @@ pub enum Request {
 pub enum Answer {
     Ports(Vec<Port>),
     Forwarded(Port),
-    /// Comes with a file that ends when the first owner of the port is gone, then this many sockets that listen, and maybe
-    /// some that only keep the port from others. The owner is the ID of a session.
-    Listeners {
-        number: usize,
-        owner: String,
-    },
-    /// The connection belongs to this session now.
-    Taken,
-    /// There are too many connections at the moment.
-    Full,
     /// The VM can run other programs. Comes with a file that ends when they have to.
     Entered {
         /// The folder of the project
@@ -184,18 +155,18 @@ impl fmt::Display for Failure {
 impl std::error::Error for Failure {}
 
 /// Answers requests on a new socket, in threads of its own, until this process ends. Refuses those that do not mean the
-/// session with this ID. `answer` gets the files of the request, and returns those of the answer. What it returns besides the
-/// answer is dropped when the other side closes the connection.
+/// session with this ID. `answer` returns the files of the answer, too. What it returns besides that is dropped when the
+/// other side closes the connection.
 pub fn serve<T: Send + 'static>(
     socket: &Path,
     id: String,
-    answer: impl Fn(&Request, Vec<OwnedFd>) -> (Answer, Vec<OwnedFd>, T) + Send + Sync + 'static,
+    answer: impl Fn(&Request) -> (Answer, Vec<OwnedFd>, T) + Send + Sync + 'static,
 ) -> Result<()> {
     let listener = UnixListener::bind(socket)
         .with_context(|| format!("cannot create the socket {}", socket.display()))?;
-    let answer = Arc::new(move |question: &Question, files| {
+    let answer = Arc::new(move |question: &Question| {
         if question.session == id {
-            let (answer, files, value) = answer(&question.request, files);
+            let (answer, files, value) = answer(&question.request);
             (answer, files, Some(value))
         } else {
             (Answer::OtherSession, Vec::new(), None)
@@ -231,11 +202,12 @@ pub fn serve<T: Send + 'static>(
 
 fn handle<T>(
     client: UnixStream,
-    answer: &impl Fn(&Question, Vec<OwnedFd>) -> (Answer, Vec<OwnedFd>, T),
+    answer: &impl Fn(&Question) -> (Answer, Vec<OwnedFd>, T),
 ) -> io::Result<()> {
     client.set_read_timeout(Some(PATIENCE))?;
     client.set_write_timeout(Some(PATIENCE))?;
-    let (line, files) = receive(&client, MAX_QUESTION)?;
+    // Older versions can send files with a request that this one does not know.
+    let (line, _) = receive(&client, MAX_QUESTION)?;
     let Some(question) = parse(&line) else {
         return send(&client, Answer::Unknown, &[]);
     };
@@ -245,8 +217,9 @@ fn handle<T>(
         return Ok(());
     }
     // The value has to live until the end of this function.
-    let (answer, files, _value) = answer(&question, files);
-    send(&client, answer, &borrow(&files))?;
+    let (answer, files, _value) = answer(&question);
+    let borrowed: Vec<_> = files.iter().map(AsFd::as_fd).collect();
+    send(&client, answer, &borrowed)?;
     drop(files);
     client.set_read_timeout(None)?;
     wait_for_end(client);
@@ -290,18 +263,13 @@ impl Answered {
 }
 
 /// Asks the session with this ID, which listens on this socket. Only waits for a short time.
-pub fn ask(
-    socket: &Path,
-    id: &str,
-    request: Request,
-    files: &[BorrowedFd],
-) -> Result<Answered, Failure> {
+pub fn ask(socket: &Path, id: &str, request: Request) -> Result<Answered, Failure> {
     let connection = UnixStream::connect(socket).map_err(|_| Failure::Missing)?;
     let exchange = || {
         connection.set_read_timeout(Some(PATIENCE))?;
         connection.set_write_timeout(Some(PATIENCE))?;
         let session = id.to_owned();
-        send(&connection, Question { session, request }, files)?;
+        send(&connection, Question { session, request }, &[])?;
         receive(&connection, MAX_ANSWER)
     };
     let (line, files) = exchange().map_err(|error| match error.kind() {
@@ -319,11 +287,10 @@ pub fn ask(
     }
 }
 
-fn borrow(files: &[OwnedFd]) -> Vec<BorrowedFd<'_>> {
-    files.iter().map(AsFd::as_fd).collect()
-}
-
 fn send<T: Serialize>(mut stream: &UnixStream, message: T, files: &[BorrowedFd]) -> io::Result<()> {
+    if files.len() > MAX_FILES {
+        return Err(io::Error::other("too many files for a message"));
+    }
     let mut line = serde_json::to_vec(&Message {
         version: VERSION,
         content: Content { message },
@@ -331,8 +298,8 @@ fn send<T: Serialize>(mut stream: &UnixStream, message: T, files: &[BorrowedFd])
     line.push(b'\n');
     let mut space = [MaybeUninit::uninit(); cmsg_space!(ScmRights(MAX_FILES))];
     let mut control = SendAncillaryBuffer::new(&mut space);
-    if !files.is_empty() && !control.push(SendAncillaryMessage::ScmRights(files)) {
-        return Err(io::Error::other("too many files for a message"));
+    if !files.is_empty() {
+        control.push(SendAncillaryMessage::ScmRights(files));
     }
     // The files belong to the first byte that is sent.
     let sent = loop {
@@ -388,7 +355,10 @@ mod tests {
         fs,
         os::unix::ffi::OsStringExt,
         path::PathBuf,
-        sync::mpsc::{Receiver, Sender, channel},
+        sync::{
+            Mutex,
+            mpsc::{Receiver, Sender, channel},
+        },
         thread,
         time::Instant,
     };
@@ -397,8 +367,6 @@ mod tests {
     const PORT: Port = Port {
         vm: 3000,
         host: 3001,
-        named: Some(3000),
-        exclusive: false,
     };
 
     const ID: &str = "5e55";
@@ -422,10 +390,16 @@ mod tests {
     }
 
     fn session() -> (TempDir, PathBuf, Receiver<()>) {
+        session_with(Vec::new())
+    }
+
+    /// Whoever enters gets these files.
+    fn session_with(files: Vec<OwnedFd>) -> (TempDir, PathBuf, Receiver<()>) {
+        let files = Mutex::new(files);
         let folder = tempdir().unwrap();
         let socket = folder.path().join("socket");
         let (sender, dropped) = channel();
-        serve(&socket, ID.to_owned(), move |request, mut files| {
+        serve(&socket, ID.to_owned(), move |request| {
             let answer = match request {
                 Request::Ports => Answer::Ports(vec![PORT]),
                 Request::Forward { vm: 1, .. } => Answer::Refused("no".to_owned()),
@@ -433,17 +407,11 @@ mod tests {
                     let held = Held(sender.clone());
                     return (Answer::Forwarded(PORT), Vec::new(), Some(held));
                 }
-                Request::Listeners { .. } => Answer::Listeners {
-                    number: files.len(),
-                    owner: ID.to_owned(),
-                },
-                Request::Connection { .. } | Request::Return { .. } => {
-                    files.clear();
-                    Answer::Taken
+                Request::Enter => {
+                    return (long_answer(), files.lock().unwrap().split_off(0), None);
                 }
-                Request::Enter => long_answer(),
             };
-            (answer, files, None)
+            (answer, Vec::new(), None)
         })
         .unwrap();
         (folder, socket, dropped)
@@ -459,13 +427,9 @@ mod tests {
     #[test]
     fn a_session_answers() {
         let (_folder, socket, dropped) = session();
-        let ask = |request| ask(&socket, ID, request, &[]).unwrap();
+        let ask = |request| ask(&socket, ID, request).unwrap();
         assert_eq!(ask(Request::Ports).answer, Answer::Ports(vec![PORT]));
-        let refused = ask(Request::Forward {
-            vm: 1,
-            host: None,
-            exclusive: false,
-        });
+        let refused = ask(Request::Forward { vm: 1, host: None });
         assert_eq!(refused.answer, Answer::Refused("no".to_owned()));
         assert_eq!(ask(Request::Enter).answer, long_answer());
 
@@ -473,7 +437,6 @@ mod tests {
         let forwarded = ask(Request::Forward {
             vm: 3000,
             host: None,
-            exclusive: true,
         });
         assert_eq!(forwarded.answer, Answer::Forwarded(PORT));
         assert!(dropped.recv_timeout(PATIENCE + PATIENCE / 2).is_err());
@@ -483,40 +446,35 @@ mod tests {
 
     #[test]
     fn files_are_passed_on() {
-        let (_folder, socket, _) = session();
-        let ask = |request, files: &[BorrowedFd]| ask(&socket, ID, request, files);
         let (mut ours, theirs) = UnixStream::pair().unwrap();
-        let files = [theirs.as_fd(); MAX_FILES];
-        let mut answered = ask(Request::Listeners { port: 1 }, &files).unwrap();
-        assert!(
-            matches!(
-                answered.answer,
-                Answer::Listeners {
-                    number: MAX_FILES,
-                    ..
-                }
-            ),
-            "{:?}",
-            answered.answer
-        );
-        drop(theirs);
-        // It is the same, also when the first owner has closed it.
+        let (_folder, socket, _) = session_with(vec![theirs.into()]);
+        let mut answered = ask(&socket, ID, Request::Enter).unwrap();
+        // It is the same.
         UnixStream::from(answered.files.pop().unwrap())
             .write_all(b"hi")
             .unwrap();
         let mut found = [0; 2];
         ours.read_exact(&mut found).unwrap();
         assert_eq!(&found, b"hi");
-        drop(answered);
+        // The session has not kept it.
         assert_eq!(ours.read(&mut found).unwrap(), 0);
+        let (one, _other) = UnixStream::pair().unwrap();
+        assert!(send(&one, Answer::Starting, &[ours.as_fd(); MAX_FILES + 1]).is_err());
+    }
 
-        // Nobody keeps files that are not needed.
+    /// Sessions that share ports ask for such things.
+    #[test]
+    fn nobody_keeps_files_of_older_versions() {
+        let (_folder, socket, _) = session();
         let (mut ours, theirs) = UnixStream::pair().unwrap();
-        ask(Request::Ports, &[theirs.as_fd()]).unwrap();
-        super::ask(&socket, "other", Request::Ports, &[theirs.as_fd()]).unwrap_err();
+        let connection = UnixStream::connect(&socket).unwrap();
+        let question =
+            serde_json::json!({ "session": ID, "request": { "connection": { "port": 1 } } });
+        send(&connection, question, &[theirs.as_fd()]).unwrap();
         drop(theirs);
-        assert_eq!(ours.read(&mut found).unwrap(), 0);
-        assert!(ask(Request::Ports, &[ours.as_fd(); MAX_FILES + 1]).is_err());
+        let (line, _) = receive(&connection, MAX_ANSWER).unwrap();
+        assert_eq!(parse(&line), Some(Answer::Unknown));
+        assert_eq!(ours.read(&mut [0]).unwrap(), 0);
     }
 
     #[test]
@@ -524,17 +482,13 @@ mod tests {
         let folder = tempdir().unwrap();
         let socket = folder.path().join("socket");
         let listener = UnixListener::bind(&socket).unwrap();
-        let (mut ours, theirs) = UnixStream::pair().unwrap();
         // The session does not answer in time.
-        let request = Request::Connection { port: 1 };
-        let failure = ask(&socket, ID, request, &[theirs.as_fd()]).unwrap_err();
+        let failure = ask(&socket, ID, Request::Ports).unwrap_err();
         assert_eq!(failure, Failure::Silent);
-        drop(theirs);
         let (client, _) = listener.accept().unwrap();
-        let answer = |_: &Question, _| -> (Answer, Vec<OwnedFd>, ()) { panic!("too late") };
+        let answer = |_: &Question| -> (Answer, Vec<OwnedFd>, ()) { panic!("too late") };
         // macOS already refuses to wait for such a connection.
         let _ = handle(client, &answer);
-        assert_eq!(ours.read(&mut [0]).unwrap(), 0);
     }
 
     #[test]
@@ -544,10 +498,9 @@ mod tests {
             let forward = Request::Forward {
                 vm: 3000,
                 host: None,
-                exclusive: false,
             };
             for request in [Request::Ports, forward] {
-                let failure = super::ask(&socket, id, request, &[]).unwrap_err();
+                let failure = super::ask(&socket, id, request).unwrap_err();
                 assert_eq!(failure, Failure::Ended);
             }
         }
@@ -595,13 +548,18 @@ mod tests {
             }
         });
         for _ in answers {
-            let failure = ask(&socket, ID, Request::Ports, &[]).unwrap_err();
+            let failure = ask(&socket, ID, Request::Ports).unwrap_err();
             assert_eq!(failure, Failure::OtherVersion);
         }
+        // The fields of versions that shared ports
+        let old =
+            r#"{"version":1,"message":{"ports":[{"vm":1,"host":2,"named":1,"exclusive":false}]}}"#;
+        let port = Port { vm: 1, host: 2 };
+        assert_eq!(parse(old.as_bytes()), Some(Answer::Ports(vec![port])));
         // The socket is still there, but nobody listens any more.
-        while ask(&socket, ID, Request::Ports, &[]).unwrap_err() != Failure::Missing {}
+        while ask(&socket, ID, Request::Ports).unwrap_err() != Failure::Missing {}
         fs::remove_file(&socket).unwrap();
-        let failure = ask(&socket, ID, Request::Ports, &[]).unwrap_err();
+        let failure = ask(&socket, ID, Request::Ports).unwrap_err();
         assert_eq!(failure, Failure::Missing);
     }
 
@@ -611,7 +569,7 @@ mod tests {
         let socket = folder.path().join("socket");
         let _listener = UnixListener::bind(&socket).unwrap();
         let begin = Instant::now();
-        let failure = ask(&socket, ID, Request::Ports, &[]).unwrap_err();
+        let failure = ask(&socket, ID, Request::Ports).unwrap_err();
         assert_eq!(failure, Failure::Silent);
         assert!(begin.elapsed() < PATIENCE * 2);
 
@@ -627,11 +585,11 @@ mod tests {
             .map(|_| UnixStream::connect(&socket).unwrap())
             .collect();
         assert_eq!(
-            ask(&socket, ID, Request::Ports, &[]).unwrap_err(),
+            ask(&socket, ID, Request::Ports).unwrap_err(),
             Failure::Missing
         );
         drop(many);
-        while ask(&socket, ID, Request::Ports, &[]).is_err() {
+        while ask(&socket, ID, Request::Ports).is_err() {
             sleep(Duration::from_millis(1));
         }
     }

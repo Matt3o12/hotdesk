@@ -40,7 +40,7 @@ use hotdesk_folders::{Added, Folders, Request};
 use hotdesk_notice::notice;
 use hotdesk_rules::Plan;
 use hotdesk_running::Newcomer;
-use hotdesk_session::{DiskGone, Outcome, Question, Setup, Signals, Wanted};
+use hotdesk_session::{DiskGone, Outcome, Question, Setup, Signals};
 use signal_hook::low_level::emulate_default_handler;
 
 use crate::{
@@ -106,9 +106,9 @@ fn start(cli: &Cli) -> Result<Outcome> {
             let home = settings::home()?;
             list::command(&settings::cache(&home)?, &home)?;
         }
-        Task::Forward(port, exclusive, session) => {
+        Task::Forward(port, session) => {
             let home = settings::home()?;
-            forward::command(port, exclusive, session, &settings::cache(&home)?, &home)?;
+            forward::command(port, session, &settings::cache(&home)?, &home)?;
         }
         Task::Doctor(file) => {
             let is_healthy = match file {
@@ -301,13 +301,11 @@ fn check_login(login: &Login, is_agent: bool, has_dev_shell: bool) -> Result<()>
     Ok(())
 }
 
-/// The ports in the configuration, each with one of its names, and whether it is exclusive. Several can have the same
-/// number. If one of them is exclusive, all are, because then nobody gets more than the user wants.
-fn ports(config: &Config) -> BTreeMap<u16, (&str, bool)> {
+/// The ports in the configuration, each with one of its names. Several can have the same number.
+fn ports(config: &Config) -> BTreeMap<u16, &str> {
     let mut ports = BTreeMap::new();
-    for (name, Port { port, exclusive }, _) in config.ports.active() {
-        let entry = ports.entry(port.get()).or_insert((name, false));
-        entry.1 |= exclusive;
+    for (name, Port { port }, _) in config.ports.active() {
+        ports.entry(port.get()).or_insert(name);
     }
     ports
 }
@@ -372,10 +370,7 @@ fn setup<'a>(
         prepared: None,
         cpus: config.cpus.value.get(),
         memory_mib: config.memory.value.mib(),
-        ports: ports(config)
-            .into_iter()
-            .map(|(vm, (_, exclusive))| Wanted { vm, exclusive })
-            .collect(),
+        ports: ports(config).into_keys().collect(),
         allowed: Vec::new(),
         delay: config.dialogs.delay.value.duration(),
         // Only the session needs these.

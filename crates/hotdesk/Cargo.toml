@@ -33,7 +33,6 @@ hotdesk-files.workspace = true
 hotdesk-folders.workspace = true
 hotdesk-git.workspace = true
 hotdesk-kvm.workspace = true
-hotdesk-names.workspace = true
 hotdesk-nix.workspace = true
 hotdesk-nix-package.workspace = true
 hotdesk-notice.workspace = true

@@ -4,20 +4,13 @@ use std::{num::NonZeroU16, path::Path};
 
 use anyhow::{Result, anyhow, bail};
 use hotdesk_control::{Answer, Failure, Request};
-use hotdesk_names::url;
 use hotdesk_notice::notice;
-use hotdesk_session::owner;
+use hotdesk_session::{owner, url};
 
 use crate::{cli::Forwarding, sessions::choose};
 
 /// Returns when the session has ended.
-pub fn command(
-    port: Forwarding,
-    exclusive: bool,
-    name: Option<&str>,
-    cache: &Path,
-    home: &Path,
-) -> Result<()> {
+pub fn command(port: Forwarding, name: Option<&str>, cache: &Path, home: &Path) -> Result<()> {
     let sessions = hotdesk_session::running(cache).sessions;
     let contact = choose(&sessions, name, home)?;
     let name = &contact.session.name;
@@ -25,7 +18,6 @@ pub fn command(
     let request = Request::Forward {
         vm: port.vm.get(),
         host: chosen,
-        exclusive,
     };
     let explain = |failure: Failure| anyhow!("the session '{name}' {failure}");
     let answered = contact.ask(request).map_err(explain)?;
@@ -35,17 +27,16 @@ pub fn command(
                 String::new()
             } else {
                 let user = owner(&sessions, port.vm);
+                // It can also be another port of this one.
+                let user = user.filter(|user| user != name);
                 let user = user.map(|user| format!(", which the session '{user}' uses"));
                 format!(", not as localhost:{}{}", port.vm, user.unwrap_or_default())
             };
-            // Older versions have none.
-            let browsers = port.named.map(|named| url(name, named));
-            let browsers = browsers.map(|url| format!(", and for browsers as {url}"));
             notice(format!(
-                "port {} of the session '{name}' is available as localhost:{}{other}{}. Ctrl-C ends this",
+                "port {} of the session '{name}' is available as localhost:{}{other}, and for browsers as {}. Ctrl-C ends this",
                 port.vm,
                 port.host,
-                browsers.unwrap_or_default()
+                url(name, port.host)
             ));
         }
         Answer::Refused(reason) => match chosen.and_then(|port| owner(&sessions, port)) {

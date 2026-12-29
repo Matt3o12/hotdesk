@@ -456,16 +456,9 @@ fn of_cache(cache: &Cache) -> Option<Access> {
     Some(access(Topic::Cache, What::Name(path.clone()), 0, how))
 }
 
-fn of_port(Port { port, exclusive }: Port) -> Access {
-    let (level, how) = if exclusive {
-        (
-            1,
-            "is a port of the VM that this computer can use, and that no other session gets",
-        )
-    } else {
-        (0, "is a port of the VM that this computer can use")
-    };
-    access(Topic::Port, What::Name(port.to_string()), level, how)
+fn of_port(Port { port }: Port) -> Access {
+    let how = "is a port of the VM that this computer can use";
+    access(Topic::Port, What::Name(port.to_string()), 0, how)
 }
 
 fn of_binary_cache(BinaryCache { url, public_keys }: &BinaryCache) -> Access {

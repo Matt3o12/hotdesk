@@ -344,7 +344,6 @@ dependencies = [
  "hotdesk-git",
  "hotdesk-kvm",
  "hotdesk-mac",
- "hotdesk-names",
  "hotdesk-nix",
  "hotdesk-nix-package",
  "hotdesk-notice",
@@ -708,10 +707,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "hotdesk-names"
-version = "0.1.0"
-
-[[package]]
 name = "hotdesk-nix"
 version = "0.1.0"
 dependencies = [
@@ -751,7 +746,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "hotdesk-chunks",
- "hotdesk-names",
  "libc",
  "rustix",
  "socket2",
@@ -858,7 +852,6 @@ dependencies = [
  "anyhow",
  "hotdesk-control",
  "hotdesk-disk",
- "hotdesk-names",
  "hotdesk-notice",
  "hotdesk-paste",
  "hotdesk-ports",

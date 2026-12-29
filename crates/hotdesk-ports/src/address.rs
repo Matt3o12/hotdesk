@@ -10,8 +10,12 @@ use anyhow::{Error, Result, anyhow};
 use rustix::io::Errno;
 use socket2::{Domain, Socket, Type};
 
-/// How many further ports are tried if one is taken.
-const MAX_TRIES: u16 = 100;
+/// How many of the next ports are tried if one is not available
+const NEXT: u16 = 10;
+
+/// How many random ones are tried after that. The system only chooses ports that are free on one address, so the others
+/// can be taken.
+const RANDOM: u16 = 20;
 
 /// macOS does not allow more.
 const BACKLOG: i32 = 128;
@@ -22,7 +26,7 @@ pub struct Place {
     pub listeners: Vec<TcpListener>,
     /// They only keep other programs away. On macOS, whoever tries it under another address of
     /// this computer is not refused, but waits in vain. Nobody but us having `localhost` is worth more.
-    pub reserved: Vec<OwnedFd>,
+    _reserved: Vec<OwnedFd>,
 }
 
 /// Takes exactly this port, for this one of the VM.
@@ -30,36 +34,50 @@ pub fn take(port: u16, vm: u16) -> Result<Place> {
     listen(port).map_err(|error| explain(port, vm, error))
 }
 
-/// Takes the port with the same number as in the VM, or the next free one.
-pub fn take_next(wanted: u16) -> Result<Place> {
-    for port in wanted..=wanted.saturating_add(MAX_TRIES) {
-        match listen(port) {
-            Err(error) if error.kind() == ErrorKind::AddrInUse => {}
-            // The next ones may need special rights, too, but the reason is that the wanted one is in use.
-            Err(error) if error.kind() == ErrorKind::PermissionDenied && port != wanted => {}
-            result => return result.map_err(|error| explain(port, wanted, error)),
+/// Takes the port with the same number as in the VM, one of the next ones, or any other one.
+pub fn choose(wanted: u16) -> Result<Place> {
+    let next = (0..=NEXT)
+        .filter_map(|more| wanted.checked_add(more))
+        .map(Ok);
+    for port in next.chain((0..RANDOM).map(|_| random())) {
+        match port.and_then(listen) {
+            Err(error) if is_unavailable(&error) => {}
+            result => return result.map_err(|error| explain(wanted, wanted, error)),
         }
     }
-    Err(anyhow!(
-        "port {wanted} is in use on this computer, and hotdesk can use none of the next {MAX_TRIES} either"
-    ))
+    Err(anyhow!("hotdesk cannot find a free port on this computer"))
 }
 
 /// Takes a port for each of these, in the same order. Whoever has to use another one does not get one that a later one
 /// wants.
-pub fn take_all(ports: &[u16]) -> Vec<Result<Place>> {
+pub fn choose_all(ports: &[u16]) -> Vec<Result<Place>> {
     let places: Vec<_> = ports.iter().map(|port| (*port, listen(*port))).collect();
-    let take = |(port, place): (u16, io::Result<Place>)| match place {
-        Err(error) if error.kind() == ErrorKind::AddrInUse => take_next(port),
+    let choose = |(port, place): (u16, io::Result<Place>)| match place {
+        Err(error) if is_unavailable(&error) => choose(port),
         result => result.map_err(|error| explain(port, port, error)),
     };
-    places.into_iter().map(take).collect()
+    places.into_iter().map(choose).collect()
 }
 
-/// Which port of the host each of these would get now. Uses them only for a moment.
-pub fn preview(ports: &[u16]) -> Vec<Result<u16>> {
-    let places = take_all(ports).into_iter();
-    places.map(|place| place.map(|place| place.port)).collect()
+/// Whether a session could have this port now. Uses it for a moment to find out.
+pub fn is_free(port: u16) -> bool {
+    listen(port).is_ok()
+}
+
+/// Somebody else has the port, or it needs special rights. Another one can still work.
+fn is_unavailable(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        ErrorKind::AddrInUse | ErrorKind::PermissionDenied
+    )
+}
+
+fn random() -> io::Result<u16> {
+    let socket = bind(Ipv4Addr::LOCALHOST.into(), 0)?;
+    let address = socket.local_addr()?.as_socket();
+    address
+        .map(|address| address.port())
+        .ok_or_else(|| ErrorKind::AddrNotAvailable.into())
 }
 
 fn explain(port: u16, vm: u16, error: io::Error) -> Error {
@@ -95,7 +113,7 @@ fn listen(port: u16) -> io::Result<Place> {
     Ok(Place {
         port,
         listeners,
-        reserved,
+        _reserved: reserved,
     })
 }
 
@@ -135,11 +153,13 @@ pub mod tests {
     /// A free port with some free ones after it, which no other test uses. Those that the system chooses are all close
     /// to each other.
     pub fn free() -> u16 {
-        static NEXT: AtomicU16 = AtomicU16::new(0);
-        // For other tests on the same computer
-        let start = 10_000 + u16::try_from(process::id() % 100).unwrap() * 200;
-        let start = start + NEXT.fetch_add(1, Ordering::Relaxed) * 10;
-        take_next(start).unwrap().port
+        static COUNT: AtomicU16 = AtomicU16::new(0);
+        // For each of the tests that run at the same time on this computer
+        const PORTS: u16 = 300;
+        let before = COUNT.fetch_add(1, Ordering::Relaxed) * (NEXT + 1);
+        assert!(before + NEXT < PORTS, "too many tests for these ports");
+        let start = 10_000 + u16::try_from(process::id() % 75).unwrap() * PORTS + before;
+        (start..u16::MAX).find(|port| is_free(*port)).unwrap()
     }
 
     /// A program that listens on this address
@@ -154,7 +174,8 @@ pub mod tests {
             let (program, port) = program(address);
             let error = take(port, 1).err().unwrap().to_string();
             assert_eq!(error, format!("port {port} is in use on this computer"));
-            assert!(take_next(port).unwrap().port > port, "{address}");
+            assert!(!is_free(port));
+            assert_ne!(choose(port).unwrap().port, port, "{address}");
             // The failure did not keep the other address.
             drop(program);
             let place = take(port, 1).unwrap();
@@ -177,20 +198,42 @@ pub mod tests {
     }
 
     #[test]
+    fn the_next_ones_are_tried_before_random_ones() {
+        let port = free();
+        assert_eq!(choose(port).unwrap().port, port);
+        // Other programs can have some of them, too.
+        let mut taken = vec![take(port, 1).unwrap()];
+        let near = port + 1..=port + NEXT;
+        for _ in near.clone() {
+            if !near.clone().any(is_free) {
+                break;
+            }
+            let place = choose(port).unwrap();
+            assert!(near.contains(&place.port), "{}", place.port);
+            assert!(taken.iter().all(|other| other.port < place.port));
+            taken.push(place);
+        }
+        let random = choose(port).unwrap();
+        assert!(!near.contains(&random.port) && random.port != port);
+        // It has all addresses, like every other one.
+        assert_eq!(random.listeners.len(), 2);
+        for address in ["127.0.0.1", "::1", "0.0.0.0", "::"] {
+            let error = TcpListener::bind((address, random.port)).unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::AddrInUse, "{address}");
+        }
+    }
+
+    #[test]
     fn nobody_gets_a_port_that_another_one_wants() {
-        // The second one is the next free one after the first.
         let (_program, first) = program("127.0.0.1");
-        let second = take_next(first).unwrap().port;
-        let ports: Vec<_> = preview(&[first, second])
+        // Without the second one, the first one would get this.
+        let second = choose(first).unwrap().port;
+        let ports: Vec<_> = choose_all(&[first, second])
             .into_iter()
-            .map(Result::unwrap)
+            .map(|place| place.unwrap().port)
             .collect();
-        assert!(
-            matches!(ports[..], [a, b] if a > second && b == second),
-            "{ports:?}"
-        );
-        // Looking does not keep them.
-        assert!(take(second, 1).is_ok());
+        assert_eq!(ports[1], second);
+        assert!(ports[0] != first && ports[0] != second, "{ports:?}");
     }
 
     #[test]
@@ -198,9 +241,11 @@ pub mod tests {
         let error = explain(443, 3000, ErrorKind::PermissionDenied.into()).to_string();
         assert!(error.contains("port 443 of this computer"), "{error}");
         assert!(error.contains("'hotdesk forward 8443:3000'"), "{error}");
-        // There are no further ones after the last.
+    }
+
+    #[test]
+    fn after_the_last_port_there_are_only_random_ones() {
         let _last = take(u16::MAX, 1);
-        let error = take_next(u16::MAX).err().unwrap().to_string();
-        assert!(error.starts_with("port 65535 is in use"), "{error}");
+        assert_ne!(choose(u16::MAX).unwrap().port, u16::MAX);
     }
 }

@@ -5,7 +5,6 @@ mod console;
 mod door;
 mod ending;
 mod files;
-mod names;
 mod paste;
 mod ports;
 mod signals;
@@ -33,7 +32,6 @@ use hotdesk_disk::{Progress, Template};
 use hotdesk_notice::notice;
 use hotdesk_paste::Input;
 use hotdesk_ports::Tunnels;
-pub use hotdesk_ports::Wanted;
 use hotdesk_rules::{Access, Kept, Mount, Plan, USER, key_title};
 use hotdesk_run::{Run, State as RunState, find, remove_dead};
 use hotdesk_running::{Newcomer, PREPARING, Session, new_id};
@@ -45,7 +43,6 @@ use rustix::termios::tcgetwinsize;
 use crate::door::Door;
 use crate::ending::Step;
 use crate::files::Files;
-use crate::names::Sessions;
 use crate::ports::Way;
 use crate::{
     console::Console,
@@ -54,8 +51,7 @@ use crate::{
 };
 pub use crate::{
     door::Entrance,
-    names::{owner, ports},
-    ports::Contact,
+    ports::{Contact, owner, ports, url},
     signals::Signals,
     vm::LOST_TIMEOUT,
 };
@@ -123,7 +119,7 @@ pub struct Setup<'a> {
     pub question: Option<Question<'a>>,
     /// The ports of the VM that are available on the host from the start, each of them once. A VM that only prepares its
     /// disk has none.
-    pub ports: Vec<Wanted>,
+    pub ports: Vec<u16>,
     /// The user can paste the files in these folders without a question. Free of links
     pub allowed: Vec<PathBuf>,
     /// How long a dialog is there before keys count
@@ -587,14 +583,10 @@ impl Prestart {
                     socket: folder.join(PORTS_SOCKET),
                     greeting: setup.backend.greeting(PORTS_PORT),
                 };
-                let others = Sessions {
-                    cache: setup.cache.clone(),
-                    id: self.id,
-                };
                 let ports = ports::start(
                     &folder,
+                    self.id,
                     &self.name,
-                    others,
                     tunnels,
                     way,
                     &setup.ports,

@@ -237,7 +237,7 @@ mod tests {
         tool = { path = "~/.tool", key = "own", type = "copy" }
         [ports]
         web = 3000
-        own = { port = 3001, exclusive = true }
+        own = { port = 3001 }
         [git]
         copy-ignore = false
         other-worktrees = false

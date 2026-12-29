@@ -9,9 +9,8 @@ use std::{
 use anyhow::Result;
 use hotdesk_control::{Failure, Port};
 use hotdesk_folders::real;
-use hotdesk_names::url;
 use hotdesk_notice::{notice, printable};
-use hotdesk_session::{Contact, Running, ports};
+use hotdesk_session::{Contact, Running, ports, url};
 
 pub fn command(cache: &Path, home: &Path) -> Result<()> {
     let Running { sessions, errors } = hotdesk_session::running(cache);
@@ -43,7 +42,7 @@ pub fn command(cache: &Path, home: &Path) -> Result<()> {
                     printable(&session.runs),
                     duration(session.age()),
                     show(ports.as_deref(), in_command),
-                    show(ports.as_deref(), |port| in_browser(&session.name, port)),
+                    show(ports.as_deref(), |port| url(&session.name, port.host)),
                 ]
             }),
     );
@@ -52,11 +51,11 @@ pub fn command(cache: &Path, home: &Path) -> Result<()> {
 }
 
 /// Something for each of these ports. If the session does not say which ones it has, there is a question mark.
-fn show(ports: Option<&[Port]>, show: impl Fn(Port) -> Option<String>) -> String {
+fn show(ports: Option<&[Port]>, show: impl Fn(Port) -> String) -> String {
     let Some(ports) = ports else {
         return "?".to_owned();
     };
-    let shown: Vec<_> = ports.iter().copied().filter_map(show).collect();
+    let shown: Vec<_> = ports.iter().copied().map(show).collect();
     if shown.is_empty() {
         return "-".to_owned();
     }
@@ -64,18 +63,12 @@ fn show(ports: Option<&[Port]>, show: impl Fn(Port) -> Option<String>) -> String
 }
 
 /// In the form that 'hotdesk forward' understands
-#[allow(clippy::unnecessary_wraps, reason = "for `show`")]
-fn in_command(Port { vm, host, .. }: Port) -> Option<String> {
-    Some(if vm == host {
+fn in_command(Port { vm, host }: Port) -> String {
+    if vm == host {
         vm.to_string()
     } else {
         format!("{host}:{vm}")
-    })
-}
-
-/// Older versions have no names, and exclusive ports neither.
-fn in_browser(name: &str, port: Port) -> Option<String> {
-    port.named.map(|port| url(name, port))
+    }
 }
 
 /// The path as a person would write it.
@@ -139,21 +132,16 @@ mod tests {
 
     #[test]
     fn ports_look_like_on_the_command_line() {
-        let port = |vm, host, named| Port {
-            vm,
-            host,
-            named,
-            exclusive: false,
-        };
-        let ports = [port(80, 8080, None), port(3000, 3001, Some(3000))];
-        let same = [port(3000, 3000, None)];
+        let port = |vm, host| Port { vm, host };
+        let ports = [port(80, 8080), port(3000, 3001)];
+        let same = [port(3000, 3000)];
         let shown = |ports| show(ports, in_command);
         assert_eq!(shown(Some(&same)), "3000");
         assert_eq!(shown(None), "?");
         assert_eq!(shown(Some(&[])), "-");
         assert_eq!(shown(Some(&ports)), "8080:80, 3001:3000");
-        let shown = show(Some(&ports), |port| in_browser("a", port));
-        assert_eq!(shown, "http://a.hotdesk.localhost:3000");
+        let shown = show(Some(&ports), |port| url("a", port.host));
+        assert_eq!(shown, "http://a.localhost:8080, http://a.localhost:3001");
     }
 
     #[test]

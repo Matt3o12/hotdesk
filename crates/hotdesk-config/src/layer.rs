@@ -245,18 +245,11 @@ mod tests {
 
     #[test]
     fn ports_have_a_short_and_a_long_form() {
-        let content = "[ports]\na = 3000\nb = { port = 3000 }\nc = { port = 3000, exclusive = true }\noff = false";
+        let content = "[ports]\na = 3000\nb = { port = 3000 }\noff = false";
         let layer = Layer::parse(content).unwrap();
-        let port = |exclusive| {
-            let port = 3000.try_into().unwrap();
-            Switch(Some(Port { port, exclusive }))
-        };
-        let expected = [
-            ("a", port(false)),
-            ("b", port(false)),
-            ("c", port(true)),
-            ("off", Switch(None)),
-        ];
+        let port = 3000.try_into().unwrap();
+        let port = Switch(Some(Port { port }));
+        let expected = [("a", port.clone()), ("b", port), ("off", Switch(None))];
         let expected = expected.map(|(name, port)| (name.to_owned(), port));
         assert_eq!(layer.ports, expected.into());
     }

@@ -291,10 +291,7 @@ let
     };
     project-groups.work = [ "~/dev/work" ];
     mounts.notes.path = "~/notes";
-    ports.web = {
-      port = 3000;
-      exclusive = true;
-    };
+    ports.web.port = 3000;
     dialogs.delay = 1.5;
     cargo.enable = true;
     paste.allow = [ "~/Downloads" ];

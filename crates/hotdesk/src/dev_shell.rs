@@ -279,7 +279,7 @@ fn prepare_shell(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hotdesk_session::{Caches, Tools, Wanted};
+    use hotdesk_session::{Caches, Tools};
 
     #[test]
     fn the_vm_that_prepares_a_shell_has_no_caches() {
@@ -325,10 +325,7 @@ mod tests {
             question: None,
             allowed: Vec::new(),
             delay: std::time::Duration::ZERO,
-            ports: vec![Wanted {
-                vm: 3000,
-                exclusive: true,
-            }],
+            ports: vec![3000],
             caches: Some(Caches {
                 open: &|_, _| bail!("this is only for the session"),
                 keep: &|_, _| bail!("this is only for the session"),
@@ -339,7 +336,7 @@ mod tests {
         assert!(setup.newcomer.is_none());
         assert!(setup.caches.is_none());
         assert_eq!(setup.programs, None);
-        assert_eq!(setup.ports, [] as [Wanted; 0]);
+        assert_eq!(setup.ports, [] as [u16; 0]);
         assert_eq!(setup.plan.caches, []);
         assert_eq!(setup.prepared, None);
         assert_eq!(setup.command, ["prepare"]);

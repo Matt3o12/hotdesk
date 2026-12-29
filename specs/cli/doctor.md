@@ -33,8 +33,7 @@ Some issues do not prevent startup but can make a session unusable or require cl
   macOS Keychain)
 - [agents](../agents/installing.md#download) that are not installed yet, and downloads and updates that failed
 - unresponsive sessions and leftover state from crashed ones
-- configured ports that are already in use, and [browser names](../networking/forwarding/browser-names.md) that
-  do not resolve to their session
+- configured [ports](../networking/forwarding/overview.md#which-port-a-session-gets) that are already in use
 - a terminal that cannot show [dialogs](dialogs.md#during-a-session) during a session (this only checks the
   terminal running `doctor`, and only on hosts where a session can show dialogs)
 - [caches](../storage/cleanup.md) and

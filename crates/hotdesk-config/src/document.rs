@@ -246,7 +246,11 @@ mod tests {
             ("[ports]\na = 65536", "a number from 1 to 65535"),
             ("[ports]\na = \"80\"", "without quotes"),
             ("[ports]\na = { host = 1 }", "unknown field `host`"),
-            ("[ports]\na = { exclusive = true }", "missing field `port`"),
+            ("[ports]\na = {}", "missing field `port`"),
+            (
+                "[ports]\na = { port = 1, exclusive = true }",
+                "unknown field `exclusive`",
+            ),
             ("[ports]\na = { port = 0 }", "nonzero"),
             (
                 "[ports]\na = 1.5",

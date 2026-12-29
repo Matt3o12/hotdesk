@@ -71,13 +71,7 @@ impl Config {
             let (path, key) = (quote(path), quote(&key.to_string()));
             format!("{{ path = {path}, type = \"copy\", key = {key} }}")
         });
-        section(&mut text, "ports", ports, |Port { port, exclusive }| {
-            if *exclusive {
-                format!("{{ port = {port}, exclusive = true }}")
-            } else {
-                port.to_string()
-            }
-        });
+        section(&mut text, "ports", ports, |Port { port }| port.to_string());
         section(&mut text, "nix.caches", &nix.caches, |cache| {
             let BinaryCache { url, public_keys } = cache;
             let keys: Vec<_> = public_keys.iter().map(|key| quote(key)).collect();
@@ -212,7 +206,7 @@ mod tests {
         shared = { path = "~/.a", key = "work" }
         [ports]
         web = 3000
-        own = { port = 4000, exclusive = true }
+        own = { port = 4000 }
         db = false
         [nix.caches]
         off = false
@@ -270,7 +264,7 @@ shared = { path = "~/.a", type = "copy", key = "work" }  # /x.toml
 
 [ports]
 db = false  # /x.toml
-own = { port = 4000, exclusive = true }  # /x.toml
+own = 4000  # /x.toml
 web = 3000  # /x.toml
 
 [nix.caches]

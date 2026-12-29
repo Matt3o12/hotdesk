@@ -126,12 +126,9 @@ enum Start {
     /// Make a port of a running session available on this computer, until Ctrl-C or the end of the session
     #[command(hide = true)]
     Forward {
-        /// The port in the VM. Without one for this computer, it is the same there, or the next free one
+        /// The port in the VM. Without one for this computer, it is the same there if possible
         #[arg(value_name = "[PORT:]PORT_IN_VM", value_hint = ValueHint::Other)]
         port: Forwarding,
-        /// The port is only for this session: no names in the browser, and requests with any other name arrive
-        #[arg(long)]
-        exclusive: bool,
         /// Name of the session, as 'hotdesk list' shows it [default: that of the current project]
         #[arg(long, value_name = "NAME", value_hint = ValueHint::Other)]
         vm: Option<String>,
@@ -319,8 +316,8 @@ pub enum Task<'a> {
     Exec(&'a [OsString], Option<&'a str>),
     /// Show the running sessions.
     List,
-    /// Make a port available, maybe only for this session. The text is the name of the session.
-    Forward(Forwarding, bool, Option<&'a str>),
+    /// Make a port available. The text is the name of the session.
+    Forward(Forwarding, Option<&'a str>),
     /// Show the settings.
     Config,
     /// Look after the caches. Without an action, show them.
@@ -376,13 +373,9 @@ impl Cli {
                 self.refuse_profile("list")?;
                 return Ok(Task::List);
             }
-            Start::Forward {
-                port,
-                exclusive,
-                vm,
-            } => {
+            Start::Forward { port, vm } => {
                 self.refuse_profile("forward")?;
-                return Ok(Task::Forward(*port, *exclusive, vm.as_deref()));
+                return Ok(Task::Forward(*port, vm.as_deref()));
             }
             Start::Config => return Ok(Task::Config),
             Start::Cache { action } => {
@@ -702,18 +695,17 @@ mod tests {
             ("8080:3000", Some(8080), 3000),
             ("3000:3000", Some(3000), 3000),
         ] {
-            for (args, is_exclusive, name) in [
-                (&["forward", text][..], false, None),
-                (&["forward", "--vm", "a", text], false, Some("a")),
-                (&["forward", text, "--vm", "a"], false, Some("a")),
-                (&["forward", "--exclusive", text], true, None),
+            for (args, name) in [
+                (&["forward", text][..], None),
+                (&["forward", "--vm", "a", text], Some("a")),
+                (&["forward", text, "--vm", "a"], Some("a")),
             ] {
                 let cli = parse(args).unwrap();
-                let Task::Forward(found, exclusive, session) = cli.task().unwrap() else {
+                let Task::Forward(found, session) = cli.task().unwrap() else {
                     panic!("{args:?}");
                 };
                 assert_eq!((found.vm, found.host), (port(vm), host.map(port)));
-                assert_eq!((exclusive, session), (is_exclusive, name));
+                assert_eq!(session, name);
             }
         }
         for wrong in [

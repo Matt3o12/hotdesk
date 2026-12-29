@@ -218,9 +218,6 @@ impl Entry for Cache {
 #[serde(deny_unknown_fields)]
 pub struct Port {
     pub port: NonZeroU16,
-    /// Only for this session, without names in the browser
-    #[serde(default)]
-    pub exclusive: bool,
 }
 
 const PORT_IS_NO_NUMBER: &str = "a port is a number from 1 to 65535, without quotes";
@@ -235,10 +232,7 @@ impl Entry for Port {
 
     fn number(number: i64) -> Option<Result<Self, String>> {
         let port = u16::try_from(number).ok().and_then(NonZeroU16::new);
-        let port = port.map(|port| Self {
-            port,
-            exclusive: false,
-        });
+        let port = port.map(|port| Self { port });
         Some(port.ok_or_else(|| PORT_IS_NO_NUMBER.to_owned()))
     }
 

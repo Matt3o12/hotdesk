@@ -203,7 +203,7 @@ pub fn everything(cli: &Cli) -> Result<bool> {
     let mut wanted_ports = BTreeMap::new();
     for (configuration, _) in &configurations {
         let ports = crate::ports(&configuration.config).into_iter();
-        wanted_ports.extend(ports.map(|(port, (name, _))| (port, name.to_owned())));
+        wanted_ports.extend(ports.map(|(port, name)| (port, name.to_owned())));
     }
 
     if let Some(Abilities { kvm, rosetta }) = &abilities {

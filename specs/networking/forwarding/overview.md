@@ -13,35 +13,81 @@ web = 3000
 Or forward a port dynamically for an already-running session until Ctrl+C or session exit:
 
 ```sh
-hotdesk forward 3000                  # bind the same port on the host, or the next free one
-hotdesk forward 8080:3000             # bind host port 8080 explicitly, failing if already in use
+hotdesk forward 3000                  # let hotdesk choose the host port, preferably 3000
+hotdesk forward 8080:3000             # use host port 8080, failing if it is already in use
 hotdesk forward --vm fix-login 3000   # target a specific running session
 ```
 
 If the current project has multiple running sessions, `hotdesk forward` prompts you to choose one.
 
+Port forwarding works for any TCP protocol, including HTTPS and databases. The server inside the VM can start
+after the forward is set up and may bind solely to `localhost`.
+
 ## Which port a session gets
 
-The first session to request a port gets it. If that port is already taken (by another session or any host
-process), hotdesk picks the next available port and reports it. [`hotdesk list`](../../cli/sessions.md) shows
-all active forwards. When running multiple sessions, [browser names](browser-names.md) are usually easier to
-remember than port numbers. Projects that rely on custom subdomains (such as `http://shop.localhost:3000`) can
-claim an [exclusive port](exclusive-ports.md).
+Each host port belongs to exactly one session. Unless you choose the host port yourself, hotdesk uses the first
+one that it can get:
 
-A port that cannot be bound does not prevent a session from starting; hotdesk reports the reason and continues.
-Privileged ports below 1024 typically require elevated permissions on the host, though mapping to an
-unprivileged host port (such as `hotdesk forward 8080:80`) works normally.
+1. the same port as in the VM
+2. one of the next 10 ports
+3. a random free port
 
-Port forwarding works for any TCP protocol, including databases. The server inside the VM can start after the
-forward is set up and may bind solely to `localhost`.
+If that is not the same port as in the VM, hotdesk says so. [`hotdesk list`](../../cli/sessions.md) shows the
+ports of all sessions. Ports below 1024 often require elevated permissions on the host, so a server on port 80
+usually gets another one.
+
+A session keeps its port until the forward ends, even if the port it would have preferred becomes free in the
+meantime. To get that one as well, ask for it explicitly, for example with `hotdesk forward 3000:3000`.
+
+A port that cannot be forwarded does not prevent a session from starting; hotdesk reports the reason and
+continues.
+
+## In the browser
+
+`http://localhost:3000` works, but browsers share the cookies of `localhost` between all of its ports. Logging in
+to the app of one session can therefore log you out of the same app in another. `hotdesk list` avoids this by
+printing a URL with the [session name](../../cli/sessions.md#names):
+
+```
+http://fix-login.localhost:3000
+http://fix-login-2.localhost:3001
+```
+
+Browsers lead every name ending in `.localhost` to your own computer without any setup, and keep the cookies of
+each name apart. The port alone decides which session you reach; the name does not. Always use the two together
+as `hotdesk list` prints them.
+
+Some development servers only accept names they know and have to be configured to allow this one. Tools other than
+browsers may not resolve such names; use `localhost` there.
+
+## Projects with their own subdomains
+
+Some web projects route by subdomain, such as `http://shop.localhost:3000` and `http://api.localhost:3000`. This
+works on every forwarded port, because hotdesk passes each request on unchanged. Names that do not end in
+`.localhost` must already resolve to the host; hotdesk does not edit `/etc/hosts` or DNS.
+
+If the port of such a project is already taken, the session gets another one. The project is then available at
+`http://shop.localhost:3001`, for example, while port 3000 still leads to whoever has it. Links and settings of
+the project that contain a fixed port number do not follow. To work on two sessions of such a project at once,
+the project has to allow a different port.
+
+## When a session ends
+
+Its ports are free again immediately, and hotdesk does not give them to another running session. From then on,
+any program on the host can use them, and so can a session that starts later. A browser tab that is still open
+may then reach a different server and send it the cookies of the old one.
 
 ## Who can use a port
 
 Forwarded ports are bound to loopback, so no other machine on the network can reach them, though any process on
 the host can. Until the [network](../overview.md) is restricted, that includes processes in other VMs.
 
+Websites that are open in your browser can also send requests to a forwarded port. hotdesk does not check which
+name or website a request comes from. As with any development server on your computer, protection against this
+is up to the server in the VM.
+
 Only the user can forward ports—via `hotdesk forward` or the
 [configuration](../../configuration/overview.md#protection-against-agents). Nothing inside a VM and no other
 host user can request a forward.
 
-While hotdesk holds a port, no other process on the host can bind to it.
+While a session holds a port, no other program can use it on `localhost`.
