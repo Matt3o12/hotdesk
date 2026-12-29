@@ -53,6 +53,7 @@ IS_MAC = sys.platform == "darwin"
 
 # What Nix calls the system of the VMs. A Mac says "arm64" instead of "aarch64".
 GUEST = f"{platform.machine().replace('arm64', 'aarch64')}-linux"
+IS_X86_64 = GUEST == "x86_64-linux"
 only_on_macos = unittest.skipUnless(IS_MAC, "only exists on macOS")
 only_on_linux = unittest.skipIf(IS_MAC, "only exists on Linux")
 
@@ -9141,7 +9142,8 @@ class Rosetta(ConfigurationTest):
         ls -d /run/rosetta /etc/binfmt.d/rosetta.conf 2> /dev/null
         ls /proc/sys/fs/binfmt_misc
     """
-    NOTHING = "status 126\nregister\nstatus\n"
+    # A processor with x86_64 runs it without help.
+    NOTHING = ("it runs" if IS_X86_64 else "status 126") + "\nregister\nstatus\n"
 
     def setUp(self):
         super().setUp()
@@ -9360,7 +9362,7 @@ class Docker(CacheTest):
         answers = "tcp from the container\n" * 2 + "udp from the container\n" * 2
         self.assertEqual(output, (answers + "names\n") * 2)
 
-    @unittest.skipUnless(has_rosetta(), "this computer has no Rosetta")
+    @unittest.skipUnless(IS_X86_64 or has_rosetta(), "this computer has no Rosetta")
     def test_images_for_x86_64(self):
         program = self.main / "program"
         program.write_bytes(program_for_x86_64(b"it runs\n"))
@@ -9373,7 +9375,8 @@ class Docker(CacheTest):
             docker build -q {platform} -t program . > /dev/null
             docker run --rm {platform} program
         """
-        command = "--docker", "--rosetta", "shell", "-ec", script
+        translated = () if IS_X86_64 else ("--rosetta",)
+        command = "--docker", *translated, "shell", "-ec", script
         result = run(*command, cwd=self.main, env=environment())
         self.assertEqual(result.stdout, b"it runs\n", result.stderr.decode())
 
