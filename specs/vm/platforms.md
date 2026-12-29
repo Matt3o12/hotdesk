@@ -3,9 +3,21 @@
 hotdesk supports Apple silicon Macs and ARM64 Linux machines. Behaviour is identical on both platforms except
 where noted below. x86_64 is not yet supported, though nothing in the architecture prevents adding it.
 
+If hotdesk is killed abruptly, its VM ends at once. If macOS does not react, this can take about five seconds.
+
 ## macOS
 
 VMs run on Apple's Virtualization framework.
+
+On macOS, each VM belongs to a small helper program that hotdesk starts, not to hotdesk itself. This way, a VM is a
+process on both platforms, and hotdesk can always end it, even if it no longer answers. A fault in the code that
+drives the VM ends only that session's VM, and hotdesk can still save what is left to save.
+
+The helper ends when hotdesk does, so no VM outlives its session. hotdesk only keeps or copies a VM's disk once the
+system has let go of it. The helper is not a security boundary: it runs with the same rights as hotdesk.
+
+Running the VM inside hotdesk was considered. Linux needs a separate process anyway, so it would only add a second
+way to start and stop VMs.
 
 If the Mac sleeps while a VM is running, the VM's clock is resynchronized on wake.
 
@@ -20,7 +32,6 @@ required; hotdesk refuses to start without it.
 
 - Saving a cache or prepared dev shell takes as long as a full copy unless the host filesystem supports
   reflink cloning.
-- If hotdesk is killed abruptly, its VM terminates immediately.
 - If the host sleeps while a VM is running, the VM's clock drifts and is not resynchronized.
 - If a mounted folder becomes unavailable, the session exits with an error.
 

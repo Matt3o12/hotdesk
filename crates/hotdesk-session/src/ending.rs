@@ -187,7 +187,8 @@ impl Ending {
             let _ = wake.write(&[0]);
             sleep(GRACE);
             let step = self.step();
-            // Before anything that could fail. Nothing else stops it on a Mac.
+            // Before anything that could fail. The VM also ends with hotdesk, but nobody would say so if the system cannot
+            // end it.
             if let Some(vm) = &*self.vm.lock().unwrap_or_else(PoisonError::into_inner)
                 && let Err(error) = vm.kill(&|| false)
             {

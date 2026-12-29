@@ -241,6 +241,7 @@ mod tests {
 
     fn machine(folder: &Path) -> Machine {
         Machine {
+            owner: folder.join("lock"),
             kernel: "/kernel, too".into(),
             cmdline: "console=hvc0 root=/dev/vda".into(),
             cpus: 1,

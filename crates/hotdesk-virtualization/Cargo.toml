@@ -1,0 +1,21 @@
+[package]
+name = "hotdesk-virtualization"
+description = "Runs a VM with Apple's Virtualization framework, behind a safe interface"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+anyhow.workspace = true
+block2.workspace = true
+dispatch2.workspace = true
+hotdesk-vm.workspace = true
+# Turns exceptions of the framework into errors.
+objc2 = { workspace = true, features = ["exception"] }
+objc2-foundation = { workspace = true, features = ["NSError", "NSFileHandle"] }
+objc2-virtualization.workspace = true
+
+[lints]
+workspace = true

@@ -16,6 +16,8 @@ use rustix::process::{Pid, Signal, kill_process};
 /// A VM as the rest of hotdesk sees it.
 #[derive(Debug, Clone)]
 pub struct Machine {
+    /// Another process holds an exclusive lock on this file as long as hotdesk lives. The VM must not outlive that.
+    pub owner: PathBuf,
     pub kernel: PathBuf,
     pub cmdline: String,
     pub cpus: u32,
@@ -192,7 +194,7 @@ pub struct Launch {
 /// Runs VMs on one platform.
 pub trait Backend {
     /// The command whose process is the VM: the VM runs as long as the process does, and ends
-    /// when it is killed. If the system can still use
+    /// when it is killed, or when hotdesk ends, however that happens. If the system can still use
     /// the disks after that, it has to hold an exclusive lock on them as long. The process writes
     /// the VM's console to its standard output, and its own errors to standard error. It leaves
     /// standard input alone.

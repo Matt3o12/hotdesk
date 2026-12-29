@@ -1,22 +1,19 @@
 [package]
-name = "hotdesk-vfkit"
-description = "Describes VMs to vfkit, which runs them with Apple's Virtualization framework"
+name = "hotdesk-mac"
+description = "Describes VMs to the helper that runs them on a Mac"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
-[dependencies]
+[target.'cfg(target_os = "macos")'.dependencies]
 anyhow.workspace = true
 hotdesk-vm.workspace = true
-
-[target.'cfg(target_os = "macos")'.dependencies]
 rustix.workspace = true
 
-[dev-dependencies]
+[target.'cfg(target_os = "macos")'.dev-dependencies]
 tempfile.workspace = true
-
 
 [lints]
 workspace = true

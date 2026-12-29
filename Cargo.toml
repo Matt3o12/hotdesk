@@ -11,9 +11,11 @@ publish = false
 
 [workspace.dependencies]
 anyhow = "1"
+block2 = "0.6"
 clap = { version = "4.5", features = ["derive", "string"] }
 # Completion that asks the program is not declared stable yet, so an update can need changes.
 clap_complete = { version = "4.6", features = ["unstable-dynamic"] }
+dispatch2 = "0.3"
 # Without code in C, because it reads what somebody else has sent.
 flate2 = { version = "1", default-features = false, features = [
   "rust_backend",
@@ -34,6 +36,40 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
   "NSEnumerator",
   "NSString",
   "NSURL",
+  "std",
+] }
+objc2-virtualization = { version = "0.3.2", default-features = false, features = [
+  "VZBootLoader",
+  "VZDirectoryShare",
+  "VZDirectorySharingDeviceConfiguration",
+  "VZDiskImageStorageDeviceAttachment",
+  "VZEntropyDeviceConfiguration",
+  "VZFileHandleSerialPortAttachment",
+  "VZGenericPlatformConfiguration",
+  "VZLinuxBootLoader",
+  "VZLinuxRosettaDirectoryShare",
+  "VZPlatformConfiguration",
+  "VZSerialPortAttachment",
+  "VZSerialPortConfiguration",
+  "VZSharedDirectory",
+  "VZSingleDirectoryShare",
+  "VZSocketDevice",
+  "VZSocketDeviceConfiguration",
+  "VZStorageDeviceAttachment",
+  "VZStorageDeviceConfiguration",
+  "VZVirtioBlockDeviceConfiguration",
+  "VZVirtioConsoleDeviceSerialPortConfiguration",
+  "VZVirtioEntropyDeviceConfiguration",
+  "VZVirtioFileSystemDeviceConfiguration",
+  "VZVirtioSocketConnection",
+  "VZVirtioSocketDevice",
+  "VZVirtioSocketDeviceConfiguration",
+  "VZVirtioSocketListener",
+  "VZVirtualMachine",
+  "VZVirtualMachineConfiguration",
+  "VZVirtualMachineDelegate",
+  "block2",
+  "dispatch2",
   "std",
 ] }
 rustix = { version = "1", features = [
@@ -84,6 +120,7 @@ hotdesk-files.path = "crates/hotdesk-files"
 hotdesk-folders.path = "crates/hotdesk-folders"
 hotdesk-git.path = "crates/hotdesk-git"
 hotdesk-kvm.path = "crates/hotdesk-kvm"
+hotdesk-mac.path = "crates/hotdesk-mac"
 hotdesk-names.path = "crates/hotdesk-names"
 hotdesk-nix.path = "crates/hotdesk-nix"
 hotdesk-nix-package.path = "crates/hotdesk-nix-package"
@@ -111,7 +148,7 @@ hotdesk-terminal.path = "crates/hotdesk-terminal"
 hotdesk-toolchains.path = "crates/hotdesk-toolchains"
 hotdesk-trust.path = "crates/hotdesk-trust"
 hotdesk-variables.path = "crates/hotdesk-variables"
-hotdesk-vfkit.path = "crates/hotdesk-vfkit"
+hotdesk-virtualization.path = "crates/hotdesk-virtualization"
 hotdesk-vm.path = "crates/hotdesk-vm"
 hotdesk-wake.path = "crates/hotdesk-wake"
 

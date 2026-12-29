@@ -8,7 +8,6 @@
   gitMinimal,
   procps,
   runCommand,
-  vfkit,
   hotdesk,
   # Python with the libraries that the tests need
   python,
@@ -87,10 +86,6 @@ writeShellApplication {
     export HOTDESK_E2E_ANTIGRAVITY_VERSION=${guestPkgs.antigravity-cli.version}
     export HOTDESK_E2E_ANTIGRAVITY_FILES=${antigravityFiles}
     export HOTDESK_E2E_PACKAGE=${agents.package} HOTDESK_E2E_PACKAGE_OF_HOST=${agents.ofHost}
-    ${lib.optionalString stdenv.hostPlatform.isDarwin ''
-      # The one without hotdesk's patches
-      export HOTDESK_E2E_PLAIN_VFKIT=${lib.getExe vfkit}
-    ''}
     exec python3 ${../tests}/e2e.py "$@"
   '';
 }

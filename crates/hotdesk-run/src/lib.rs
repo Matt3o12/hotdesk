@@ -118,6 +118,11 @@ impl Run {
         &self.path
     }
 
+    /// This file is locked as long as this process lives.
+    pub fn lock(&self) -> PathBuf {
+        self.path.join(RUN_LOCK)
+    }
+
     /// Starts the VM. The result is everything that it writes to standard output and error.
     pub fn start_vm(&mut self, command: &Command) -> Result<PipeReader> {
         let vm_lock = File::create_new(self.path.join(VM_LOCK))?;

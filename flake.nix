@@ -33,9 +33,6 @@
       # The command alone. It can be built and tested without the VM's kernel and image.
       hotdesk = pkgs: pkgs.callPackage ./nix/package.nix { };
       formatter = pkgs: pkgs.callPackage ./nix/formatter.nix { };
-      # Everything has to use this one instead of the one from nixpkgs, which cannot share folders
-      # read-only.
-      vfkit = pkgs: pkgs.callPackage ./nix/vfkit { };
       # With the libraries of the tests
       python = pkgs: pkgs.python3.withPackages (packages: [ packages.pyte ]);
     in
@@ -49,7 +46,6 @@
         {
           default = pkgs.callPackage ./nix/with-vm.nix {
             hotdesk = hotdesk pkgs;
-            vfkit = vfkit pkgs;
             inherit vm-image vm-kernel;
           };
           e2e = pkgs.callPackage ./nix/e2e.nix {
@@ -84,7 +80,6 @@
           homeModule = self.homeModules.default;
           python = python pkgs;
         }
-        // lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin { vfkit = vfkit pkgs; }
       );
 
       devShells = forSystems systems (pkgs: {
@@ -100,8 +95,7 @@
             pkgs.jq
             (python pkgs)
             pkgs.ruff
-          ]
-          ++ lib.optional pkgs.stdenv.hostPlatform.isDarwin (vfkit pkgs);
+          ];
 
           env.RUST_SRC_PATH = pkgs.rustPlatform.rustLibSrc;
         };

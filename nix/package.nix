@@ -2,6 +2,8 @@
   lib,
   stdenv,
   rustPlatform,
+  # Only used on macOS
+  darwin,
   e2fsprogs,
   gitMinimal,
   installShellFiles,
@@ -36,9 +38,15 @@ rustPlatform.buildRustPackage {
     "--package=hotdesk-connect"
   ]
   ++ lib.optional stdenv.hostPlatform.isLinux "--package=hotdesk-cloud-hypervisor"
-  ++ lib.optional stdenv.hostPlatform.isDarwin "--package=hotdesk-clipboard";
+  ++ lib.optionals stdenv.hostPlatform.isDarwin [
+    "--package=hotdesk-clipboard"
+    "--package=hotdesk-mac-vm"
+  ];
   cargoTestFlags = [ "--workspace" ];
-  nativeBuildInputs = [ installShellFiles ];
+  nativeBuildInputs = [
+    installShellFiles
+  ]
+  ++ lib.optional stdenv.hostPlatform.isDarwin darwin.sigtool;
   nativeCheckInputs = [
     # Creates disks. The finished command gets it with the other tools.
     e2fsprogs
@@ -57,6 +65,12 @@ rustPlatform.buildRustPackage {
     echo '[[ $funcstack[1] != _hotdesk ]] || _clap_dynamic_completer_hotdesk "$@"' >> hotdesk.zsh
     cat ${./completion.bash} >> hotdesk.bash
     installShellCompletion hotdesk.{bash,fish,zsh}
+  '';
+
+  # macOS only lets programs run VMs that say so in their signature. Nobody needs a certificate for that. This comes after
+  # everything that changes the program.
+  postFixup = lib.optionalString stdenv.hostPlatform.isDarwin ''
+    codesign --entitlements ${../crates/hotdesk-mac-vm/entitlements.plist} -f -s - $out/bin/hotdesk-mac-vm
   '';
 
   meta = {

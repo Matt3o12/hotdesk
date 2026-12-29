@@ -62,7 +62,7 @@ unicode-normalization.workspace = true
 hotdesk-cloud-hypervisor.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
-hotdesk-vfkit.workspace = true
+hotdesk-mac.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -27,6 +27,8 @@ in
     buildPhase = "cargo clippy --offline --workspace --all-targets -- --deny warnings";
     doCheck = false;
     installPhase = "touch $out";
+    # There is no program to sign.
+    postFixup = "";
   });
 
   # treefmt changes files in place and fails if there was something to change.

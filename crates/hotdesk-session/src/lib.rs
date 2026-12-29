@@ -493,6 +493,7 @@ impl Prestart {
             serial: extra.serial.clone(),
         }));
         let machine = Machine {
+            owner: run.lock(),
             kernel: setup.kernel.clone(),
             cmdline: read_cmdline(&setup.image)?,
             cpus: setup.cpus,

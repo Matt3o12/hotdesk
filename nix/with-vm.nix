@@ -14,8 +14,6 @@
   zstd,
   cloud-hypervisor,
   virtiofsd,
-  # Only used on macOS
-  vfkit,
   hotdesk,
   vm-image,
   vm-kernel,
@@ -42,7 +40,7 @@ let
           # It trusts the certificates in the Keychain, such as those of a company's proxy.
           curl = "/usr/bin/curl";
           hotdesk-clipboard = lib.getExe' hotdesk "hotdesk-clipboard";
-          vfkit = lib.getExe vfkit;
+          hotdesk-mac-vm = lib.getExe' hotdesk "hotdesk-mac-vm";
         }
       else
         {

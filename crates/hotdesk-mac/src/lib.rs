@@ -1,0 +1,193 @@
+//! Describes VMs to the helper `hotdesk-mac-vm`, which runs them with Apple's Virtualization framework.
+//!
+//! hotdesk itself never loads the framework, because only the helper has the entitlement for it.
+#![cfg(target_os = "macos")]
+
+mod arguments;
+#[cfg(test)]
+mod integration;
+mod shared;
+
+use std::{
+    ffi::OsStr,
+    os::unix::ffi::OsStrExt,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+use anyhow::{Result, ensure};
+use hotdesk_vm::{Backend, Launch, Machine, compare_resources, output};
+
+pub use arguments::read;
+
+/// What the helper can do. The arguments of the first one describe the VM.
+pub const RUN: &str = "run";
+pub const CHECK: &str = "check";
+pub const CHECK_NESTING: &str = "check-nesting";
+pub const CHECK_TRANSLATOR: &str = "check-translator";
+
+/// macOS stores the path of a socket in 104 bytes, including the zero at the end.
+const MAX_SOCKET_PATH: usize = 103;
+
+/// Every supported Mac has at least this much memory.
+const SMALLEST_MAC_MIB: u64 = 8 << 10;
+
+#[derive(Debug)]
+pub struct Mac {
+    helper: PathBuf,
+}
+
+impl Mac {
+    pub fn new(helper: PathBuf) -> Self {
+        Self { helper }
+    }
+
+    fn ask(&self, question: &str) -> Result<()> {
+        let output = output(Command::new(&self.helper).arg(question))?;
+        let errors = String::from_utf8_lossy(&output.stderr);
+        let reason = match errors.trim() {
+            "" => format!(
+                "{} does not work ({})",
+                self.helper.display(),
+                output.status
+            ),
+            errors => errors.to_owned(),
+        };
+        ensure!(output.status.success(), "{reason}");
+        Ok(())
+    }
+}
+
+impl Backend for Mac {
+    fn command(&self, machine: &Machine) -> Result<Launch> {
+        self.check_resources(machine.cpus, machine.memory_mib)?;
+        for channel in &machine.channels {
+            check_socket(&channel.socket)?;
+        }
+        let mut machine = machine.clone();
+        let mut open = Vec::new();
+        for share in &mut machine.shares {
+            let (path, file) = shared::open(&share.folder)?;
+            share.folder = path;
+            open.push(file);
+        }
+        let mut command = Command::new(&self.helper);
+        command.arg(RUN).args(arguments::write(&machine));
+        Ok(Launch { command, open })
+    }
+
+    fn check(&self) -> Result<()> {
+        self.ask(CHECK)
+    }
+
+    /// The framework would refuse these as well, but does not say what is possible.
+    fn check_resources(&self, cpus: u32, memory_mib: u64) -> Result<()> {
+        let available = (memory_mib > SMALLEST_MAC_MIB)
+            .then(host_memory_mib)
+            .flatten();
+        compare_resources(cpus, memory_mib, "this Mac", available)
+    }
+
+    fn check_nesting(&self) -> Result<()> {
+        self.ask(CHECK_NESTING)
+    }
+
+    fn check_translator(&self) -> Result<()> {
+        self.ask(CHECK_TRANSLATOR)
+    }
+}
+
+/// Nothing if it cannot be found out. The framework has the last word then.
+fn host_memory_mib() -> Option<u64> {
+    let output = Command::new("/usr/sbin/sysctl")
+        .args(["-n", "hw.memsize"])
+        .output()
+        .ok()?;
+    let bytes: u64 = String::from_utf8(output.stdout).ok()?.trim().parse().ok()?;
+    Some(bytes >> 20)
+}
+
+fn check_socket(path: &Path) -> Result<()> {
+    let length = AsRef::<OsStr>::as_ref(path).as_bytes().len();
+    ensure!(
+        length <= MAX_SOCKET_PATH,
+        "this path is too long for a socket, {MAX_SOCKET_PATH} bytes are possible: {}",
+        path.display()
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hotdesk_vm::{Channel, Direction, Share};
+
+    fn machine() -> Machine {
+        Machine {
+            owner: "/run/lock".into(),
+            kernel: "/kernel".into(),
+            cmdline: String::new(),
+            cpus: 1,
+            memory_mib: 2048,
+            disks: Vec::new(),
+            channels: Vec::new(),
+            shares: Vec::new(),
+            clock_port: None,
+            nested: false,
+            translator: None,
+        }
+    }
+
+    fn command(machine: &Machine) -> Result<Launch> {
+        Mac::new("helper".into()).command(machine)
+    }
+
+    #[test]
+    fn a_folder_is_named_by_its_number() {
+        let share = |read_only| Share {
+            tag: "tag".into(),
+            folder: "/Users".into(),
+            read_only,
+        };
+        let shares = vec![share(false), share(true)];
+        let launch = command(&Machine {
+            shares,
+            ..machine()
+        });
+        let launch = launch.unwrap();
+        assert_eq!(launch.open.len(), 2);
+        let arguments = launch.command.get_args().map(ToOwned::to_owned);
+        let mut arguments = arguments.collect::<Vec<_>>().into_iter();
+        assert_eq!(arguments.next().unwrap(), RUN);
+        let found = read(arguments).unwrap().shares;
+        assert!(found.iter().all(|share| share.folder.starts_with("/.vol")));
+        assert_eq!([false, true], [found[0].read_only, found[1].read_only]);
+    }
+
+    #[test]
+    fn refuses_more_than_the_host_has() {
+        let error = command(&Machine {
+            cpus: 100_000,
+            ..machine()
+        });
+        let error = error.unwrap_err().to_string();
+        assert!(error.contains("100000 CPUs is not possible"), "{error}");
+    }
+
+    #[test]
+    fn refuses_a_path_that_is_too_long_for_a_socket() {
+        let with_socket = |length: usize| {
+            let channel = Channel {
+                direction: Direction::ToVm,
+                port: 22,
+                socket: format!("/{}", "a".repeat(length - 1)).into(),
+            };
+            command(&Machine {
+                channels: vec![channel],
+                ..machine()
+            })
+        };
+        assert!(with_socket(103).is_ok());
+        assert!(with_socket(104).is_err());
+    }
+}

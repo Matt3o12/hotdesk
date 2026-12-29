@@ -103,7 +103,7 @@ def manual(when):
 
 
 # The process that is the VM
-HYPERVISOR = "vfkit" if IS_MAC else "cloud-hypervisor"
+HYPERVISOR = "hotdesk-mac-vm" if IS_MAC else "cloud-hypervisor"
 
 # The first number of the version, or 0 on Linux
 MACOS = int(platform.mac_ver()[0].split(".")[0]) if IS_MAC else 0
@@ -115,6 +115,12 @@ elif MACOS < 26:
     WITHOUT_ROSETTA = "macOS 26 or newer"
 else:
     WITHOUT_ROSETTA = "softwareupdate --install-rosetta"
+
+WITHOUT_NESTING = (
+    "this Mac cannot run VMs inside of a VM. That needs an M3 chip or a newer one, and macOS 15 or newer"
+    if IS_MAC
+    else "Error: Nested virtualization requested but not supported"
+)
 
 # On Linux, the usual folder is /tmp, which belongs to the VM's system. On a Mac, this is the usual one of the user, also
 # if TMPDIR says something else: Claude Code sets it for its commands, and ignores every CLAUDE.md below its own
@@ -317,6 +323,15 @@ def processes(cache=CACHE):
         for line in lines.decode(errors="replace").splitlines()
         if f"{cache}/" in line
     ]
+
+
+def is_free(file):
+    """Whether nobody has locked it"""
+    try:
+        fcntl.flock(file, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    return True
 
 
 def runs(cache=CACHE):
@@ -836,6 +851,22 @@ class Ending(Test):
         killed.communicate(timeout=TIMEOUT)
         for pid in vm, *others:
             wait_until(lambda pid=pid: not Path("/proc", pid).exists(), "still there")
+        self.assertEqual(run("shell", "-c", "true").returncode, 0)
+
+    @only_on_macos
+    def test_no_vm_survives_a_killed_hotdesk(self):
+        killed = start("shell", "-c", "echo started; sleep 100")
+        self.assertEqual(killed.stdout.readline(), b"started\n")
+        (folder,) = runs()
+        # A part of macOS runs the VM, and it locks the disk. hotdesk relies on that to know when it can use the disk.
+        with (folder / "root.img").open() as disk:
+            with self.assertRaises(BlockingIOError):
+                fcntl.flock(disk, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            killed.kill()
+            killed.wait()
+            wait_until(lambda: not processes(), "still there")
+            wait_until(lambda: is_free(disk), "the VM is still there")
+        killed.communicate(timeout=TIMEOUT)
         self.assertEqual(run("shell", "-c", "true").returncode, 0)
 
     @only_on_linux
@@ -1486,7 +1517,9 @@ class Network(Test):
         )
         self.assertEqual(output, "failed\nfailed\n")
 
-    @manual("a change of how the proxy or the tunnel accepts and limits connections")
+    @manual(
+        "a change of how the proxy or the tunnel accepts and limits connections, or a new hypervisor"
+    )
     def test_too_many_connections_and_nonsense(self):
         # The second group goes around the limit in the VM. The session itself goes on, and once they
         # are gone, everything works again.
@@ -1704,8 +1737,8 @@ class ProjectTest(Test):
         tools = self.tools_without_hypervisor()
         original = Path(os.environ["HOTDESK_E2E_TOOLS"]) / HYPERVISOR
         (tools / HYPERVISOR).write_text(f"""#!/bin/sh
-            case " $* " in *" rosetta,"*)
-                echo "Error: rosetta is not installed" >&2
+            case "$1" in check-translator)
+                echo {shlex.quote(WITHOUT_ROSETTA)} >&2
                 exit 1
             esac
             exec {original} "$@"
@@ -1951,18 +1984,6 @@ class Folders(ProjectTest):
                 action(*arguments)
         if access == "rw":
             self.assertEqual((project / "sub/mine").read_text(), "changed")
-
-    @only_on_macos
-    def test_vfkit_without_support_for_read_only_folders_is_refused(self):
-        tools = self.tools_without_hypervisor()
-        (tools / "vfkit").symlink_to(os.environ["HOTDESK_E2E_PLAIN_VFKIT"])
-        env = environment(HOTDESK_TOOLS=tools)
-        project, other = self.folder("project"), self.folder("other")
-        # It works otherwise.
-        self.script("true", cwd=project, env=env)
-        self.assert_refused(
-            "readOnly", "--add-dir", f"{other}:ro", cwd=project, env=env
-        )
 
     def test_nested_folders_keep_their_own_access(self):
         outer = self.folder("outer")
@@ -8718,14 +8739,9 @@ class Doctor(ConfigurationTest):
         for tool in Path(os.environ["HOTDESK_E2E_TOOLS"]).iterdir():
             (tools / tool.name).symlink_to(tool)
         (tools / HYPERVISOR).unlink()
-        reason = (
-            "nested virtualization is not supported"
-            if IS_MAC
-            else "Nested virtualization requested but not supported"
-        )
         (tools / HYPERVISOR).write_text(f"""#!/bin/sh
-            [ "$1" != --version ] || exit 0
-            echo "Error: {reason}" >&2
+            case "$1" in --version | check) exit 0 ;; esac
+            echo "{WITHOUT_NESTING}" >&2
             exit 1
         """)
         (tools / HYPERVISOR).chmod(0o755)
@@ -8865,14 +8881,10 @@ class Kvm(ConfigurationTest):
         """The tools of hotdesk on a computer that cannot run VMs in a VM."""
         tools = self.tools_without_hypervisor()
         original = Path(os.environ["HOTDESK_E2E_TOOLS"]) / HYPERVISOR
-        option, message = (
-            ("--nested", "nested virtualization is not supported")
-            if IS_MAC
-            else ("nested=on", "Nested virtualization requested but not supported")
-        )
+        option = "check-nesting" if IS_MAC else "nested=on"
         (tools / HYPERVISOR).write_text(f"""#!/bin/sh
             case " $* " in *{option}*)
-                echo "Error: {message}" >&2
+                echo "{WITHOUT_NESTING}" >&2
                 exit 1
             esac
             exec {original} "$@"
@@ -9762,16 +9774,7 @@ class Sessions(SessionTest):
         killed.wait()
         who = f"the hotdesk of the session 'main-2' in {self.main} was killed"
         files = [("info", f"{who} or has crashed, and left files behind")]
-        if IS_MAC:
-            vm = [("warning", f"{who} or has crashed, but its VM still runs")]
-            self.assert_starts(self.sessions_in_doctor(), vm)
-            (pid,) = [
-                line.split()[0]
-                for line in processes(self.cache)
-                if HYPERVISOR in line and "/runs/2/" in line
-            ]
-            os.kill(int(pid), signal.SIGKILL)
-        # On Linux, the VM ends by itself, but it can take a moment.
+        # The VM ends by itself, but it can take a moment.
         wait_until(
             lambda: [kind for kind, _ in self.sessions_in_doctor()] == ["info"],
             "no hint",
@@ -9800,7 +9803,7 @@ class Sessions(SessionTest):
         process.kill()
         process.wait()
         self.assert_no_session()
-        # On Linux, the VM ends by itself, and doctor does not mention what is just changing.
+        # The VM ends by itself, and doctor does not mention what is just changing.
         wait_until(lambda: len(self.sessions_in_doctor()) == 1, "no hint")
         # Nothing was saved, and the next start removes the rest.
         result = run(
