@@ -1,7 +1,8 @@
 """End-to-end tests: run the real command, which starts real VMs.
 
 Start them with `nix run .#e2e`. Without arguments, several groups run at once, each in a process
-and a temporary folder of its own. `--smoke` only runs a few tests. Other arguments go to unittest,
+and a temporary folder of its own. `--smoke` only runs a few tests, and
+`--part 1/3` the first of three parts. Other arguments go to unittest,
 for example `-k signal`, and then everything runs one after the other. Those marked with `manual`
 only run if they are named. HOTDESK is the command to test. The temporary folder also serves as the
 home folder.
@@ -11752,8 +11753,9 @@ def run_group(name):
     return result, time.monotonic() - begin
 
 
-def run_groups():
-    """Runs everything except for manual tests, and returns the names of the groups that have failed."""
+def run_groups(part, parts):
+    """Runs everything except for manual tests, and returns the names of the groups that have failed. Computers can
+    share the work: each one runs another part, counted from 1."""
     names = [
         name
         for name, value in globals().items()
@@ -11763,6 +11765,7 @@ def run_groups():
         and name not in MANUAL
     ]
     names.sort(key=lambda name: name not in LONGEST)
+    names = names[part - 1 :: parts]
     failed = []
 
     def finish(name, result, seconds):
@@ -11819,8 +11822,13 @@ if __name__ == "__main__":
     try:
         if sys.argv[1:] == ["--smoke"]:
             sys.argv[1:] = SMOKE
-        if len(sys.argv) == 1:
-            failed = run_groups()
+        if len(sys.argv) == 1 or sys.argv[1] == "--part":
+            wanted = " ".join(sys.argv[2:]) if sys.argv[1:] else "1/1"
+            numbers = re.fullmatch(r"(\d+)/(\d+)", wanted)
+            part, parts = map(int, numbers.groups()) if numbers else (0, 0)
+            if not 1 <= part <= parts:
+                sys.exit(f"--part needs a value such as 1/3, not '{wanted}'")
+            failed = run_groups(part, parts)
             print("=== not run, because they are only worth it after some changes:")
             for name, when in MANUAL.items():
                 print(f"{name}: {when}")
