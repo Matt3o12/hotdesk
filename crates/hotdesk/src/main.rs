@@ -29,11 +29,12 @@ use std::{
     env,
     ffi::OsString,
     io::{Write, stdout},
+    path::Path,
     process::ExitCode,
     thread::{self, JoinHandle},
 };
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use clap::Parser;
 use hotdesk_config::{Config, Port};
 use hotdesk_folders::{Added, Folders, Request};
@@ -128,6 +129,7 @@ fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
     let config = &configuration.config;
     let (is_agent, command) = agent::command(configuration.built_in, program);
     let folders = folders(&configuration, &configuration.added, true, settings)?;
+    check_unchanged(&configuration.project().folder, &folders.project)?;
     mention(&folders);
     for message in configuration.notices(&|name| env::var_os(name)) {
         notice(message);
@@ -230,6 +232,19 @@ fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
         // Another hotdesk has cleaned up at the wrong moment.
         wish.refresh = false;
     }
+}
+
+/// Fails if the project is no longer the folder in the question about its files. The user may have thought about that for
+/// long, another session can write to the project, and what was accepted is only about that folder.
+fn check_unchanged(asked: &Path, project: &Path) -> Result<()> {
+    ensure!(
+        project == asked,
+        "the project has changed while hotdesk was starting: it was {}, and is {} now. No session was started. If you \
+         do not know why, check whether one of them was moved, or has lost or got a .git",
+        asked.display(),
+        project.display()
+    );
+    Ok(())
 }
 
 /// Asks the user about the files of the project if they are new. No setting in them has any effect before that.

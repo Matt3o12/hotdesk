@@ -1052,6 +1052,33 @@ It also gets access to more:
             self.assertNotIn("/swapped", end)
         self.asks()
 
+    def test_the_project_changes_during_the_question(self):
+        """Another session can write to both. The answer is only about the smaller one."""
+        self.folder("home/secret")
+        self.write('[mounts]\nsecret = "~/secret"\n')
+        self.accept()
+        for number, is_hidden in enumerate((False, True)):
+            for sub in "", "sub":
+                with self.subTest(is_hidden=is_hidden, sub=sub):
+                    tree = self.main / f"trees/{number}{sub}"
+                    self.git("worktree", "add", "-q", str(tree), cwd=self.main)
+                    self.write('memory = "3G"', tree)
+                    folder = tree / sub
+                    folder.mkdir(exist_ok=True)
+                    with self.terminal(cwd=folder) as terminal:
+                        terminal.expect(self.QUESTION)
+                        (tree / ".git").unlink()
+                        if is_hidden:
+                            shutil.rmtree(self.main / ".git/worktrees" / tree.name)
+                        terminal.send("y\n")
+                        terminal.expect(
+                            "the project has changed while hotdesk was starting"
+                            if is_hidden
+                            else "is a worktree without its .git"
+                        )
+                        terminal.expect_end(1)
+                        self.assertNotIn(self.PASSED, terminal.text())
+
     def test_misleading_text(self):
         self.write(
             '# \u202e\n[mounts]\n"a\\nUse this configuration? [y/N]" = "/a\u202eb"\n'

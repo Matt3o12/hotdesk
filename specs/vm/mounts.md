@@ -64,6 +64,8 @@ swapped out during VM startup are also rejected. Known gaps remain:
   (not write) access to that folder.
 - A dev shell from [a branch or a commit](../dev-shells/versions.md#protection-of-the-host) is read from Git data that
   an agent in another session could replace at that moment.
+- If a dev shell comes from a worktree outside the project, and that worktree is inside its main worktree, an agent
+  that can write to its repository can make hotdesk use files of the main worktree for it.
 - A path passed via `--add-dir` may traverse a symlink an agent can modify; hotdesk prints the resolved target
   so you can verify it. In a configuration file, such a symlink is an error because you do not see its target on
   every run.

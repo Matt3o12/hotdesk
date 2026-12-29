@@ -168,6 +168,14 @@ pub fn find(
     // If the whole home folder is in Git, nothing outside of this folder may get into a VM.
     let home = fs::canonicalize(home).unwrap_or_else(|_| home.to_owned());
     let root = project(&folder, &home);
+    // The project was found out earlier, maybe before a question. If it has become a part of another one since then,
+    // the VM would get the files of that one.
+    ensure!(
+        !folder.starts_with(current_project) || root.starts_with(current_project),
+        "the project of the dev shell has changed while hotdesk was starting: {} is a part of {} now",
+        current_project.display(),
+        root.display()
+    );
     // This can be a folder above the one that the user has named.
     let checked = check(root).context("cannot use the repository of the dev shell")?;
     ensure!(
@@ -591,6 +599,26 @@ mod tests {
         ] {
             let error = fixture.find(choice).unwrap_err().to_string();
             assert!(error.ends_with(reason), "{choice}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_project_that_became_a_part_of_another_one_is_refused() {
+        let mut fixture = fixture();
+        let outer = fixture.project.clone();
+        fixture.project = outer.join("inner");
+        fs::create_dir_all(fixture.project.join("shells")).unwrap();
+        for folder in ["", "shells"] {
+            fs::write(fixture.project.join(folder).join("flake.nix"), "").unwrap();
+        }
+        for choice in ["", "ci", "./shells"] {
+            assert!(fixture.find(choice).is_ok(), "{choice}");
+        }
+        // As if the one of the project was deleted
+        fs::create_dir_all(outer.join(".git/objects")).unwrap();
+        for choice in ["", "ci", "./shells"] {
+            let error = fixture.find(choice).unwrap_err().to_string();
+            assert!(error.contains("is a part of"), "{choice}: {error}");
         }
     }
 
