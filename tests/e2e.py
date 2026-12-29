@@ -110,6 +110,14 @@ def manual(when):
 # The process that is the VM
 HYPERVISOR = "hotdesk-mac-vm" if IS_MAC else "cloud-hypervisor"
 
+# For the helper of Linux, as on a system on which normal users cannot mount folders in a view of their own
+ONLY_A_FEW = r"""
+    case $1 in check-group)
+        printf 'Error: not allowed\n\nCaused by:\n    No space left on device (os error 28)\n' >&2
+        exit 1
+    esac
+"""
+
 # The first number of the version, or 0 on Linux
 MACOS = int(platform.mac_ver()[0].split(".")[0]) if IS_MAC else 0
 
@@ -865,19 +873,6 @@ class Ending(Test):
         live.stdin.close()
         self.assertEqual(live.wait(timeout=TIMEOUT), 0)
 
-    @only_on_linux
-    def test_nothing_survives_a_killed_hotdesk(self):
-        killed = start("shell", "-c", "echo started; sleep 100")
-        self.assertEqual(killed.stdout.readline(), b"started\n")
-        vm, *others = vm_processes()
-        # Two for each folder
-        self.assertEqual(len(others), 4)
-        killed.kill()
-        killed.communicate(timeout=TIMEOUT)
-        for pid in vm, *others:
-            wait_until(lambda pid=pid: not Path("/proc", pid).exists(), "still there")
-        self.assertEqual(run("shell", "-c", "true").returncode, 0)
-
     @only_on_macos
     def test_no_vm_survives_a_killed_hotdesk(self):
         killed = start("shell", "-c", "echo started; sleep 100")
@@ -893,18 +888,6 @@ class Ending(Test):
             wait_until(lambda: is_free(disk), "the VM is still there")
         killed.communicate(timeout=TIMEOUT)
         self.assertEqual(run("shell", "-c", "true").returncode, 0)
-
-    @only_on_linux
-    def test_a_folder_that_is_no_longer_shared_ends_the_session(self):
-        session = start("shell", "-c", "echo started; sleep 100")
-        self.assertEqual(session.stdout.readline(), b"started\n")
-        *_, virtiofsd = vm_processes()
-        os.kill(int(virtiofsd), signal.SIGKILL)
-        _, errors = session.communicate(timeout=TIMEOUT)
-        self.assertEqual(session.returncode, 1)
-        self.assertRegex(
-            errors.decode(), "the program that shares /.+ with the VM has failed"
-        )
 
     def test_reused_process_id(self):
         # This process has the ID that a VM had whose hotdesk was killed.
@@ -1726,6 +1709,19 @@ class ProjectTest(Test):
                 (tools / tool.name).symlink_to(tool)
         return tools
 
+    def tools_after(self, scripts):
+        """Tools that run a script for the shell first, by the name of the program."""
+        tools = self.tools_without_hypervisor()
+        for name in {HYPERVISOR, *scripts}:
+            original = (Path(os.environ["HOTDESK_E2E_TOOLS"]) / name).resolve()
+            (tools / name).unlink(missing_ok=True)
+            (tools / name).write_text(
+                f'#!/bin/sh\n{scripts.get(name, "")}\nexec {original} "$@"\n'
+            )
+            (tools / name).chmod(0o755)
+        self.addCleanup(shutil.rmtree, tools, ignore_errors=True)
+        return tools
+
     def tools_with_a_stuck_vm(self):
         """Tools whose VMs seem to survive when they are killed, and a function that ends what is left of them.
 
@@ -1790,11 +1786,64 @@ class ProjectTest(Test):
         self.git("commit", "-q", "-m", "first", cwd=folder)
         return folder
 
+    def many_worktrees(self, main, count):
+        """As Git would create them, but much faster"""
+        for number in range(count):
+            folder = self.folder(f"trees/{number}")
+            entry = main / f".git/worktrees/{number}"
+            entry.mkdir(parents=True)
+            (entry / "gitdir").write_text(f"{folder}/.git\n")
+            (entry / "commondir").write_text("../..\n")
+            (entry / "HEAD").write_text("ref: refs/heads/main\n")
+            (folder / ".git").write_text(f"gitdir: {entry}\n")
+
     def worktree(self, repository, name):
         folder = self.root / name
         branch = name.replace("/", "-")
         self.git("worktree", "add", "-q", "-b", branch, folder, cwd=repository)
         return folder
+
+
+class SharingProcesses(ProjectTest):
+    """On Linux, a process shares each folder with the VM, and one shares all other worktrees."""
+
+    def setUp(self):
+        super().setUp()
+        self.main = self.repository()
+        self.worktree(self.main, "other")
+
+    def start(self):
+        session = start("shell", "-c", "echo started; sleep 100", cwd=self.main)
+        self.assertEqual(session.stdout.readline(), b"started\n")
+        return session
+
+    @only_on_linux
+    def test_nothing_survives_a_killed_hotdesk(self):
+        killed = self.start()
+        vm, *others = vm_processes()
+        # Two for each device
+        self.assertEqual(len(others), 6)
+        killed.kill()
+        killed.communicate(timeout=TIMEOUT)
+        for pid in vm, *others:
+            wait_until(lambda pid=pid: not Path("/proc", pid).exists(), "still there")
+        self.assertEqual(run("shell", "-c", "true").returncode, 0)
+
+    @only_on_linux
+    def test_folders_that_are_no_longer_shared_end_the_session(self):
+        for is_group, name in (False, "/.+"), (True, "the other worktrees"):
+            with self.subTest(name):
+                session = self.start()
+                for watcher in vm_processes()[1:4]:
+                    arguments = Path("/proc", watcher, "cmdline").read_bytes()
+                    if (b"group" in arguments.split(b"\0")) == is_group:
+                        break
+                command = ["pgrep", "-P", watcher]
+                os.kill(int(subprocess.check_output(command)), signal.SIGKILL)
+                _, errors = session.communicate(timeout=TIMEOUT)
+                self.assertEqual(session.returncode, 1)
+                message = f"the program that shares {name} with the VM has failed"
+                self.assertRegex(errors.decode(), message)
 
 
 class Folders(ProjectTest):
@@ -1832,8 +1881,8 @@ class Folders(ProjectTest):
             cwd=project,
         )
 
-    # What root in the VM can try. $1 is the folder. Nothing may succeed.
-    ATTACK = """
+    # What root in the VM can try with the folder $1 and what is in it. Nothing may succeed.
+    TRY = """
         cd /
         attack() {
             for command in 'echo x > "$0/file"' 'echo x >> "$0/file"' 'touch "$0/new"' \
@@ -1844,7 +1893,11 @@ class Folders(ProjectTest):
                 ! sh -c "$command" "$1" 2> /dev/null || echo "succeeded: $command in $1"
             done
         }
-        tag=$(awk -v ORS= '$3 == "virtiofs" && $4 ~ /^ro/ { print $1 }' /proc/mounts)
+    """
+
+    # The same if the folder is a device of its own
+    ATTACK = f"""{TRY}
+        tag=$(awk -v ORS= '$3 == "virtiofs" && $4 ~ /^ro/ {{ print $1 }}' /proc/mounts)
         attack "$1"
         mount -o remount,rw "$1"
         attack "$1"
@@ -2009,6 +2062,96 @@ class Folders(ProjectTest):
                 action(*arguments)
         if access == "rw":
             self.assertEqual((project / "sub/mine").read_text(), "changed")
+
+    def check_mounts(self, vm, top):
+        """In the view of virtiofsd, which this VM has started through two others"""
+        pid = str(vm)
+        for _ in range(3):
+            pid = subprocess.check_output(["pgrep", "-P", pid], text=True).strip()
+        self.assertIn("virtiofsd", Path("/proc", pid, "comm").read_text())
+        mounts = Path("/proc", pid, "mountinfo").read_text().splitlines()
+        top = str(top).replace(" ", r"\040")
+        inside = [mount.split() for mount in mounts]
+        inside = [mount for mount in inside if f"{mount[4]}/".startswith(f"{top}/")]
+        # Itself, and the two folders
+        self.assertEqual(len(inside), 3, mounts)
+        for mount in inside:
+            self.assertIn("ro", mount[5].split(","), mount)
+        # Nothing gets from there to the system.
+        self.assertNotIn(" shared:", "\n".join(mounts))
+
+    @only_on_linux
+    def test_root_in_the_vm_cannot_leave_or_change_worktrees(self):
+        home = self.folder("home")
+        top = home / "run"
+        top.mkdir()
+        (top / "disk").write_text("private")
+        for name in "0", "1":
+            (home / name / "sub").mkdir(parents=True)
+            (home / name / "file").write_text(name)
+        (home / "secret").write_text("secret")
+        before = {p: p.stat().st_mtime_ns for p in home.rglob("*")}
+        tools, path = Path(os.environ["HOTDESK_E2E_TOOLS"]), ROOT / "group.sock"
+        script = """
+            exec 7< "$3" 8< "$4"
+            "$1/hotdesk-start-vm" vm $$ "$1/virtiofsd" "$2" "$5" group 0 /proc/$$/fd/7 7 /proc/$$/fd/8 \\
+                -- sleep 100 &
+            wait
+        """
+        folders = home / "0", home / "1", top
+        vm = subprocess.Popen(
+            ["bash", "-c", script, "bash", tools, path, *folders],
+            stderr=subprocess.DEVNULL,
+        )
+        self.addCleanup(vm.wait)
+        self.addCleanup(vm.kill)
+        client = Virtiofs(path)
+        self.addCleanup(client.close)
+        one = client.lookup("0")
+        file = client.lookup("file", one)
+        self.assertEqual(client.read(file), b"0")
+        self.assertEqual(client.read(client.lookup("file", client.lookup("7"))), b"1")
+        self.check_mounts(vm.pid, top)
+        for name, *arguments in (
+            *(
+                ("lookup", name)
+                for name in ("1", "disk", "../secret", "0/../../secret")
+            ),
+            *(
+                ("lookup", name, one)
+                for name in ("../secret", "../../secret", str(home / "secret"), "../7")
+            ),
+            ("write", file, b"changed"),
+            ("create", "new"),
+            ("mkdir", "new"),
+            ("mkdir", "0/new"),
+            ("mkdir", str(home / "new")),
+            ("rmdir", "0"),
+            ("rmdir", "0/sub"),
+            ("unlink", "0/file"),
+            ("unlink", str(home / "secret")),
+            ("rename", "file", "new", one, one),
+            ("rename", "../secret", "stolen", one, one),
+            ("link", file, "new"),
+            ("symlink", "new", "evil"),
+            ("mknod", "0/new", 0o100644),
+        ):
+            with (
+                self.subTest(name=name, arguments=arguments),
+                self.assertRaises(OSError),
+            ):
+                getattr(client, name)(*arguments)
+        # Outside, there is nothing to read, however far up somebody goes.
+        node = client.lookup("sub", one)
+        for _ in range(12):
+            node = client.lookup("..", node)
+            for path in "secret", "run/disk", "home/secret", str(home / "secret")[1:]:
+                with self.assertRaises(OSError):
+                    found = node
+                    for part in path.split("/"):
+                        found = client.lookup(part, found)
+                    client.read(found)
+        self.assertEqual({p: p.stat().st_mtime_ns for p in home.rglob("*")}, before)
 
     def test_nested_folders_keep_their_own_access(self):
         outer = self.folder("outer")
@@ -2218,19 +2361,159 @@ class GitTest(ProjectTest):
         project = self.worktree(main, "project")
         self.worktree(main, "main/nested")
         self.worktree(main, "project/inside")
-        # More than are mounted
-        for number in range(12):
-            self.worktree(main, f"many/{number}")
+        many = [self.worktree(main, f"many/{number}") for number in range(12)]
         registered = self.git("worktree", "list", cwd=main)
-        for folder in project, main:
-            with self.subTest(folder.name):
-                command = "git worktree prune -v && git gc -q && git worktree list"
-                result = run("shell", "-c", command, cwd=folder)
-                self.assertEqual(result.returncode, 0)
-                self.assertIn(b"other worktrees cannot be read", result.stderr)
-                self.assertEqual(len(result.stdout.splitlines()), 16)
+        script = """
+            git worktree prune -v; git gc -q; git worktree list
+            for folder; do cat "$folder/file"; done
+        """
+        settings = self.root / "settings.toml"
+        settings.write_text("[git]\nother-worktrees = false\n")
+        hidden = environment(HOTDESK_PROJECT_CONFIG=settings)
+        for folder, env, contents in (
+            (project, None, ["first"] * 12),
+            (main, None, ["first"] * 12),
+            (project, hidden, []),
+        ):
+            with self.subTest(folder.name, contents=contents):
+                result = run("shell", "-c", script, "sh", *many, cwd=folder, env=env)
+                self.assertNotIn(b"hotdesk:", result.stderr)
+                lines = result.stdout.decode().splitlines()
+                self.assertEqual(lines[16:], contents)
                 self.assertEqual(self.git("worktree", "list", cwd=main), registered)
                 self.git("fsck", "--strict", cwd=main)
+
+    def test_worktrees_that_are_replaced_during_the_start(self):
+        """An agent could do that in a VM that already runs."""
+        main = self.repository("trees/main")
+        other = self.worktree(main, "trees/other")
+        secret = self.folder("trees/secret")
+        (secret / "file").write_text("secret\n")
+        parent, moved = shlex.quote(str(main.parent)), main.parent / "moved"
+        # Only once
+        change = (
+            f"(cd {parent}; [ -e moved ] || {{ mv other moved; ln -s secret other; }})"
+        )
+        # hotdesk looks for this after it has found the worktrees, and before it opens them.
+        before = {"git": f'case "$*" in *excludesfile*) {change} ;; esac'}
+        # It holds them open by then.
+        program, task = (HYPERVISOR, "run") if IS_MAC else ("hotdesk-start-vm", "vm")
+        after = {program: f"case $1 in {task}) {change} ;; esac"}
+        for name, scripts, output in (
+            ("before", before, b""),
+            ("after", after, b"first\n"),
+        ):
+            with self.subTest(name):
+                tools = self.tools_after(scripts)
+                env = environment(HOTDESK_TOOLS=tools)
+                result = run(
+                    "shell", "-c", 'cat "$1/file"', "sh", other, cwd=main, env=env
+                )
+                shutil.rmtree(tools)
+                self.assertEqual(result.stdout, output, result.stderr)
+                message = f"cannot open {other}. If it was just removed or replaced"
+                self.assertEqual(message in result.stderr.decode(), name == "before")
+                self.assertEqual(result.returncode == 0, name == "after")
+                other.unlink()
+                moved.rename(other)
+
+    @only_on_linux
+    def test_a_system_that_allows_only_a_few_worktrees(self):
+        main = self.repository()
+        for number in range(12):
+            self.worktree(main, f"trees/{number}")
+        tools = self.tools_after({"hotdesk-start-vm": ONLY_A_FEW})
+        script = """
+            grep -c /trees/ /proc/mounts
+            for folder in ../trees/*/file; do
+                if sudo touch "${folder%/*}/new" 2> /dev/null; then echo written; fi
+            done
+            git worktree prune; git worktree list | wc -l
+        """
+        env = environment(HOTDESK_TOOLS=tools)
+        result = run("shell", "-ec", script, cwd=main, env=env)
+        self.assertEqual(result.stdout.split(), [b"10", b"13"], result.stderr)
+        self.assertIn(b"2 other worktrees cannot be read", result.stderr)
+
+    def test_root_cannot_leave_or_change_the_worktrees(self):
+        main = self.repository()
+        other = self.worktree(main, "other")
+        (other / "empty").mkdir()
+        (self.root / "secret").write_text("secret")
+
+        def files():
+            found = self.snapshot().items()
+            return {name: file for name, file in found if name.startswith("other")}
+
+        before = files()
+        script = """
+            attack "$1"
+            mount -o remount,rw "$1"
+            attack "$1"
+            # Otherwise, Linux shows one of them again instead of the device.
+            umount -R "$1" "$2"
+            mount -t virtiofs -o rw together /mnt
+            # Under their positions among all mounts
+            ls -A /mnt
+            attack /mnt/2
+            cat /mnt/secret /mnt/../secret /mnt/2/../secret /mnt/2/../../secret 2> /dev/null || true
+            # Was in one of them. At the end, the VM stores what is in there.
+            mkdir -p "$2/.git"
+        """
+        output = self.script(
+            'sudo sh -c "$1" sh "$2" "$3"',
+            Folders.TRY + script,
+            *(other, main),
+            cwd=self.worktree(main, "project"),
+        )
+        self.assertEqual(output, "0\n2\n")
+        self.assertEqual(files(), before)
+
+    @manual("a change of how worktrees are shared, or of what shares them")
+    def test_as_many_worktrees_as_possible(self):
+        main = self.repository()
+        trees = [self.worktree(main, f"trees/{number}") for number in range(200)]
+        for number, tree in enumerate(trees):
+            (tree / "file").write_text(f"{number}\n")
+        script = """
+            for folder; do
+                cat "$folder/file"
+                if sudo touch "$folder/new" 2> /dev/null; then echo written; fi
+                if sudo touch "$folder/file" 2> /dev/null; then echo touched; fi
+            done
+            git worktree prune -v; git gc -q; git worktree list | wc -l
+        """
+        output = self.script(script, *trees, cwd=main)
+        self.assertEqual(output.split(), [*map(str, range(200)), "201"])
+        self.git("fsck", "--strict", cwd=main)
+        self.assertEqual(self.git("status", "--short", cwd=trees[-1]), "M file")
+
+    def test_two_sessions_at_once(self):
+        """Each of them is a worktree of the other."""
+        main = self.repository()
+        one, two = self.worktree(main, "one"), self.worktree(main, "two")
+        script = """
+            echo ready; read -r _
+            cat "$1/new"
+            if sudo touch "$1/file" 2> /dev/null; then echo written; fi
+            git worktree prune
+        """
+        sessions = []
+        for folder, other in (one, two), (two, one):
+            process = start(
+                "shell",
+                "-ec",
+                f"echo {folder.name} > new; {script}",
+                "sh",
+                other,
+                cwd=folder,
+            )
+            sessions.append(process)
+        for process in sessions:
+            self.assertEqual(process.stdout.readline(), b"ready\n")
+        outputs = [process.communicate(b"\n", timeout=TIMEOUT) for process in sessions]
+        self.assertEqual(outputs, [(b"two\n", b""), (b"one\n", b"")])
+        self.assertEqual(len(self.git("worktree", "list", cwd=main).splitlines()), 3)
 
     def test_identities_and_ignored_files(self):
         project, own, included, main = (
@@ -2509,19 +2792,17 @@ class GitTest(ProjectTest):
 
     def test_very_many_worktrees(self):
         main = self.repository()
-        # As Git would create them, but much faster
-        for number in range(1300):
-            folder = self.folder(f"trees/{number}")
-            entry = main / f".git/worktrees/{number}"
-            entry.mkdir(parents=True)
-            (entry / "gitdir").write_text(f"{folder}/.git\n")
-            (entry / "commondir").write_text("../..\n")
-            (entry / "HEAD").write_text("ref: refs/heads/main\n")
-            (folder / ".git").write_text(f"gitdir: {entry}\n")
+        self.many_worktrees(main, 1300)
         begin = time.monotonic()
-        result = run("shell", "-c", "git worktree prune; ls .git/worktrees", cwd=main)
-        self.assertEqual(len(result.stdout.splitlines()), 1300, result.stderr)
+        script = """
+            git worktree prune; ls .git/worktrees | wc -l
+            grep -c /trees/ /proc/mounts
+            ls -d ../trees/*/.git | wc -l
+        """
+        result = run("shell", "-c", script, cwd=main)
+        self.assertEqual(result.stdout.split(), [b"1300", b"200", b"1300"])
         self.assertLess(time.monotonic() - begin, 10)
+        self.assertIn(b"1100 other worktrees cannot be read", result.stderr)
 
     def test_a_submodule_is_a_project_of_its_own(self):
         source = self.repository("source")
@@ -8673,8 +8954,7 @@ class Doctor(ConfigurationTest):
 
     def test_too_many_worktrees(self):
         (self.home / ".claude").mkdir()
-        for number in range(12):
-            self.worktree(self.main, f"worktree-{number}")
+        self.many_worktrees(self.main, 202)
         found = self.doctor("doctor", status=0)
         self.expect(found["warning"], "2 other worktrees cannot be read in the VM")
 
@@ -8930,6 +9210,24 @@ class Doctor(ConfigurationTest):
                 self.assertEqual(tuple(map(len, kinds)), counts)
                 (text,) = [text for kind in kinds for text in kind]
                 self.assertIn(WITHOUT_ROSETTA, text)
+
+    @only_on_linux
+    def test_a_system_that_allows_only_a_few_worktrees(self):
+        tools = self.tools_after({"hotdesk-start-vm": ONLY_A_FEW})
+        text = (
+            "folders: only 10 other worktrees of a project can be mounted: not allowed"
+        )
+        for count, kind in (0, "info"), (10, "info"), (11, "warning"):
+            with self.subTest(count):
+                for number in range(len(list(self.root.glob("trees/*"))), count):
+                    self.worktree(self.main, f"trees/{number}")
+                found = self.doctor("doctor", status=0, HOTDESK_TOOLS=tools)
+                self.assertEqual(found[kind].count(text), 1, found)
+                self.assertNotIn("Caused by", str(found))
+                is_missing = "1 other worktrees cannot be read" in str(found)
+                self.assertEqual(is_missing, kind == "warning")
+        found = self.doctor("doctor", status=0)
+        self.assertNotIn("only 10", str(found))
 
     def test_only_the_contents_of_a_file(self):
         self.file.write_text("""

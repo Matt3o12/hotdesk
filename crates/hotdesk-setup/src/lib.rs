@@ -6,18 +6,21 @@ use std::{
     collections::BTreeSet,
     ffi::{OsStr, OsString},
     iter,
-    os::unix::ffi::OsStringExt,
+    os::unix::ffi::{OsStrExt, OsStringExt},
     path::Path,
     time::Duration,
 };
 
-use hotdesk_rules::{Access, Finish, HOME, Kept, Plan, USER};
+use hotdesk_rules::{Access, Finish, HOME, Kept, Mount, Plan, USER};
 use hotdesk_ssh::quote;
 
 /// The name of a mount for the VM and the platform. It depends on the position in the plan.
 pub fn tag(position: usize) -> String {
     format!("share-{position}")
 }
+
+/// The device with all mounts in [`Plan::together`]. Each folder is in there under its position in the plan.
+pub const TOGETHER: &str = "together";
 
 /// Exists in the VM once it is ready, and belongs to root.
 const SCRIPT: &str = "/run/hotdesk/setup";
@@ -41,6 +44,8 @@ pub fn cache_disk(position: usize) -> String {
 /// A function for both scripts
 const KEEP_ONLY: &str = include_str!("keep-only.sh");
 const MOUNT_CACHES: &str = include_str!("mount-caches.sh");
+
+const OPEN_TOGETHER: &str = include_str!("open-together.sh");
 
 /// `mkdir` gets this many folders at once. All arguments together must not be too long.
 const FOLDERS_AT_ONCE: usize = 500;
@@ -140,18 +145,7 @@ fn script(plan: &Plan) -> (OsString, Vec<u8>) {
         script.0.push("ln -s -- ");
         script.line(&[link.destination.as_os_str(), path]);
     }
-    for (position, mount) in plan.mounts.iter().enumerate() {
-        // The host decides about the access. This only makes the VM say so in advance.
-        let access = match mount.access {
-            Access::Writable => "rw",
-            Access::ReadOnly | Access::Readable | Access::Optional => "ro",
-        };
-        let tag = tag(position);
-        script
-            .0
-            .push(format!("mount -t virtiofs -o {access} {tag} "));
-        script.line(&[mount.target.as_os_str()]);
-    }
+    script.mount(plan);
     for (file, cover) in covering {
         script.0.push("mount --bind -- ");
         script.line(&[cover.as_os_str(), file.target.as_os_str()]);
@@ -247,6 +241,19 @@ impl Saved {
     }
 }
 
+/// A path as a table of mounts needs it, with numbers for everything that has a meaning there.
+fn table_field(path: &Path) -> OsString {
+    let mut field = Vec::new();
+    for byte in path.as_os_str().as_bytes() {
+        if byte.is_ascii_whitespace() || b"\\#\"'\x0b".contains(byte) {
+            field.extend(format!("\\{byte:03o}").bytes());
+        } else {
+            field.push(*byte);
+        }
+    }
+    OsString::from_vec(field)
+}
+
 struct Script(OsString);
 
 impl Script {
@@ -257,6 +264,30 @@ impl Script {
             self.0.push(" ");
         }
         self.0.push("\n");
+    }
+
+    /// All folders of the host
+    fn mount(&mut self, plan: &Plan) {
+        let mut together = plan.together().peekable();
+        if together.peek().is_some() {
+            self.0.push(OPEN_TOGETHER);
+            for (position, Mount { target, .. }) in together {
+                self.0.push(format!("add_folder {position} "));
+                self.line(&[&table_field(target)]);
+            }
+            self.0.push("show_folders\n");
+        }
+        for (position, mount) in plan.apart() {
+            // The host decides about the access. This only makes the VM say so in advance.
+            let access = if mount.access == Access::Writable {
+                "rw"
+            } else {
+                "ro"
+            };
+            let tag = tag(position);
+            self.0.push(format!("mount -t virtiofs -o {access} {tag} "));
+            self.line(&[mount.target.as_os_str()]);
+        }
     }
 
     /// Comes after everything else, because a cache can be in a shared folder.
@@ -325,7 +356,7 @@ impl Script {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hotdesk_rules::{Cache, File, Link, Mount, ServiceData};
+    use hotdesk_rules::{Cache, File, Link, ServiceData};
 
     fn lines(plan: &Plan) -> Vec<String> {
         let script = script(plan).0.into_string().unwrap();
@@ -372,6 +403,28 @@ mod tests {
             .map(|finish| finish.is_needed)
             .collect();
         assert_eq!(needed, ["true", "[ -e a ]"]);
+    }
+
+    #[test]
+    fn folders_on_one_device_come_first() {
+        let plan = Plan {
+            mounts: vec![
+                Mount::same_path(Path::new("/a b\\"), Access::Optional { together: true }),
+                Mount::same_path(Path::new("/a b\\/project"), Access::Writable),
+            ],
+            ..Plan::default()
+        };
+        let lines = lines(&plan);
+        assert_eq!(lines[0], r"mkdir -p -- '/a b\' ");
+        let end = lines.iter().rposition(|line| line == "}").unwrap() + 1;
+        assert_eq!(
+            lines[end..],
+            [
+                r"add_folder 0 '/a\040b\134' ",
+                "show_folders",
+                r"mount -t virtiofs -o rw share-1 '/a b\/project' ",
+            ]
+        );
     }
 
     #[test]

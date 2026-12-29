@@ -134,6 +134,10 @@ pub struct Folders {
     own_states: PathBuf,
 }
 
+fn is_together(mount: &Mount) -> bool {
+    mount.access == Access::Optional { together: true }
+}
+
 fn writable(rules: &[Rule]) -> Vec<&Path> {
     let sources = rules.iter().filter_map(|rule| match rule {
         Rule::Mount(Mount {
@@ -317,16 +321,7 @@ fn find_for(
         .chain(worktrees.folders.iter().cloned())
         .collect();
         for folder in worktrees.folders {
-            if limits.check(&folder).is_err() {
-                continue;
-            }
-            if request.other_worktrees {
-                found.mount(&folder, Access::Optional);
-            }
-            // Enough for Git to know that it still exists. The main one contains the shared Git folder.
-            if !repository.common_dir.starts_with(&folder) {
-                found.rules.push(Rule::Placeholder(folder.join(".git")));
-            }
+            found.other_worktree(&folder, &repository, request.other_worktrees);
         }
         found.repositories.push(repository);
     }
@@ -422,6 +417,23 @@ fn resolve(folders: &[Added], limits: &Limits, warnings: &mut Vec<String>) -> Re
 }
 
 impl Folders {
+    /// Whether the VM should see other worktrees.
+    pub fn has_other_worktrees(&self) -> bool {
+        let mut rules = self.rules.iter();
+        rules.any(|rule| matches!(rule, Rule::Mount(mount) if is_together(mount)))
+    }
+
+    /// For a system that cannot share all other worktrees together. The VM gets only a few then.
+    pub fn share_worktrees_apart(&mut self) {
+        for rule in &mut self.rules {
+            if let Rule::Mount(mount) = rule
+                && is_together(mount)
+            {
+                mount.access = Access::Optional { together: false };
+            }
+        }
+    }
+
     /// Fails if a VM could change this file, which decides what the next one gets, or create it if it does not
     /// exist. That includes the VMs of other sessions in the same repository. `state` is another folder that
     /// the VM can write to, if there is one.
@@ -570,6 +582,28 @@ impl Folders {
     fn mount(&mut self, folder: &Path, access: Access) {
         self.rules
             .push(Rule::Mount(Mount::same_path(folder, access)));
+    }
+
+    fn other_worktree(&mut self, folder: &Path, repository: &Repository, is_visible: bool) {
+        // Git never forgets the main one, which contains the shared Git folder.
+        let is_main = repository.common_dir.starts_with(folder);
+        if let Err(error) = self.limits.check(folder) {
+            if !is_main {
+                self.warnings.push(format!(
+                    "do not run `git worktree prune` in the VM. Git would forget the worktree {}, which the VM cannot \
+                     see: {error:#}",
+                    folder.display()
+                ));
+            }
+            return;
+        }
+        if is_visible {
+            self.mount(folder, Access::Optional { together: true });
+        }
+        // Enough for Git to know that it still exists
+        if !is_main {
+            self.rules.push(Rule::Placeholder(folder.join(".git")));
+        }
     }
 
     fn link(&mut self, aliases: Vec<Alias>) {
@@ -1170,6 +1204,25 @@ mod tests {
                 expected,
                 "{current} {added:?}"
             );
+        }
+    }
+
+    #[test]
+    fn a_worktree_that_no_vm_may_see_is_named() {
+        let host = Host::new();
+        let own = host.path(".cache/hotdesk/tree");
+        fs::create_dir_all(own.parent().unwrap()).unwrap();
+        fs::rename(host.path("tree"), &own).unwrap();
+        let entry = host.path("main/.git/worktrees/tree/gitdir");
+        fs::write(entry, own.join(".git").to_str().unwrap()).unwrap();
+        for other_worktrees in [true, false] {
+            let folders = host.find("main", &[], other_worktrees).unwrap();
+            let [warning] = folders.warnings.as_slice() else {
+                panic!("{:?}", folders.warnings);
+            };
+            assert!(warning.contains(own.to_str().unwrap()), "{warning}");
+            let plan = Plan::new(folders.rules).unwrap();
+            assert_eq!((plan.mounts.len(), plan.files.len()), (1, 0));
         }
     }
 

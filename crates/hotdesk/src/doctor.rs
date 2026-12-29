@@ -23,7 +23,7 @@ use hotdesk_dev_shell::{Choice, Found, unknown};
 use hotdesk_folders::{Added, AddedError, Folders};
 use hotdesk_notice::printable;
 use hotdesk_projects::Groups;
-use hotdesk_rules::{Plan, Rule};
+use hotdesk_rules::{MAX_APART, Plan, Rule};
 use hotdesk_running::Session as Running;
 use hotdesk_session::{Oddity, check_memory, oddities};
 use hotdesk_state_files::Kept;
@@ -743,8 +743,17 @@ impl Session<'_> {
             login,
             ..
         } = planned;
-        if let Err(error) = check_devices(plan.mounts.len(), plan.kept().len() + agent::DISKS) {
+        if let Err(error) = check_devices(plan.devices(), plan.kept().len() + agent::DISKS) {
             report.problem("folders", &error);
+        }
+        if let Err(error) = self.settings.backend.check_groups() {
+            let text =
+                format!("only {MAX_APART} other worktrees of a project can be mounted: {error:#}");
+            if plan.left_out.is_empty() {
+                report.hint_once("folders", &text);
+            } else {
+                report.add(Status::Warning, "folders", text);
+            }
         }
         report.warnings(topic, warnings);
         // The dev shell can have the programs that are missing. Nobody knows before it is prepared.

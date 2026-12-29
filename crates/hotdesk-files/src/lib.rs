@@ -211,7 +211,10 @@ mod tests {
     #[test]
     fn nothing_that_exists_is_replaced() {
         let others = [
-            Rule::Mount(Mount::same_path(Path::new("/p"), Access::Optional)),
+            Rule::Mount(Mount::same_path(
+                Path::new("/p"),
+                Access::Optional { together: true },
+            )),
             Rule::File(Copied::new("/home/agent/.a/file", "")),
             Rule::Link(Link {
                 path: "/home/agent/link".into(),

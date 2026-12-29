@@ -13,10 +13,37 @@ user.
 A session starts in the current working directory and mounts the entire Git worktree containing it, with write
 access to both the working tree and its Git metadata.
 
-Other worktrees of the same repository are mounted read-only so the agent can inspect other branches and Git
-does not treat them as missing. Note that this exposes Git-ignored files in those worktrees as well (such as
-`.env`). Set `other-worktrees = false` under [`[git]`](../host-configuration/git.md) to hide them. If a
-repository has very many worktrees, only the most recently used ones are mounted.
+### Other worktrees
+
+hotdesk also mounts the repository's other worktrees read-only so Git does not lose track of them. When Git
+cannot see a worktree's folder, it assumes you deleted it. Agents often create a temporary worktree (for
+example, `git worktree add /tmp/experiment`) and run `git worktree prune` afterwards—which causes Git to drop
+**every worktree it cannot see** unless it is locked. Because the VM works on the same repository, that
+affects the host too: the folder stays on disk, but Git no longer recognizes it as a worktree. Your files and
+branches remain intact, though anything staged is lost, and commits not on a branch can be lost as well.
+`git gc` would do the same to worktrees that have not been used for three months, so hotdesk turns that off in the VM.
+
+As a result, the agent can read everything in your other worktrees, including uncommitted changes and
+Git-ignored files such as `.env`. To hide them, set `other-worktrees = false` under
+[`[git]`](../host-configuration/git.md). The agent can still see all branches and commits, since they live in the
+shared repository.
+
+hotdesk mounts up to 200 other worktrees, or 10 on a Linux host that
+[restricts mounting many worktrees](platforms.md#many-worktrees). If a repository has more, it mounts the most
+recently used ones and warns you.
+
+`git worktree prune` leaves hidden worktrees and those beyond the limit alone as well, because hotdesk puts an empty
+`.git` file in their place. Some worktrees are not protected, so run `git worktree prune` on the host and not in the
+VM if you have any of them:
+
+- **Added or moved during a session:** the VM only sees them in the next session.
+- **In a place that no VM may see**, such as `/tmp` on Linux: hotdesk warns you about them.
+
+Worktrees inside the project folder are part of it: the agent can change them, and `other-worktrees = false` does not
+hide them.
+
+If a worktree is deleted or replaced while hotdesk starts, the start fails. Start hotdesk again. This can also happen
+while a dev shell is being prepared.
 
 ## Other folders
 
@@ -48,14 +75,16 @@ share safely.
 
 There is a limit of roughly 20 mounts per VM. hotdesk reserves a few for internal use, and
 [caches](../storage/caches/overview.md), [Docker storage](../storage/docker.md), and
-[Nix builds](../storage/nix.md) count toward this limit (caches sharing a key count once).
+[Nix builds](../storage/nix.md) count toward this limit (caches sharing a key count once). All other worktrees
+of the project together count as a single mount, except on a Linux host that
+[restricts mounting many worktrees](platforms.md#many-worktrees), where each one counts separately.
 
 ## What an agent can influence
 
 Git worktrees and submodules link to each other through plain files that an agent can edit. To stop an agent
 from pointing those references at arbitrary host folders for the next VM, hotdesk only follows a Git reference
 when both sides point back to each other; otherwise you must mount the Git directory explicitly. Folders
-swapped out during VM startup are also rejected. Known gaps remain:
+swapped out during VM startup are never followed. Known gaps remain:
 
 - An agent can delete the project's `.git` entry so the next session treats an enclosing repository as the
   project. hotdesk detects this for worktrees and submodules of that enclosing repository (though an agent can

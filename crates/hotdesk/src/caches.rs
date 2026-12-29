@@ -55,7 +55,7 @@ pub fn rules(config: &Config, folders: &Folders, others: &[Rule]) -> Result<Vec<
     let plan = Plan::new([&folders.rules, others, &rules].concat())?;
     let disks = plan.kept().len();
     if disks > 1 {
-        check_devices(plan.mounts.len(), disks)?;
+        check_devices(plan.devices(), disks)?;
     }
     Ok(rules)
 }

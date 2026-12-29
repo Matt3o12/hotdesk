@@ -41,11 +41,27 @@ when the outer host uses huge pages for memory.
 
 On x86_64, hotdesk has only been tested with AMD processors so far. Those from Intel should work too.
 
+### Many worktrees
+
+To mount [many other worktrees](mounts.md#other-worktrees) within the VM's mount limit, hotdesk groups them into
+a single private view visible only to the process serving them to the VM. This needs no root, but the system must
+let normal users create such a private view (a user namespace). Some distributions restrict this by default,
+including Ubuntu 24.04 and newer.
+
+When user namespaces are restricted, hotdesk falls back to mounting only the 10 most recently used worktrees;
+everything else works as usual. [`hotdesk doctor`](../cli/doctor.md) reports the restriction. hotdesk does not
+suggest lifting it, since it protects the whole system.
+
+If you start hotdesk as root, it cannot show worktrees in folders that only another user or group may enter, and the
+start fails.
+
 ### Safety
 
 The process serving mounted folders to the VM is sandboxed by the Linux kernel (Landlock) so it cannot read or
 modify other host files, even if compromised by malicious guest requests. An attacker who fully takes over that
 process could still probe whether other paths exist and alter their permissions.
+
+A single sandboxed process serves all other worktrees together, with read-only access to all of them.
 
 On Linux, an agent can create setuid binaries inside a writable mounted folder (which macOS prevents). Another
 local user on the host who can reach and execute such a binary would gain the host user's privileges.

@@ -37,7 +37,7 @@ use hotdesk_run::{Run, State as RunState, find, remove_dead};
 use hotdesk_running::{Newcomer, PREPARING, Session, new_id};
 use hotdesk_ssh::{Client, Connection, Program};
 use hotdesk_terminal::Terminal;
-use hotdesk_vm::{Backend, Channel, Direction, Disk, Launch, Machine, Share, check_devices};
+use hotdesk_vm::{Backend, Channel, Direction, Disk, Group, Launch, Machine, Share, check_devices};
 use rustix::termios::tcgetwinsize;
 
 use crate::door::Door;
@@ -456,7 +456,7 @@ struct Prestart {
 impl Prestart {
     fn new(setup: &Setup, extra: &[Extra], signals: &Signals) -> Result<Self> {
         check_memory(setup.memory_mib)?;
-        check_devices(setup.plan.mounts.len(), extra.len())?;
+        check_devices(setup.plan.devices(), extra.len())?;
         let stopped = || signals.stop().is_some();
         let runs = runs(&setup.cache);
         if let Err(error) = remove_dead(&runs, &stopped)
@@ -519,7 +519,7 @@ impl Prestart {
                 },
             ],
             shares: shares(setup.plan),
-            group: None,
+            group: group(setup.plan),
             clock_port: Some(CLOCK_PORT),
             nested: setup.nested,
             translator: setup.translator,
@@ -853,7 +853,16 @@ fn shares(plan: &Plan) -> Vec<Share> {
         folder: mount.source.clone(),
         read_only: mount.access != Access::Writable,
     };
-    plan.mounts.iter().enumerate().map(share).collect()
+    plan.apart().map(share).collect()
+}
+
+fn group(plan: &Plan) -> Option<Group> {
+    let folder = |(position, mount): (usize, &Mount)| (position.to_string(), mount.source.clone());
+    let folders: Vec<_> = plan.together().map(folder).collect();
+    (!folders.is_empty()).then(|| Group {
+        tag: hotdesk_setup::TOGETHER.to_owned(),
+        folders,
+    })
 }
 
 fn read_cmdline(image: &Path) -> Result<String> {

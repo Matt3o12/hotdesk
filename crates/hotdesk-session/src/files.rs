@@ -3,8 +3,8 @@
 use hotdesk_relay::FILES_PER_CLIENT;
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 
-/// For everything besides connections, such as commands, and the disks at the end of the session
-const OTHER: usize = 200;
+/// For everything besides connections, such as commands, the disks at the end of the session, and shared folders
+const OTHER: usize = 400;
 
 /// Other programs in the VM that the user can run at the same time. Far more than anybody needs.
 const MAX_PROGRAMS: usize = 50;

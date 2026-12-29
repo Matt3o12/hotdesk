@@ -13,7 +13,7 @@ other-worktrees = true  # default
 ```
 
 `copy-ignore` copies the user's global ignore file into the VM. `other-worktrees` controls whether the agent
-can read the repository's [other worktrees](../vm/mounts.md#the-project).
+can read the repository's [other worktrees](../vm/mounts.md#other-worktrees).
 
 ## Identity
 

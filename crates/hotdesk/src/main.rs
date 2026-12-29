@@ -42,6 +42,7 @@ use hotdesk_notice::notice;
 use hotdesk_rules::Plan;
 use hotdesk_running::Newcomer;
 use hotdesk_session::{DiskGone, Outcome, Question, Setup, Signals};
+use hotdesk_vm::Backend;
 use signal_hook::low_level::emulate_default_handler;
 
 use crate::{
@@ -365,11 +366,16 @@ fn folders(
         states: &state::all(configuration, &settings.home),
         own_states: &settings.states(),
     };
-    if has_project {
+    let mut folders = if has_project {
         hotdesk_folders::find(&request, &settings.git)
     } else {
         hotdesk_folders::find_without_project(&request, &settings.git)
+    }?;
+    // Most projects have none, and need no answer.
+    if folders.has_other_worktrees() && settings.backend.check_groups().is_err() {
+        folders.share_worktrees_apart();
     }
+    Ok(folders)
 }
 
 /// What all VMs have in common.

@@ -16,9 +16,13 @@ use unicode_normalization::UnicodeNormalization;
 pub const USER: &str = "agent";
 pub const HOME: &str = "/home/agent";
 
-/// Every shared folder makes the start slower, and platforms have a limit. This leaves enough for
-/// folders that somebody has asked for.
-const MAX_OPTIONAL: usize = 10;
+/// Every device makes the start slower, and platforms have a limit. This leaves enough for folders that somebody has asked
+/// for.
+pub const MAX_APART: usize = 10;
+
+/// Each folder needs an open file. On macOS, the process of the VM can only have 256 when it starts, and this leaves enough
+/// for everything else.
+const MAX_TOGETHER: usize = 200;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Rule {
@@ -60,7 +64,11 @@ pub enum Access {
     Readable,
     /// Also read-only, but nobody has asked for this folder. It gives way if a writable folder
     /// contains it, or if there are too many.
-    Optional,
+    ///
+    /// Either all of these are `together` on one device, or each one has its own. Then only a few are possible.
+    Optional {
+        together: bool,
+    },
 }
 
 /// Written into the VM at the start. Below the home folder, it belongs to the user.
@@ -192,6 +200,10 @@ impl Mount {
         self.access == Access::Writable
     }
 
+    fn is_optional(&self) -> bool {
+        matches!(self.access, Access::Optional { .. })
+    }
+
     /// Whether everything in `inner` can be seen through this mount, at the same place.
     fn shows(&self, inner: &Self) -> bool {
         match (
@@ -238,6 +250,29 @@ impl Plan {
             }
         }
         keys
+    }
+
+    /// The mounts that have a device of their own, with their position.
+    pub fn apart(&self) -> impl Iterator<Item = (usize, &Mount)> {
+        self.positions(false)
+    }
+
+    /// The mounts that are all on one device, with their position. No other mount is around one of them, so they can come
+    /// first.
+    pub fn together(&self) -> impl Iterator<Item = (usize, &Mount)> {
+        self.positions(true)
+    }
+
+    fn positions(&self, together: bool) -> impl Iterator<Item = (usize, &Mount)> {
+        let mounts = self.mounts.iter().enumerate();
+        mounts.filter(move |(_, mount)| {
+            (mount.access == Access::Optional { together: true }) == together
+        })
+    }
+
+    /// How many devices the mounts need
+    pub fn devices(&self) -> usize {
+        self.apart().count() + usize::from(self.together().next().is_some())
     }
 
     /// There is a disk for each of these, in this order.
@@ -393,9 +428,8 @@ impl Plan {
 
     fn add_mounts(&mut self, mounts: Vec<Mount>) -> Result<()> {
         let (writable, others): (Vec<_>, Vec<_>) = mounts.into_iter().partition(Mount::is_writable);
-        let (optional, required): (Vec<_>, Vec<_>) = others
-            .into_iter()
-            .partition(|mount| mount.access == Access::Optional);
+        let (optional, required): (Vec<_>, Vec<_>) =
+            others.into_iter().partition(Mount::is_optional);
 
         let mut wanted = writable.clone();
         for mount in required {
@@ -438,7 +472,13 @@ impl Plan {
             let is_writable = writable
                 .iter()
                 .any(|outer| mount.source.starts_with(&outer.source));
-            if !is_writable && count < MAX_OPTIONAL {
+            let max = match mount.access {
+                Access::Optional { together: true } => MAX_TOGETHER,
+                _ => MAX_APART,
+            };
+            // Another folder at this place would hide it.
+            let is_hidden = (self.enclosing(&mount.target)).is_some_and(|m| !m.is_optional());
+            if !is_writable && !is_hidden && count < max {
                 count += 1;
                 self.mounts.push(mount);
                 continue;
@@ -542,7 +582,7 @@ mod tests {
     }
 
     fn optional(path: &str) -> Rule {
-        mount(path, Access::Optional)
+        mount(path, Access::Optional { together: true })
     }
 
     fn marker(path: &str) -> Rule {
@@ -634,20 +674,37 @@ mod tests {
     }
 
     #[test]
-    fn a_placeholder_is_only_created_for_folders_that_are_left_out() {
-        let mut rules: Vec<_> = (0..12).map(|i| optional(&format!("/o/{i}"))).collect();
-        rules.extend((0..20).map(|i| writable(&format!("/w/{i}"))));
-        rules.extend((0..20).map(|i| optional(&format!("/w/0/{i}"))));
-        rules.extend((0..12).map(|i| marker(&format!("/o/{i}"))));
-        rules.extend((0..20).map(|i| marker(&format!("/w/0/{i}"))));
-        let plan = Plan::new(rules).unwrap();
-        assert_eq!(plan.mounts.len(), MAX_OPTIONAL + 20);
-        assert_eq!(plan.left_out, [Path::new("/o/10"), Path::new("/o/11")]);
-        let targets: Vec<_> = plan.files.iter().map(|file| &file.target).collect();
-        assert_eq!(
-            targets,
-            [Path::new("/o/10/marker"), Path::new("/o/11/marker")]
-        );
+    fn some_folders_are_left_out_if_there_are_too_many() {
+        for (together, max, devices) in [(true, 200, 21), (false, 10, 30)] {
+            let folder = |i| format!("/o/{i}");
+            let optional = |path: &str| mount(path, Access::Optional { together });
+            let count = max + 2;
+            let mut rules: Vec<_> = (0..count).map(|i| optional(&folder(i))).collect();
+            rules.extend((0..20).map(|i| writable(&format!("/w/{i}"))));
+            // The VM sees them anyway.
+            rules.extend((0..20).map(|i| optional(&format!("/w/0/{i}"))));
+            rules.extend((0..20).map(|i| marker(&format!("/w/0/{i}"))));
+            rules.extend((0..count).map(|i| marker(&folder(i))));
+            let plan = Plan::new(rules).unwrap();
+            assert_eq!(plan.mounts.len(), max + 20);
+            assert_eq!(plan.devices(), devices);
+            assert_eq!(
+                plan.left_out,
+                [max, max + 1].map(|i| PathBuf::from(folder(i)))
+            );
+            let targets: Vec<_> = plan.files.iter().map(|file| &file.target).collect();
+            let markers = plan.left_out.iter().map(|path| path.join("marker"));
+            assert!(markers.eq(targets.into_iter().cloned()));
+        }
+    }
+
+    #[test]
+    fn an_optional_folder_is_in_no_other_one() {
+        let plan = Plan::new(vec![
+            at("/state", "/home", Access::Writable),
+            optional("/home/tree"),
+        ]);
+        assert_eq!(plan.unwrap().left_out, [Path::new("/home/tree")]);
     }
 
     #[test]
