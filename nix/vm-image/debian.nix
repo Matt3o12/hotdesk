@@ -1,9 +1,11 @@
 # A plain Debian as a tar archive, installed from pinned packages without a VM.
 #
-# After changing `date` or `names`, generate the list of packages again:
+# After changing `date` or `names`, generate the lists of packages again:
 #
 #   nix build .#packages.aarch64-linux.vm-image.packageList
 #   install -m 644 result nix/vm-image/packages.nix
+#   nix build .#packages.x86_64-linux.vm-image.packageList
+#   install -m 644 result nix/vm-image/packages-amd64.nix
 #
 # A new date also needs the new hashes of the package indexes.
 {
@@ -13,6 +15,7 @@
   fetchurl,
   perl,
   runCommand,
+  stdenv,
   util-linux,
   vmTools,
 }:
@@ -21,13 +24,38 @@ let
   date = "20261225T143819Z";
   archive = "https://snapshot.debian.org/archive";
 
+  # What differs between the architectures
+  inherit
+    (
+      {
+        aarch64-linux = {
+          architecture = "arm64";
+          releaseHash = "sha256-W5oBDmcw5AGekPy4HJKtWfBhlViQ1pG30RFjfT+NPas=";
+          securityHash = "sha256-BpDur/GZYNxqXiGx6Dqrv3zNXkNIO64o5S/dmWODjGk=";
+          list = ./packages.nix;
+        };
+        x86_64-linux = {
+          architecture = "amd64";
+          releaseHash = "sha256-vj19lqBA7aBQXBgIzMxn8YO7wF3/CELFD4jmw5ZVdBI=";
+          securityHash = "sha256-cOgjak1YBWkl9Q4ZD+KE90DIZhlNxAKlr1mRFrgL298=";
+          list = ./packages-amd64.nix;
+        };
+      }
+      .${stdenv.hostPlatform.system}
+    )
+    architecture
+    releaseHash
+    securityHash
+    list
+    ;
+
   release = fetchurl {
-    url = "${archive}/debian/${date}/dists/trixie/main/binary-arm64/Packages.xz";
-    hash = "sha256-W5oBDmcw5AGekPy4HJKtWfBhlViQ1pG30RFjfT+NPas=";
+    url = "${archive}/debian/${date}/dists/trixie/main/binary-${architecture}/Packages.xz";
+    hash = releaseHash;
   };
   security = fetchurl {
-    url = "${archive}/debian-security/${date}/dists/trixie-security/main/binary-arm64/Packages.xz";
-    hash = "sha256-BpDur/GZYNxqXiGx6Dqrv3zNXkNIO64o5S/dmWODjGk=";
+    url = "${archive}/debian-security/${date}/dists/trixie-security/main/binary-${architecture}/Packages.xz";
+    hash = securityHash;
   };
   index =
     runCommand "Packages.gz"
@@ -136,10 +164,10 @@ let
   packages =
     # The generated file starts with the date and names it was made for.
     assert lib.assertMsg (
-      lib.hasInfix ": ${toString names}\n" (builtins.readFile ./packages.nix)
-      && lib.hasInfix "/${date}/" (builtins.readFile ./packages.nix)
-    ) "nix/vm-image/packages.nix is out of date, see nix/vm-image/debian.nix";
-    lib.flatten (import ./packages.nix { inherit fetchurl; });
+      lib.hasInfix ": ${toString names}\n" (builtins.readFile list)
+      && lib.hasInfix "/${date}/" (builtins.readFile list)
+    ) "${toString list} is out of date, see nix/vm-image/debian.nix";
+    lib.flatten (import list { inherit fetchurl; });
 in
 runCommand "debian.tar"
   {
