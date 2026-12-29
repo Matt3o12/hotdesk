@@ -32,5 +32,9 @@ forcing an abort.
 Occasionally the host OS cannot terminate a VM process promptly. hotdesk waits briefly, prints the process
 details, and exits without it; any caches not yet saved are lost.
 
-A later startup cleans up leftover files once the process is gone. If hotdesk cannot verify whether cleanup is
-safe, `hotdesk doctor` prints the folder path so you can delete it manually.
+On macOS, the system can also keep using a VM's disk after the VM has ended. hotdesk then waits a little longer.
+If the disk is still in use after that, hotdesk neither copies nor deletes it, so any caches on it that are not yet
+saved are lost as well.
+
+A later startup cleans up leftover files once the process is gone and the disk is free. If hotdesk cannot verify
+whether cleanup is safe, `hotdesk doctor` prints the folder path so you can delete it manually.

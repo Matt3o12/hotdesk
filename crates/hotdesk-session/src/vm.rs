@@ -26,9 +26,9 @@ pub const LOST_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long to wait for the end of what a VM has written whose process is gone.
 const LAST_OUTPUT_TIMEOUT: Duration = Duration::from_secs(1);
 
-/// How long the process of a killed VM may take to end if there are caches to save. On a busy computer, one with much
-/// memory can need a while, and giving up loses them.
-const CACHES_KILL_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long the process of a killed VM may take to end if its disks are needed. On a busy computer, one with much
+/// memory can need a while, and giving up loses what is on them.
+const KILL_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How long the VM may take to answer a question at the end of a session. The user waits for this, and an
 /// agent could have replaced what the VM looks at with something that never ends.
@@ -216,6 +216,11 @@ impl Vm<'_> {
             client.exit()?;
             if let Some(status) = self.run.vm_exit()? {
                 if status.success() {
+                    // The system could still use the disk.
+                    self.run.stop_vm_within(KILL_TIMEOUT, &mut || {
+                        storing.check();
+                        self.signals.stop().is_some()
+                    })?;
                     return Ok(());
                 }
                 return Err(self.lost(&format!("the VM has stopped ({status})")));
@@ -325,7 +330,7 @@ impl Vm<'_> {
             return Ok(lost);
         }
         // Otherwise, it could still write to them.
-        let stopped = self.run.stop_vm_within(CACHES_KILL_TIMEOUT, &mut || {
+        let stopped = self.run.stop_vm_within(KILL_TIMEOUT, &mut || {
             storing.check();
             self.signals.is_over()
         });

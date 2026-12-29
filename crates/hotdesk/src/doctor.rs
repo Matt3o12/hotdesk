@@ -316,6 +316,16 @@ fn look_at_sessions(cache: &Path, report: &mut Report) {
                     printable(&folder.display().to_string())
                 ),
             ),
+            Oddity::InUse(session, folder) => (
+                Status::Warning,
+                format!(
+                    "the VM of {} has ended, but the system still uses its disks in {}, and it can still use memory. Once \
+                     the disks are free, the next start of any session deletes the folder. If it stays like this, only a \
+                     restart of the computer helps",
+                    name(session),
+                    printable(&folder.display().to_string())
+                ),
+            ),
             Oddity::OnlyFiles(session) => (
                 Status::Info,
                 format!(
