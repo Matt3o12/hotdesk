@@ -10,6 +10,8 @@ const START: &str = include_str!("start.md");
 const WITH_USER: &str = include_str!("kept-with-user.md");
 const FOR_VMS: &str = include_str!("kept-for-vms.md");
 const LOST: &str = include_str!("lost.md");
+/// For the list of the agent, if [`hotdesk_state_files::hide`] hides its instructions
+pub const REPLACED: &str = include_str!("replaced.md");
 const REST: &str = include_str!("rest.md");
 
 /// Added at the end, followed by a list of the folders.

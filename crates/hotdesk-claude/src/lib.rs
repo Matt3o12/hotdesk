@@ -35,6 +35,7 @@ pub use crate::account::usual_address;
 pub use hotdesk_agent_account::{Account, Address, Api};
 pub use hotdesk_state_files::{Programs, create};
 pub use hotdesk_surroundings::Cache;
+use hotdesk_surroundings::REPLACED;
 
 /// What users and packages call the program
 pub const PROGRAM: &str = "claude";
@@ -288,6 +289,7 @@ pub fn rules(
         ..Section::default()
     };
     let own_files = match host.kept {
+        Kept::WithUser if host.instructions.is_some() => &[OWN_FILES, REPLACED].concat(),
         Kept::WithUser => OWN_FILES,
         Kept::ForVms(_) | Kept::Lost => OWN_FILES_OF_VMS,
     };
@@ -381,9 +383,10 @@ pub fn rules(
     let mut broken = copy_links(host.state, &target, host.visible, &LINKS, &mut copies);
     if host.instructions.is_some() {
         // Claude gets the others instead. The usual place always leads to the state.
-        let all = INSTRUCTIONS.iter();
-        let files: Vec<_> = all.map(|name| format!("{HOME}/.claude/{name}")).collect();
-        section.rules.extend(hide(&files));
+        let place = Path::new(HOME).join(".claude");
+        let is_same = target == host.state;
+        let rules = hide(host.state, &place, is_same, INSTRUCTIONS, host.visible)?;
+        section.rules.extend(rules);
         broken.retain(|link| !INSTRUCTIONS.iter().any(|name| link == Path::new(name)));
     }
     section.warn_about_links(&broken);

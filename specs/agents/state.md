@@ -1,11 +1,13 @@
 # State
 
-The state of an agent is what it keeps between sessions: its login, conversations, and answers such as whether you
-trust a project. By default, sessions use the same folder as the agent on the host, so you can continue a
-conversation on either side. The downside is that an agent in a VM can change files that the agent on the host loads
-later, such as skills and hooks.
+An agent's state is everything it persists across sessions: logins, conversation history, trusted projects,
+and similar data.
 
-A [profile](../configuration/profiles.md) can keep its state for VMs only instead:
+By default, the agent in the VM shares its state folder with the agent on the host, so you can resume a
+conversation on either side. The trade-off is that an agent in a VM can modify files—such as skills and
+hooks—that the host agent loads later.
+
+To keep VM sessions isolated from the host, give a [profile](../configuration/profiles.md) a VM-only state:
 
 ```toml
 [profiles.claude-open-source]
@@ -15,21 +17,23 @@ state = ":repo"
 
 ## Choosing a state
 
-| `state`        | Shared by                                                                  |
-| -------------- | -------------------------------------------------------------------------- |
-| `"~/folder"`   | All sessions that use this folder, and the agent on the host if it uses it |
-| `":ephemeral"` | Nobody. Everything is lost with the VM, including conversations            |
-| `":worktree"`  | Sessions in the same worktree                                              |
-| `":repo"`      | All worktrees of the repository, or a single project without Git           |
-| `":profile"`   | All projects, but only with this profile                                   |
-| `":global"`    | All projects and all profiles that use `:global`                           |
+| `state`        | Shared by                                                                      |
+| -------------- | ------------------------------------------------------------------------------ |
+| `"~/folder"`   | All sessions using this folder, plus the host agent if it uses the same folder |
+| `":ephemeral"` | Nothing—everything is discarded when the VM exits, including conversations     |
+| `":worktree"`  | Sessions in the same worktree                                                  |
+| `":repo"`      | All worktrees of the repository, or a single project without Git               |
+| `":profile"`   | All projects using this profile                                                |
+| `":global"`    | All projects and profiles using `:global`                                      |
 
-The keys `:worktree`, `:repo`, `:profile` and `:global` mean the same as for [caches](../storage/caches/sharing.md). An unknown key with a
-colon is an error.
+These keys follow the same scoping rules as [caches](../storage/caches/sharing.md). Unknown keys fail with an
+error.
 
-With `:worktree`, `:repo` and `:global`, profiles share a state, for example if they only differ in the version of the
-agent or in a variable. Different agents never share one. The login is part of the state, so profiles for different accounts
-need `:profile` or a folder of their own:
+Profiles set to `:worktree`, `:repo`, or `:global` share state with one another—useful when profiles differ
+only in the agent version or an environment variable. Different agents never share state.
+
+Because logins live in the state, profiles using different accounts need separate states, either via
+`:profile` or a dedicated folder:
 
 ```toml
 [profiles.claude-work]
@@ -37,83 +41,91 @@ inherits = "claude"
 state = ":profile"
 ```
 
-Without `state`, a profile uses the setting of the profile that it inherits from, and in the end the usual folder of the
-agent. An inherited `:profile` means a state of its own for each of the two profiles.
+Profiles inherit `state` like other settings. When it is unset everywhere, the agent uses its default folder.
+A profile that inherits `:profile` still gets its own separate state.
 
 ## Where it is stored
 
-hotdesk keeps these states in `~/.local/state/hotdesk` on the host, and a VM only sees its own. They are ordinary
-folders, not [caches](../storage/overview.md): every change is stored at once, so sessions that run at the same time
-see each other's conversations, and a crash does not lose them. The agent on the host does not know these folders.
+hotdesk stores VM-only states under `~/.local/state/hotdesk` on the host. Each VM only sees its own state, and
+the host agent never uses them. Unlike [caches](../storage/overview.md), these are ordinary folders, so writes
+are saved immediately: a crash does not lose conversations, and concurrent sessions see each other's changes.
 
-The folder of each state is named `v1-HASH`, for example
-`~/.local/state/hotdesk/states/v1-4a7c…e21b/`. `HASH` is the SHA3-256 of the agent and of what the state belongs to: a
-project, a worktree, a profile or `:global`. A repository is represented by its main worktree. The full path or name is
-stored next to what the VM sees, and has to match. If it does not, or if the version is unknown, hotdesk neither uses nor
-deletes the state, and also creates no new one that would hide it.
+Each state lives in a folder named `v1-HASH` (for example, `~/.local/state/hotdesk/states/v1-4a7c…e21b/`),
+where `HASH` is the SHA3-256 hash of the agent and the state's scope: a project, worktree, profile, or
+`:global`. For a repository, the scope is its main worktree.
 
-Sessions that share a state can still overwrite each other's changes, as with a shared folder
+hotdesk also stores the full path or scope name alongside the state, where the VM cannot see it, and checks it
+on every startup. If it does not match—or if hotdesk does not recognise the state version—the session refuses
+to start. The existing state is left untouched and is never replaced with a fresh one.
+
+Concurrent sessions sharing a state can overwrite each other's changes, just as with a shared host folder
 ([Claude Code](claude/overview.md#limits), [Antigravity](antigravity/overview.md#limits)).
 
 ## Login
 
-A new state has no login. You log in once for each state, so with `:repo`, once for each repository. `:ephemeral` asks
-in every session.
+You have to sign in once for each new state: once per repository with `:repo`, and in every session with
+`:ephemeral`.
 
-If that is too often, use `:profile` or `:global`, or give the profile a token in its
-[variables](../configuration/profiles.md#separate-accounts).
+If that is too frequent, use `:profile` or `:global`, or provide a token through the profile's
+[environment variables](../configuration/profiles.md#separate-accounts).
 
 ## Settings from the host
 
-A new state would also have no settings. So your settings, skills, commands and similar files from the agent's usual
-folder on the host apply in the VM, too. hotdesk copies them at every start. A session can change its copies, but these
-changes are lost with the VM.
+Your settings, skills, commands, and similar files still apply with VM-only state. hotdesk copies them from
+the agent's default host folder on every startup. The agent can edit these copies, but its changes are
+discarded when the VM exits and never reach the host.
 
-Two kinds of files work differently, so that the agent can keep what it changes:
+Two kinds of files work differently so the agent can keep its own changes:
 
-- **Instructions**, such as `CLAUDE.md`: yours from the host always apply, and the agent cannot change them for later
-  sessions. The state also has a file of its own, which starts empty. The agent can write there what it should remember,
-  and both apply together.
-- **Files in which an agent mixes settings with its own data**, which are Claude's `.claude.json` and Antigravity's
-  settings file: they belong to the state. A new state starts with your preferences from the host, but without logins,
-  answers to trust prompts and data about projects. Later changes on the host do not reach it.
+- **[Global instructions](instructions.md)** (such as `CLAUDE.md`): your instructions apply in every session,
+  and the agent also gets a separate persistent file in its state for its own notes.
+- **Claude's `.claude.json` and Antigravity's settings file:** these mix your preferences with agent-managed
+  data. hotdesk copies only your preferences, and only when creating a new state. Later edits on the host do
+  not update existing states.
 
-Nothing that a session changes here ever reaches the host. Logins, conversations, installed plugins and answers to trust
-prompts are never copied from the host.
+### What is not copied
 
-Settings that are a login or may contain one are left out, and hotdesk names them. Of the variables in Claude's `env`,
-only those stay that hotdesk knows and that never contain a login. If the agent needs another one, set it in the
-[profile](../configuration/profiles.md). Commands that print a login, headers of hooks and marketplaces, and addresses with
-a login in them are left out as well. MCP servers are not copied either, because they can contain keys.
+hotdesk never copies logins, conversations, installed plugins, MCP servers, or trusted projects.
+
+Claude's settings can also contain credentials. hotdesk omits anything that is—or could be—a credential, and
+reports what it removed:
+
+- **Variables in `env`**, except those hotdesk knows to be safe. If the agent needs another variable, set it
+  in the [profile](../configuration/profiles.md).
+- **Commands that output credentials.**
+- **Headers** on hooks and plugin marketplaces.
+- **URLs containing credentials.**
+
+hotdesk cannot detect credentials embedded inside a script, a command, a permission rule, or your
+instructions; those are copied as-is.
 
 ## Deleting
 
-A conversation cannot be created again like a cache. hotdesk therefore never deletes a state by itself, not even if its
-worktree or project is gone, and `hotdesk cache` does not touch it.
+Unlike a cache, a lost conversation cannot be recreated. hotdesk therefore never deletes a state
+automatically, even after its project or worktree is gone, and `hotdesk cache` does not touch states.
 
 ```sh
-hotdesk state                               # list states, their projects and sizes
-hotdesk state delete                        # delete the states of the current project
-hotdesk state delete ~/old                  # delete the states of another project
-hotdesk state delete --profile claude-work  # delete the state of a profile
-hotdesk state delete --key :global          # delete the state that all projects share
+hotdesk state                               # list states, their projects, and sizes
+hotdesk state delete                        # delete states for the current project
+hotdesk state delete ~/old                  # delete states for another project
+hotdesk state delete --profile claude-work  # delete a profile's state
+hotdesk state delete --key :global          # delete the global state
 ```
 
-hotdesk shows what it will delete and asks first. A state that a session uses cannot be deleted.
+hotdesk shows what will be deleted and asks for confirmation first. You cannot delete a state while a session
+is using it.
 
 ## Limits
 
-- The state of a project belongs to its path. After you move the project, it starts with a new state, and the old one
-  stays in the list.
-- An agent can read and change everything in its state. With `:profile` or `:global`, this includes
-  conversations about other projects, also those of other
+- A state is tied to its project's path. Moving a project starts a new state; with `:worktree`, running
+  `git init` in a non-Git project does the same. The old state remains listed until you delete it.
+- An agent can read and modify everything in its state. With `:profile` or `:global`, that includes
+  conversations from other projects, even across different
   [project groups](../configuration/project-groups.md).
-- Conversations cannot be continued on the host.
-- hotdesk does not recognise a login in the middle of a command, a permission rule, a script or an instruction. These are
-  copied as they are.
-- A project without Git that becomes a repository gets a new state with `:worktree`. The old one stays in the list.
-- A plugin that you install in a session stays installed, but is off in the next one, because Claude notes in its settings
-  which plugins are on. Turn it on in `enabledPlugins` in the settings on the host.
+- Conversations stored in a VM-only state cannot be resumed on the host.
+- A Claude plugin installed during a session will be disabled in the next one, because Claude tracks enabled
+  plugins in its settings file, which hotdesk recopies from the host on startup. To keep it enabled, add it to
+  `enabledPlugins` in your host Claude settings.
 
 ## Later
 

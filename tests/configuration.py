@@ -126,6 +126,7 @@ class ConfigurationLimits(WithoutVm):
             [profiles.own]
             inherits = "work"
             state = ":repo"
+            global-instructions = "vm.md"
         """)
 
         def refuse(message, *arguments):
@@ -167,7 +168,9 @@ class ConfigurationLimits(WithoutVm):
             self.assertIn(line, shown.splitlines())
         # The settings come from the usual folder.
         line = f"# The agent's state: :repo, only for VMs, with settings from {self.home}/.claude"
-        self.assertIn(line, config("--profile", "own").splitlines())
+        shown = config("--profile", "own").splitlines()
+        self.assertIn(line, shown)
+        self.assertIn(f"# Global instructions: {self.global_file.parent}/vm.md", shown)
 
         for text, message in (
             (

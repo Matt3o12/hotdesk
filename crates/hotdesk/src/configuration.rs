@@ -13,8 +13,8 @@ use std::{
 
 use anyhow::{Context, Error, Result, anyhow, bail, ensure};
 use hotdesk_config::{
-    Agent, BuiltIn, Chosen, Config, Global, Layer, Limits, Profiles, Setting, Source, State,
-    StateChoice, Switch, Variable, resolve,
+    Agent, BuiltIn, Chosen, Config, Global, Instructions, Layer, Limits, Profiles, Setting, Source,
+    State, StateChoice, Switch, Variable, resolve,
 };
 use hotdesk_dev_shell::Choice;
 use hotdesk_folders::{Added, Folders, real};
@@ -58,6 +58,8 @@ pub struct Configuration {
     uses_others: bool,
     /// Where the agent's state is, if the profile says something about it
     pub state: Option<StateChoice>,
+    /// The same for the global instructions
+    pub instructions: Option<Instructions>,
     /// Which version of the agent the session gets, and where that is written. Nothing if it is the newest version
     pub agent: Option<(Agent, Source)>,
     /// The same for all profiles that say something about it
@@ -162,6 +164,7 @@ impl Configuration {
             left_out: Vec::new(),
             uses_others: false,
             state: None,
+            instructions: None,
             agent: None,
             agents: Vec::new(),
             states: Vec::new(),
@@ -238,6 +241,7 @@ impl Configuration {
             built_in,
             layers,
             state,
+            instructions,
             limits,
             is_own,
         } = chosen;
@@ -252,6 +256,7 @@ impl Configuration {
         self.profile = Some(name.to_owned());
         self.built_in = built_in;
         self.state = state;
+        self.instructions = instructions;
         self.limits = limits;
         self.is_own_profile = is_own;
         Ok(())
@@ -500,6 +505,13 @@ impl Configuration {
                     "# The agent's state: lost at the end, with settings from {}",
                     state.folder().display()
                 ),
+            });
+            lines.push(match &self.instructions {
+                None => "# Global instructions: those of the host".to_owned(),
+                Some(Instructions::File(file)) => {
+                    format!("# Global instructions: {}", file.display())
+                }
+                Some(Instructions::Nothing) => "# Global instructions: none".to_owned(),
             });
             lines.push(format!(
                 "# The agent's variables from the host: {}",

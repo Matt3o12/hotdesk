@@ -4859,6 +4859,105 @@ class States(OwnStates, ClaudeTest):
                 script = "~/.claude/skills/from-the-store/scripts/run"
                 self.assertEqual(self.vm_with_notices(script)[0], "skill runs\n")
 
+    def test_other_instructions(self):
+        """A profile can have other global instructions than the host, or none, wherever its state is."""
+        self.write("CLAUDE.md", "memory for the host")
+        (self.root / "vm.md").write_text("memory for the VM")
+        text = self.config.read_text()
+        change = "run: echo by the agent >> ~/.claude/CLAUDE.md"
+        for setting, expected in ('"vm.md"', "memory for the VM"), ("false", None):
+            self.config.write_text(f"""{text}
+                [profiles.live]
+                inherits = "all"
+                state = "home/.claude"
+                global-instructions = {setting}
+                [profiles.kept]
+                inherits = "one"
+                global-instructions = {setting}
+            """)
+            for profile in "live", "kept":
+                with self.subTest(setting, profile=profile):
+                    self.PROFILE = ("--profile", profile)
+                    self.ask(change, "--dangerously-skip-permissions")
+                    request = json.dumps(self.ask("hi"))
+                    self.assertNotIn("memory for the host", request)
+                    self.assertEqual(
+                        "memory for the VM" in request, expected is not None
+                    )
+                    self.assertIn("hotdesk has started you", request)
+                    # Only a state for VMs has a file of its own besides.
+                    self.assertEqual("by the agent" in request, profile == "kept")
+        path = self.state / "CLAUDE.md"
+        self.assertEqual(path.read_text(), "memory for the host")
+
+        # Also if the instructions of the host are a link that works in the VM
+        path.unlink()
+        path.symlink_to(self.STORE / "CLAUDE.md")
+        self.PROFILE = ("--profile", "live")
+        self.assertNotIn("memory from the store", json.dumps(self.ask("hi")))
+
+        # If the host has none, one that the agent creates is real. The agent knows that.
+        path.unlink()
+        request = json.dumps(self.ask(change, "--dangerously-skip-permissions"))
+        self.assertIn("it would stay on their computer and apply there", request)
+        self.assertEqual(path.read_text(), "by the agent\n")
+
+    def test_instructions_in_the_project(self):
+        """Hiding the user's instructions never changes what the project looks like."""
+        project = self.repository()
+        (project / "notes.md").write_text("memory in the project")
+        self.git("add", "notes.md", cwd=project)
+        self.git("commit", "-qm", "notes", cwd=project)
+        (self.state / "CLAUDE.md").symlink_to(project / "notes.md")
+        text = self.config.read_text()
+
+        def configure(state):
+            self.config.write_text(f"""{text}
+                [profiles.live]
+                inherits = "all"
+                state = "{state}"
+                global-instructions = false
+            """)
+
+        configure("home/.claude")
+        look = """
+            cat ~/.claude/CLAUDE.md
+            echo lost > ~/.claude/CLAUDE.md
+            cat notes.md; echo
+            git status --porcelain
+        """
+        self.assertEqual(self.use("live", look, cwd=project), "memory in the project\n")
+        self.assertEqual((project / "notes.md").read_text(), "memory in the project")
+        self.assertEqual(self.git("status", "--porcelain", cwd=project), "")
+
+        # There is no way to hide this from the agent only.
+        inside = project / "state"
+        inside.mkdir()
+        (inside / "CLAUDE.md").write_text("memory")
+        configure("main/state")
+        self.PROFILE = ("--profile", "live")
+        env = self.environment()
+        self.assert_refused(
+            "global-instructions does not work here", cwd=project, env=env
+        )
+
+    def test_unsuitable_instructions_are_refused(self):
+        (self.home / "private").write_text("secret")
+        (self.project / "link").symlink_to(self.home / "private")
+        text = self.config.read_text()
+        for file, message in (
+            ("missing.md", "cannot copy the global instructions"),
+            ("home", "cannot copy the global instructions"),
+            ("project/link", "which an agent can change"),
+            ("own/states/v1-a/content/CLAUDE.md", "cannot copy the global"),
+        ):
+            with self.subTest(file):
+                more = f'[profiles.a]\ninherits = "all"\nglobal-instructions = "{file}"'
+                self.config.write_text(f"{text}\n{more}")
+                self.PROFILE = ("--profile", "a")
+                env = self.environment()
+                self.assert_refused(message, cwd=self.project, env=env)
+
     def test_two_sessions_at_the_same_time(self):
         """They see each other's changes at once, and nobody can delete their state."""
         wait = "until [ -e ~/.claude/{} ]; do sleep 0.05; done"
@@ -5066,6 +5165,48 @@ class AntigravityStates(OwnStates, AntigravityTest):
                 self.assertEqual(self.use(name, look), "own\ndark\n")
         after = self.snapshot()
         self.assertEqual({path: after.get(path) for path in before}, before)
+
+    def test_other_instructions(self):
+        """A profile can have other global instructions than the host, or none, wherever its state is."""
+        files = ("AGENTS.md", "GEMINI.md", "config/AGENTS.md")
+        for name in files:
+            self.write(name, "a rule for the host")
+        (self.root / "vm.md").write_text("a rule for the VM")
+        text = self.config.read_text()
+        change = "run: echo by the agent >> ~/.gemini/config/AGENTS.md"
+        for setting, expected in ('"vm.md"', "a rule for the VM"), ("false", None):
+            self.config.write_text(f"""{text}
+                [profiles.live]
+                inherits = "all"
+                state = "home/.gemini"
+                global-instructions = {setting}
+                [profiles.kept]
+                inherits = "one"
+                global-instructions = {setting}
+            """)
+            for name in "live", "kept":
+                with self.subTest(setting, profile=name):
+                    profile = ("--profile", name)
+                    self.ask("-p", change, profile=profile)
+                    request = json.dumps(self.ask("-p", "hi", profile=profile))
+                    self.assertNotIn("a rule for the host", request)
+                    self.assertEqual(
+                        "a rule for the VM" in request, expected is not None
+                    )
+                    self.assertIn("hotdesk has started you", request)
+                    self.assertEqual("by the agent" in request, name == "kept")
+        for name in files:
+            self.assertEqual((self.state / name).read_text(), "a rule for the host")
+
+        # A folder in the project cannot be hidden from the agent only.
+        shutil.rmtree(self.state / "config")
+        folder = self.project / "config"
+        folder.mkdir()
+        (folder / "AGENTS.md").write_text("a rule in the project")
+        (self.state / "config").symlink_to(folder)
+        status, _, error = self.session("--profile", "live", "shell", "-c", "true")
+        self.assertEqual(status, 1)
+        self.assertIn("global-instructions does not work here", error)
 
     def test_agents_never_share_a_state(self):
         text = self.config.read_text()

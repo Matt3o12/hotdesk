@@ -34,6 +34,7 @@ pub use crate::account::usual_address;
 pub use hotdesk_agent_account::{Account, Address, Api};
 pub use hotdesk_state_files::Programs;
 pub use hotdesk_surroundings::Cache;
+use hotdesk_surroundings::REPLACED;
 
 /// What users and packages call the program
 pub const PROGRAM: &str = "agy";
@@ -292,7 +293,7 @@ pub fn rules(
         has_token: host.kept != Kept::Lost && has_token(state),
         ..Section::default()
     };
-    section.add_state(host, state);
+    section.add_state(host, state)?;
     if host.kept != Kept::WithUser {
         section.add_copies(host, &mut copies);
     }
@@ -397,10 +398,11 @@ impl Section {
     }
 
     /// Mounts the state, and puts the folder together in which Antigravity finds it.
-    fn add_state(&mut self, host: &Host, state: &Path) {
+    fn add_state(&mut self, host: &Host, state: &Path) -> Result<()> {
         let home = Path::new(HOME);
         let (folder, mounted) = (home.join(FOLDER), home.join(MOUNTED));
         let own_files = match host.kept {
+            Kept::WithUser if host.instructions.is_some() => &[OWN_FILES, REPLACED].concat(),
             Kept::WithUser => OWN_FILES,
             Kept::ForVms(_) | Kept::Lost => OWN_FILES_OF_VMS,
         };
@@ -416,7 +418,7 @@ impl Section {
                 .push(Rule::File(File::new(folder.join(own), text)));
             self.add_instructions(host, folder.join(users));
             paths.for_each(|path| self.link(path, folder.clone()));
-            return;
+            return Ok(());
         }
         paths.for_each(|path| self.link(path, mounted.clone()));
         self.rules.push(Rule::Mount(Mount {
@@ -483,12 +485,12 @@ impl Section {
         }
 
         if host.kept == Kept::WithUser && host.instructions.is_some() {
-            let files = INSTRUCTIONS.iter().filter(|name| name.contains('/'));
-            let files: Vec<_> = files
-                .map(|name| format!("{}/{name}", mounted.display()))
-                .collect();
-            self.rules.extend(hide(&files));
+            let names = INSTRUCTIONS.iter().copied();
+            let names: Vec<_> = names.filter(|name| name.contains('/')).collect();
+            let rules = hide(host.state, &mounted, false, &names, host.visible)?;
+            self.rules.extend(rules);
         }
+        Ok(())
     }
 
     fn link(&mut self, path: PathBuf, destination: PathBuf) {

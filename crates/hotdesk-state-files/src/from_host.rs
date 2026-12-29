@@ -6,7 +6,7 @@
 use std::{
     ffi::{OsStr, OsString},
     fmt::Write,
-    fs::File as HostFile,
+    fs::{self, File as HostFile},
     io::Read,
     os::{
         fd::OwnedFd,
@@ -74,19 +74,64 @@ pub fn read_plain(folder: &Path, name: &Path, max: u64, copies: &Copies) -> Opti
     Some(content)
 }
 
-/// Lets files of the state look empty in the VM. The paths are those in the VM, for which a shell needs no quotes.
-pub fn hide(files: &[String]) -> [Rule; 2] {
+/// Lets files of the state look empty in the VM. `state` is the folder on the host, without links, and `place` leads to it
+/// in the VM, where a shell needs no quotes. `is_same` is whether the VM also has it at the path of the host.
+///
+/// This fails if the VM sees one of the files in another folder as well, such as the project. It would be empty there, too,
+/// and the agent could add that to a commit.
+pub fn hide(
+    state: &Path,
+    place: &Path,
+    is_same: bool,
+    names: &[&str],
+    visible: &[PathBuf],
+) -> anyhow::Result<[Rule; 2]> {
     let empty = Path::new(HOME).join(".hotdesk/empty");
     let mut script = String::new();
-    for file in files {
-        // Links are followed, because the agent does that as well.
+    for name in names {
+        let file = state.join(name);
+        if let Some(folder) = other_folder(state, is_same, &file, visible) {
+            anyhow::bail!(
+                "global-instructions does not work here. It hides {} from the agent, but this file is also in {}, where \
+                 the VM would see it empty as well",
+                file.display(),
+                folder.display()
+            );
+        }
+        let file = place.join(name);
+        let (empty, file) = (empty.display(), file.display());
+        // A link itself is covered, and not the file that it leads to. That can be in the project.
         let _ = writeln!(
             script,
-            "[ ! -f {file} ] || mount --bind -- {} {file}",
-            empty.display()
+            "[ ! -L {file} ] && [ ! -f {file} ] || mount --no-canonicalize --bind -- {empty} {file}"
         );
     }
-    [Rule::File(File::new(empty, [])), Rule::Script(script)]
+    Ok([Rule::File(File::new(empty, [])), Rule::Script(script)])
+}
+
+/// Another folder of the VM that has this place of the state in it
+fn other_folder<'a>(
+    state: &Path,
+    is_same: bool,
+    file: &Path,
+    visible: &'a [PathBuf],
+) -> Option<&'a Path> {
+    file.symlink_metadata().ok()?;
+    let usual = file.parent()?;
+    let real = fs::canonicalize(usual).ok()?;
+    // Without a link, the file is only somewhere else if the state has the same path in the VM as on the host.
+    if real == usual && !is_same {
+        return None;
+    }
+    let mut others: Vec<_> = visible
+        .iter()
+        .filter(|other| real.starts_with(other))
+        .collect();
+    // The state itself is one of them, and the project can be the same folder.
+    if let Some(own) = others.iter().position(|other| *other == state) {
+        others.remove(own);
+    }
+    others.first().map(|other| other.as_path())
 }
 
 /// Copies for one VM. They hide what is at the same place in the state, so what an agent has put there has no effect.
@@ -333,10 +378,7 @@ cover_file() {
 mod tests {
     use super::*;
     use crate::Programs;
-    use std::{
-        fs,
-        os::unix::fs::{PermissionsExt, symlink},
-    };
+    use std::os::unix::fs::{PermissionsExt, symlink};
 
     const PLACE: &str = "/home/agent/.tool";
 
@@ -520,6 +562,52 @@ mod tests {
         from.add_tree("large", &mut Copies::new(&programs));
         assert_eq!(from.left_out, [Path::new("large/2")]);
         assert_eq!(from.into_rules().count(), 1);
+    }
+
+    #[test]
+    fn only_the_state_itself_is_hidden() {
+        let host = Host::new();
+        for file in [
+            "state/RULES.md",
+            "state/config/RULES.md",
+            "project/a/RULES.md",
+        ] {
+            host.write(file, "text");
+        }
+        let project = host.root.join("project");
+        let hide_in = |state: &Path, is_same, visible: &[&Path]| {
+            let visible: Vec<_> = visible.iter().map(|path| path.to_path_buf()).collect();
+            let names = ["RULES.md", "config/RULES.md"];
+            let rules = hide(state, Path::new(PLACE), is_same, &names, &visible)?;
+            let [_, Rule::Script(script)] = rules else {
+                panic!("no script");
+            };
+            anyhow::Ok(script)
+        };
+        let state = &host.state;
+        for is_same in [true, false] {
+            let script = hide_in(state, is_same, &[&project, state]).unwrap();
+            assert!(script.contains(" /home/agent/.tool/config/RULES.md\n"));
+        }
+        // The project contains the state, or is the same folder.
+        for other in [&host.root, state] {
+            let error = hide_in(state, true, &[other, state]).unwrap_err();
+            assert!(error.to_string().contains("state/RULES.md"), "{error}");
+            hide_in(state, false, &[other, state]).unwrap();
+        }
+
+        // Only the link itself is covered then.
+        fs::remove_file(state.join("RULES.md")).unwrap();
+        symlink(project.join("a/RULES.md"), state.join("RULES.md")).unwrap();
+        hide_in(state, false, &[&project, state]).unwrap();
+        // This would be in the project.
+        fs::remove_dir_all(state.join("config")).unwrap();
+        symlink(project.join("a"), state.join("config")).unwrap();
+        for is_same in [true, false] {
+            let error = hide_in(state, is_same, &[&project, state]).unwrap_err();
+            assert!(error.to_string().contains("config/RULES.md"), "{error}");
+        }
+        hide_in(state, true, &[state]).unwrap();
     }
 
     #[test]

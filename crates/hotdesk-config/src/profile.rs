@@ -10,6 +10,7 @@ use serde::Deserialize;
 
 use crate::{
     BuiltIn, Layer,
+    instructions::{Instructions, InstructionsText},
     layer::table,
     state::{StateChoice, StateText},
 };
@@ -18,6 +19,7 @@ table!(Table {
     inherits: Option<String>,
     enable: Option<bool>,
     state: Option<StateText>,
+    global_instructions: Option<InstructionsText>,
     allowed_in: Option<Vec<String>>,
     ask_in: Option<Vec<String>>,
     version: Option<String>,
@@ -35,6 +37,7 @@ struct Profile {
     inherits: Option<String>,
     is_disabled: bool,
     state: Option<StateChoice>,
+    instructions: Option<Instructions>,
     allowed_in: Option<Vec<String>>,
     ask_in: Option<Vec<String>>,
     agent: Option<Agent>,
@@ -81,6 +84,8 @@ pub struct Chosen {
     pub layers: Vec<(String, Layer)>,
     /// Where the agent's state is, if it is not in the usual folder
     pub state: Option<StateChoice>,
+    /// The global instructions for the VM, if they are not those of the host
+    pub instructions: Option<Instructions>,
     /// Nothing if it starts everywhere
     pub limits: Option<Limits>,
     /// Whether the user has defined it. Then only the configuration decides which account it uses, and not the
@@ -105,8 +110,17 @@ impl Profiles {
         let mut profiles = Self::default();
         for (name, ProfileTable(table)) in tables {
             check_name("profile", &name)?;
-            let (layer, inherits, enable, state, allowed_in, ask_in, version, package) =
-                table.split(folder, home);
+            let (
+                layer,
+                inherits,
+                enable,
+                state,
+                instructions,
+                allowed_in,
+                ask_in,
+                version,
+                package,
+            ) = table.split(folder, home);
             if BuiltIn::from_name(&name).is_some() {
                 ensure!(
                     inherits.is_none(),
@@ -131,6 +145,7 @@ impl Profiles {
                 inherits,
                 is_disabled: enable == Some(false),
                 state: state.map(|state| state.resolve(folder, home)),
+                instructions: instructions.map(|file| file.resolve(folder, home)),
                 allowed_in,
                 ask_in,
                 agent,
@@ -244,6 +259,8 @@ impl Profiles {
             Some(_) => {
                 let profiles = self.with_ancestors(name)?;
                 let state = state(&profiles);
+                let mut all = profiles.iter();
+                let instructions = all.find_map(|(_, profile)| profile.instructions.clone());
                 let limits = limits(&profiles);
                 let built_in = built_in(&profiles);
                 let layers = profiles.into_iter().rev();
@@ -255,6 +272,7 @@ impl Profiles {
                         .map(|(name, profile)| (name.to_owned(), profile.layer.clone()))
                         .collect(),
                     state,
+                    instructions,
                 });
             }
         };
@@ -345,6 +363,23 @@ mod tests {
             built_in,
             folder: None,
             is_own: false,
+        }
+    }
+
+    #[test]
+    fn instructions_are_inherited() {
+        let text = "[claude]\nglobal-instructions = \"a.md\"\n[same]\ninherits = \"claude\"\n\
+                    [none]\ninherits = \"same\"\nglobal-instructions = false";
+        let tables = toml::from_str(text).unwrap();
+        let profiles = Profiles::new(tables, Path::new("/config"), Path::new("/")).unwrap();
+        let file = Some(Instructions::File("/config/a.md".into()));
+        for (name, expected) in [
+            ("claude", file.clone()),
+            ("same", file),
+            ("none", Some(Instructions::Nothing)),
+            ("antigravity", None),
+        ] {
+            assert_eq!(profiles.choose(name).unwrap().instructions, expected);
         }
     }
 

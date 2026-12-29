@@ -39,12 +39,12 @@ let
   isEnvFile = place: isIn "env" place && lib.length place == 3 && lib.last place == "file";
 
   # Which settings would put a file into the Nix store that may be secret. Everybody can read what is there. Nix
-  # copies whatever a path of its own names, which is only useful for `files`.
+  # copies whatever a path of its own names, which is only useful for `files` and instructions.
   leaking = settingsWhere (
     { place, value, ... }:
     lib.isStringLike value
     && (
-      builtins.isPath value && !isIn "files" place
+      builtins.isPath value && !isIn "files" place && !isIn "global-instructions" place
       || isEnvFile place && lib.hasPrefix builtins.storeDir (toString value)
     )
   );

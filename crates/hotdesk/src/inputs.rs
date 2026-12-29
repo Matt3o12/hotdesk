@@ -1,10 +1,16 @@
 //! Everything that a session gets from the host.
 
-use std::{env, ffi::OsString, fmt::Write, fs, os::unix::ffi::OsStrExt, path::PathBuf};
+use std::{
+    env,
+    ffi::OsString,
+    fmt::Write,
+    fs,
+    os::unix::ffi::OsStrExt,
+    path::{Path, PathBuf},
+};
 
 use anyhow::{Context, Result};
-use hotdesk_config::{BuiltIn, Config};
-use hotdesk_files::Opened;
+use hotdesk_config::{BuiltIn, Config, Instructions};
 use hotdesk_folders::Folders;
 use hotdesk_rules::{Plan, Rule};
 use hotdesk_state_files::{Kept, Programs};
@@ -94,6 +100,9 @@ impl<'a> Inputs<'a> {
             state,
             reader,
         };
+        if let Some(state) = state {
+            instructions(state, reader)?;
+        }
         let variables = Wanted::new(&config.env, CLAIMS)?;
         variables.check_files(&|file, max| reader.open(file, max).map(drop))?;
         if !variables.is_empty() || config.files.active().next().is_some() {
@@ -275,7 +284,7 @@ fn agent(
         let _ = writeln!(of_image, "/usr/local/bin/{}", program(located.agent()));
     }
     let programs = Programs::new(&format!("{}\n{of_image}", programs.join("\n")));
-    let (instructions, warnings) = instructions(state, reader);
+    let (instructions, warnings) = instructions(state, reader)?;
     let mut section: Section = match located {
         Located::Claude(state) => {
             let host = hotdesk_claude::Host {
@@ -310,10 +319,21 @@ fn agent(
 /// Longer ones would be a mistake. An agent reads them in every conversation.
 const MAX_INSTRUCTIONS: u64 = 1 << 20;
 
-/// The user's instructions for all projects, if the agent does not find them itself, and what is wrong with them.
-fn instructions(state: &AgentState, reader: Reader) -> (Option<String>, Vec<String>) {
-    if state.kept() == Kept::WithUser {
-        return (None, Vec::new());
+/// The user's instructions for all projects, if the agent does not find them itself, and what is wrong with them. Fails
+/// if the user has chosen a file for the VM that cannot be used.
+fn instructions(state: &AgentState, reader: Reader) -> Result<(Option<String>, Vec<String>)> {
+    let read = |path: &Path| {
+        let content = reader.open(path, MAX_INSTRUCTIONS)?.read()?;
+        anyhow::Ok(String::from_utf8_lossy(&content).into_owned())
+    };
+    match &state.instructions {
+        Some(Instructions::File(path)) => {
+            let text = read(path).context("cannot copy the global instructions")?;
+            return Ok((Some(text), Vec::new()));
+        }
+        Some(Instructions::Nothing) => return Ok((Some(String::new()), Vec::new())),
+        None if state.kept() == Kept::WithUser => return Ok((None, Vec::new())),
+        None => {}
     }
     let (mut texts, mut warnings) = (Vec::new(), Vec::new());
     for name in state.located.instructions() {
@@ -321,12 +341,12 @@ fn instructions(state: &AgentState, reader: Reader) -> (Option<String>, Vec<Stri
         if path.symlink_metadata().is_err() {
             continue;
         }
-        match reader.open(&path, MAX_INSTRUCTIONS).and_then(Opened::read) {
-            Ok(content) => texts.push(String::from_utf8_lossy(&content).into_owned()),
+        match read(&path) {
+            Ok(text) => texts.push(text),
             Err(error) => warnings.push(format!("your global instructions are missing: {error:#}")),
         }
     }
-    (Some(texts.join("\n")), warnings)
+    Ok((Some(texts.join("\n")), warnings))
 }
 
 /// Only what a terminal needs. ssh passes on `TERM` itself.

@@ -10,7 +10,7 @@ use std::{
 
 use anyhow::{Context, Error, Result};
 use hotdesk_agent_account::{Account, Address};
-use hotdesk_config::{BuiltIn, Key, Profiles, State as Named, StateChoice};
+use hotdesk_config::{BuiltIn, Instructions, Key, Profiles, State as Named, StateChoice};
 use hotdesk_folders::Folders;
 use hotdesk_notice::notice;
 use hotdesk_owner::Owner;
@@ -111,6 +111,8 @@ pub struct AgentState {
     /// The same without links
     pub folder: PathBuf,
     keeping: Keeping,
+    /// The global instructions for the VM, if they are not those of the host
+    pub instructions: Option<Instructions>,
     /// What the user may not expect
     pub warning: Option<String>,
     /// Whether the agent also gets its variables from the environment of the host
@@ -199,6 +201,7 @@ impl AgentState {
             located,
             folder,
             keeping,
+            instructions: configuration.instructions.clone(),
             warning,
             uses_host,
         }))

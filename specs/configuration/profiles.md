@@ -48,6 +48,10 @@ The built-in profiles mirror running the agent directly on the host, using its d
 environment variables ([Claude](../agents/claude/login.md#variables),
 [Antigravity](../agents/antigravity/login.md#variables)).
 
+## Instructions
+
+A profile can use [other global instructions](../agents/instructions.md) in the VM than on the host.
+
 ## Agent version
 
 A profile can also [choose the version](../agents/installing.md#choosing-one) of its agent.

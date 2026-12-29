@@ -9,6 +9,7 @@ mod document;
 mod entry;
 mod entry_error;
 mod host_path;
+mod instructions;
 mod key;
 mod layer;
 mod memory;
@@ -32,6 +33,7 @@ pub use crate::{
     entry::{Cache, File, Kind, Mount, Port, Switch, Variable},
     entry_error::{EntryError, Section},
     host_path::resolve,
+    instructions::Instructions,
     key::Key,
     layer::Layer,
     memory::Memory,

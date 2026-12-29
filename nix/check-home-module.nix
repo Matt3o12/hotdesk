@@ -286,6 +286,8 @@ let
     profiles.open-source = {
       inherits = "claude";
       state = ":repo";
+      # Not a secret either
+      global-instructions = ./check-home-module.nix;
     };
     project-groups.work = [ "~/dev/work" ];
     mounts.notes.path = "~/notes";
@@ -316,7 +318,10 @@ let
     memory = "16G";
     profiles = {
       claude.enable = false;
-      inherit (base.profiles) open-source work;
+      inherit (base.profiles) work;
+      open-source = base.profiles.open-source // {
+        global-instructions = "${./check-home-module.nix}";
+      };
     };
     project-groups.work = [
       "~/dev/client"
