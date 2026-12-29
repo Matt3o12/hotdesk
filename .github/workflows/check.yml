@@ -10,8 +10,7 @@ permissions:
   contents: read
 
 jobs:
-  # hotdesk runs on ARM, but hosted runners of that kind cannot start VMs. Those with Intel can, but hotdesk does not run
-  # there yet. So none of them runs the end-to-end tests.
+  # Hosted runners with ARM cannot start VMs. Those with x86_64 can, but none runs the end-to-end tests yet.
   linux:
     strategy:
       fail-fast: false
@@ -29,7 +28,7 @@ jobs:
           upstream-cache-filter: true
       - run: nix flake check --print-build-logs
       # The checks do not need them, so only this shows whether they can still be built.
-      - if: runner.os == 'Linux' && runner.arch == 'ARM64'
+      - if: runner.os == 'Linux'
         run: |
           # Building the image needs user namespaces, which Ubuntu only allows for some programs.
           sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=0
