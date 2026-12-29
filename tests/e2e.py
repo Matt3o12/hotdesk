@@ -50,6 +50,9 @@ from virtiofs import ROOT as SHARED
 from virtiofs import Virtiofs
 
 IS_MAC = sys.platform == "darwin"
+
+# What Nix calls the system of the VMs. A Mac says "arm64" instead of "aarch64".
+GUEST = f"{platform.machine().replace('arm64', 'aarch64')}-linux"
 only_on_macos = unittest.skipUnless(IS_MAC, "only exists on macOS")
 only_on_linux = unittest.skipIf(IS_MAC, "only exists on Linux")
 
@@ -6907,7 +6910,7 @@ class DevShellTest(ClaudeTest):
             let
               build = script: name: more: derivation ({
                 inherit name;
-                system = "aarch64-linux";
+                system = "GUEST";
                 builder = "/bin/bash";
                 outputs = [ "out" ];
                 args = [ "-c" script ];
@@ -6925,14 +6928,14 @@ class DevShellTest(ClaudeTest):
                 shellHook = "export HOOK=done; greet() { echo hello; }; read -r x || true";
               };
             in {
-              devShells.aarch64-linux = {
+              devShells.GUEST = {
                 default = shell "default";
                 ci = shell "ci";
                 broken = throw "this shell is broken";
               };
             };
         }
-    """
+    """.replace("GUEST", GUEST)
     PROFILE = ()
     BUILD = """
         mkdir -p $out/bin
