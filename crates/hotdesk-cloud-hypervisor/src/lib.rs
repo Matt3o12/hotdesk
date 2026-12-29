@@ -201,8 +201,8 @@ fn explain_nesting(errors: &str) -> Result<()> {
     bail!("the hypervisor cannot tell whether this computer runs VMs inside of a VM: {reason}")
 }
 
-/// On x86_64, KVM has a part for each vendor of processors, which says whether its VMs can run others. Only the one for
-/// this processor is there.
+/// On `x86_64`, KVM has a part for each vendor of processors, which says whether its VMs can run others. Only the one
+/// for this processor is there.
 fn check_nesting_of_kvm(modules: &Path) -> Result<()> {
     let is_on = ["kvm_amd", "kvm_intel"].iter().any(|module| {
         fs::read_to_string(modules.join(module).join("parameters/nested"))

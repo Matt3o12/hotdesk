@@ -13,7 +13,7 @@ const LOST: &str = include_str!("lost.md");
 /// For the list of the agent, if [`hotdesk_state_files::hide`] hides its instructions
 pub const REPLACED: &str = include_str!("replaced.md");
 const SYSTEM: &str = include_str!("system.md");
-/// Computers with x86_64 need no translation for its programs. A VM has the same architecture as its host.
+/// Computers with `x86_64` need no translation for its programs. A VM has the same architecture as its host.
 const ROSETTA: &str = if cfg!(target_arch = "x86_64") {
     ""
 } else {
