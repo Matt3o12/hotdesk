@@ -333,6 +333,12 @@ fn runs(cache: &Path) -> PathBuf {
     cache.join("runs")
 }
 
+/// Ends the VMs of sessions that have crashed. Without this, they could still write to a folder of the host. Fails if one
+/// of them may still run.
+pub fn end_dead(cache: &Path) -> Result<()> {
+    hotdesk_run::end_dead(&runs(cache), &|| false)
+}
+
 /// All sessions that run now, the oldest one first
 #[derive(Debug)]
 pub struct Running {

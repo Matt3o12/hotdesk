@@ -13,11 +13,13 @@ mod forward;
 mod inherited;
 mod inputs;
 mod list;
+mod owners;
 mod projects;
 mod question;
 mod sessions;
 mod settings;
 mod state;
+mod states;
 mod trust;
 
 use std::{
@@ -87,6 +89,7 @@ fn start(cli: &Cli) -> Result<Outcome> {
             stdout().write_all(configuration.show(&home)?.as_bytes())?;
         }
         Task::Cache(action) => caches::command(action, &Settings::from_environment()?)?,
+        Task::State(action) => states::command(action, &Settings::from_environment()?)?,
         Task::List => {
             let home = settings::home()?;
             list::command(&settings::cache(&home)?, &home)?;
@@ -121,13 +124,11 @@ fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
     // A dev shell can take minutes. Find out before that whether the rest is possible.
     let state = agent_state(&configuration, settings, &folders)?;
     let state = state.as_ref();
-    let state_folder = state.map(|state| state.folder.as_path());
+    let state_folder = state.and_then(AgentState::writable);
     let allowed = configuration.check_out_of_reach(&folders, state_folder)?;
     // Before this, nothing of the project may reach a VM.
     projects::check(&configuration, settings, &folders)?;
-    if let Some(state) = state {
-        state.create()?;
-    }
+    state.map_or(Ok(()), AgentState::create)?;
     let builds = caches::Builds::open(settings, &folders);
     let builds_folder = builds.as_ref().map(|builds| builds.folder.clone());
     let Extensions {
@@ -155,6 +156,8 @@ fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
     if is_agent && !dev_shell::is_expected(&wish, &settings.home, &settings.git) {
         inputs.check_login()?;
     }
+    // Until the end, nobody can delete it.
+    let _state = inputs.open_state()?;
     loop {
         let agent = match agent::get(&configuration, settings, &signals, !is_agent)? {
             Ok(agent) => agent,
@@ -320,6 +323,7 @@ fn folders(
         home: &settings.home,
         own: &settings.own(),
         states: &state::all(configuration, &settings.home),
+        own_states: &settings.states(),
     };
     if has_project {
         hotdesk_folders::find(&request, &settings.git)

@@ -123,6 +123,9 @@ class ConfigurationLimits(WithoutVm):
             state = "~/work-state"
             [profiles.work.env]
             ANTHROPIC_AUTH_TOKEN = { file = "~/token" }
+            [profiles.own]
+            inherits = "work"
+            state = ":repo"
         """)
 
         def refuse(message, *arguments):
@@ -139,16 +142,17 @@ class ConfigurationLimits(WithoutVm):
             ("claude", "the profile 'claude' is disabled"),
             ("wrok", "there is no profile named 'wrok'"),
         ):
-            message += ". Available are: antigravity, work"
+            message += ". Available are: antigravity, own, work"
             with self.subTest(name):
                 refuse(
-                    f"{message}. Commands are: shell, bash, exec, list, forward, config, cache, projects, doctor",
+                    f"{message}. Commands are: shell, bash, exec, list, forward, config, cache, state, projects, doctor",
                     name,
                 )
                 refuse(message, "--profile", name, "shell")
                 refuse(message, "--profile", name, "config")
         refuse("'hotdesk NAME' starts a profile", "--profile", "work", "work")
         refuse("not for 'cache'", "--profile", "work", "cache")
+        refuse("not for 'state'", "--profile", "work", "state")
         refuse("not for 'doctor'", "--profile", "work", "doctor")
         # It gets as far as the first thing that is missing.
         refuse("cannot set the variable 'ANTHROPIC_AUTH_TOKEN'", "work")
@@ -161,8 +165,15 @@ class ConfigurationLimits(WithoutVm):
             f"memory = \"4G\"  # {self.global_file}, profile 'claude'",
         ):
             self.assertIn(line, shown.splitlines())
+        # The settings come from the usual folder.
+        line = f"# The agent's state: :repo, only for VMs, with settings from {self.home}/.claude"
+        self.assertIn(line, config("--profile", "own").splitlines())
 
         for text, message in (
+            (
+                '[profiles.claude]\nstate = ":rep"',
+                "Possible are ':ephemeral', ':worktree'",
+            ),
             ('[profiles.a]\ninherits = "b"', "'b', which does not exist"),
             ('[profiles.cache]\ninherits = "claude"', "because that is a command"),
             ("[profiles.a.env]\nA = 1", "line 2"),
@@ -187,6 +198,59 @@ class ConfigurationLimits(WithoutVm):
             with self.subTest(text):
                 self.file.write_text(text)
                 self.refuse("which an agent can change")
+
+    def test_no_vm_sees_what_hotdesk_keeps(self):
+        """Only a session with one of its states gets a part of it, and only that one."""
+        own = self.root / "own"
+        state = own / "states/v1-a/content"
+        names = ("projects", "trusted", "accepted", "states", "states/v1-a")
+        folders = [own, state, *(own / name for name in names)]
+        state.mkdir(parents=True)
+        for folder in folders:
+            folder.mkdir(exist_ok=True)
+            (folder / "file").write_text("own")
+        link = self.home / "link"
+        for folder in folders:
+            link.unlink(missing_ok=True)
+            link.symlink_to(folder)
+            for path in folder, link:
+                name, shell = quoted(path), ("shell", "-c", "true")
+                for text, arguments in (
+                    ("", ("--add-dir", path, *shell)),
+                    (f'[mounts]\na = "{name}"', shell),
+                    (f'[mounts]\na = {{ path = "{name}", read-only = true }}', shell),
+                    (
+                        f'[files]\na = {{ source = "{name}/file", target = "~/a" }}',
+                        shell,
+                    ),
+                    (f'[env]\nA = {{ file = "{name}/file" }}', shell),
+                    (
+                        f'[profiles.a]\ninherits = "claude"\nstate = "{name}"',
+                        ("--profile", "a", *shell),
+                    ),
+                    (
+                        f'[profiles.a]\ninherits = "antigravity"\nstate = "{name}/new"',
+                        ("--profile", "a", *shell),
+                    ),
+                ):
+                    with self.subTest(text, arguments=arguments):
+                        self.global_file.write_text(text)
+                        env = self.variables(HOTDESK_STATE_DIR=own)
+                        result = run(*map(str, arguments), cwd=self.main, env=env)
+                        message = result.stderr.decode()
+                        self.assertEqual((result.returncode, result.stdout), (1, b""))
+                        self.assertIn("hotdesk keeps its own data in", message)
+            # A cache is a disk of its own, and is never there.
+            self.global_file.write_text(f'[caches]\na = "{quoted(folder)}"')
+            env = self.variables(HOTDESK_STATE_DIR=own)
+            result = run("shell", "-c", "true", cwd=self.main, env=env)
+            self.assertIn("in the configuration in", result.stderr.decode())
+        # The project neither
+        self.global_file.write_text("")
+        for folder in folders:
+            env = self.variables(HOTDESK_STATE_DIR=own)
+            result = run("shell", "-c", "true", cwd=folder, env=env)
+            self.assertIn("hotdesk keeps its own data in", result.stderr.decode())
 
 
 class ProjectGroups(WithoutVm):

@@ -14,7 +14,7 @@ use std::{
 use anyhow::{Context, Error, Result, anyhow, bail, ensure};
 use hotdesk_config::{
     Agent, BuiltIn, Chosen, Config, Global, Layer, Limits, Profiles, Setting, Source, State,
-    Switch, Variable, resolve,
+    StateChoice, Switch, Variable, resolve,
 };
 use hotdesk_dev_shell::Choice;
 use hotdesk_folders::{Added, Folders, real};
@@ -56,8 +56,8 @@ pub struct Configuration {
     pub left_out: Vec<(String, Source)>,
     /// Whether the user has a profile for another agent than this one, and uses it
     uses_others: bool,
-    /// The folder with the agent's state, if the profile names one
-    pub state: Option<PathBuf>,
+    /// Where the agent's state is, if the profile says something about it
+    pub state: Option<StateChoice>,
     /// Which version of the agent the session gets, and where that is written. Nothing if it is the newest version
     pub agent: Option<(Agent, Source)>,
     /// The same for all profiles that say something about it
@@ -484,12 +484,23 @@ impl Configuration {
         ];
         if self.profile.is_some() {
             let uses_host = !self.is_own_profile;
-            let state = Located::new(self.built_in, home, self.state.as_deref(), uses_host)?;
+            let folder = self.state.as_ref().and_then(StateChoice::folder);
+            let state = Located::new(self.built_in, home, folder, uses_host)?;
             lines.push(format!("# Agent: {}", self.built_in));
-            lines.push(format!(
-                "# Folder with the agent's state: {}",
-                state.folder().display()
-            ));
+            lines.push(match &self.state {
+                None | Some(StateChoice::Folder(_)) => format!(
+                    "# Folder with the agent's state: {}",
+                    state.folder().display()
+                ),
+                Some(StateChoice::Shared(key)) => format!(
+                    "# The agent's state: {key}, only for VMs, with settings from {}",
+                    state.folder().display()
+                ),
+                Some(StateChoice::Ephemeral) => format!(
+                    "# The agent's state: lost at the end, with settings from {}",
+                    state.folder().display()
+                ),
+            });
             lines.push(format!(
                 "# The agent's variables from the host: {}",
                 if uses_host {
@@ -843,7 +854,10 @@ mod tests {
             let configuration = load(args).unwrap();
             assert_eq!(configuration.built_in, BuiltIn::Claude);
             assert_eq!(configuration.left_out, []);
-            assert_eq!(configuration.state, Some(folder.path().join("work")));
+            assert_eq!(
+                configuration.state,
+                Some(StateChoice::Folder(folder.path().join("work")))
+            );
             assert_eq!(
                 configuration.dev_shell.to_string(),
                 folder.path().join("b").display().to_string()
@@ -894,7 +908,7 @@ mod tests {
         let error = |args: &[&str]| load(args).err().unwrap().to_string();
         assert_eq!(
             error(&["claude"]),
-            "the profile 'claude' is disabled. Available are: antigravity, work. Commands are: shell, bash, exec, list, forward, config, cache, projects, doctor"
+            "the profile 'claude' is disabled. Available are: antigravity, work. Commands are: shell, bash, exec, list, forward, config, cache, state, projects, doctor"
         );
         assert!(error(&["--profile", "a", "shell"]).ends_with("Available are: antigravity, work"));
         fs::write(&global, "[profiles.list]\ninherits = \"claude\"").unwrap();

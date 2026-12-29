@@ -43,11 +43,26 @@ impl Fixture {
     }
 
     fn section_with(&self, environment: &[(&str, &str)], named: &[&str]) -> Section {
+        self.section_of(environment, named, Kept::WithUser, None)
+    }
+
+    fn section_of(
+        &self,
+        environment: &[(&str, &str)],
+        named: &[&str],
+        kept: Kept,
+        instructions: Option<&str>,
+    ) -> Section {
         let programs = Programs::new("/usr/bin/bash\n");
         let host = Host {
             home: &self.home,
             state: &self.state,
-            visible: std::slice::from_ref(&self.state),
+            kept,
+            instructions,
+            visible: match kept {
+                Kept::WithUser => std::slice::from_ref(&self.state),
+                _ => &[],
+            },
             caches: &[],
             programs: &programs,
         };
@@ -194,7 +209,14 @@ fn rules_of_the_user_still_apply() {
 /// Antigravity cuts off longer rules. This leaves some space for caches and a file of the user.
 #[test]
 fn the_rule_is_short_enough() {
-    assert!(hotdesk_surroundings::text(OWN_FILES, &[]).len() < 12_000);
+    let kept = [
+        (OWN_FILES, Kept::WithUser),
+        (OWN_FILES_OF_VMS, Kept::ForVms(Path::new("/"))),
+        (OWN_FILES_OF_VMS, Kept::Lost),
+    ];
+    for (own, kept) in kept {
+        assert!(hotdesk_surroundings::text(own, kept, &[], None).len() < MAX_RULE);
+    }
 }
 
 #[test]
@@ -420,4 +442,96 @@ fn an_agent_cannot_escape_with_the_name_of_a_file() {
     let links = plan.links.iter();
     let links = links.filter(|link| link.path.parent() == Some(folder));
     assert_eq!(links.count(), names.len() + FOLDERS.len());
+}
+
+const STAGED: &str = "/home/agent/.hotdesk/from-host";
+
+#[test]
+fn a_state_for_vms_gets_copies_of_what_the_user_has_written() {
+    let fixture = Fixture::new();
+    fixture.use_key();
+    fixture.write("antigravity-cli/antigravity-oauth-token", "a token");
+    fixture.write("config/skills/a/SKILL.md", "a skill");
+    fixture.write("config/AGENTS.md", "found by others");
+    fixture.write("plugins/a", "installed");
+    let folder = fixture.home.join("states/a");
+    let key = &[("GEMINI_API_KEY", "key")];
+    for (kept, files) in [(Kept::ForVms(&folder), STAGED), (Kept::Lost, "")] {
+        let section = fixture.section_of(key, &[], kept, Some("be brief"));
+        let file = |name: &str| section.file(Path::new(files).join(name).to_str().unwrap());
+        assert_eq!(file("config/skills/a/SKILL.md").unwrap(), "a skill");
+        assert_eq!(file("config/hooks.json").unwrap(), "{}");
+        assert!(section.file("AGENTS.md").unwrap().contains("Debian"));
+        assert_eq!(section.file("GEMINI.md").unwrap(), "be brief");
+        assert!(!section.has_token);
+        assert_eq!(section.provider, Provider::Key);
+        for rule in &section.rules {
+            if let Rule::File(file) = rule {
+                let content = String::from_utf8_lossy(&file.content);
+                for wrong in ["a token", "found by others", "installed"] {
+                    assert!(!content.contains(wrong), "{file:?}");
+                }
+            }
+        }
+        let is_kept = kept != Kept::Lost;
+        let settings = r#"{"modelProvider":"gemini"}"#.to_owned();
+        let first = section.file("antigravity-cli/settings.json");
+        assert_eq!(first, (!is_kept).then_some(settings));
+        let usual = "/home/agent/.gemini";
+        assert_eq!(
+            section.destination(format!("{usual}/skills")).is_some(),
+            is_kept
+        );
+        assert_eq!(section.destination(format!("{usual}/GEMINI.md")), None);
+        let place = if is_kept { MOUNT } else { usual };
+        assert_eq!(section.destination(&fixture.state), Some(Path::new(place)));
+        Plan::new(section.rules).unwrap();
+        // Without a key, the user can log in.
+        let section = fixture.section_of(&[], &[], kept, None);
+        assert_eq!(section.provider, Provider::Usual);
+    }
+}
+
+#[test]
+fn a_new_state_for_vms_is_filled() {
+    let fixture = Fixture::new();
+    fixture.use_key();
+    let folder = fixture.home.join("other");
+    fill(&folder, &fixture.state, true).unwrap();
+    let settings = fs::read_to_string(folder.join("antigravity-cli/settings.json")).unwrap();
+    assert_eq!(settings, r#"{"modelProvider":"gemini"}"#);
+    assert!(folder.join("config").is_dir());
+}
+
+#[test]
+fn other_instructions_replace_those_of_the_state() {
+    let fixture = Fixture::new();
+    for name in INSTRUCTIONS {
+        fixture.write(name, "for the host");
+    }
+    for instructions in ["for the VM", ""] {
+        let section = fixture.section_of(&[], &[], Kept::WithUser, Some(instructions));
+        for name in RULES {
+            assert_eq!(
+                section.destination(format!("/home/agent/.gemini/{name}")),
+                None
+            );
+        }
+        assert!(section.file("AGENTS.md").unwrap().contains("Debian"));
+        let users = Some(instructions.to_owned()).filter(|text| !text.is_empty());
+        assert_eq!(section.file("GEMINI.md"), users);
+        let script = section.rules.iter().find_map(|rule| match rule {
+            Rule::Script(script) => Some(script.as_str()),
+            _ => None,
+        });
+        assert!(
+            script
+                .unwrap()
+                .contains(&format!("{MOUNT}/config/AGENTS.md"))
+        );
+        assert_eq!(section.warnings, [""; 0]);
+    }
+    let long = "a".repeat(MAX_RULE + 1);
+    let section = fixture.section_of(&[], &[], Kept::WithUser, Some(&long));
+    assert_eq!(section.warnings.len(), 1);
 }

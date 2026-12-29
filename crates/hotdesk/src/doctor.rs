@@ -18,7 +18,7 @@ use std::{
 
 use anyhow::{Context, Error, Result, anyhow};
 use hotdesk_agent_account::{Account, Api};
-use hotdesk_config::{BuiltIn, Config, EntryError, Section};
+use hotdesk_config::{BuiltIn, Config, EntryError, Section, StateChoice};
 use hotdesk_dev_shell::{Choice, Found, unknown};
 use hotdesk_folders::{Added, AddedError, Folders};
 use hotdesk_notice::printable;
@@ -26,6 +26,7 @@ use hotdesk_projects::Groups;
 use hotdesk_rules::{Plan, Rule};
 use hotdesk_running::Session as Running;
 use hotdesk_session::{Oddity, check_memory, oddities};
+use hotdesk_state_files::Kept;
 use hotdesk_variables::Wanted;
 use hotdesk_vm::{Backend, check_devices};
 
@@ -39,6 +40,7 @@ use crate::{
     files,
     inputs::{Inputs, Planned, git},
     mentions,
+    owners::size,
     projects::{self, Preview},
     settings::{Settings, home},
     state::{self, AgentState, CLAIMS},
@@ -267,7 +269,7 @@ fn look_for_leftovers(settings: &Settings, report: &mut Report) {
         let text = format!(
             "those of projects and worktrees that no longer exist take up to {}. 'hotdesk cache cleanup --dry' shows \
              them, and '--force' deletes them",
-            caches::size(space)
+            size(space)
         );
         report.add(Status::Info, "caches", text);
     }
@@ -560,7 +562,7 @@ impl Session<'_> {
             .inspect_err(|error| report.problem(topic, error))
             .ok()??;
         report.warnings(topic, state.warning.clone());
-        if !state.folder.exists() {
+        if state.kept() == Kept::WithUser && !state.folder.exists() {
             let missing = format!(
                 "the folder {} for {} state does not exist. The first session creates it",
                 state.folder.display(),
@@ -587,7 +589,7 @@ impl Session<'_> {
         report: &mut Report,
     ) {
         let configuration = self.configuration;
-        let state = state.map(|state| state.folder.as_path());
+        let state = state.and_then(AgentState::writable);
         for folder in added {
             if let Err(error) = folders.check_added(slice::from_ref(folder), state) {
                 report.problem("folders", &error);
@@ -638,7 +640,7 @@ impl Session<'_> {
         if !has_project && !is_elsewhere {
             return Ok(DevShell::Unchecked);
         }
-        let state = state.map(|state| state.folder.as_path());
+        let state = state.and_then(AgentState::writable);
         let check = |folder: &Path| folders.usable(folder, state);
         let found = hotdesk_dev_shell::find(
             dev_shell,
@@ -822,7 +824,9 @@ fn check_folders(configuration: &Configuration, report: &mut Report) {
             report.problem("folders", &error);
         }
     }
-    if let (Some(profile), Some(state)) = (&configuration.profile, &configuration.state)
+    let state = configuration.state.as_ref();
+    if let (Some(profile), Some(state)) =
+        (&configuration.profile, state.and_then(StateChoice::folder))
         && let Err(error) = check(state).with_context(|| {
             let owner = state::owner(configuration.built_in);
             format!("cannot use the folder with {owner} state")

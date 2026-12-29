@@ -36,3 +36,5 @@ store, which is [already accessible to it](../agents/claude/settings.md#files-fr
 
 The target file itself may reside in a writable folder; in that case, the agent can control the file's contents
 for the next VM, but cannot exfiltrate other host files.
+
+Files from hotdesk's own folders are an error, because they contain [states](../agents/state.md) of other sessions.

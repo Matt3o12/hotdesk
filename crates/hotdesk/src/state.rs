@@ -10,10 +10,13 @@ use std::{
 
 use anyhow::{Context, Error, Result};
 use hotdesk_agent_account::{Account, Address};
-use hotdesk_config::{BuiltIn, Profiles, State as Named};
+use hotdesk_config::{BuiltIn, Key, Profiles, State as Named, StateChoice};
 use hotdesk_folders::Folders;
 use hotdesk_notice::notice;
+use hotdesk_owner::Owner;
 use hotdesk_rules::Rule;
+use hotdesk_state_files::Kept;
+use hotdesk_states::{InUse, Place, States};
 use hotdesk_variables::Claims;
 
 use crate::{configuration::Configuration, settings::Settings};
@@ -85,6 +88,14 @@ impl Located {
         }
     }
 
+    /// The files with the user's instructions for all projects, relative to the folder
+    pub fn instructions(&self) -> &'static [&'static str] {
+        match self {
+            Self::Claude(_) => hotdesk_claude::INSTRUCTIONS,
+            Self::Antigravity(_) => hotdesk_antigravity::INSTRUCTIONS,
+        }
+    }
+
     pub fn folder(&self) -> &Path {
         match self {
             Self::Claude(state) => &state.folder,
@@ -93,14 +104,50 @@ impl Located {
     }
 }
 
-/// The agent's state folder for a session, and the same without links
+/// Where the state for a session is
 pub struct AgentState {
+    /// The folder of the user that the settings come from
     pub located: Located,
+    /// The same without links
     pub folder: PathBuf,
+    keeping: Keeping,
     /// What the user may not expect
     pub warning: Option<String>,
     /// Whether the agent also gets its variables from the environment of the host
     pub uses_host: bool,
+}
+
+/// Where the state stays, see [`Kept`]
+enum Keeping {
+    WithUser,
+    ForVms {
+        states: States,
+        place: Place,
+        /// Without links. It may not exist yet.
+        content: PathBuf,
+    },
+    Lost,
+}
+
+/// All states that only VMs use
+pub fn states(settings: &Settings) -> States {
+    States::new(settings.states())
+}
+
+/// Who shares the state with this key. An agent cannot make a project pass for another one.
+fn sharing(key: &Key, folders: &Folders, profile: &str) -> Owner {
+    let project = folders.identity().to_owned();
+    match key {
+        Key::Worktree if folders.repository().is_some() => Owner::Worktree {
+            project,
+            folder: folders.project.clone(),
+            is_copied: false,
+        },
+        // Without Git, there is only one worktree.
+        Key::Worktree | Key::Repo => Owner::Project(project),
+        Key::Profile => Owner::Profile(profile.to_owned()),
+        Key::Global | Key::Own(_) => Owner::Key(key.to_string()),
+    }
 }
 
 impl AgentState {
@@ -110,12 +157,12 @@ impl AgentState {
         settings: &Settings,
         folders: &Folders,
     ) -> Result<Option<Self>> {
-        if configuration.profile.is_none() {
+        let Some(profile) = &configuration.profile else {
             return Ok(None);
-        }
+        };
         let agent = configuration.built_in;
         let (named, uses_host) = (
-            configuration.state.as_deref(),
+            configuration.state.as_ref().and_then(StateChoice::folder),
             !configuration.is_own_profile,
         );
         let owner = owner(agent);
@@ -123,7 +170,25 @@ impl AgentState {
         let folder = folders
             .state(located.folder())
             .with_context(|| format!("cannot use the folder with {owner} state"))?;
-        let warning = (folder != located.folder()).then(|| {
+        let keeping = match &configuration.state {
+            None | Some(StateChoice::Folder(_)) => Keeping::WithUser,
+            Some(StateChoice::Ephemeral) => Keeping::Lost,
+            Some(StateChoice::Shared(key)) => {
+                let states = states(settings);
+                let place = Place {
+                    owner: sharing(key, folders, profile),
+                    agent: agent.name().to_owned(),
+                };
+                let content = folders.own_state(&states.content(&place))?;
+                Keeping::ForVms {
+                    states,
+                    place,
+                    content,
+                }
+            }
+        };
+        let is_other = matches!(keeping, Keeping::WithUser) && folder != located.folder();
+        let warning = is_other.then(|| {
             format!(
                 "{owner} state in {} is {} in reality",
                 located.folder().display(),
@@ -133,13 +198,57 @@ impl AgentState {
         Ok(Some(Self {
             located,
             folder,
+            keeping,
             warning,
             uses_host,
         }))
     }
 
-    /// Creates the folder, and what the VM needs in it, if something is missing. Has to run before every session.
+    pub fn kept(&self) -> Kept<'_> {
+        match &self.keeping {
+            Keeping::WithUser => Kept::WithUser,
+            Keeping::ForVms { content, .. } => Kept::ForVms(content),
+            Keeping::Lost => Kept::Lost,
+        }
+    }
+
+    /// The folder on the host that the VM can write to, if there is one
+    pub fn writable(&self) -> Option<&Path> {
+        match self.kept() {
+            Kept::WithUser => Some(&self.folder),
+            Kept::ForVms(folder) => Some(folder),
+            Kept::Lost => None,
+        }
+    }
+
+    /// Makes a state ready that only VMs use, and creates it before that if it is missing. Nobody can delete it as long
+    /// as the result exists. `has` is whether the session gets a variable that is not empty.
+    pub fn open(&self, home: &Path, has: &dyn Fn(&str) -> Result<bool>) -> Result<Option<InUse>> {
+        let Keeping::ForVms { states, place, .. } = &self.keeping else {
+            return Ok(None);
+        };
+        let fill = |folder: &Path| match &self.located {
+            Located::Claude(state) => {
+                let has_login = has(hotdesk_claude::TOKEN)?;
+                hotdesk_claude::fill(folder, state, home, has_login)
+            }
+            Located::Antigravity(_) => {
+                hotdesk_antigravity::fill(folder, &self.folder, has(hotdesk_antigravity::KEY)?)
+            }
+        };
+        let owner = owner(self.located.agent());
+        let in_use = states
+            .open(place, &fill)
+            .with_context(|| format!("cannot use {owner} state for VMs"))?;
+        Ok(Some(in_use))
+    }
+
+    /// Creates the folder of the user, and what the VM needs in it, if something is missing. Has to run before every
+    /// session.
     pub fn create(&self) -> Result<()> {
+        if self.kept() != Kept::WithUser {
+            return Ok(());
+        }
         let agent = self.located.agent();
         let is_new = match agent {
             BuiltIn::Claude => hotdesk_claude::create(&self.folder)?,
@@ -252,7 +361,7 @@ pub fn server_variables(agent: BuiltIn) -> &'static str {
     }
 }
 
-/// The folders with the state of the agents in all profiles. Agents can write to them, also if this session has another
+/// The folders of the user with the state of the agents in all profiles. Agents can write to them, also if this session has another
 /// profile or none. They may not exist or be usable.
 pub fn all(configuration: &Configuration, home: &Path) -> Vec<PathBuf> {
     let states = configuration.states.iter().flat_map(|state| {

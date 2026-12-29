@@ -8,12 +8,16 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 
-use crate::{BuiltIn, Layer, host_path::HostPath, layer::table};
+use crate::{
+    BuiltIn, Layer,
+    layer::table,
+    state::{StateChoice, StateText},
+};
 
 table!(Table {
     inherits: Option<String>,
     enable: Option<bool>,
-    state: Option<HostPath>,
+    state: Option<StateText>,
     allowed_in: Option<Vec<String>>,
     ask_in: Option<Vec<String>>,
     version: Option<String>,
@@ -30,7 +34,7 @@ struct Profile {
     /// Nothing for those that are built in
     inherits: Option<String>,
     is_disabled: bool,
-    state: Option<PathBuf>,
+    state: Option<StateChoice>,
     allowed_in: Option<Vec<String>>,
     ask_in: Option<Vec<String>>,
     agent: Option<Agent>,
@@ -54,7 +58,7 @@ pub struct Limits {
     pub ask_in: Vec<String>,
 }
 
-/// A folder with the state of an agent that VMs can write to
+/// A folder of the user with the state of an agent that VMs can write to
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct State {
     pub built_in: BuiltIn,
@@ -75,8 +79,8 @@ pub struct Chosen {
     pub built_in: BuiltIn,
     /// From general to specific, each with the name of its profile
     pub layers: Vec<(String, Layer)>,
-    /// The folder with the agent's state, if it is not the usual one
-    pub state: Option<PathBuf>,
+    /// Where the agent's state is, if it is not in the usual folder
+    pub state: Option<StateChoice>,
     /// Nothing if it starts everywhere
     pub limits: Option<Limits>,
     /// Whether the user has defined it. Then only the configuration decides which account it uses, and not the
@@ -126,7 +130,7 @@ impl Profiles {
             let profile = Profile {
                 inherits,
                 is_disabled: enable == Some(false),
-                state: state.map(|path| path.resolve(folder, home)),
+                state: state.map(|state| state.resolve(folder, home)),
                 allowed_in,
                 ask_in,
                 agent,
@@ -187,16 +191,22 @@ impl Profiles {
 
     /// The folders with the agents' state that VMs of any profile can write to. If only disabled profiles use the usual
     /// folder of an agent, it is not here: no VM gets it, and it belongs to the agent of the host. A folder that a
-    /// disabled one names is, because the user may have switched it off after it was used.
+    /// disabled one names is, because the user may have switched it off after it was used. States that only VMs use are
+    /// not here, because hotdesk keeps them.
     pub fn states(&self) -> impl Iterator<Item = State> {
-        let states = self.0.iter().map(|(name, profile)| {
-            let state = self.with_ancestors(name).unwrap_or_default();
+        let states = self.0.iter().filter_map(|(name, profile)| {
+            let state = state(&self.with_ancestors(name).unwrap_or_default());
+            let folder = match state {
+                Some(StateChoice::Folder(folder)) => Some(folder),
+                Some(_) => return None,
+                None => None,
+            };
             let state = State {
                 built_in: self.built_in(Some(name)),
-                folder: state.iter().find_map(|(_, profile)| profile.state.clone()),
+                folder,
                 is_own: BuiltIn::from_name(name).is_none(),
             };
-            (profile.is_disabled, state)
+            Some((profile.is_disabled, state))
         });
         states
             .filter(|(is_disabled, state)| !is_disabled || state.folder.is_some())
@@ -233,9 +243,7 @@ impl Profiles {
             Some(profile) if profile.is_disabled => format!("the profile '{name}' is disabled"),
             Some(_) => {
                 let profiles = self.with_ancestors(name)?;
-                let state = profiles
-                    .iter()
-                    .find_map(|(_, profile)| profile.state.clone());
+                let state = state(&profiles);
                 let limits = limits(&profiles);
                 let built_in = built_in(&profiles);
                 let layers = profiles.into_iter().rev();
@@ -282,6 +290,12 @@ fn built_in(profiles: &[(&str, &Profile)]) -> BuiltIn {
     let last = profiles.last();
     last.and_then(|(name, _)| BuiltIn::from_name(name))
         .unwrap_or_default()
+}
+
+/// What the most specific profile says that says something
+fn state(profiles: &[(&str, &Profile)]) -> Option<StateChoice> {
+    let mut profiles = profiles.iter();
+    profiles.find_map(|(_, profile)| profile.state.clone())
 }
 
 /// What the profiles say, the most specific first. Each of the two settings is inherited by itself.
@@ -423,7 +437,8 @@ mod tests {
         );
         let chosen = profiles.choose("work-large").unwrap();
         assert!(chosen.is_own);
-        assert_eq!(chosen.state.as_deref(), Some(Path::new("/config/work")));
+        let folder = |path: &str| Some(StateChoice::Folder(path.into()));
+        assert_eq!(chosen.state, folder("/config/work"));
         let layers: Vec<_> = chosen
             .layers
             .iter()
@@ -442,7 +457,7 @@ mod tests {
         expected.resolve(Path::new("/"), Path::new("/"));
         assert_eq!(*work, expected);
         let state = profiles.choose("other").unwrap().state;
-        assert_eq!(state.as_deref(), Some(Path::new("/home/me/state")));
+        assert_eq!(state, folder("/home/me/state"));
     }
 
     #[test]
@@ -460,6 +475,8 @@ mod tests {
         let named = |path, is_own| of(Some(path), is_own);
         let work = "[work]\ninherits = \"claude\"\nstate = \"/work\"";
         assert_eq!(states(work), [of(None, false), named("/work", true)]);
+        let own = "[claude]\nstate = \":repo\"\n[a]\ninherits = \"claude\"\n[b]\ninherits = \"a\"\nstate = \"/b\"";
+        assert_eq!(states(own), [named("/b", true)]);
         assert_eq!(
             states(&format!("[claude]\nenable = false\n{work}\nenable = false")),
             [named("/work", true)]

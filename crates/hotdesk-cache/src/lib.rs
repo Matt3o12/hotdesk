@@ -15,7 +15,6 @@
 //!
 //!   <owner>/builds           see `hotdesk-builds`. There is no generation and no disk then
 
-mod owner;
 mod place;
 
 use std::{
@@ -30,8 +29,8 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use hotdesk_builds::Builds;
 
-pub use crate::owner::Owner;
 pub use crate::place::{Places, rule, rule_anywhere};
+pub use hotdesk_owner::Owner;
 
 /// It cannot grow later. This only limits what a project can have at once, because space is only used for
 /// what is written.

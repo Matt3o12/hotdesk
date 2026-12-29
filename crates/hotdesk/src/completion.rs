@@ -14,7 +14,7 @@ use crate::{
     caches,
     cli::{BASH, Cli, SHELL, is_command},
     configuration::read_global,
-    settings,
+    settings, states,
 };
 
 /// Contains the name of the shell that wants to complete something, or to know how that works.
@@ -31,7 +31,9 @@ pub fn answer() -> clap::error::Result<bool> {
     let existing = || {
         let cache = settings::cache(&settings::home().ok()?).ok()?;
         let sessions = hotdesk_session::running(&cache).sessions.into_iter();
+        let state = settings::state(&settings::home().ok()?).ok()?;
         Some(Existing {
+            states: states::existing(&settings::states(&state)).unwrap_or_default(),
             keys: caches::shared_keys(&cache).unwrap_or_default(),
             profiles: caches::profiles(&cache).unwrap_or_default(),
             sessions: sessions.map(|contact| contact.session.name).collect(),
@@ -58,6 +60,8 @@ struct Existing {
     keys: Vec<String>,
     /// Those with caches of their own
     profiles: Vec<String>,
+    /// The same for the states of agents
+    states: states::Existing,
     /// The names of those that run
     sessions: Vec<String>,
 }
@@ -100,6 +104,13 @@ fn command(global: &Global, existing: &Existing, words: &[OsString]) -> Command 
                     .mut_args(one_of("profile", &existing.profiles))
             })
         })
+        .mut_subcommand("state", |state| {
+            state.mut_subcommand("delete", |delete| {
+                delete
+                    .mut_args(one_of("key", &existing.states.keys))
+                    .mut_args(one_of("profile", &existing.states.profiles))
+            })
+        })
         // The help lists them in another way.
         .mut_subcommands(|command| command.hide(false))
         .subcommand(
@@ -114,6 +125,7 @@ fn command(global: &Global, existing: &Existing, words: &[OsString]) -> Command 
             .mut_subcommand("list", |list| list.hide(true))
             .mut_subcommand("forward", |forward| forward.hide(true))
             .mut_subcommand("cache", |cache| cache.hide(true))
+            .mut_subcommand("state", |state| state.hide(true))
             .mut_subcommand("projects", |projects| projects.hide(true))
             .mut_subcommand("doctor", |doctor| doctor.hide(true));
     } else {
@@ -165,6 +177,10 @@ mod tests {
         let existing = Existing {
             keys: names([":global", "team"]),
             profiles: names(["shell", "work"]),
+            states: states::Existing {
+                keys: vec![":global".to_owned()],
+                profiles: names(["private", "work"]),
+            },
             sessions: names(["api", "main"]),
         };
         let mut command = command(&global, &existing, &words);
@@ -199,6 +215,7 @@ mod tests {
             "private",
             "projects",
             "shell",
+            "state",
             "work",
         ];
         assert_eq!(completed(&[""]), commands);
@@ -246,11 +263,17 @@ mod tests {
             ["shell", "work"]
         );
         assert_eq!(
+            completed(&["state", "delete", "--profile", ""]),
+            ["private", "work"]
+        );
+        assert_eq!(completed(&["state", "delete", "--key", ""]), [":global"]);
+        assert_eq!(
             completed(&["doctor", "--config", "a"]),
             ["a-file", "a-folder/"]
         );
         for folder in [
             &["cache", "delete", "a"] as &[&str],
+            &["state", "delete", "a"],
             &["projects", "set", "own", "a"],
             &["projects", "forget", "a"],
             &["--add-dir", "a"],

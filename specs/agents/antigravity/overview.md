@@ -51,8 +51,7 @@ To use Claude models with an Anthropic account, run `hotdesk claude`.
 
 Antigravity shares `~/.gemini` with its desktop app and IDE extensions. The VM has write access to all of it: the
 agent can read history from all of these tools and modify hooks or MCP servers that they later run on the host.
-Use a [profile](../../configuration/profiles.md) with a dedicated `state` folder to keep VM sessions isolated from
-the host.
+Use a profile with a [state for VMs only](../state.md) to keep VM sessions isolated from the host.
 
 Concurrent sessions sharing a state folder can overwrite each other's state; hotdesk does not coordinate
 concurrent writes. For Antigravity, this can do more damage than for Claude Code: it keeps databases in the folder

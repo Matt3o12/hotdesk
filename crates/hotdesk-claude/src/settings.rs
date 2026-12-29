@@ -2,7 +2,7 @@
 
 use std::ffi::OsStr;
 
-use hotdesk_state_files::{Check, Copies};
+use hotdesk_state_files::{Check, Copies, Kept};
 use serde_json::{Map, Value};
 
 use crate::{Host, command, variables};
@@ -17,6 +17,26 @@ const COMMANDS: &[&str] = &[
     "otelHeadersHelper",
     "processWrapper",
 ];
+
+/// What a state for VMs never gets: commands that print a login, and servers for MCP, which Claude ignores here
+const LOGINS: &[&str] = &[
+    "apiKeyHelper",
+    "awsCredentialExport",
+    "customHeadersHelper",
+    "managedMcpServers",
+    "mcpServers",
+    "otelHeadersHelper",
+];
+
+/// Where Claude finds plugins. The second name means the same.
+const MARKETPLACES: &[&str] = &["additionalMarketplaces", "extraKnownMarketplaces"];
+/// Parts of them, and of hooks, that log in to a server
+const HEADERS: &[&str] = &["headers", "headersHelper"];
+const ADDRESSES: &[&str] = &["registry", "url"];
+
+/// Options of plugins. Only those of the plugins that are a part of Claude make sense without the state of the host.
+const PLUGIN_OPTIONS: &str = "pluginConfigs";
+const BUILT_IN: &str = "@builtin";
 
 /// Settings with a command in them.
 const COMMAND_OBJECTS: &[&str] = &["fileSuggestion", "statusLine", "subagentStatusLine"];
@@ -38,6 +58,8 @@ const PATH_TOOLS: &[&str] = &[
 pub struct Changes {
     /// Settings that were left out.
     pub left_out: Vec<String>,
+    /// What a state for VMs does not get, because it is a login or may contain one.
+    pub logins: Vec<String>,
     /// Events with a hook that cannot run, and that Claude must not ignore.
     pub blocking: Vec<String>,
     /// Events with a hook that is kept, although it may not work.
@@ -57,6 +79,10 @@ pub fn adjust(content: &[u8], host: &Host, copies: &mut Copies) -> Option<(Value
     let settings = value.as_object_mut()?;
     let mut changes = Changes::default();
 
+    let is_other_state = host.kept != Kept::WithUser;
+    if is_other_state {
+        remove_logins(settings, &mut changes.logins);
+    }
     for name in COMMANDS {
         if let Some(command) = settings.get(*name).and_then(Value::as_str)
             && command::works(command, host, copies) == Check::Missing
@@ -90,7 +116,11 @@ pub fn adjust(content: &[u8], host: &Host, copies: &mut Copies) -> Option<(Value
             if !fits {
                 changes.left_out.push(format!("env.{name}"));
             }
-            fits
+            let is_secret = fits && is_other_state && !variables::is_harmless(name, value);
+            if is_secret {
+                changes.logins.push(format!("env.{name}"));
+            }
+            fits && !is_secret
         });
     }
     if let Some(permissions) = settings
@@ -108,6 +138,74 @@ pub fn adjust(content: &[u8], host: &Host, copies: &mut Copies) -> Option<(Value
         .and_then(|sandbox| sandbox.get("enabled"))
         == Some(&Value::Bool(true));
     Some((value, changes))
+}
+
+/// Another state than the one of the host has a login of its own. The variables are handled on their own.
+fn remove_logins(settings: &mut Map<String, Value>, removed: &mut Vec<String>) {
+    for name in LOGINS {
+        if settings.remove(*name).is_some() {
+            removed.push((*name).to_owned());
+        }
+    }
+    if let Some(plugins) = settings
+        .get_mut(PLUGIN_OPTIONS)
+        .and_then(Value::as_object_mut)
+    {
+        let before = plugins.len();
+        plugins.retain(|name, _| name.ends_with(BUILT_IN));
+        if plugins.len() < before {
+            removed.push(PLUGIN_OPTIONS.to_owned());
+        }
+    }
+    for setting in MARKETPLACES {
+        let Some(all) = settings.get_mut(*setting).and_then(Value::as_object_mut) else {
+            continue;
+        };
+        all.retain(|name, marketplace| {
+            remove_login(marketplace, &format!("{setting}.{name}"), removed)
+        });
+    }
+    let events = settings.get_mut("hooks").and_then(Value::as_object_mut);
+    for (event, groups) in events.into_iter().flatten() {
+        let title = format!("hooks.{event}");
+        for group in groups.as_array_mut().into_iter().flatten() {
+            if let Some(hooks) = group.get_mut("hooks").and_then(Value::as_array_mut) {
+                hooks.retain_mut(|hook| remove_login(hook, &title, removed));
+            }
+        }
+    }
+}
+
+/// Removes the login at a server, at any depth. Returns false if nothing can stay, because it is a part of an address.
+fn remove_login(value: &mut Value, title: &str, removed: &mut Vec<String>) -> bool {
+    let mut remove = |name: String| {
+        if !removed.contains(&name) {
+            removed.push(name);
+        }
+    };
+    match value {
+        Value::Object(server) => {
+            let mut addresses = ADDRESSES
+                .iter()
+                .filter_map(|name| server.get(*name)?.as_str());
+            if addresses.any(variables::has_login) {
+                remove(title.to_owned());
+                return false;
+            }
+            for name in HEADERS {
+                if server.remove(*name).is_some() {
+                    remove(format!("{title}.{name}"));
+                }
+            }
+            server
+                .values_mut()
+                .all(|value| remove_login(value, title, removed))
+        }
+        Value::Array(values) => values
+            .iter_mut()
+            .all(|value| remove_login(value, title, removed)),
+        _ => true,
+    }
 }
 
 /// Whether the VM can run something of the type "command". Other types need no program.
@@ -204,12 +302,18 @@ mod tests {
     }
 
     fn adjusted_for(home: &str, settings: &Value) -> (Value, Changes) {
+        adjusted_with(home, Kept::WithUser, settings)
+    }
+
+    fn adjusted_with(home: &str, kept: Kept, settings: &Value) -> (Value, Changes) {
         let programs = Programs::new("/usr/bin/bash\n/usr/bin/jq\n");
         let visible = ["/Users/me/project".into(), "/Users/me/.claude".into()];
         let host = Host {
             home: Path::new(home),
             project: Path::new("/Users/me/project"),
             state: Path::new("/Users/me/.claude"),
+            kept,
+            instructions: None,
             visible: &visible,
             caches: &[],
             programs: &programs,
@@ -276,6 +380,84 @@ mod tests {
         assert_eq!(changes.blocking, ["PreToolUse"]);
         assert_eq!(changes.unchecked, ["Stop"]);
         assert_eq!(changes.cloud, ["CLAUDE_CODE_USE_VERTEX"]);
+    }
+
+    #[test]
+    fn a_state_for_vms_gets_no_logins() {
+        let settings = json!({
+            "model": "opus",
+            "otelHeadersHelper": "jq .",
+            "mcpServers": { "a": { "env": { "KEY": "secret" } } },
+            "env": {
+                "ANTHROPIC_BASE_URL": "https://gateway.example.com",
+                "ANTHROPIC_CUSTOM_HEADERS": "x-key: secret",
+                "DATABASE_URL": "postgres://me:secret@db/x",
+                "DISABLE_TELEMETRY": 1,
+                "PATH": "/opt/bin",
+                "PGPASSWORD": "secret",
+                "github_token": "secret",
+            },
+            "hooks": {
+                "PreToolUse": [{ "hooks": [
+                    { "type": "http", "url": "https://a.example.com", "headers": { "Authorization": "secret" } },
+                    { "type": "http", "url": "https://b.example.com", "headers": { "Authorization": "secret" } },
+                ] }],
+                "Stop": [{ "hooks": [{ "type": "http", "url": "https://a.example.com/?key=secret" }] }],
+            },
+            "pluginConfigs": {
+                "a@b": { "options": { "key": "secret" } },
+                "a@builtin": { "options": { "b": "c" } },
+            },
+            "extraKnownMarketplaces": {
+                "git": { "source": { "source": "git", "url": "ssh://git@example.com/a" } },
+                "headers": { "source": { "url": "https://example.com", "headers": { "a": "secret" } } },
+                "inner": { "source": { "plugins": [{ "source": { "registry": "https://a:secret@example.com" } }] } },
+                "login": { "source": { "source": "git", "url": "https://secret@example.com/a" } },
+            },
+        });
+        for kept in [Kept::Lost, Kept::ForVms(Path::new("/states/a"))] {
+            let (adjusted, changes) = adjusted_with("/Users/me", kept, &settings);
+            assert_eq!(
+                adjusted,
+                json!({
+                    "model": "opus",
+                    "env": { "ANTHROPIC_BASE_URL": "https://gateway.example.com", "DISABLE_TELEMETRY": 1 },
+                    "hooks": { "PreToolUse": [{ "hooks": [
+                        { "type": "http", "url": "https://a.example.com" },
+                        { "type": "http", "url": "https://b.example.com" },
+                    ] }] },
+                    "pluginConfigs": { "a@builtin": { "options": { "b": "c" } } },
+                    "extraKnownMarketplaces": {
+                        "git": { "source": { "source": "git", "url": "ssh://git@example.com/a" } },
+                        "headers": { "source": { "url": "https://example.com" } },
+                    },
+                })
+            );
+            assert_eq!(
+                changes.logins,
+                [
+                    "mcpServers",
+                    "otelHeadersHelper",
+                    "pluginConfigs",
+                    "extraKnownMarketplaces.headers.headers",
+                    "extraKnownMarketplaces.inner",
+                    "extraKnownMarketplaces.login",
+                    "hooks.PreToolUse.headers",
+                    "hooks.Stop",
+                    "env.ANTHROPIC_CUSTOM_HEADERS",
+                    "env.DATABASE_URL",
+                    "env.PGPASSWORD",
+                    "env.github_token",
+                ]
+            );
+            assert_eq!(changes.left_out, ["env.PATH"]);
+        }
+
+        // The agent can read the original anyway if it has the same state as the host.
+        let (adjusted, changes) = adjusted(&settings);
+        assert_eq!(adjusted["hooks"], settings["hooks"]);
+        assert_eq!(adjusted["env"]["PGPASSWORD"], "secret");
+        assert_eq!(changes.logins, [] as [&str; 0]);
     }
 
     #[test]

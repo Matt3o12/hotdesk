@@ -36,7 +36,8 @@ An invalid profile fails startup for every session, even sessions using a differ
 
 `state` sets the folder where the agent stores its login and conversation history. Give each account its own
 `state` folder. Without `state`, a profile falls back to the agent's default folder and shares whatever login
-is stored there.
+is stored there. A state can also be [for VMs only](../agents/state.md), so that the agent on the host never
+loads what a VM has changed.
 
 Custom profiles do not inherit agent-related environment variables (such as API URLs or tokens) from the host,
 preventing credentials from leaking across accounts. They only receive variables explicitly named in the

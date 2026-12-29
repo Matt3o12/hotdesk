@@ -17,7 +17,7 @@ pub struct Settings {
     pub home: PathBuf,
     /// Can be deleted at any time.
     pub cache: PathBuf,
-    /// What the user has decided. Nothing else can restore it.
+    /// What the user has decided, and the states of agents that only VMs use. Nothing else can restore it.
     pub state: PathBuf,
     pub kernel: PathBuf,
     pub image: PathBuf,
@@ -37,7 +37,7 @@ impl Settings {
     pub fn from_environment() -> Result<Self> {
         let home = home()?;
         let cache = cache(&home)?;
-        let state = path("HOTDESK_STATE_DIR")?.unwrap_or_else(|| home.join(".local/state/hotdesk"));
+        let state = state(&home)?;
         let tools = path("HOTDESK_TOOLS")?;
         let tool = |name: &str| match &tools {
             Some(folder) => folder.join(name),
@@ -85,6 +85,21 @@ impl Settings {
     pub fn own(&self) -> [&Path; 2] {
         [&self.cache, &self.state]
     }
+
+    /// The only one of them of which a VM can see a part
+    pub fn states(&self) -> PathBuf {
+        states(&self.state)
+    }
+}
+
+/// The same for this folder of hotdesk
+pub fn states(state: &Path) -> PathBuf {
+    state.join("states")
+}
+
+/// The folder with everything that nobody can create again.
+pub fn state(home: &Path) -> Result<PathBuf> {
+    Ok(path("HOTDESK_STATE_DIR")?.unwrap_or_else(|| home.join(".local/state/hotdesk")))
 }
 
 /// The folder with everything that can be deleted at any time.

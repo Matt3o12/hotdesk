@@ -422,8 +422,21 @@ fn if_exists<T>(result: io::Result<T>) -> io::Result<Option<T>> {
 /// end before.
 /// Gives up waiting for others soon after `stopped` returns true.
 pub fn remove_dead(runs: &Path, stopped: &dyn Fn() -> bool) -> Result<()> {
+    remove_all_dead(runs, stopped).map(drop)
+}
+
+/// The same, but fails if one of these VMs may still run.
+pub fn end_dead(runs: &Path, stopped: &dyn Fn() -> bool) -> Result<()> {
+    match remove_all_dead(runs, stopped)? {
+        None => Ok(()),
+        stuck => Err(cannot_end(stuck)),
+    }
+}
+
+/// Returns the process of a VM that the system could not end before, if there is one.
+fn remove_all_dead(runs: &Path, stopped: &dyn Fn() -> bool) -> Result<Option<u32>> {
     let _guard = lock_all(runs, stopped)?;
-    let mut result = Ok(());
+    let mut result = Ok(None);
     for entry in fs::read_dir(runs)? {
         let entry = entry?;
         if is_run(&entry.file_name()) && entry.file_type()?.is_dir() {
@@ -432,7 +445,10 @@ pub fn remove_dead(runs: &Path, stopped: &dyn Fn() -> bool) -> Result<()> {
                 format!("cannot remove what is left of a run in {}", path.display())
             });
             // The others can still be removed.
-            result = result.and(removed);
+            result = match (result, removed) {
+                (Ok(stuck), Ok(other)) => Ok(stuck.or(other)),
+                (Err(error), _) | (_, Err(error)) => Err(error),
+            };
         }
     }
     result
@@ -502,21 +518,22 @@ fn is_run(name: &std::ffi::OsStr) -> bool {
         .is_some_and(|name| name.parse::<u32>().is_ok())
 }
 
-fn remove_if_dead(run: &Path, stopped: &dyn Fn() -> bool) -> Result<()> {
+/// Returns the process if the system could not end it before.
+fn remove_if_dead(run: &Path, stopped: &dyn Fn() -> bool) -> Result<Option<u32>> {
     // Nobody else removes it, because the caller holds the lock on all runs.
     if let Some(lock) = if_exists(File::open(run.join(RUN_LOCK)))?
         && is_held(&lock)?
     {
-        return Ok(());
+        return Ok(None);
     }
     if let Some(vm) = if_exists(VmProcess::open(run))? {
-        if vm.stuck()?.is_some() {
-            return Ok(());
+        if let Some(pid) = vm.stuck()? {
+            return Ok(Some(pid));
         }
         vm.kill(stopped)?;
     }
     remove_folder(run)?;
-    Ok(())
+    Ok(None)
 }
 
 fn remove_folder(path: &Path) -> io::Result<()> {
@@ -740,6 +757,10 @@ mod tests {
         remove_dead(runs.path(), &never).unwrap();
         assert!(start.elapsed() < Duration::from_secs(1));
         assert!(path.exists());
+        // Who needs to know that it is gone does not get a wrong answer, and does not wait either.
+        let error = end_dead(runs.path(), &never).unwrap_err().to_string();
+        assert!(error.contains("cannot end the VM's process"), "{error}");
+        assert!(start.elapsed() < Duration::from_secs(1));
         vm.unwrap().wait().unwrap();
     }
 

@@ -1,4 +1,4 @@
-//! Who a disk with caches belongs to.
+//! Who something belongs to that hotdesk keeps between sessions, such as a disk with caches or the state of an agent.
 
 use std::{
     ffi::OsString,
@@ -18,7 +18,7 @@ const WORKTREE: &str = "worktree";
 const COPIED: &str = "copied";
 const SERVICE: &str = "service";
 
-/// All sessions with the same one share the disk.
+/// All sessions with the same one share it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Owner {
     /// All projects that set this key
@@ -39,7 +39,7 @@ pub enum Owner {
 }
 
 impl Owner {
-    /// Nothing if several projects can share the disk.
+    /// Nothing if several projects can share it.
     pub fn project(&self) -> Option<&Path> {
         match self {
             Self::Key(_) | Self::Profile(_) => None,
@@ -49,10 +49,15 @@ impl Owner {
         }
     }
 
-    /// The name of its folder. That of a project is the same as before there were others.
-    pub(crate) fn id(&self) -> String {
+    /// The name of its folder with caches. That of a project is the same as before there were others.
+    pub fn id(&self) -> String {
+        format!("{:x}", Sha256::digest(self.text()))
+    }
+
+    /// Different for each owner
+    pub fn text(&self) -> Vec<u8> {
         // No path contains a zero, so none of these can be the same as another.
-        let text = match self {
+        match self {
             Self::Key(key) => [b"\0key\0", key.as_bytes()].concat(),
             Self::Profile(name) => [b"\0profile\0", name.as_bytes()].concat(),
             Self::Project(project) => project.as_os_str().as_bytes().to_vec(),
@@ -78,12 +83,11 @@ impl Owner {
                 name.as_bytes(),
             ]
             .concat(),
-        };
-        format!("{:x}", Sha256::digest(text))
+        }
     }
 
     /// Writes it into its folder, for [`Owner::read`].
-    pub(crate) fn write(&self, folder: &Path) -> Result<()> {
+    pub fn write(&self, folder: &Path) -> Result<()> {
         match self {
             Self::Key(key) => fs::write(folder.join(KEY), key)?,
             Self::Profile(name) => fs::write(folder.join(PROFILE), name)?,
@@ -110,7 +114,7 @@ impl Owner {
     }
 
     /// Nothing if this folder is something else.
-    pub(crate) fn read(folder: &Path) -> Option<Self> {
+    pub fn read(folder: &Path) -> Option<Self> {
         let path = |name: &str| {
             let content = fs::read(folder.join(name)).ok()?;
             Some(PathBuf::from(OsString::from_vec(content)))

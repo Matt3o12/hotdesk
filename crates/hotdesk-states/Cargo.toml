@@ -1,0 +1,20 @@
+[package]
+name = "hotdesk-states"
+description = "Keeps the state of agents that only VMs use"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+hotdesk-owner.workspace = true
+rustix.workspace = true
+sha3.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

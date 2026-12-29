@@ -283,6 +283,10 @@ let
       # Not a path, so nobody expects that something replaces this.
       env.PROMPT = "$(pwd) $ ";
     };
+    profiles.open-source = {
+      inherits = "claude";
+      state = ":repo";
+    };
     project-groups.work = [ "~/dev/work" ];
     mounts.notes.path = "~/notes";
     ports.web = {
@@ -312,7 +316,7 @@ let
     memory = "16G";
     profiles = {
       claude.enable = false;
-      inherit (base.profiles) work;
+      inherit (base.profiles) open-source work;
     };
     project-groups.work = [
       "~/dev/client"

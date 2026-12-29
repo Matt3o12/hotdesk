@@ -60,6 +60,70 @@ const SURROUNDINGS: &[&str] = &[
     "WEBSOCKET_",
 ];
 
+/// Variables for the settings that never contain a login, besides `OTHERS`. All others could, because a login can have any
+/// name. A `*` at the end stands for anything.
+const HARMLESS: &[&str] = &[
+    "ANTHROPIC_BEDROCK_BASE_URL",
+    "ANTHROPIC_BEDROCK_REGION_PREFIX",
+    "ANTHROPIC_BEDROCK_SERVICE_TIER",
+    "ANTHROPIC_BETAS",
+    "ANTHROPIC_CUSTOM_MODEL_OPTION*",
+    "ANTHROPIC_DEFAULT_*",
+    "ANTHROPIC_FOUNDRY_BASE_URL",
+    "ANTHROPIC_FOUNDRY_RESOURCE",
+    "ANTHROPIC_MODEL",
+    "ANTHROPIC_SMALL_FAST_MODEL",
+    "ANTHROPIC_SMALL_FAST_MODEL_AWS_REGION",
+    "ANTHROPIC_VERTEX_BASE_URL",
+    "ANTHROPIC_VERTEX_PROJECT_ID",
+    "AWS_REGION",
+    "BASH_MAX_OUTPUT_LENGTH",
+    "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE",
+    "CLAUDE_AUTO_BACKGROUND_TASKS",
+    "CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR",
+    "CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD",
+    "CLAUDE_CODE_ATTRIBUTION_HEADER",
+    "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
+    "CLAUDE_CODE_AUTO_MODE_MODEL",
+    "CLAUDE_CODE_DISABLE_*",
+    "CLAUDE_CODE_EFFORT_LEVEL",
+    "CLAUDE_CODE_ENABLE_*",
+    "CLAUDE_CODE_EXPERIMENTAL_*",
+    "CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS",
+    "CLAUDE_CODE_FORK_SUBAGENT",
+    "CLAUDE_CODE_GLOB_*",
+    "CLAUDE_CODE_HIDE_CWD",
+    "CLAUDE_CODE_MAX_*",
+    "CLAUDE_CODE_NO_FLICKER",
+    "CLAUDE_CODE_PROMPT_CACHE_TTL",
+    "CLAUDE_CODE_SCROLL_SPEED",
+    "CLAUDE_CODE_SKIP_*",
+    "CLAUDE_CODE_SUBAGENT_*",
+    "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB",
+    "CLAUDE_CODE_SYNTAX_HIGHLIGHT",
+    "CLAUDE_CODE_USE_*",
+    "CLOUD_ML_REGION",
+    "DISABLE_*",
+    "ENABLE_PROMPT_CACHING_*",
+    "ENABLE_TOOL_SEARCH",
+    "FORCE_AUTOUPDATE_PLUGINS",
+    "FORCE_PROMPT_CACHING_5M",
+    "MCP_CONNECT_TIMEOUT_MS",
+    "MCP_TOOL_TIMEOUT",
+    "NODE_EXTRA_CA_CERTS",
+    "OTEL_EXPORTER_OTLP_ENDPOINT",
+    "OTEL_EXPORTER_OTLP_PROTOCOL",
+    "OTEL_LOGS_EXPORTER",
+    "OTEL_LOG_*",
+    "OTEL_METRICS_*",
+    "OTEL_METRIC_EXPORT_INTERVAL",
+    "OTEL_TRACES_EXPORTER",
+    "SLASH_COMMAND_TOOL_CHAR_BUDGET",
+    "TASK_MAX_OUTPUT_LENGTH",
+    "USE_BUILTIN_RIPGREP",
+    "VERTEX_REGION_*",
+];
+
 /// Set by the VM, so the user's settings must not replace them either.
 const SYSTEM: &[&str] = &[
     "CLAUDE_CONFIG_DIR",
@@ -162,6 +226,27 @@ pub fn fits_settings(name: &str, value: &str) -> bool {
             || fits(name, OsStr::new(value)))
 }
 
+/// Whether a variable from the user's settings is known to contain no login.
+pub fn is_harmless(name: &str, value: &str) -> bool {
+    let is_known = is_base_url(name)
+        || OTHERS.contains(&name)
+        || HARMLESS.iter().any(|known| match known.strip_suffix('*') {
+            Some(start) => name.starts_with(start),
+            None => name == *known,
+        });
+    is_known && !has_login(value)
+}
+
+/// Whether an address contains a login, or could do so. The name alone in `git@example.com:a` and `ssh://git@example.com/a`
+/// is none.
+pub fn has_login(url: &str) -> bool {
+    let (scheme, rest) = url.split_once("://").unwrap_or(("ssh", url));
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let user = host.rsplit_once('@').map(|(user, _)| user);
+    url.contains('?')
+        || user.is_some_and(|user| user.contains(':') || !scheme.eq_ignore_ascii_case("ssh"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -246,5 +331,59 @@ mod tests {
         assert!(!fits_settings("HTTPS_PROXY", "http://proxy:3128"));
         assert!(!fits_settings("no_proxy", "*"));
         assert!(!fits_settings("CLAUDE_CODE_SHELL", "/opt/bin/zsh"));
+    }
+
+    #[test]
+    fn only_known_variables_are_harmless() {
+        for (name, value) in [
+            ("ANTHROPIC_BASE_URL", "https://example.com/v1"),
+            ("ANTHROPIC_DEFAULT_OPUS_MODEL", "x"),
+            ("CLAUDE_CODE_MAX_OUTPUT_TOKENS", "1"),
+            ("DISABLE_TELEMETRY", "1"),
+            ("MCP_TIMEOUT", "1"),
+        ] {
+            assert!(is_harmless(name, value), "{name}");
+        }
+        for (name, value) in [
+            ("ANTHROPIC_API_KEY", "x"),
+            ("ANTHROPIC_BASE_URL", "https://me:secret@example.com"),
+            ("ANTHROPIC_CUSTOM_HEADERS", "x"),
+            ("ANTHROPIC_MODELS", "x"),
+            ("CLAUDE_CODE_CLIENT_KEY_PASSPHRASE", "x"),
+            ("CLAUDE_CODE_EXTRA_BODY", "{}"),
+            ("CLAUDE_CODE_OAUTH_TOKEN", "x"),
+            ("DATABASE_URL", "x"),
+            ("DB_PASS", "x"),
+            ("GITHUB_PAT", "x"),
+            ("OTEL_EXPORTER_OTLP_HEADERS", "x"),
+            ("PASSWORD", "x"),
+            ("PGPASSWORD", "x"),
+            ("TOKEN", "x"),
+            ("github_token", "x"),
+        ] {
+            assert!(!is_harmless(name, value), "{name}");
+        }
+    }
+
+    #[test]
+    fn addresses_can_contain_a_login() {
+        for url in [
+            "https://token@example.com/a",
+            "https://me:secret@example.com",
+            "ssh://me:secret@example.com",
+            "me:secret@example.com",
+            "https://example.com/a?key=secret",
+        ] {
+            assert!(has_login(url), "{url}");
+        }
+        for url in [
+            "",
+            "opus",
+            "https://example.com/@scope/a",
+            "git@example.com:a/b.git",
+            "ssh://git@example.com/a",
+        ] {
+            assert!(!has_login(url), "{url}");
+        }
     }
 }

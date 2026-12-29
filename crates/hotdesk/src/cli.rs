@@ -20,7 +20,7 @@ pub const BASH: &str = "bash";
 
 /// All commands. A profile cannot have the same name.
 pub const COMMANDS: &[&str] = &[
-    SHELL, BASH, "exec", "list", "forward", "config", "cache", "projects", "doctor",
+    SHELL, BASH, "exec", "list", "forward", "config", "cache", "state", "projects", "doctor",
 ];
 
 /// Whether a profile could not be started, because the name means something else.
@@ -46,6 +46,7 @@ fn is_shell(name: &OsStr) -> bool {
                   forward   Make a port of a running session available on this computer\n  \
                   config    Print the settings for a session here, and where each one comes from\n  \
                   cache     Show all caches, or delete some of them\n  \
+                  state     Show the states of agents that only VMs use, or delete some of them\n  \
                   projects  Show or change which project group a project belongs to\n  \
                   doctor    Check this computer and the configuration without starting a VM",
     disable_help_subcommand = true
@@ -139,6 +140,12 @@ enum Start {
         #[command(subcommand)]
         action: Option<CacheAction>,
     },
+    /// Show the states of agents that only VMs use, and the space that they take
+    #[command(hide = true)]
+    State {
+        #[command(subcommand)]
+        action: Option<StateAction>,
+    },
     /// Show the project groups: which folders they have, and what you have answered
     #[command(hide = true)]
     Projects {
@@ -176,6 +183,25 @@ pub enum CacheAction {
     },
     /// Delete the caches of projects and worktrees that no longer exist
     Cleanup(How),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, clap::Subcommand)]
+pub enum StateAction {
+    /// Show all states and the space that they take. The same as without a command
+    List,
+    /// Delete the states of a project and its worktrees, of a profile, or the one that all projects share, after a
+    /// question. Not possible while a session uses one of them
+    Delete {
+        /// A folder in the project [default: the current one]
+        #[arg(value_hint = ValueHint::DirPath)]
+        folder: Option<PathBuf>,
+        /// Delete the states that all projects share, and none of a project. The only possible key is :global
+        #[arg(long, value_name = "KEY", conflicts_with = "folder", value_parser = shared_state)]
+        key: Option<String>,
+        /// Delete the state with the key :profile that belongs to this profile, and none of a project
+        #[arg(long, value_name = "NAME", conflicts_with_all = ["folder", "key"], value_hint = ValueHint::Other)]
+        profile: Option<String>,
+    },
 }
 
 /// Whether to clean up
@@ -230,6 +256,21 @@ fn shared_key(text: &str) -> Result<String, String> {
     }
 }
 
+/// The same for the state of an agent
+fn shared_state(text: &str) -> Result<String, String> {
+    match text.parse() {
+        Ok(key @ Key::Global) => Ok(key.to_string()),
+        Ok(Key::Repo | Key::Worktree) => Err(
+            "these states belong to a project. 'hotdesk state delete' in the project, or with its folder, deletes them"
+                .to_owned(),
+        ),
+        Ok(Key::Profile) => Err(
+            "these states belong to a profile. 'hotdesk state delete --profile NAME' deletes them".to_owned(),
+        ),
+        Ok(Key::Own(_)) | Err(_) => Err("the only possible key is ':global'".to_owned()),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, clap::Subcommand)]
 pub enum ProjectsAction {
     /// Show the project groups. The same as without a command
@@ -278,6 +319,8 @@ pub enum Task<'a> {
     Config,
     /// Look after the caches. Without an action, show them.
     Cache(Option<&'a CacheAction>),
+    /// Look after the states that only VMs use. Without an action, show them.
+    State(Option<&'a StateAction>),
     /// Look after the groups of projects. Without an action, show them.
     Projects(Option<&'a ProjectsAction>),
     /// Check everything, or only the contents of a file.
@@ -339,6 +382,10 @@ impl Cli {
             Start::Cache { action } => {
                 self.refuse_profile("cache")?;
                 return Ok(Task::Cache(action.as_ref()));
+            }
+            Start::State { action } => {
+                self.refuse_profile("state")?;
+                return Ok(Task::State(action.as_ref()));
             }
             Start::Projects { action } => {
                 self.refuse_profile("projects")?;
@@ -500,6 +547,43 @@ mod tests {
     }
 
     #[test]
+    fn states_can_be_shown_and_deleted() {
+        let action = |args: &[&str]| match parse(args).unwrap().task().unwrap() {
+            Task::State(action) => action.cloned(),
+            _ => panic!("not the states"),
+        };
+        let delete = |folder: Option<&str>, key: Option<&str>, profile: Option<&str>| {
+            Some(StateAction::Delete {
+                folder: folder.map(PathBuf::from),
+                key: key.map(ToOwned::to_owned),
+                profile: profile.map(ToOwned::to_owned),
+            })
+        };
+        assert_eq!(action(&["state"]), None);
+        assert_eq!(action(&["state", "list"]), Some(StateAction::List));
+        for (args, expected) in [
+            (&[] as &[&str], delete(None, None, None)),
+            (&["/a b"], delete(Some("/a b"), None, None)),
+            (&["--key", ":global"], delete(None, Some(":global"), None)),
+            (&["--profile", "a"], delete(None, None, Some("a"))),
+        ] {
+            assert_eq!(action(&[&["state", "delete"], args].concat()), expected);
+        }
+        let error = |args: &[&str]| parse(&[&["state", "delete"], args].concat()).unwrap_err();
+        for (key, hint) in [
+            (":repo", "'hotdesk state delete' in the project"),
+            (":profile", "--profile NAME"),
+            (":ephemeral", "':global'"),
+            ("own", "':global'"),
+        ] {
+            assert!(error(&["--key", key]).to_string().contains(hint));
+        }
+        let both = error(&["--key", ":global", "/a"]);
+        assert_eq!(both.kind(), ErrorKind::ArgumentConflict);
+        assert!(parse(&["state", "cleanup"]).is_err());
+    }
+
+    #[test]
     fn cleaning_up_needs_a_decision() {
         for command in ["cache", "projects"] {
             for (args, is_valid) in [
@@ -594,7 +678,9 @@ mod tests {
             assert!(cli.task().is_ok());
         }
         assert!(parse(&["--name", "A", "shell"]).is_err());
-        for command in ["exec", "list", "config", "cache", "projects", "doctor"] {
+        for command in [
+            "exec", "list", "config", "cache", "state", "projects", "doctor",
+        ] {
             let cli = parse(&["--name", "a", command]).unwrap();
             assert!(cli.task().is_err(), "{command}");
         }
@@ -667,7 +753,7 @@ mod tests {
             assert!(parse(&args).unwrap().task().is_ok());
         }
         for command in [
-            "exec", "list", "cache", "projects", "doctor", "claude", "work",
+            "exec", "list", "cache", "state", "projects", "doctor", "claude", "work",
         ] {
             let cli = parse(&["--profile", "work", command]).unwrap();
             let error = cli.task().err().unwrap().to_string();

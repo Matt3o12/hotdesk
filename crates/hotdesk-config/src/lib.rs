@@ -14,6 +14,7 @@ mod layer;
 mod memory;
 mod profile;
 mod show;
+mod state;
 
 use std::{
     collections::BTreeMap,
@@ -35,6 +36,7 @@ pub use crate::{
     layer::Layer,
     memory::Memory,
     profile::{Agent, Chosen, Limits, Profiles, State, is_name},
+    state::StateChoice,
 };
 
 /// Where a setting comes from.

@@ -4,9 +4,11 @@ use std::{env, ffi::OsString, fmt::Write, fs, os::unix::ffi::OsStrExt, path::Pat
 
 use anyhow::{Context, Result};
 use hotdesk_config::{BuiltIn, Config};
+use hotdesk_files::Opened;
 use hotdesk_folders::Folders;
 use hotdesk_rules::{Plan, Rule};
-use hotdesk_state_files::Programs;
+use hotdesk_state_files::{Kept, Programs};
+use hotdesk_states::InUse;
 use hotdesk_surroundings::Cache;
 use hotdesk_variables::{Combined, Found, Wanted};
 
@@ -39,7 +41,7 @@ pub fn git(
     folders: &Folders,
     state: Option<&AgentState>,
 ) -> Result<hotdesk_git::Section> {
-    let state = state.map(|state| state.folder.as_path());
+    let state = state.and_then(AgentState::writable);
     let reach = hotdesk_git::Reach {
         follow: &|path| folders.follow_to_copy(path, state),
         check_out_of_reach: &|path| folders.check_out_of_reach(path, state),
@@ -53,17 +55,23 @@ pub fn git(
     .context("cannot find out who you are for Git")
 }
 
-pub struct Inputs<'a> {
+/// What the agent's part depends on
+#[derive(Clone, Copy)]
+struct Host<'a> {
     settings: &'a Settings,
     folders: &'a Folders,
     /// Missing for a shell without a profile
     state: Option<&'a AgentState>,
+    reader: Reader<'a>,
+}
+
+pub struct Inputs<'a> {
+    host: Host<'a>,
     extensions: Vec<Rule>,
     pub trust: Trust,
     git: Vec<Rule>,
     files: Files<'a>,
     caches: Vec<Rule>,
-    reader: Reader<'a>,
     variables: Wanted<'a>,
 }
 
@@ -79,14 +87,20 @@ impl<'a> Inputs<'a> {
     ) -> Result<Self> {
         let trust = Trust::new(settings, folders);
         let mut others = [folders.rules.clone(), git.clone()].concat();
-        let reader = Reader::new(folders, state.map(|state| state.folder.as_path()));
+        let reader = Reader::new(folders, state.and_then(AgentState::writable));
+        let host = Host {
+            settings,
+            folders,
+            state,
+            reader,
+        };
         let variables = Wanted::new(&config.env, CLAIMS)?;
         variables.check_files(&|file, max| reader.open(file, max).map(drop))?;
         if !variables.is_empty() || config.files.active().next().is_some() {
             // The programs of the dev shell are missing, but they make no difference for places and names. The
             // secrets are not read yet.
             let found = variables.find(env::vars_os(), &|_, _| Ok(Vec::new()))?;
-            let agent = agent(settings, folders, state, &[], &[], &trust.known(), &found)?;
+            let agent = agent(host, &[], &[], &trust.known(), &found)?;
             others.extend(agent.rules);
             let mut rules = [others.clone(), terminal()].concat();
             rules.retain(|rule| matches!(rule, Rule::Variable(..)));
@@ -107,37 +121,47 @@ impl<'a> Inputs<'a> {
         // Without the other folders, because a project can be in the folder of the agent.
         Plan::new([places, caches.clone()].concat())?;
         Ok(Self {
-            settings,
-            folders,
-            state,
+            host,
             extensions,
             trust,
             git,
             files,
             caches,
-            reader,
             variables,
         })
     }
 
     /// Fails if the agent does not have the login that its settings ask for. A dev shell could still set it.
     pub fn check_login(&self) -> Result<()> {
-        match self.state.map(|state| state.located.agent()) {
+        match self.host.state.map(|state| state.located.agent()) {
             None | Some(BuiltIn::Claude) => Ok(()),
             Some(BuiltIn::Antigravity) => self.plan(&[], &[])?.login.check(),
         }
     }
 
+    /// Makes the state ready if only VMs use it, see [`AgentState::open`]. Does nothing for one of the user.
+    pub fn open_state(&self) -> Result<Option<InUse>> {
+        let host = self.host;
+        let Some(state) = host.state else {
+            return Ok(None);
+        };
+        state.open(&host.settings.home, &|name| {
+            // Nobody knows yet what the dev shell sets.
+            let variables = self.plan(&[], &[])?.plan.variables;
+            let mut variables = variables.iter();
+            Ok(variables.any(|(other, value)| other == name && !value.is_empty()))
+        })
+    }
+
     /// Reads the rest and combines everything. `programs` are those of the dev shell, and `installed` is what
     /// installs the agent.
     pub fn plan(&self, programs: &[String], installed: &[Rule]) -> Result<Planned> {
+        let host = self.host;
         let variables = self.variables.find(env::vars_os(), &|file, max| {
-            self.reader.open(file, max)?.read()
+            host.reader.open(file, max)?.read()
         })?;
         let agent = agent(
-            self.settings,
-            self.folders,
-            self.state,
+            host,
             programs,
             &self.caches,
             &self.trust.known(),
@@ -149,7 +173,7 @@ impl<'a> Inputs<'a> {
         });
         let own: Vec<_> = own.collect();
         let rules = [
-            self.folders.rules.clone(),
+            host.folders.rules.clone(),
             self.git.clone(),
             agent.rules,
             terminal(),
@@ -195,9 +219,7 @@ impl<'a> Inputs<'a> {
 /// nothing of the user in this. `programs` are those of the dev shell, and come before others with the same
 /// name.
 fn agent(
-    settings: &Settings,
-    folders: &Folders,
-    state: Option<&AgentState>,
+    host: Host,
     programs: &[String],
     caches: &[Rule],
     trust: &hotdesk_claude::Trust,
@@ -213,13 +235,13 @@ fn agent(
             _ => None,
         })
         .collect();
-    let Some(AgentState {
-        located,
-        folder,
-        uses_host,
-        ..
-    }) = state
-    else {
+    let Host {
+        settings,
+        folders,
+        state,
+        reader,
+    } = host;
+    let Some(state) = state else {
         return Ok(hotdesk_claude::without_account(&caches).into());
     };
     let mut visible: Vec<_> = folders
@@ -230,7 +252,16 @@ fn agent(
             _ => None,
         })
         .collect();
-    visible.push(folder.clone());
+    let AgentState {
+        located,
+        folder,
+        uses_host,
+        ..
+    } = state;
+    let kept = state.kept();
+    if kept == Kept::WithUser {
+        visible.push(folder.clone());
+    }
     let environment = if *uses_host {
         variables.environment.clone()
     } else {
@@ -244,12 +275,15 @@ fn agent(
         let _ = writeln!(of_image, "/usr/local/bin/{}", program(located.agent()));
     }
     let programs = Programs::new(&format!("{}\n{of_image}", programs.join("\n")));
-    Ok(match located {
+    let (instructions, warnings) = instructions(state, reader);
+    let mut section: Section = match located {
         Located::Claude(state) => {
             let host = hotdesk_claude::Host {
                 home: &home,
                 project: &folders.project,
                 state: folder,
+                kept,
+                instructions: instructions.as_deref(),
                 visible: &visible,
                 caches: &caches,
                 programs: &programs,
@@ -260,13 +294,39 @@ fn agent(
             let host = hotdesk_antigravity::Host {
                 home: &home,
                 state: folder,
+                kept,
+                instructions: instructions.as_deref(),
                 visible: &visible,
                 caches: &caches,
                 programs: &programs,
             };
             hotdesk_antigravity::rules(&host, environment, &variables.names())?.into()
         }
-    })
+    };
+    section.warnings.extend(warnings);
+    Ok(section)
+}
+
+/// Longer ones would be a mistake. An agent reads them in every conversation.
+const MAX_INSTRUCTIONS: u64 = 1 << 20;
+
+/// The user's instructions for all projects, if the agent does not find them itself, and what is wrong with them.
+fn instructions(state: &AgentState, reader: Reader) -> (Option<String>, Vec<String>) {
+    if state.kept() == Kept::WithUser {
+        return (None, Vec::new());
+    }
+    let (mut texts, mut warnings) = (Vec::new(), Vec::new());
+    for name in state.located.instructions() {
+        let path = state.folder.join(name);
+        if path.symlink_metadata().is_err() {
+            continue;
+        }
+        match reader.open(&path, MAX_INSTRUCTIONS).and_then(Opened::read) {
+            Ok(content) => texts.push(String::from_utf8_lossy(&content).into_owned()),
+            Err(error) => warnings.push(format!("your global instructions are missing: {error:#}")),
+        }
+    }
+    (Some(texts.join("\n")), warnings)
 }
 
 /// Only what a terminal needs. ssh passes on `TERM` itself.

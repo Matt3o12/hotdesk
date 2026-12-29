@@ -3,7 +3,9 @@
 //! An agent can write to the folder, so nothing in it decides which files the next VM gets a copy of. The only exception
 //! is the Nix store, see [`Copies`]. This does not know which agent it is.
 
+mod from_host;
 mod links;
+mod preferences;
 mod programs;
 mod read;
 pub mod script;
@@ -18,7 +20,9 @@ use std::{
 use anyhow::{Context, Result};
 
 pub use crate::{
+    from_host::{FromHost, Kept, hide, is_plain, read_plain},
     links::{Places, copy_links, name_links},
+    preferences::preferences,
     programs::{Check, Programs},
     read::{Content, read},
     store::Copies,

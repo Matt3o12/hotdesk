@@ -6,7 +6,7 @@ models.
 
 Every agent integration follows the same model:
 
-- Agent state lives on the host so logins and conversation history outlive disposable VMs.
+- Agent [state](state.md) lives on the host so logins and conversation history outlive disposable VMs.
 - Only selected host environment variables are passed into the VM.
 - The agent is informed that it is running inside a VM, what persists across sessions, and which extensions the
   user can enable.

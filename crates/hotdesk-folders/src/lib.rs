@@ -58,6 +58,8 @@ pub struct Request<'a> {
     pub own: &'a [&'a Path],
     /// Where agents keep their state, whether this session gets it or not. They may not exist.
     pub states: &'a [PathBuf],
+    /// The folder in hotdesk's own ones with the states that only VMs use. VMs can write to what is in it.
+    pub own_states: &'a Path,
 }
 
 /// A folder besides the project.
@@ -126,6 +128,8 @@ pub struct Folders {
     own: Vec<PathBuf>,
     /// Every folder with an agent's state that a VM can have, without links
     states: Vec<PathBuf>,
+    /// The one of hotdesk with the states that only VMs use, without links
+    own_states: PathBuf,
 }
 
 fn writable(rules: &[Rule]) -> Vec<&Path> {
@@ -275,7 +279,9 @@ fn find_for(
         // One that no VM may see is a mistake, but only the profile that names it does not start.
         states: (request.states.iter().map(|state| real(state)))
             .filter(|state| limits.check(state).is_ok())
+            .chain([real(request.own_states)])
             .collect(),
+        own_states: real(request.own_states),
     };
     // Folders that have to be writable, and what needs them.
     let mut writable = vec![(project.to_owned(), project.to_owned())];
@@ -436,7 +442,9 @@ impl Folders {
     /// links in its state, it gets everything from there anyway. What this returns must not be resolved again, because
     /// only this path was checked.
     pub fn follow_to_copy(&self, file: &Path, state: Option<&Path>) -> Result<PathBuf> {
-        self.follow_to_copy_from(Path::new(STORE), file, state)
+        let file = self.follow_to_copy_from(Path::new(STORE), file, state)?;
+        self.limits.check_own(&usual_name(file.clone())?)?;
+        Ok(file)
     }
 
     fn follow_to_copy_from(
@@ -469,6 +477,20 @@ impl Folders {
         self.follow(folder, Some(&real))?;
         self.check_own(Some(&real))?;
         Ok(real)
+    }
+
+    /// The same for a state that hotdesk keeps for VMs. This is the only way to something in hotdesk's own folders, so it
+    /// has to be the content of a single state, and not a link.
+    pub fn own_state(&self, folder: &Path) -> Result<PathBuf> {
+        self.check_own(None)?;
+        let folder = real(folder);
+        ensure!(
+            folder.file_name().is_some_and(|name| name == "content")
+                && folder.parent().and_then(Path::parent) == Some(&self.own_states),
+            "{} is not a state that hotdesk keeps for VMs",
+            folder.display()
+        );
+        Ok(folder)
     }
 
     /// Fails if an agent could move hotdesk's own data.
@@ -608,19 +630,26 @@ impl Limits {
         }
     }
 
+    /// Fails for hotdesk's own folders, and everything in them or around them.
+    fn check_own(&self, path: &Path) -> Result<()> {
+        for own in &self.own {
+            ensure!(
+                !own.starts_with(path) && !path.starts_with(own),
+                "{} cannot be used in a VM, because hotdesk keeps its own data in {}",
+                path.display(),
+                own.display()
+            );
+        }
+        Ok(())
+    }
+
     fn check(&self, folder: &Path) -> Result<()> {
         let name = folder.display();
         ensure!(
             !self.home.starts_with(folder),
             "{name} contains the whole home folder, with passwords and keys. Choose a folder in it"
         );
-        for own in &self.own {
-            ensure!(
-                !own.starts_with(folder) && !folder.starts_with(own),
-                "{name} cannot be used in a VM, because hotdesk keeps its own data in {}",
-                own.display()
-            );
-        }
+        self.check_own(folder)?;
         ensure!(
             !is_second_path(folder),
             "{name} cannot be used in a VM. Use the usual path of this folder"
@@ -772,6 +801,7 @@ mod tests {
                     &self.path(".local/state/hotdesk"),
                 ],
                 states: &[],
+                own_states: Path::new(NOWHERE),
             };
             // Nix runs these tests in a folder that belongs to the system.
             find_outside(&[], &request, &Git::new("false".into()))
@@ -1012,6 +1042,7 @@ mod tests {
                 home: &host.path(""),
                 own: &[&host.path(own)],
                 states: &states,
+                own_states: Path::new(NOWHERE),
             };
             find_outside(&[], &request, &Git::new("false".into()))
         };
@@ -1046,13 +1077,47 @@ mod tests {
                 home: &host.path(""),
                 own: &[&host.path(".cache/hotdesk")],
                 states: &states,
+                own_states: &host.path(".cache/hotdesk/states"),
             };
             find_outside(&[], &request, &Git::new("false".into())).unwrap()
         };
         for state in ["claude", "moved"] {
             // The home folder and one that does not exist change nothing.
             let folders = find(&["", state, "missing/state", ".cache/hotdesk"]);
-            assert_eq!(folders.states.len(), 2);
+            assert_eq!(folders.states.len(), 3);
+            let own = host.path(".cache/hotdesk/states/a/content");
+            assert_eq!(folders.own_state(&own).unwrap(), own);
+            for wrong in [
+                "",
+                "states",
+                "states/a",
+                "states/a/content/b",
+                "projects/content",
+                "accepted/a/content",
+            ] {
+                let wrong = host.path(".cache/hotdesk").join(wrong);
+                assert!(folders.own_state(&wrong).is_err(), "{}", wrong.display());
+            }
+            // Every other way leads nowhere.
+            for own in [
+                "",
+                "states",
+                "states/a/content",
+                "projects/a",
+                "trusted",
+                "accepted/a",
+            ] {
+                let own = host.path(".cache/hotdesk").join(own);
+                for result in [
+                    folders.state(&own),
+                    folders.usable(&own, None),
+                    folders.follow_to_copy(&own, None),
+                ] {
+                    let error = result.unwrap_err().to_string();
+                    assert!(error.contains("its own data"), "{error}");
+                }
+            }
+            assert!(folders.check_out_of_reach(&own.join("file"), None).is_err());
             for session in [None, Some(host.path("other"))] {
                 let session = session.as_deref();
                 assert!(folders.follow(&host.path("claude/b/key"), session).is_err());
@@ -1188,6 +1253,7 @@ mod tests {
                 home: &host.path(""),
                 own: &[],
                 states: &[],
+                own_states: Path::new(NOWHERE),
             };
             let folders = find_outside(&[], &request, &Git::new("false".into())).unwrap();
             folders.check_added(&added, Some(&host.path("state")))
@@ -1238,6 +1304,7 @@ mod tests {
                 home: &host.path(""),
                 own: &[],
                 states: &[],
+                own_states: Path::new(NOWHERE),
             };
             let folders = find_outside(&[], &request, &git).unwrap();
             for _ in 0..20_000 {
@@ -1254,6 +1321,7 @@ mod tests {
                     home: &host.path(""),
                     own: &[],
                     states: &[],
+                    own_states: Path::new(NOWHERE),
                 };
                 let Ok(folders) = find_outside(&[], &request, &git) else {
                     continue;
@@ -1330,6 +1398,7 @@ mod tests {
             home: &host.path(""),
             own: &[],
             states: &[],
+            own_states: Path::new(NOWHERE),
         };
         let error = find_outside(&[], &request, &Git::new("false".into())).unwrap_err();
         let error = format!("{error:#}");
@@ -1371,6 +1440,7 @@ mod tests {
                 home: &host.path(""),
                 own: &[],
                 states: &[],
+                own_states: Path::new(NOWHERE),
             };
             let error = find_outside(&[], &request, &Git::new("false".into())).unwrap_err();
             let error = format!("{error:#}");
@@ -1480,6 +1550,7 @@ mod tests {
                 home: &host.path(""),
                 own: &[&host.path(".cache/hotdesk")],
                 states: &[],
+                own_states: Path::new(NOWHERE),
             };
             let folders = find_outside(&[], &request, &Git::new("false".into())).unwrap();
             folders.check_out_of_reach(&host.path(file), Some(&host.path("state")))

@@ -42,6 +42,31 @@ pub fn copy_links(
     search.broken
 }
 
+/// Where a link in the state leads in the VM, or nothing if it does not work there. `name` is relative to the state.
+pub(crate) fn destination(
+    state: &Path,
+    mounted: &Path,
+    name: &Path,
+    visible: &[PathBuf],
+    copies: &mut Copies,
+) -> Option<PathBuf> {
+    const NONE: &Places = &Places {
+        folders: &[],
+        trees: &[],
+        skipped: &[],
+    };
+    let mut search = Search {
+        state,
+        mounted,
+        visible,
+        places: NONE,
+        copies,
+        broken: Vec::new(),
+    };
+    let destination = fs::read_link(state.join(name)).ok()?;
+    search.works(name).then_some(destination)
+}
+
 /// For a message. There can be many.
 pub fn name_links(links: &[PathBuf]) -> String {
     const SHOWN: usize = 3;

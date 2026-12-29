@@ -10,6 +10,7 @@
 
 mod account;
 mod command;
+mod preferences;
 mod settings;
 mod trust;
 mod variables;
@@ -24,7 +25,10 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use hotdesk_rules::{Access, File, HOME, Link, Mount, Rule};
-use hotdesk_state_files::{Content, Copies, Places, copy_links, name_links, read};
+use hotdesk_state_files::{
+    Content, Copies, FromHost, Kept, Places, copy_links, hide, is_plain, name_links, read,
+    read_plain,
+};
 use serde_json::{Value, json};
 
 pub use crate::account::usual_address;
@@ -35,22 +39,38 @@ pub use hotdesk_surroundings::Cache;
 /// What users and packages call the program
 pub const PROGRAM: &str = "claude";
 
+/// Folders with what the user has written. The others can be huge, and Claude itself fills them.
+const TREES: &[&str] = &[
+    "agents",
+    "commands",
+    "hooks",
+    "output-styles",
+    "rules",
+    "skills",
+    "themes",
+    "workflows",
+];
+
 /// Where links are in the state, apart from the settings, which are handled on their own
 const LINKS: Places = Places {
     folders: &[""],
-    // Folders with what the user has written. The others can be huge, and Claude itself fills them.
-    trees: &[
-        "agents",
-        "commands",
-        "hooks",
-        "output-styles",
-        "rules",
-        "skills",
-        "themes",
-        "workflows",
-    ],
+    trees: TREES,
     skipped: &[SETTINGS],
 };
+
+/// Settings often name a script next to them. These endings tell that a file is one, and not something that Claude has
+/// stored.
+const SCRIPTS: &[&str] = &["bash", "js", "mjs", "pl", "py", "rb", "sh", "ts", "zsh"];
+const MAX_SCRIPTS: usize = 50;
+
+/// The keys of the user, and what stands for none
+const KEYS: (&str, &str) = ("keybindings.json", "{\"bindings\": []}");
+
+/// Claude's own file, which mixes preferences with logins and what it knows about projects
+const OWN_FILE: &str = ".claude.json";
+
+/// The user's instructions for all projects, relative to the state
+pub const INSTRUCTIONS: &[&str] = &["CLAUDE.md"];
 
 const VARIABLE: &str = "CLAUDE_CONFIG_DIR";
 const SETTINGS: &str = "settings.json";
@@ -63,7 +83,7 @@ pub const DECIDED: &[&str] = &["ANTHROPIC_*", "CLAUDE*"];
 /// A login that Claude has stored in the state, as it does in a VM.
 const CREDENTIALS: &str = ".credentials.json";
 /// A login in the environment.
-const TOKEN: &str = "CLAUDE_CODE_OAUTH_TOKEN";
+pub const TOKEN: &str = "CLAUDE_CODE_OAUTH_TOKEN";
 
 /// Has priority over everything that the user, the project or an argument says. Only settings from
 /// the servers of an organization come before it.
@@ -72,6 +92,8 @@ const MANAGED_MEMORY: &str = "/etc/claude-code/CLAUDE.md";
 
 /// What is only true for Claude, as a part of what it should know about the VM
 const OWN_FILES: &str = include_str!("own-files.md");
+/// The same if only VMs use the state
+const OWN_FILES_OF_VMS: &str = include_str!("own-files-of-vms.md");
 
 /// Where an administrator of the host limits what Claude may do: on macOS, and on Linux.
 const ORGANIZATION: [&str; 2] = ["Library/Application Support/ClaudeCode", "etc/claude-code"];
@@ -121,6 +143,12 @@ impl State {
             },
         })
     }
+
+    /// Where Claude on the host has its own file
+    fn own_file(&self, home: &Path) -> PathBuf {
+        let folder = if self.is_named { &self.folder } else { home };
+        folder.join(OWN_FILE)
+    }
 }
 
 /// What the rules depend on. All paths are those of the host and without links.
@@ -128,9 +156,13 @@ impl State {
 pub struct Host<'a> {
     pub home: &'a Path,
     pub project: &'a Path,
-    /// The folder with Claude's state.
+    /// The folder with Claude's state on the host. The settings of the user are there.
     pub state: &'a Path,
-    /// Folders that have the same path in the VM, including the state.
+    /// Where the VM keeps its state
+    pub kept: Kept<'a>,
+    /// The user's instructions for all projects, if they are not the file in the state
+    pub instructions: Option<&'a str>,
+    /// Folders that have the same path in the VM, including the state if the VM has the same one.
     pub visible: &'a [PathBuf],
     pub caches: &'a [Cache],
     pub programs: &'a Programs,
@@ -184,20 +216,22 @@ pub fn overlaps(pattern: &str) -> bool {
 /// Claude knows where it is.
 pub fn without_account(caches: &[Cache]) -> Section {
     Section {
-        rules: managed(caches),
+        rules: managed(hotdesk_surroundings::text(
+            OWN_FILES,
+            Kept::WithUser,
+            caches,
+            None,
+        )),
         ..Section::default()
     }
 }
 
-/// What Claude has to know about every VM. Nothing in it comes from the user.
-fn managed(caches: &[Cache]) -> Vec<Rule> {
+/// What Claude has to know about every VM.
+fn managed(text: String) -> Vec<Rule> {
     let settings = json!({ "sandbox": { "enabled": false } });
     vec![
         Rule::File(File::new(MANAGED_SETTINGS, settings.to_string())),
-        Rule::File(File::new(
-            MANAGED_MEMORY,
-            hotdesk_surroundings::text(OWN_FILES, caches),
-        )),
+        Rule::File(File::new(MANAGED_MEMORY, text)),
     ]
 }
 
@@ -216,6 +250,28 @@ pub fn places(is_usual: bool) -> Vec<Rule> {
     rules
 }
 
+/// Fills a new state that only VMs use. `state` is the one of Claude on the host, and `has_login` is whether the session
+/// gets a login from a variable.
+pub fn fill(folder: &Path, state: &State, home: &Path, has_login: bool) -> Result<()> {
+    let file = folder.join(OWN_FILE);
+    fs::write(&file, preferences::first(state, home, has_login))
+        .with_context(|| format!("cannot write to {}", file.display()))
+}
+
+/// The files with logins, and the name of the login in each
+fn logins(state: &State, host: &Host) -> Vec<(PathBuf, &'static str)> {
+    let (credentials, own_file) = match host.kept {
+        Kept::WithUser if state.is_named => (host.state, host.state),
+        Kept::WithUser => (host.state, host.home),
+        Kept::ForVms(folder) => (folder, folder),
+        Kept::Lost => return Vec::new(),
+    };
+    vec![
+        (credentials.join(CREDENTIALS), "claudeAiOauth"),
+        (own_file.join(OWN_FILE), "primaryApiKey"),
+    ]
+}
+
 /// `named` are the variables that the user passes on or sets on purpose. They reach the VM anyway.
 ///
 /// Nothing on the host is changed. The state folder has to exist before the VM starts, see [`create`].
@@ -228,21 +284,19 @@ pub fn rules(
 ) -> Result<Section> {
     let mut section = Section {
         has_cloud_login: named.iter().any(|name| variables::is_cloud_login(name)),
-        logins: vec![
-            (host.state.join(CREDENTIALS), "claudeAiOauth"),
-            (
-                if state.is_named {
-                    host.state
-                } else {
-                    host.home
-                }
-                .join(".claude.json"),
-                "primaryApiKey",
-            ),
-        ],
+        logins: logins(state, host),
         ..Section::default()
     };
-    section.rules.extend(managed(host.caches));
+    let own_files = match host.kept {
+        Kept::WithUser => OWN_FILES,
+        Kept::ForVms(_) | Kept::Lost => OWN_FILES_OF_VMS,
+    };
+    section.rules.extend(managed(hotdesk_surroundings::text(
+        own_files,
+        host.kept,
+        host.caches,
+        host.instructions,
+    )));
     // Nobody can scroll in a pager for Claude.
     for name in ["PAGER", "GIT_PAGER"] {
         section
@@ -250,19 +304,7 @@ pub fn rules(
             .push(Rule::Variable(name.to_owned(), "cat".into()));
     }
     let environment: Vec<_> = environment.collect();
-    for (name, value) in &environment {
-        let name = name.to_string_lossy();
-        if name == variables::SHELL_PREFIX && !value.is_empty() && !named.iter().any(|n| *n == name)
-        {
-            section.warnings.push(format!(
-                "{name} is not passed on, because the VM may not have the program"
-            ));
-        } else if variables::is_cloud(&name, value) {
-            section.warn_about_cloud(&name);
-        } else if variables::is_local_api(&name, &value.to_string_lossy()) {
-            section.warn_about_local_api(&name);
-        }
-    }
+    section.check_variables(&environment, named);
     section.rules.extend(
         variables::forwarded(environment.iter().cloned())
             .map(|(name, value)| Rule::Variable(name, value)),
@@ -273,9 +315,15 @@ pub fn rules(
         );
     }
 
+    if host.kept != Kept::WithUser {
+        let has_login = environment.iter().any(|(name, _)| name == TOKEN);
+        section.add_other_state(state, host, has_login)?;
+        return Ok(section);
+    }
+
     if !state.is_named {
         // The VM only gets a copy, because a single file cannot be shared.
-        let path = host.home.join(".claude.json");
+        let path = host.home.join(OWN_FILE);
         let content = match read(&path, u64::MAX)? {
             Content::File(content) => content,
             Content::Missing | Content::TooLarge => EMPTY.to_owned(),
@@ -330,7 +378,14 @@ pub fn rules(
 
     let mut copies = Copies::new(host.programs);
     section.add_settings(host, &target, &mut copies)?;
-    let broken = copy_links(host.state, &target, host.visible, &LINKS, &mut copies);
+    let mut broken = copy_links(host.state, &target, host.visible, &LINKS, &mut copies);
+    if host.instructions.is_some() {
+        // Claude gets the others instead. The usual place always leads to the state.
+        let all = INSTRUCTIONS.iter();
+        let files: Vec<_> = all.map(|name| format!("{HOME}/.claude/{name}")).collect();
+        section.rules.extend(hide(&files));
+        broken.retain(|link| !INSTRUCTIONS.iter().any(|name| link == Path::new(name)));
+    }
     section.warn_about_links(&broken);
     section.rules.extend(copies.into_files().map(Rule::File));
     Ok(section)
@@ -400,11 +455,112 @@ impl Section {
         }
     }
 
+    /// Finds variables that cannot work in the VM.
+    fn check_variables(&mut self, environment: &[(OsString, OsString)], named: &[String]) {
+        for (name, value) in environment {
+            let name = name.to_string_lossy();
+            if name == variables::SHELL_PREFIX
+                && !value.is_empty()
+                && !named.iter().any(|n| *n == name)
+            {
+                self.warnings.push(format!(
+                    "{name} is not passed on, because the VM may not have the program"
+                ));
+            } else if variables::is_cloud(&name, value) {
+                self.warn_about_cloud(&name);
+            } else if variables::is_local_api(&name, &value.to_string_lossy()) {
+                self.warn_about_local_api(&name);
+            }
+        }
+    }
+
+    /// For a VM with another state than Claude on the host. The user's files are copied over it.
+    fn add_other_state(&mut self, state: &State, host: &Host, has_login: bool) -> Result<()> {
+        let place = Path::new(HOME).join(".claude");
+        // Then Claude also keeps its own file there. Without this, it would replace a file next to the folder, which
+        // cannot be shared.
+        self.set(VARIABLE, &place);
+        self.link(host.state, &place);
+        if let Ok(path) = host.state.strip_prefix(host.home) {
+            self.link(&Path::new(HOME).join(path), &place);
+        }
+        match host.kept {
+            Kept::ForVms(folder) => self.rules.push(Rule::Mount(Mount {
+                source: folder.to_owned(),
+                target: place.clone(),
+                access: Access::Writable,
+            })),
+            Kept::WithUser | Kept::Lost => {
+                let content = preferences::first(state, host.home, has_login);
+                let file = File::new(place.join(OWN_FILE), content);
+                self.rules.push(Rule::File(file));
+            }
+        }
+
+        let mut copies = Copies::new(host.programs);
+        let mut from_host = FromHost::new(host.state, &place, host.kept, host.visible);
+        let scripts = scripts(host.state);
+        for tree in TREES {
+            from_host.add_tree(tree, &mut copies);
+        }
+        for script in &scripts {
+            from_host.copy_file(script, TREES, &mut copies);
+        }
+        let scripts = scripts.iter().map(String::as_str);
+        let all: Vec<_> = TREES.iter().copied().chain(scripts).collect();
+        let host = Host {
+            visible: &from_host.visible(&all),
+            ..*host
+        };
+        let settings = self.read_settings(&host, &mut copies)?;
+        if settings.is_some() && self.settings.is_none() {
+            // Nobody can say whether there is a login in them.
+            self.warnings.push(format!(
+                "Claude does not get your settings in {}, because they are no valid JSON",
+                host.state.join(SETTINGS).display()
+            ));
+        }
+        let settings = settings.filter(|_| self.settings.is_some());
+        let settings = settings.map_or_else(|| EMPTY.into(), |settings| settings.content);
+        from_host.add_file(SETTINGS, settings);
+        let (name, nothing) = KEYS;
+        let keys = read_plain(host.state, Path::new(name), MAX_SETTINGS, &copies);
+        from_host.add_file(name, keys.unwrap_or_else(|| nothing.into()));
+
+        self.warn_about_links(&from_host.broken);
+        if !from_host.left_out.is_empty() {
+            self.warnings.push(format!(
+                "Claude does not get everything in {}, because it is too much to copy. These are missing: {}",
+                host.state.display(),
+                name_links(&from_host.left_out)
+            ));
+        }
+        self.rules.extend(from_host.into_rules());
+        self.rules.extend(copies.into_files().map(Rule::File));
+        Ok(())
+    }
+
     /// Replaces the user's settings with adjusted ones, if there is something to adjust.
     fn add_settings(&mut self, host: &Host, target: &Path, copies: &mut Copies) -> Result<()> {
+        let Some(settings) = self.read_settings(host, copies)? else {
+            return Ok(());
+        };
+        match settings.stored {
+            Some(path) => copies.insert(&path, settings.content),
+            None if settings.is_changed => {
+                let file = File::new(target.join(SETTINGS), settings.content);
+                self.rules.push(Rule::Cover(file));
+            }
+            None => {}
+        }
+        Ok(())
+    }
+
+    /// The user's settings as they fit to the VM, if there are any that can be read
+    fn read_settings(&mut self, host: &Host, copies: &mut Copies) -> Result<Option<Settings>> {
         let path = host.state.join(SETTINGS);
         let (content, stored) = match read(&path, MAX_SETTINGS)? {
-            Content::Missing => return Ok(()),
+            Content::Missing => return Ok(None),
             Content::File(content) => (content, None),
             Content::TooLarge => {
                 self.has_unknown_settings = true;
@@ -412,18 +568,18 @@ impl Section {
                     "your settings in {} are too large, so {NOT_ADAPTED}",
                     path.display()
                 ));
-                return Ok(());
+                return Ok(None);
             }
             Content::Link => {
                 let destination = fs::read_link(&path).unwrap_or_default();
                 match copies.read(&destination) {
                     Some(content) if copies.contains(&destination) => (content, Some(destination)),
                     // Broken on the host as well
-                    _ if !path.exists() => return Ok(()),
+                    _ if !path.exists() => return Ok(None),
                     _ => {
                         self.has_unknown_settings = true;
                         self.warnings.push(linked_settings(host, &path));
-                        return Ok(());
+                        return Ok(None);
                     }
                 }
             }
@@ -440,15 +596,11 @@ impl Section {
             self.warn_about_settings(&changes);
             self.settings = Some(value);
         }
-        match stored {
-            Some(path) => copies.insert(&path, content),
-            None if is_changed => {
-                let file = File::new(target.join(SETTINGS), content);
-                self.rules.push(Rule::Cover(file));
-            }
-            None => {}
-        }
-        Ok(())
+        Ok(Some(Settings {
+            content,
+            stored,
+            is_changed,
+        }))
     }
 
     fn warn_about_settings(&mut self, changes: &settings::Changes) {
@@ -462,6 +614,12 @@ impl Section {
             self.uncertain_warnings.push(format!(
                 "some of your settings for Claude do not work in the VM and are left out: {}",
                 changes.left_out.join(", ")
+            ));
+        }
+        if !changes.logins.is_empty() {
+            self.warnings.push(format!(
+                "a state for VMs does not get these of your settings for Claude, because they are or may contain a login: {}",
+                changes.logins.join(", ")
             ));
         }
         if !changes.blocking.is_empty() {
@@ -520,6 +678,30 @@ impl Section {
             name_links(broken)
         ));
     }
+}
+
+/// The settings of the user
+struct Settings {
+    content: Vec<u8>,
+    /// Where they are in the Nix store, if the state only has a link
+    stored: Option<PathBuf>,
+    /// Whether hotdesk has changed them
+    is_changed: bool,
+}
+
+/// The names of the scripts directly in the state
+fn scripts(state: &Path) -> Vec<String> {
+    let entries = fs::read_dir(state).into_iter().flatten().flatten();
+    let files = entries.filter(|entry| entry.file_type().is_ok_and(|kind| !kind.is_dir()));
+    let names = files.filter_map(|entry| entry.file_name().into_string().ok());
+    let is_script = |name: &String| {
+        let ending = Path::new(name).extension();
+        is_plain(name) && ending.is_some_and(|ending| SCRIPTS.iter().any(|other| ending == *other))
+    };
+    let mut names: Vec<_> = names.filter(is_script).collect();
+    names.sort();
+    names.truncate(MAX_SCRIPTS);
+    names
 }
 
 const NOT_ADAPTED: &str =
@@ -585,6 +767,21 @@ mod tests {
             environment: &[(&str, &str)],
             named: &[String],
         ) -> Section {
+            self.section_of(is_named, environment, named, Kept::WithUser, None)
+        }
+
+        fn section_kept(&self, kept: Kept, instructions: Option<&str>) -> Section {
+            self.section_of(false, &[], &[], kept, instructions)
+        }
+
+        fn section_of(
+            &self,
+            is_named: bool,
+            environment: &[(&str, &str)],
+            named: &[String],
+            kept: Kept,
+            instructions: Option<&str>,
+        ) -> Section {
             let folder = self.home.join(".claude");
             let project = self.home.join("project");
             let programs = Programs::new("/usr/bin/bash\n/usr/bin/cat\n/usr/bin/sh\n");
@@ -592,7 +789,10 @@ mod tests {
                 home: &self.home,
                 project: &project,
                 state: &folder,
-                visible: &[project.clone(), folder.clone()],
+                kept,
+                instructions,
+                visible: &[project.clone(), folder.clone()]
+                    [..if kept == Kept::WithUser { 2 } else { 1 }],
                 caches: &[],
                 programs: &programs,
             };
@@ -654,6 +854,111 @@ mod tests {
         assert_eq!(section.content(&source.join(SETTINGS)).unwrap(), b"{}");
         let variable = Rule::Variable(VARIABLE.to_owned(), source.into());
         assert!(section.rules.contains(&variable));
+    }
+
+    #[test]
+    fn a_state_for_vms_gets_copies_of_what_the_user_has_written() {
+        let fixture = Fixture::new();
+        fixture.write(
+            ".claude.json",
+            r#"{"theme": "light", "primaryApiKey": "sk-secret"}"#,
+        );
+        fixture.write(
+            ".claude/.credentials.json",
+            r#"{"claudeAiOauth": "secret"}"#,
+        );
+        fixture.write(".claude/history.jsonl", "secret");
+        fixture.write(".claude/CLAUDE.md", "found by others");
+        fixture.write(".claude/skills/own.md", "a skill");
+        fixture.write(".claude/status.sh", "#!/bin/sh");
+        fixture.write(
+            ".claude/settings.json",
+            r#"{"apiKeyHelper": "echo secret", "fileSuggestion": {"type": "command", "command": "missing"},
+                "env": {"ANTHROPIC_AUTH_TOKEN": "secret", "MAX_THINKING_TOKENS": "5"},
+                "statusLine": {"type": "command", "command": "~/.claude/status.sh"}}"#,
+        );
+        let place = Path::new("/home/agent/.claude");
+        let staged = Path::new("/home/agent/.hotdesk/from-host");
+        let state = fixture.home.join("states/a");
+        for (kept, folder) in [(Kept::ForVms(&state), staged), (Kept::Lost, place)] {
+            let section = fixture.section_kept(kept, Some("be brief"));
+            for rule in &section.rules {
+                if let Rule::File(file) | Rule::Cover(file) = rule {
+                    let content = String::from_utf8_lossy(&file.content);
+                    assert!(!content.contains("secret"), "{file:?}");
+                    assert!(!content.contains("found by others"), "{file:?}");
+                }
+            }
+            assert_eq!(
+                section.content(&folder.join("skills/own.md")).unwrap(),
+                b"a skill"
+            );
+            assert_eq!(
+                section.content(&folder.join("status.sh")).unwrap(),
+                b"#!/bin/sh"
+            );
+            let settings = section.content(&folder.join(SETTINGS)).unwrap();
+            let settings: Value = serde_json::from_slice(settings).unwrap();
+            // The VM has the script, but not the other command.
+            assert_eq!(settings["statusLine"]["command"], "~/.claude/status.sh");
+            assert_eq!(settings.get("apiKeyHelper"), None);
+            assert_eq!(settings["env"], json!({ "MAX_THINKING_TOKENS": "5" }));
+            assert!(section.has_warning("left out: fileSuggestion"));
+            assert!(section.has_warning("a login: apiKeyHelper, env.ANTHROPIC_AUTH_TOKEN"));
+            let managed = section.content(Path::new(MANAGED_MEMORY)).unwrap();
+            assert!(managed.ends_with(b"be brief\n"));
+            assert!(section.trust_question.is_none());
+            assert!(
+                section
+                    .rules
+                    .contains(&Rule::Variable(VARIABLE.to_owned(), place.into()))
+            );
+            let mount = section
+                .mount()
+                .map(|mount| (&*mount.source, &*mount.target));
+            assert_eq!(mount, (kept != Kept::Lost).then_some((&*state, place)));
+            let first = section.content(&place.join(OWN_FILE));
+            let expected = (kept == Kept::Lost).then_some(br#"{"theme":"light"}"# as &[u8]);
+            assert_eq!(first, expected);
+            hotdesk_rules::Plan::new(section.rules).unwrap();
+        }
+    }
+
+    #[test]
+    fn other_instructions_replace_those_of_the_state() {
+        let fixture = Fixture::new();
+        // Does not work in the VM, but nobody misses it.
+        symlink("/missing", fixture.home.join(".claude/CLAUDE.md")).unwrap();
+        for instructions in ["for the VM", ""] {
+            let section = fixture.section_kept(Kept::WithUser, Some(instructions));
+            let managed = section.content(Path::new(MANAGED_MEMORY)).unwrap();
+            let text = String::from_utf8_lossy(managed);
+            assert_eq!(text.contains("for the VM"), !instructions.is_empty());
+            assert!(section.rules.iter().any(|rule| matches!(
+                rule,
+                Rule::Script(script) if script.contains(" /home/agent/.claude/CLAUDE.md")
+            )));
+            assert_eq!(section.warnings, [""; 0]);
+        }
+    }
+
+    #[test]
+    fn a_state_for_vms_works_without_anything_on_the_host() {
+        let fixture = Fixture::new();
+        fs::remove_dir_all(fixture.home.join(".claude")).unwrap();
+        let state = fixture.home.join("states/a");
+        let section = fixture.section_kept(Kept::ForVms(&state), None);
+        let staged = Path::new("/home/agent/.hotdesk/from-host");
+        assert_eq!(section.content(&staged.join(SETTINGS)).unwrap(), b"{}");
+        assert_eq!(section.warnings, [""; 0]);
+        // What an agent has left there has no effect.
+        let script = section.rules.iter().find_map(|rule| match rule {
+            Rule::Script(script) => Some(script),
+            _ => None,
+        });
+        for tree in TREES {
+            assert!(script.unwrap().contains(&format!("/.claude/{tree}\n")));
+        }
     }
 
     #[test]

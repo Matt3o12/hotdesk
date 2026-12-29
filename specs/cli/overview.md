@@ -35,6 +35,7 @@ not count as a project.
 | `forward`  | Forward a [port](../networking/forwarding/overview.md) from a running session to the host             |
 | `config`   | Show the resolved [configuration](../configuration/overview.md) and where each value came from        |
 | `cache`    | Inspect and delete [persistent project data](../storage/cleanup.md)                                   |
+| `state`    | Inspect and delete the [state](../agents/state.md) that agents keep for VMs only                      |
 | `projects` | Inspect and update [project group assignments](../configuration/project-groups.md#changing-an-answer) |
 | `doctor`   | [Check](doctor.md) the host and configuration without starting a VM                                   |
 

@@ -15,9 +15,8 @@ folders are created automatically. The folder cannot be reached through a symlin
 ## Limits
 
 Because the VM has write access to Claude's configuration folder, the agent can read the full history and edit
-files that later sessions—including Claude on the host—will load. Use a
-[profile](../../configuration/profiles.md) with a dedicated `state` folder to keep VM sessions isolated from
-the host.
+files that later sessions—including Claude on the host—will load. Use a profile with a [state for VMs
+only](../state.md) to keep VM sessions isolated from the host.
 
 Concurrent sessions sharing a state folder can overwrite each other's state; hotdesk does not coordinate
 concurrent writes.
