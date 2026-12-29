@@ -7,7 +7,7 @@ use hotdesk_folders::real;
 use hotdesk_repository::Repository;
 use hotdesk_session::{Outcome, running};
 
-use crate::{cli::shell, projects, sessions::choose, settings::Settings};
+use crate::{cli::shell, editor, projects, sessions::choose, settings::Settings};
 
 /// Opens a shell if there is no command. `session` is the name of the session.
 pub fn command(
@@ -27,7 +27,13 @@ pub fn command(
     } else {
         hotdesk_dev_shell::inside(command.to_vec())
     };
-    hotdesk_exec::run(entrance, &contact.session.name, command, folder)
+    hotdesk_exec::run(
+        entrance,
+        &contact.session.name,
+        command,
+        folder,
+        editor::copies(settings),
+    )
 }
 
 /// Whether the folder is a part of the project, and not of another one inside of it. Both must be free of links.

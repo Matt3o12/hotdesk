@@ -9,9 +9,12 @@ const OTHER: usize = 400;
 /// Other programs in the VM that the user can run at the same time. Far more than anybody needs.
 const MAX_PROGRAMS: usize = 50;
 
-/// For one of them: the connection to this process that keeps its place, the one to the VM, and another one to the VM that
-/// it needs for a moment, for example to pass on a signal
-const FILES_PER_PROGRAM: usize = 1 + 2 * FILES_PER_CLIENT;
+/// The connections of one of them to the VM: its own, the one for the editor, and another one that it needs for a moment,
+/// for example to pass on a signal
+pub const CLIENTS_PER_PROGRAM: usize = 3;
+
+/// Also the connection to this process that keeps its place
+const FILES_PER_PROGRAM: usize = 1 + CLIENTS_PER_PROGRAM * FILES_PER_CLIENT;
 
 const PROGRAMS: usize = MAX_PROGRAMS * FILES_PER_PROGRAM;
 
@@ -87,7 +90,7 @@ mod tests {
             assert!(all + OTHER.min(limit / 2) <= limit, "{limit}");
             // Enough for several connections of each kind
             assert!(
-                proxy >= limit / 4 && ports >= limit / 20 && programs >= 5,
+                proxy >= limit / 4 && ports >= limit / 20 && programs >= 3,
                 "{limit}"
             );
         }

@@ -12,6 +12,7 @@ use hotdesk_agent_install::{Installer, Listener, State};
 use hotdesk_agents::{FOLDER, Installed, Progress, Reason, SERIAL, rule};
 use hotdesk_config::{Agent as Choice, BuiltIn, Source};
 use hotdesk_download::Progress as Download;
+use hotdesk_editor::Shortcut;
 use hotdesk_notice::notice;
 use hotdesk_release::{Releases, Wanted};
 use hotdesk_rules::Rule;
@@ -40,6 +41,24 @@ pub fn program(agent: BuiltIn) -> &'static str {
     match agent {
         BuiltIn::Claude => hotdesk_claude::PROGRAM,
         BuiltIn::Antigravity => hotdesk_antigravity::PROGRAM,
+    }
+}
+
+/// How the agent opens an editor for the prompt
+pub fn shortcut(agent: BuiltIn) -> Shortcut {
+    match agent {
+        BuiltIn::Claude => Shortcut {
+            agent: "Claude",
+            key: hotdesk_claude::EDITOR_KEY,
+            extension: hotdesk_claude::PROMPT_EXTENSION,
+            name: "hotdesk-claude",
+        },
+        BuiltIn::Antigravity => Shortcut {
+            agent: "Antigravity",
+            key: hotdesk_antigravity::EDITOR_KEY,
+            extension: hotdesk_antigravity::PROMPT_EXTENSION,
+            name: "hotdesk-antigravity",
+        },
     }
 }
 

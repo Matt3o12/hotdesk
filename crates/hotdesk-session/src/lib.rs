@@ -3,9 +3,10 @@
 
 mod console;
 mod door;
+mod editor;
 mod ending;
 mod files;
-mod paste;
+mod input;
 mod ports;
 mod signals;
 mod storing;
@@ -28,8 +29,9 @@ use std::{
 };
 
 use anyhow::{Context, Error, Result, anyhow, ensure};
+use hotdesk_control::Answer;
 use hotdesk_disk::{Progress, Template};
-use hotdesk_input::Input;
+use hotdesk_input::{Input, Requests};
 use hotdesk_notice::notice;
 use hotdesk_ports::Tunnels;
 use hotdesk_rules::{Access, Kept, Mount, Plan, USER, key_title};
@@ -42,15 +44,19 @@ use rustix::termios::tcgetwinsize;
 
 use crate::door::Door;
 use crate::ending::Step;
-use crate::files::Files;
+use crate::files::{CLIENTS_PER_PROGRAM, Files};
 use crate::ports::Way;
 use crate::{
     console::Console,
     storing::{Left, Storing, store},
     vm::{CacheDisk, End, Vm, store_disk},
 };
+pub use hotdesk_control::Editor;
+
 pub use crate::{
     door::Entrance,
+    editor::{Desk, Editing, Lost},
+    input::watch,
     ports::{Contact, owner, ports, url},
     signals::Signals,
     vm::LOST_TIMEOUT,
@@ -74,6 +80,9 @@ const LATER_SOCKET: &str = "sub.sock";
 
 /// The same for the main program of the session, whose ssh is suspended during a dialog.
 const MAIN_SOCKET: &str = "run.sock";
+
+/// Where the main program opens files in the user's editor
+const EDITOR_SOCKET: &str = "ed.sock";
 
 /// Where the VM opens them
 const TUNNELS_SOCKET: &str = "tun.sock";
@@ -126,6 +135,8 @@ pub struct Setup<'a> {
     pub allowed: Vec<PathBuf>,
     /// How long a dialog is there before keys count
     pub delay: Duration,
+    /// Opens files of the VM on the host. Without it, nothing of that runs.
+    pub editor: Option<Editing>,
     /// The disks for what the plan keeps. They are not used if there are none.
     pub caches: Option<Caches<'a>>,
 }
@@ -664,13 +675,20 @@ fn run_in_vm(
             path: prestart.run.path().join(&extra.file),
         })
         .collect();
-    let program = Program {
+    let mut program = Program {
         id: String::new(),
         command: setup.command.clone(),
         folder: Some(setup.current.clone()),
         environment: setup.plan.variables.clone(),
         terminal: terminal.is_interactive(),
     };
+    let editor = setup.editor.clone().filter(|_| program.terminal);
+    let editor =
+        editor.and_then(|editor| editor.listen(prestart.run.path(), EDITOR_SOCKET.to_owned()));
+    let (mut desk, requests) = editor.unzip();
+    program
+        .environment
+        .extend(desk.as_ref().map(Desk::variable));
     let login = prestart.run.path().join("connected");
     let connection = prestart.connection.clone();
     let root = prestart.root.clone();
@@ -692,7 +710,11 @@ fn run_in_vm(
     hotdesk_relay::listen(&relayed.socket, socket, greeting, 1)?;
     let_others_in(setup, vm.run.path(), &door)?;
     let pasted = vm.run.path().join("pasted");
-    let (mut client, mut input) = start_program(setup, ssh_command, &connection, &program, pasted)?;
+    let (mut client, mut input) =
+        start_program(setup, ssh_command, &connection, &program, pasted, requests)?;
+    if let Some(desk) = &mut desk {
+        desk.connect(&connection);
+    }
     let end = vm
         .wait_for_program(&mut client, (&connection, &program), &login, deadline)
         .unwrap_or_else(|end| end);
@@ -711,6 +733,7 @@ fn run_in_vm(
     if let Some(input) = &mut input {
         input.stop();
     }
+    let lost = desk.map(Desk::finish);
     // The program can write until its connection ends.
     drop(client);
     // From now on, the terminal belongs to hotdesk again.
@@ -721,6 +744,7 @@ fn run_in_vm(
     // From now on, there can be messages, and Ctrl-C belongs to hotdesk.
     let ended_by_itself = matches!(end, End::Program(_)) && signals.stop().is_none();
     state.leave(terminal, ended_by_itself);
+    lost.iter().for_each(Lost::tell);
     let left = Left {
         plan: setup.plan,
         question: setup.question.as_ref(),
@@ -743,10 +767,18 @@ fn let_others_in(setup: &Setup, folder: &Path, door: &Door) -> Result<()> {
         &folder.join(LATER_SOCKET),
         folder.join(SSH_SOCKET),
         setup.backend.greeting(SSH_PORT),
-        // Each can need another one for a moment.
-        2 * max,
+        CLIENTS_PER_PROGRAM * max,
     )?;
-    door.open(&newcomer.project, &setup.shared_variables, clients, max)
+    let editor = setup.editor.as_ref().map(|editor| Editor {
+        command: editor.command.clone(),
+        delay: editor.delay,
+    });
+    let answer = Answer::Entered {
+        project: newcomer.project.clone().into(),
+        variables: setup.shared_variables.clone(),
+        editor,
+    };
+    door.open(answer, clients, max)
 }
 
 /// Connects the user's terminal to the program. `pasted` is a folder for copies of what the user pastes.
@@ -756,11 +788,12 @@ fn start_program(
     connection: &Connection,
     program: &Program,
     pasted: PathBuf,
+    requests: Option<Requests>,
 ) -> Result<(Client, Option<Input>)> {
-    let tools = &setup.tools;
-    let clipboard = tools.clipboard.as_ref().filter(|_| program.terminal);
-    let input =
-        clipboard.and_then(|program| paste::watch(program, pasted, connection, setup, &mut ssh));
+    let paste = program
+        .terminal
+        .then(|| input::paste(pasted, connection, setup));
+    let input = input::watch(paste.flatten(), requests, &mut ssh);
     let client = Client::start(&mut ssh)?;
     if let Some(input) = &input {
         input.start(client.0.id());

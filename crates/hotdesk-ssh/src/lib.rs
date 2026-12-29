@@ -5,7 +5,10 @@
 
 use std::{
     ffi::{OsStr, OsString},
-    os::unix::ffi::{OsStrExt, OsStringExt},
+    os::unix::{
+        ffi::{OsStrExt, OsStringExt},
+        process::CommandExt,
+    },
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
     thread::sleep,
@@ -130,6 +133,25 @@ impl Connection {
             .arg(self.destination())
             .arg("--")
             .arg(script);
+        command
+    }
+
+    /// Programs of this user in the VM can connect to a socket of the host, for as long as this runs. It ends together with
+    /// its standard input. `remote` is the path of a new socket in the VM, and `socket` the name of the one in the folder.
+    pub fn share(&self, remote: &str, folder: &Path, socket: &str) -> Command {
+        let mut command = self.ssh();
+        command
+            .args(["-o", "ExitOnForwardFailure=yes", "-R"])
+            // With a relative path, nothing in the name of the folder means something to ssh.
+            .arg(format!("{remote}:./{socket}"))
+            .current_dir(folder)
+            .arg("-T")
+            .arg(self.destination())
+            .args(["--", "cat > /dev/null"])
+            // Signals of the terminal should not reach it.
+            .process_group(0)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
         command
     }
 

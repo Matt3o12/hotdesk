@@ -7,7 +7,7 @@ from the host environment.
 [env]
 PAGER = "less"
 MY_TOKEN = { file = "~/.secrets/token" }
-EDITOR = { forward = true }
+LESS = { forward = true }
 "RUST_*" = { forward = true }
 ```
 
@@ -20,6 +20,9 @@ on the host, nothing is passed.
 
 These variables are only passed to sessions, never to the VM that prepares a
 [dev shell](../dev-shells/preparing.md).
+
+By default, `EDITOR` opens [your editor on the host](../vm/editor.md). If you set `EDITOR` or `VISUAL` here, programs
+use that editor inside the VM instead.
 
 ## Variables of agents
 

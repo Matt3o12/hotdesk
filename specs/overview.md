@@ -54,8 +54,9 @@ interfering with another agent. It also aims to limit what an agent can do after
 the VM itself is hard, but the agent shares folders with your host, and anything it writes there may later run
 on your computer.
 
-Some features trade a little isolation for convenience. [Pasting](vm/pasting.md), for example, passes host files
-into the VM, but only when you press a key.
+A few features trade some isolation for convenience: [pasting](vm/pasting.md) passes host files into the VM,
+and the [editor](vm/editor.md) opens files from the VM in an editor on the host. Each explains when hotdesk
+asks for confirmation and what risks remain.
 
 These gaps are known:
 
@@ -74,18 +75,18 @@ These gaps are known:
 
 ## What exists
 
-| Area                                                 | What it covers                                                                     |
-| ---------------------------------------------------- | ---------------------------------------------------------------------------------- |
-| [Command line](cli/overview.md)                      | Commands, options, running sessions, and environment checks                        |
-| [Configuration](configuration/overview.md)           | Config files, profiles, project groups, and the Home Manager module                |
-| [Host configuration](host-configuration/overview.md) | Host files, environment variables, and Git settings passed into the VM             |
-| [Agents](agents/overview.md)                         | Claude Code and Antigravity: installation, login, settings, and trust              |
-| [Dev shells](dev-shells/overview.md)                 | Providing project tools via Nix dev shells                                         |
-| [VM](vm/overview.md)                                 | Mounted folders, session shutdown, terminal handling, platforms, image, and kernel |
-| [Storage](storage/overview.md)                       | Persistent data across sessions: caches, Docker images, and Nix builds             |
-| [Networking](networking/overview.md)                 | Network access and forwarding VM ports to the host                                 |
-| [Extensions](extensions/overview.md)                 | Built-in extensions: Nix, Docker, KVM, Rosetta, and Cargo                          |
-| [Testing](testing.md)                                | How hotdesk is tested                                                              |
+| Area                                                 | What it covers                                                                    |
+| ---------------------------------------------------- | --------------------------------------------------------------------------------- |
+| [Command line](cli/overview.md)                      | Commands, options, running sessions, and environment checks                       |
+| [Configuration](configuration/overview.md)           | Config files, profiles, project groups, and the Home Manager module               |
+| [Host configuration](host-configuration/overview.md) | Host files, environment variables, and Git settings passed into the VM            |
+| [Agents](agents/overview.md)                         | Claude Code and Antigravity: installation, login, settings, and trust             |
+| [Dev shells](dev-shells/overview.md)                 | Providing project tools via Nix dev shells                                        |
+| [VM](vm/overview.md)                                 | Mounted folders, session shutdown, terminal, editor, platforms, image, and kernel |
+| [Storage](storage/overview.md)                       | Persistent data across sessions: caches, Docker images, and Nix builds            |
+| [Networking](networking/overview.md)                 | Network access and forwarding VM ports to the host                                |
+| [Extensions](extensions/overview.md)                 | Built-in extensions: Nix, Docker, KVM, Rosetta, and Cargo                         |
+| [Testing](testing.md)                                | How hotdesk is tested                                                             |
 
 ## What is planned
 

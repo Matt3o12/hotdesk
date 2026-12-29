@@ -27,7 +27,8 @@ the agent, such as its API token. This prevents using an account by accident. It
 command runs in the same VM and can read the login that is stored there.
 
 The terminal, pipes, and the exit status work [as in any other session](../vm/terminal.md), except that
-pasting images and files with Ctrl+V is not possible.
+pasting images and files with Ctrl+V is not possible. Programs such as
+`git commit` can open [your editor](../vm/editor.md#in-hotdesk-exec).
 
 ## When it ends
 

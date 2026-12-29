@@ -7,6 +7,7 @@ mod completion;
 mod configuration;
 mod dev_shell;
 mod doctor;
+mod editor;
 mod exec;
 mod extensions;
 mod files;
@@ -159,7 +160,7 @@ fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
     let newcomer = newcomer(cli, &folders, settings)?;
     let signals = Signals::register()?;
     let nothing = Plan::new(Vec::new())?;
-    let setup = setup(config, settings, &folders, &nothing);
+    let setup = setup(&configuration, is_agent, settings, &folders, &nothing);
     let remember = |answer: &[u8]| inputs.trust.remember(answer);
     let mut wish = Wish {
         choice: &configuration.dev_shell,
@@ -380,12 +381,15 @@ fn folders(
 
 /// What all VMs have in common.
 fn setup<'a>(
-    config: &Config,
+    configuration: &Configuration,
+    is_agent: bool,
     settings: &'a Settings,
     folders: &Folders,
     nothing: &'a Plan,
 ) -> Setup<'a> {
+    let config = &configuration.config;
     let clipboard = settings.tools.clipboard.clone();
+    let shortcut = is_agent.then(|| agent::shortcut(configuration.built_in));
     Setup {
         backend: &settings.backend,
         tools: Tools {
@@ -400,6 +404,7 @@ fn setup<'a>(
         ports: ports(config).into_keys().collect(),
         allowed: Vec::new(),
         delay: config.dialogs.delay.value.duration(),
+        editor: editor::editing(config, shortcut, settings),
         // Only the session needs these.
         newcomer: None,
         programs: Vec::new(),

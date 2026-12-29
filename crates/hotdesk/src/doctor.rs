@@ -7,7 +7,7 @@ mod ports;
 mod surroundings;
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     env,
     fmt::Display,
     io::{Write, stdout},
@@ -37,6 +37,7 @@ use crate::{
     cli::Cli,
     configuration::{ANY_HOME, Configuration, check_global, read_any_global},
     dev_shell::WITHOUT,
+    editor,
     extensions::nix,
     files,
     inputs::{Inputs, Planned, git},
@@ -201,11 +202,10 @@ pub fn everything(cli: &Cli) -> Result<bool> {
         all.any(|(configuration, _)| enable(&configuration.config))
     };
     let has_clipboard = |settings: &Settings| settings.tools.clipboard.is_some();
-    // Nothing else needs dialogs yet.
-    if settings.as_ref().is_some_and(has_clipboard) && is_wanted(|config| config.paste.enable.value)
-    {
-        surroundings::check_terminal(&mut report);
-    }
+    let pastes = settings.as_ref().is_some_and(has_clipboard)
+        && is_wanted(|config| config.paste.enable.value);
+    surroundings::check_terminal(pastes, is_wanted(has_editor), &mut report);
+    check_editor(&configurations, &mut report);
     let mut wanted_ports = BTreeMap::new();
     for (configuration, _) in &configurations {
         let ports = crate::ports(&configuration.config).into_iter();
@@ -277,6 +277,31 @@ pub fn everything(cli: &Cli) -> Result<bool> {
         ports::check(&settings.cache, &wanted_ports, &mut report);
     }
     report.finish()
+}
+
+fn has_editor(config: &Config) -> bool {
+    editor::command(config, |name| env::var_os(name)).is_some()
+}
+
+/// Mentions variables that programs in the VM use instead of the user's editor.
+fn check_editor(configurations: &[(Configuration, bool)], report: &mut Report) {
+    let mut found = BTreeSet::new();
+    for (configuration, _) in configurations {
+        let config = &configuration.config;
+        let variables = config.env.active().filter(|_| has_editor(config));
+        found.extend(
+            variables
+                .filter(|(name, _, _)| ["EDITOR", "VISUAL"].contains(name))
+                .map(|(name, _, source)| format!("{name} in [env] ({source})")),
+        );
+    }
+    for variable in found {
+        let text = format!(
+            "programs in the VM use the editor there because of {variable}. Without that, they open files in your own \
+             editor"
+        );
+        report.add(Status::Info, "editor", text);
+    }
 }
 
 /// Mentions what the user could clean up. If something cannot be read, this is not the place to say so.

@@ -103,6 +103,9 @@ pub enum Answer {
         project: OsString,
         /// Can contain secrets
         variables: Vec<(String, OsString)>,
+        /// Missing if the user has none or does not want it, and in older versions
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        editor: Option<Editor>,
     },
     /// The VM is not ready yet.
     Starting,
@@ -112,6 +115,15 @@ pub enum Answer {
     OtherSession,
     /// This version of hotdesk does not know the request.
     Unknown,
+}
+
+/// How files of the VM open on the host
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Editor {
+    /// For a shell
+    pub command: String,
+    /// How long a dialog is there before keys count
+    pub delay: Duration,
 }
 
 /// What a command sends
@@ -397,6 +409,7 @@ mod tests {
         Answer::Entered {
             project: OsString::from_vec(vec![b'/', 0xfe]),
             variables: vec![("LONG".to_owned(), value)],
+            editor: None,
         }
     }
 

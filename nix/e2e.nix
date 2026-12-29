@@ -66,7 +66,9 @@ let
     pkgs.runCommandLocal "claude-code-0.1.0" { } ''
       mkdir -p $out/bin
       ln -s ${pkgs.hello}/bin/hello $out/bin/other
-      printf '#!%s\ncat ${dependency}; ${pkgs.hello}/bin/hello "$@"\n' ${pkgs.runtimeShell} > $out/bin/claude
+      # A test can say what it does instead.
+      printf '#!%s\n[ ! -e agent.sh ] || . ./agent.sh\ncat ${dependency}; ${pkgs.hello}/bin/hello "$@"\n' \
+        ${pkgs.runtimeShell} > $out/bin/claude
       chmod +x $out/bin/claude
       ln -s claude $out/bin/agy
     '';

@@ -12,7 +12,7 @@ use std::{
 };
 
 use anyhow::{Context, Error, Result, anyhow, bail};
-use hotdesk_control::{Answer, Answered, Failure, Request};
+use hotdesk_control::{Answer, Answered, Editor, Failure, Request};
 use hotdesk_notice::notice;
 use hotdesk_relay::Clients;
 use hotdesk_rules::USER;
@@ -56,20 +56,12 @@ enum State {
 }
 
 impl Door {
-    /// From now on, up to `max` other programs can run at the same time. `clients` are their connections to the VM.
-    pub fn open(
-        &self,
-        project: &Path,
-        variables: &[(String, OsString)],
-        clients: Clients,
-        max: usize,
-    ) -> Result<()> {
+    /// From now on, up to `max` other programs can run at the same time, and get this answer. `clients` are their
+    /// connections to the VM.
+    pub fn open(&self, answer: Answer, clients: Clients, max: usize) -> Result<()> {
         let (end, open) = pipe()?;
         self.set(State::Open {
-            answer: Answer::Entered {
-                project: project.into(),
-                variables: variables.to_vec(),
-            },
+            answer,
             end,
             _open: open,
             places: Arc::default(),
@@ -101,7 +93,9 @@ impl Door {
                 max,
                 ..
             } => {
-                if Arc::weak_count(places).max(clients.number()) >= *max {
+                // With an editor, each has two that stay.
+                let programs = clients.number() / 2;
+                if Arc::weak_count(places).max(programs) >= *max {
                     let reason =
                         format!("already runs {max} other programs, and more are not possible");
                     return (Answer::Refused(reason), None);
@@ -123,6 +117,10 @@ pub struct Entrance {
     pub project: PathBuf,
     /// Those of the session, without those of its agent. They can contain secrets.
     pub variables: Vec<(String, OsString)>,
+    /// How files of the VM open on the host
+    pub editor: Option<Editor>,
+    /// The folder of the session on the host, which no VM can see
+    pub folder: PathBuf,
     /// Can be read once the session ends.
     pub end: OwnedFd,
     /// The session counts this program as long as this is open.
@@ -138,7 +136,11 @@ impl Contact {
         loop {
             match self.ask(Request::Enter) {
                 Ok(mut answered) => match mem::replace(&mut answered.answer, Answer::Starting) {
-                    Answer::Entered { project, variables } => {
+                    Answer::Entered {
+                        project,
+                        variables,
+                        editor,
+                    } => {
                         let end = answered.files.pop();
                         return Ok(Entrance {
                             connection: Connection {
@@ -150,6 +152,8 @@ impl Contact {
                             },
                             project: project.into(),
                             variables,
+                            editor,
+                            folder: self.folder.clone(),
                             end: end.context("the session has not said when it ends")?,
                             place: answered,
                         });
@@ -200,14 +204,13 @@ mod tests {
     fn a_session_can_only_be_entered_while_it_runs() {
         let door = Door::default();
         assert_eq!(door.answer().0, Answer::Starting);
-        let variables = [("A".to_owned(), "b".into())];
-        door.open(Path::new("/project"), &variables, Clients::default(), 2)
-            .unwrap();
-        let (answer, first) = door.answer();
         let expected = Answer::Entered {
             project: "/project".into(),
-            variables: variables.into(),
+            variables: vec![("A".to_owned(), "b".into())],
+            editor: None,
         };
+        door.open(expected.clone(), Clients::default(), 2).unwrap();
+        let (answer, first) = door.answer();
         assert_eq!(answer, expected);
         // Everybody has their own, until there are too many.
         let second = door.answer();

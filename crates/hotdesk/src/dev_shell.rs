@@ -315,6 +315,7 @@ mod tests {
         .unwrap();
         let backend = crate::backend::new(|name| name.into());
         let session = Setup {
+            editor: None,
             newcomer: Some(hotdesk_running::Newcomer {
                 name: None,
                 project: "/project".into(),

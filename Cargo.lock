@@ -338,6 +338,7 @@ dependencies = [
  "hotdesk-dialog",
  "hotdesk-docker",
  "hotdesk-download",
+ "hotdesk-editor",
  "hotdesk-exec",
  "hotdesk-files",
  "hotdesk-folders",
@@ -663,6 +664,7 @@ name = "hotdesk-exec"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "hotdesk-input",
  "hotdesk-running",
  "hotdesk-session",
  "hotdesk-ssh",
@@ -896,6 +898,8 @@ dependencies = [
  "anyhow",
  "hotdesk-control",
  "hotdesk-disk",
+ "hotdesk-editor",
+ "hotdesk-editor-request",
  "hotdesk-input",
  "hotdesk-notice",
  "hotdesk-paste",

@@ -9,6 +9,7 @@ mod pump;
 use std::{
     io::{PipeReader, PipeWriter, pipe, stdin},
     os::fd::{BorrowedFd, OwnedFd},
+    process::Command,
     sync::{
         Arc,
         atomic::AtomicBool,
@@ -173,10 +174,14 @@ impl Input {
         Ok(input)
     }
 
-    /// Standard input for ssh, and standard output unless it should use the one of this process. That is the user's
-    /// terminal too, but it never blocks ssh, so that a dialog can stop it at any time.
-    pub fn for_ssh(&mut self) -> Result<(OwnedFd, Option<OwnedFd>)> {
-        Ok((self.theirs.try_clone()?, self.output.take()))
+    /// Changes where ssh reads from, and how it writes: also to the user's terminal, but that never blocks it, so that a
+    /// dialog can stop it at any time.
+    pub fn attach(&mut self, ssh: &mut Command) -> Result<()> {
+        ssh.stdin(self.theirs.try_clone()?);
+        if let Some(output) = self.output.take() {
+            ssh.stdout(output);
+        }
+        Ok(())
     }
 
     /// From now on, what the user types goes to ssh, which has this process ID.

@@ -13,4 +13,5 @@ hotdesk shell -c 'git log --oneline' > log.txt
 Suspending a program with Ctrl+Z resumes it immediately, because there is no outer job-control shell inside the
 VM to return to.
 
-Images and files can be [pasted](pasting.md) with Ctrl+V.
+You can [paste](pasting.md) images and files with Ctrl+V, and programs inside the VM can open files in
+[your editor on the host](editor.md).

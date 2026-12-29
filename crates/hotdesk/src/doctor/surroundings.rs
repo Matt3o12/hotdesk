@@ -47,14 +47,28 @@ fn space(free: u64, cache: &Path) -> (Status, String) {
     }
 }
 
-/// Only if there is a terminal. It is asked, but nothing stays on the screen.
-pub fn check_terminal(report: &mut Report) {
+/// Only if there is a terminal, and something in a session may need a dialog: pasting or the editor. The terminal is asked,
+/// but nothing stays on the screen.
+pub fn check_terminal(pastes: bool, edits: bool, report: &mut Report) {
     const TOPIC: &str = "terminal";
+    if !pastes && !edits {
+        return;
+    }
     match hotdesk_dialog::check() {
         Some(true) => report.add(Status::Ok, TOPIC, "can show dialogs"),
         Some(false) => {
-            let text = "this one cannot show dialogs. In a session, only files from folders that the VM can read, or \
-                        that the configuration allows, can be pasted";
+            let mut text = "this one cannot show dialogs. In a session, ".to_owned();
+            if pastes {
+                text.push_str(
+                    "only files from folders that the VM can read, or that the configuration allows, can be pasted",
+                );
+            }
+            if pastes && edits {
+                text.push_str(", and ");
+            }
+            if edits {
+                text.push_str("programs use the editor in the VM instead of yours");
+            }
             report.add(Status::Info, TOPIC, text);
         }
         None => {}

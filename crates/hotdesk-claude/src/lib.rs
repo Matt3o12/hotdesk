@@ -43,6 +43,12 @@ use hotdesk_surroundings::REPLACED;
 /// What users and packages call the program
 pub const PROGRAM: &str = "claude";
 
+/// Together with Ctrl, this opens an editor for the prompt.
+pub const EDITOR_KEY: char = 'g';
+
+/// Of the file that it opens then
+pub const PROMPT_EXTENSION: &str = "md";
+
 /// Folders with what the user has written. The others can be huge, and Claude itself fills them.
 const TREES: &[&str] = &[
     "agents",

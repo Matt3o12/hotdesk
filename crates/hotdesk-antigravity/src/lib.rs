@@ -42,6 +42,12 @@ use hotdesk_surroundings::REPLACED;
 /// What users and packages call the program
 pub const PROGRAM: &str = "agy";
 
+/// Together with Ctrl, this opens an editor for the prompt.
+pub const EDITOR_KEY: char = 'g';
+
+/// Of the file that it opens then
+pub const PROMPT_EXTENSION: &str = "txt";
+
 /// Variables that nobody else can set. This crate switches the updater off.
 pub const RESERVED: &[&str] = &[variables::NO_UPDATES];
 /// Variables of Antigravity. This crate knows which of them make sense in a VM.

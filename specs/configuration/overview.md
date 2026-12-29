@@ -31,8 +31,8 @@ Configuration is merged from lowest to highest precedence:
 5. Environment variables: `HOTDESK_MEMORY`, `HOTDESK_CPUS`, and `HOTDESK_DEV_SHELL`
 6. Command-line [options](../cli/overview.md#options)
 
-All these files accept the same settings, except that profiles and project groups are only allowed in the
-global file.
+All these files accept the same settings, except that profiles, project groups, and the
+[editor](../vm/editor.md#choosing-the-editor) are only allowed in the global file.
 
 ### Global file
 
@@ -88,6 +88,7 @@ error.
 | `[caches]`                                  | Folders [persisted across sessions](../storage/caches/overview.md)        |
 | `[ports]`                                   | VM [ports](../networking/forwarding/overview.md) forwarded to the host    |
 | `[paste]`                                   | [Pasting](../vm/pasting.md) images and files                              |
+| `[editor]`                                  | [Your editor](../vm/editor.md) for programs in the VM (global file only)  |
 | `[dialogs]`                                 | How [dialogs](../cli/dialogs.md#answering) behave during a session        |
 | `[docker]`, `[kvm]`, `[rosetta]`, `[cargo]` | [Extensions](../extensions/overview.md)                                   |
 | `[nix.caches]`                              | Extra Nix [binary caches](../extensions/nix.md#binary-caches)             |

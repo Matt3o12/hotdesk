@@ -12,8 +12,11 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
+use hotdesk_input::Requests;
 use hotdesk_running::new_id;
-use hotdesk_session::{Entrance, LOST_TIMEOUT, Outcome, Signals};
+use hotdesk_session::{
+    Desk, Editing, Editor, Entrance, LOST_TIMEOUT, Lost, Outcome, Signals, watch,
+};
 use hotdesk_ssh::{Client, Connection, Program, SSH_ERROR, code, silent};
 use hotdesk_terminal::Terminal;
 
@@ -31,29 +34,58 @@ enum End {
     Lost,
 }
 
-/// Returns when the program has ended. `folder` is where it starts, and `name` that of the session.
+/// Returns when the program has ended. `folder` is where it starts, and `name` that of the session. `copies` is a folder for
+/// files that the user edits, which no VM can see.
 pub fn run(
     entrance: Entrance,
     name: &str,
     command: Vec<OsString>,
     folder: PathBuf,
+    copies: PathBuf,
 ) -> Result<Outcome> {
     let signals = Signals::register()?;
     let terminal = Terminal::save();
-    let program = Program {
-        id: new_id().context("cannot choose an ID for the program")?,
+    let id = new_id().context("cannot choose an ID for the program")?;
+    let editor = entrance.editor.filter(|_| terminal.is_interactive());
+    let editor = editor.and_then(|Editor { command, delay }| {
+        let editing = Editing {
+            command,
+            folder: copies,
+            // Nobody knows which keys open an editor in the program.
+            shortcut: None,
+            delay,
+        };
+        // Not longer than the names of the session's own sockets
+        editing.listen(&entrance.folder, id.chars().take(7).collect())
+    });
+    let (desk, requests) = editor.unzip();
+    let mut program = Program {
+        id,
         command,
         folder: Some(folder),
         environment: entrance.variables,
         terminal: terminal.is_interactive(),
     };
+    program
+        .environment
+        .extend(desk.as_ref().map(Desk::variable));
     let connection = entrance.connection;
-    let end = connect(&connection, &program, &entrance.end, &signals);
+    let (end, lost) = connect(
+        &connection,
+        &program,
+        &entrance.end,
+        &signals,
+        desk,
+        requests,
+    );
+    let tell = || lost.iter().for_each(Lost::tell);
     if let Ok(End::Exited(status)) = end {
         terminal.restore();
+        tell();
         return Ok(Outcome::Exited(status));
     }
     terminal.reset();
+    tell();
     match end? {
         End::Exited(status) => Ok(Outcome::Exited(status)),
         End::Stopped(signal) => {
@@ -68,20 +100,44 @@ pub fn run(
     }
 }
 
-/// `over` can be read once the session ends.
+/// `over` can be read once the session ends. The second part of the result is what the editor could not send back.
 fn connect(
     connection: &Connection,
     program: &Program,
     over: &OwnedFd,
     signals: &Signals,
+    mut desk: Option<Desk>,
+    requests: Option<Requests>,
+) -> (Result<End>, Option<Lost>) {
+    let end = run_client(connection, program, over, signals, desk.as_mut(), requests);
+    (end, desk.map(Desk::finish))
+}
+
+fn run_client(
+    connection: &Connection,
+    program: &Program,
+    over: &OwnedFd,
+    signals: &Signals,
+    desk: Option<&mut Desk>,
+    requests: Option<Requests>,
 ) -> Result<End> {
     let mut ssh = connection.command(program, None)?;
     if program.terminal {
         // Only messages of ssh itself go there, and hotdesk has better ones.
         ssh.stderr(Stdio::null());
     }
+    let input = watch(None, requests, &mut ssh);
     let mut client = Client::start(&mut ssh)?;
-    let end = wait(Some(&mut client), over, signals, None)?;
+    if let Some(input) = &input {
+        input.start(client.0.id());
+    }
+    if let Some(desk) = desk {
+        desk.connect(connection);
+    }
+    let end = wait(Some(&mut client), over, signals, None);
+    // A dialog stops the connection. If an editor is still open, this waits until the user closes it.
+    drop(input);
+    let end = end?;
     if !matches!(end, End::Exited(SSH_ERROR)) {
         return Ok(end);
     }

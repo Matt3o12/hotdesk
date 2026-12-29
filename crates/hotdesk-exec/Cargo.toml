@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+hotdesk-input.workspace = true
 hotdesk-running.workspace = true
 hotdesk-session.workspace = true
 hotdesk-ssh.workspace = true

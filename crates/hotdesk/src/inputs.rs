@@ -385,10 +385,7 @@ fn instructions(state: &AgentState, reader: Reader) -> Result<(Option<String>, V
 /// Only what a terminal needs. ssh passes on `TERM` itself.
 fn terminal() -> Vec<Rule> {
     // The host's language is probably not installed in the VM.
-    let mut rules = vec![
-        Rule::Variable("LANG".to_owned(), "C.UTF-8".into()),
-        Rule::Variable("EDITOR".to_owned(), "vim".into()),
-    ];
+    let mut rules = vec![Rule::Variable("LANG".to_owned(), "C.UTF-8".into())];
     if let Some(zone) = time_zone() {
         rules.push(Rule::Variable("TZ".to_owned(), zone));
     }

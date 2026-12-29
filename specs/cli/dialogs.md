@@ -46,8 +46,9 @@ and shows a centred box:
 ╰──────────────────────────────────────────────╯
 ```
 
-This is how hotdesk asks before it [pastes](../vm/pasting.md#which-files-can-be-pasted) a file that the VM cannot
-read. In a terminal without UTF-8, the box consists of plain characters.
+This is how hotdesk asks before [pasting](../vm/pasting.md#which-files-can-be-pasted) a file the VM cannot
+read, or opening a file from the VM in [your editor](../vm/editor.md#when-hotdesk-asks). In a terminal without
+UTF-8, the box consists of plain characters.
 
 The dialog is always visible, whether the program scrolls normally (like a shell) or uses the full screen (like
 Vim), and restores the screen when it closes.
@@ -69,17 +70,18 @@ delay = 1.5  # in seconds
 Only keys you actually type count. Terminals also send replies to programs in the same way as typed text, and a
 program in the VM can influence what they contain. hotdesk ignores those replies, as well as pasted text.
 
-If you do not answer within a minute, the dialog closes automatically and cancels the request. hotdesk then tells
-you that nothing was done, in case you were away.
+If you do not answer within a minute (or 30 seconds for editor requests), the dialog closes automatically and
+cancels the request. hotdesk then tells you that nothing was done, in case you were away.
 
 ### When a dialog is not possible
 
 Long names and paths wrap across lines and are never truncated. If the terminal window is too small to fit the
-entire dialog, confirmation is disabled.
+entire dialog, confirmation is disabled. For a file that a program wants you to edit, hotdesk then shows no dialog at
+all, and the program uses the [editor in the VM](../vm/editor.md#the-editor-in-the-vm).
 
 Some terminals do not tell hotdesk enough to restore the screen afterwards. In those terminals, hotdesk declines
-without asking and explains why. [`hotdesk doctor`](doctor.md) tells you in advance whether your terminal is one
-of them.
+without asking and explains why, and programs use the [editor in the VM](../vm/editor.md#the-editor-in-the-vm).
+[`hotdesk doctor`](doctor.md) tells you in advance whether your terminal is one of them.
 
 If a terminal takes a long time to say which screen it shows, you can press Ctrl+C to stop waiting. Nothing is
 pasted then, and the key does not reach the VM.
@@ -89,8 +91,8 @@ pasted then, and the key does not reach the VM.
 - While a dialog is open, the terminal shows no new output. A program that prints a lot waits until the dialog closes.
   Everything else in the VM goes on.
 - A program in the VM can draw something that looks like a dialog. Answering it has no effect on the host.
-- A program in the VM can influence what a dialog is about, for example by placing a file on the clipboard. Only
-  confirm actions you just triggered yourself.
+- A program in the VM can influence what a dialog is about—for example, by placing a file on the clipboard—and
+  it can open an editor dialog on its own. Only confirm actions you just initiated yourself.
 - Letters that look alike, such as the Latin and the Cyrillic "a", are shown as they are. Two different names can
   therefore look the same.
 - Scrolling with the mouse wheel cancels the dialog in terminals that always turn it into arrow keys.
@@ -101,7 +103,7 @@ pasted then, and the key does not reach the VM.
 
 ## Later
 
-- Prompts triggered by a program in the VM rather than by you, such as approving a host that the
+- Other prompts triggered by a program in the VM rather than by you, such as approving a host that the
   [network sandbox](../networking/sandbox.md) has blocked. An agent must not be able to interrupt you while you
   type, or keep asking until you give in. An approval that outlasts the session also needs special care, because
   it expands what later VMs are allowed to do.

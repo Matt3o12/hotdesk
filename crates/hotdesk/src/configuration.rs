@@ -1213,7 +1213,7 @@ mod tests {
         // The session already had it.
         assert_eq!(new(all, None, "", "A = { forward = true }"), "");
         // hotdesk itself sets this one.
-        assert_eq!(new(all, None, "EDITOR = false", ""), "");
+        assert_eq!(new(all, None, "LANG = false", ""), "");
         assert_eq!(
             new(
                 "",

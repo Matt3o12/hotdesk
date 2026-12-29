@@ -28,6 +28,7 @@ hotdesk-dev-shell.workspace = true
 hotdesk-dialog.workspace = true
 hotdesk-docker.workspace = true
 hotdesk-download.workspace = true
+hotdesk-editor.workspace = true
 hotdesk-exec.workspace = true
 hotdesk-files.workspace = true
 hotdesk-folders.workspace = true

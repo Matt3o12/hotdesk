@@ -35,9 +35,11 @@ Some issues do not prevent startup but can make a session unusable or require cl
 - unresponsive sessions and leftover state from crashed ones
 - configured [ports](../networking/forwarding/overview.md#which-port-a-session-gets) that are already in use
 - a terminal that cannot show [dialogs](dialogs.md#during-a-session) during a session (this only checks the
-  terminal running `doctor`, and only if a session can show dialogs)
+  terminal running `doctor`, and only if pasting or the editor is turned on)
 - a Linux host that restricts [mounting many worktrees](../vm/platforms.md#many-worktrees): shown as a warning
   if the current project has more worktrees than hotdesk can mount, and as a hint otherwise
+- an `EDITOR` or `VISUAL` in `[env]` that programs use instead of [your editor](../vm/editor.md#choosing-the-editor) on
+  the host, shown as a hint
 - [caches](../storage/cleanup.md) and
   [saved project group assignments](../configuration/project-groups.md#changing-an-answer) for folders that no
   longer exist
