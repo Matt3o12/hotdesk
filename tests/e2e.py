@@ -2064,12 +2064,15 @@ class Folders(ProjectTest):
     MAPPED = r"""
         perl -e '
             open(my $file, "+>", $ARGV[0]) or die; truncate($file, 4096) or die;
-            my $memory = syscall(222, 0, 4096, 3, 1, fileno($file), 0);
+            my $memory = syscall(MMAP, 0, 4096, 3, 1, fileno($file), 0);
             pipe(my $out, my $in) or die; syswrite($in, "mapped");
-            syscall(63, fileno($out), $memory + 0, 6) == 6 or die;
+            syscall(READ, fileno($out), $memory + 0, 6) == 6 or die;
             $| = 1; print "written\n"; close(STDOUT); close(STDERR); sleep 100
         ' "$1"
     """
+    # Linux numbers its system calls differently on each architecture.
+    MAPPED = MAPPED.replace("MMAP", "9" if IS_X86_64 else "222")
+    MAPPED = MAPPED.replace("READ", "0" if IS_X86_64 else "63")
 
     def test_the_cache_cannot_be_moved_by_an_agent(self):
         project = self.folder("project")
@@ -8963,7 +8966,10 @@ class Doctor(ConfigurationTest):
 
 def supports_nesting():
     """What Apple says, and not what hotdesk finds out: M3 or newer, and macOS 15 or newer. On Linux, only the
-    kernel can tell."""
+    kernel can tell. On x86_64, hotdesk reads the same file, so only a test that creates a VM shows that both are right."""
+    if IS_X86_64:
+        parameters = Path("/sys/module").glob("kvm_*/parameters/nested")
+        return any(file.read_text().strip() in ("1", "Y") for file in parameters)
     if not IS_MAC:
         check_extension, arm_el2 = 0xAE03, 240
         try:
