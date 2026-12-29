@@ -62,6 +62,8 @@ swapped out during VM startup are also rejected. Known gaps remain:
   obscure it), and does not detect unrelated nested repositories.
 - An agent can edit Git metadata to claim another folder is the main worktree, granting the next VM read-only
   (not write) access to that folder.
+- A dev shell from [a branch or a commit](../dev-shells/versions.md#protection-of-the-host) is read from Git data that
+  an agent in another session could replace at that moment.
 - A path passed via `--add-dir` may traverse a symlink an agent can modify; hotdesk prints the resolved target
   so you can verify it. In a configuration file, such a symlink is an error because it is not reviewed on every
   run.

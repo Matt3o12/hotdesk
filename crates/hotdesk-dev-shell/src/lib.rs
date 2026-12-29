@@ -10,6 +10,7 @@
 
 mod choice;
 mod folder;
+mod query;
 mod source;
 
 use std::{
@@ -19,12 +20,13 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use hotdesk_repository::{Git, Repository, project};
+use hotdesk_repository::{Commit, Git, Repository, Version, project};
 use hotdesk_rules::{Access, File, Mount, Rule};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 pub use crate::choice::Choice;
+use crate::query::Query;
 pub use crate::source::Copying;
 use crate::source::{Parts, Source, hex};
 
@@ -79,6 +81,8 @@ pub struct Flake {
     inside: String,
     /// What the user has asked for
     name: Option<String>,
+    /// Whether a branch or a tag was named, which can move
+    can_move: bool,
 }
 
 /// The shell on a prepared disk.
@@ -112,6 +116,8 @@ struct Info {
     system: String,
     inside: String,
     name: Option<String>,
+    /// The commit that everything comes from, or nothing if it was the files of the user
+    commit: Option<String>,
     /// What all of this was like
     state: String,
     #[serde(flatten)]
@@ -127,22 +133,31 @@ pub fn find(
     git: &Git,
     check: &dyn Fn(&Path) -> Result<PathBuf>,
 ) -> Result<Found> {
-    let (folder, name) = match choice {
+    let (folder, name, query) = match choice {
         Choice::None => return Ok(Found::Nothing),
-        Choice::Project => (None, None),
-        Choice::Named { folder, name, .. } => (folder.as_deref(), name.clone()),
+        Choice::Project => (None, None, Query::default()),
+        Choice::Named {
+            folder,
+            name,
+            query,
+            ..
+        } => (folder.as_deref(), name.clone(), query.clone()),
     };
     let folder = match folder {
         Some(folder) => check(folder).context("cannot use the folder of the dev shell")?,
         None => current_project.to_owned(),
     };
-    let flake = folder.join(FLAKE);
-    if fs::symlink_metadata(&flake).is_err() {
+    let place = match &query.dir {
+        Some(dir) => folder.join(dir),
+        None => folder.clone(),
+    };
+    let flake = place.join(FLAKE);
+    if !query.has_commit() && fs::symlink_metadata(&flake).is_err() {
         ensure!(
             *choice == Choice::Project,
             "there is no dev shell in {}, because {}{}",
-            folder.display(),
-            if folder.exists() {
+            place.display(),
+            if place.exists() {
                 format!("it has no {FLAKE}")
             } else {
                 "it does not exist".to_owned()
@@ -163,18 +178,21 @@ pub fn find(
         root.display()
     );
     let repository = Repository::open(root)?;
-    let files = match &repository {
-        Some(_) => Some(git.files_in(root)?.values()?),
-        None => None,
-    };
     let project = repository
         .as_ref()
         .map_or(root, Repository::main_worktree)
         .to_owned();
-    let source = Source::new(root.to_owned(), files)
+    let source = source(root, repository.as_ref(), &query, git)
         .with_context(|| format!("cannot use the files in {}", root.display()))?;
-    let inside = folder.strip_prefix(root)?;
+    let inside = place.strip_prefix(root)?;
     if !source.has(&inside.join(FLAKE)) {
+        if let Some(commit) = source.commit() {
+            bail!(
+                "there is no dev shell in the commit {commit} of {}, because it has no {}",
+                root.display(),
+                inside.join(FLAKE).display()
+            );
+        }
         if *choice != Choice::Project {
             bail!("{}", unknown(&flake));
         }
@@ -186,11 +204,37 @@ pub fn find(
         .to_owned();
     Ok(Found::Flake(Flake {
         project,
-        folder,
+        folder: place,
         source,
         inside,
         name,
+        can_move: query.reference.is_some() && query.rev.is_none(),
     }))
+}
+
+/// The files that belong to a flake.
+fn source(
+    root: &Path,
+    repository: Option<&Repository>,
+    query: &Query,
+    git: &Git,
+) -> Result<Source> {
+    let version = match query {
+        Query { rev: Some(rev), .. } => Version::Hash(rev),
+        Query {
+            reference: Some(name),
+            ..
+        } => Version::Reference(name),
+        _ => {
+            let files = match repository {
+                Some(_) => Some(git.files_in(root)?.values()?),
+                None => None,
+            };
+            return Source::new(root.to_owned(), files);
+        }
+    };
+    let repository = repository.context("'ref' and 'rev' only work in a Git repository")?;
+    Source::of_commit(root.to_owned(), Commit::find(git, repository, version)?)
 }
 
 /// Why a flake is not used.
@@ -217,8 +261,23 @@ impl Flake {
         let fits = info.system == made_with(system)
             && info.inside == self.inside
             && info.name == self.name
-            && info.state == self.source.state(info.report.parts(), false, stopped)?;
+            && self.is_same_version(&info, stopped)?;
         Ok(fits.then(|| info.report.into()))
+    }
+
+    fn is_same_version(&self, info: &Info, stopped: &dyn Fn() -> bool) -> Result<bool> {
+        let commit = self.source.commit();
+        if commit.is_some() && commit == info.commit.as_deref() {
+            return Ok(true);
+        }
+        // A branch can move without a change of its shell, and another one can have the same. Nothing else can stand for a commit that the user has named,
+        // and what comes from a commit does not stand for the user's files.
+        let is_comparable =
+            commit.is_some() == info.commit.is_some() && (commit.is_none() || self.can_move);
+        Ok(
+            is_comparable
+                && info.state == self.source.state(info.report.parts(), false, stopped)?,
+        )
     }
 
     /// Copies the flake to an empty folder without links on the way, from which a VM can prepare the
@@ -277,6 +336,7 @@ impl Flake {
             system: made_with(system),
             inside: self.inside.clone(),
             name: self.name.clone(),
+            commit: self.source.commit().map(str::to_owned),
             state: self.source.at(copy).state(report.parts(), true, stopped)?,
             report,
         };
@@ -554,10 +614,215 @@ mod tests {
 }
 
 /// Runs the script for login shells on this computer, with `bash`. It only sets variables and reads two files, which are
-/// temporary here, and it uses no programs.
+/// temporary here, and it uses no programs. Other tests run Git in temporary repositories.
 #[cfg(test)]
 mod integration {
     use super::*;
+    use std::process::Command;
+
+    fn git(folder: &Path, arguments: &[&str]) -> String {
+        let output = Command::new("git")
+            .args(["-c", "user.name=a", "-c", "user.email=a@localhost"])
+            .args(arguments)
+            .current_dir(folder)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    }
+
+    fn commit(folder: &Path, file: &str, content: &str) -> String {
+        fs::write(folder.join(file), content).unwrap();
+        git(folder, &["add", "."]);
+        git(folder, &["commit", "-q", "-m", "commit"]);
+        git(folder, &["rev-parse", "HEAD"])
+    }
+
+    fn find_in(project: &Path, choice: &str) -> Result<Flake> {
+        let choice = choice.parse::<Choice>().map_err(anyhow::Error::msg)?;
+        let choice = choice.with_folder(|folder| project.join(folder));
+        let git = Git::new("git".into());
+        let check = |folder: &Path| Ok(folder.to_owned());
+        match find(&choice, project, Path::new("/home"), &git, &check)? {
+            Found::Flake(flake) => Ok(flake),
+            other => bail!("{other:?}"),
+        }
+    }
+
+    /// Prepares the shell without a VM: Nix has read these files.
+    fn prepare(flake: &Flake, files: &[&str]) -> Vec<u8> {
+        let folder = tempfile::tempdir().unwrap();
+        let copy = fs::canonicalize(folder.path()).unwrap();
+        let copying = Copying {
+            stopped: &|| false,
+            large: &|| {},
+        };
+        assert_eq!(flake.copy_to(&copy, &copying).unwrap(), 0);
+        let result = serde_json::json!({
+            "shell": "default", "programs": [], "files": files, "links": ["link"], "folders": ["sub"],
+        });
+        let result = result.to_string();
+        let described = flake.describe(&copy, result.as_bytes(), "system", &|| false);
+        described.unwrap().0
+    }
+
+    #[test]
+    fn versions_are_told_apart() {
+        let folder = tempfile::tempdir().unwrap();
+        let project = fs::canonicalize(folder.path()).unwrap();
+        git(&project, &["init", "-q", "-b", "main"]);
+        std::os::unix::fs::symlink("flake.nix", project.join("link")).unwrap();
+        fs::create_dir(project.join("sub")).unwrap();
+        fs::write(project.join("sub/flake.nix"), "").unwrap();
+        let first = commit(&project, "flake.nix", "first");
+        git(&project, &["tag", "v1"]);
+        let fits = |choice: &str, info: &[u8]| {
+            let flake = find_in(&project, choice).unwrap();
+            flake.fits(info, "system", &|| false).unwrap().is_some()
+        };
+        let prepared = |choice: &str| prepare(&find_in(&project, choice).unwrap(), &["flake.nix"]);
+        let rev = format!("?rev={first}");
+        let (own, main) = (prepared("."), prepared("?ref=main"));
+        let (tag, fixed) = (prepared("?ref=v1"), prepared(&rev));
+
+        // The same commit is the same source, however it was found.
+        assert!(fits("?ref=main", &fixed) && fits(&rev, &main) && fits("?ref=v1", &main));
+        // But the user's files are something else, also if they are equal now.
+        assert!(!fits("?ref=main", &own) && !fits(".", &main) && !fits(".", &fixed));
+        assert!(!fits("?ref=main&dir=sub", &main));
+
+        fs::write(project.join("flake.nix"), "not committed").unwrap();
+        assert!(fits("?ref=main", &main) && !fits(".", &own));
+        git(&project, &["checkout", "-q", "."]);
+
+        // The branch moves, but not the shell. A name of a commit only stands for this one.
+        let second = commit(&project, "other", "");
+        assert!(fits("?ref=main", &main) && fits("?ref=v1", &tag));
+        assert!(!fits(&format!("?rev={second}"), &fixed));
+        // Another name can have the same shell.
+        assert!(fits("?ref=main", &tag) && fits("?ref=main", &fixed));
+        assert!(!fits(&format!("?rev={second}"), &main));
+        commit(&project, "sub/new", "");
+        assert!(!fits("?ref=main", &main));
+        let main = prepared("?ref=main");
+        commit(&project, "flake.nix", "second");
+        assert!(!fits("?ref=main", &main));
+        assert!(fits("?ref=v1", &tag) && fits(&rev, &fixed));
+        assert!(fits(&format!("?ref=main&rev={first}"), &fixed));
+
+        // Not in these files any more
+        git(&project, &["rm", "-q", "-r", "sub"]);
+        assert!(fits("./sub?ref=v1", &prepared("?ref=v1&dir=sub")));
+        for (choice, reason) in [
+            ("?ref=missing", "no branch, tag"),
+            ("?ref=v1&dir=missing", "has no missing/flake.nix"),
+            ("?dir=missing", "it does not exist"),
+        ] {
+            let error = format!("{:#}", find_in(&project, choice).unwrap_err());
+            assert!(error.contains(reason), "{choice}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_commit_is_copied_as_it_is() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(folder.path()).unwrap();
+        let project = root.join("project");
+        fs::create_dir(&project).unwrap();
+        git(&project, &["init", "-q", "-b", "main"]);
+        std::os::unix::fs::symlink("/etc/passwd", project.join("link")).unwrap();
+        let run = project.join("run");
+        fs::write(&run, "run").unwrap();
+        fs::set_permissions(&run, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let first = commit(&project, "flake.nix", "text");
+        let module = format!("160000,{first},module");
+        git(&project, &["update-index", "--add", "--cacheinfo", &module]);
+        git(&project, &["commit", "-q", "-m", "module"]);
+        let copy_of = |name: &str| {
+            let copy = root.join(name);
+            fs::create_dir(&copy).unwrap();
+            let copying = Copying {
+                stopped: &|| false,
+                large: &|| {},
+            };
+            find_in(&project, "?ref=main")
+                .and_then(|flake| flake.copy_to(&copy, &copying))
+                .map(|left_out| (copy, left_out))
+        };
+        let (copy, left_out) = copy_of("copy").unwrap();
+        assert_eq!(left_out, 0);
+        assert_eq!(fs::read(copy.join("flake.nix")).unwrap(), b"text");
+        assert_eq!(
+            fs::read_link(copy.join("link")).unwrap(),
+            Path::new("/etc/passwd")
+        );
+        assert_eq!(fs::read_dir(copy.join("module")).unwrap().count(), 0);
+        let is_executable = |name: &str| {
+            let mode = std::os::unix::fs::PermissionsExt::mode(
+                &fs::metadata(copy.join(name)).unwrap().permissions(),
+            );
+            mode & 0o111 != 0
+        };
+        assert!(is_executable("run") && !is_executable("flake.nix"));
+
+        // An agent can write objects that Git itself would never create.
+        let blob = git(&project, &["rev-parse", "main:flake.nix"]);
+        let bytes = |hash: &str| -> Vec<u8> {
+            let digits = (0..hash.len()).step_by(2);
+            digits
+                .map(|start| u8::from_str_radix(hash.get(start..start + 2).unwrap(), 16).unwrap())
+                .collect()
+        };
+        let forge = |entries: &[(&str, &str)]| {
+            let mut tree = Vec::new();
+            for (name, hash) in entries {
+                tree.extend(name.as_bytes());
+                tree.push(0);
+                tree.extend(bytes(hash));
+            }
+            let file = root.join("tree");
+            fs::write(&file, tree).unwrap();
+            let file = file.to_str().unwrap();
+            let arguments = ["hash-object", "-t", "tree", "--literally", "-w", file];
+            git(&project, &arguments)
+        };
+        let up = forge(&[("100644 outside", &blob)]);
+        let target = root.join("link-target");
+        fs::write(&target, "..").unwrap();
+        let link = git(&project, &["hash-object", "-w", target.to_str().unwrap()]);
+        for (name, entries, is_refused) in [
+            (
+                "parent",
+                vec![("40000 ..", up.as_str()), ("100644 flake.nix", &blob)],
+                false,
+            ),
+            (
+                "slash",
+                vec![
+                    ("100644 ../outside", blob.as_str()),
+                    ("100644 flake.nix", &blob),
+                ],
+                false,
+            ),
+            (
+                "both",
+                vec![
+                    ("100644 flake.nix", blob.as_str()),
+                    ("120000 x", &link),
+                    ("40000 x", &up),
+                ],
+                true,
+            ),
+        ] {
+            let tree = forge(&entries);
+            let forged = git(&project, &["commit-tree", "-m", "forged", &tree]);
+            git(&project, &["update-ref", "refs/heads/main", &forged]);
+            assert_eq!(copy_of(name).is_err(), is_refused, "{name}");
+            assert!(!root.join("outside").exists(), "{name}");
+        }
+    }
 
     /// Enters a stand-in for a shell with these variables, and returns some of them.
     fn enter(priorities: Option<Rule>, variables: &[(&str, &str)]) -> String {
@@ -586,7 +851,7 @@ mod integration {
         let show = "set -eu; . \"$1\"; [[ $PATH == /shell:* ]]; [[ -z ${!hotdesk_*} ]]\n\
                     for name in EDITOR LANG RUST_LOG RUST_SRC SET OFF OTHER; do\n\
                     echo \"$name=${!name-}\"; done; [ -z \"${OFF2-}\" ] || echo OFF2";
-        let output = std::process::Command::new("bash")
+        let output = Command::new("bash")
             .args(["--norc", "-c"])
             .arg(format!("PATH=/missing; {show}"))
             .args(["bash", &path("enter")])

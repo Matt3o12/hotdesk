@@ -216,7 +216,7 @@ fn prepare_shell(
             large: &|| {
                 notice(format!(
                     "{} is not in Git, so all of it belongs to the flake. Copying it can take long",
-                    flake.folder.display()
+                    flake.project.display()
                 ));
             },
         },

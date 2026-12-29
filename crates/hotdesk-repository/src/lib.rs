@@ -8,6 +8,7 @@
 //! write to does not do that, unless it really belongs to the repository. For the same reason,
 //! Git is not asked where a project is: it would believe `core.worktree`.
 
+mod commit;
 mod git;
 
 use std::{
@@ -21,6 +22,7 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 
+pub use crate::commit::{Commit, Entry, Kind, Version};
 pub use crate::git::{Answer, Git};
 
 const DOT_GIT: &str = ".git";

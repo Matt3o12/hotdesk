@@ -4,6 +4,8 @@ use std::{
     str::FromStr,
 };
 
+use crate::query::Query;
+
 /// Which dev shell the user wants.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum Choice {
@@ -17,41 +19,60 @@ pub enum Choice {
         folder: Option<PathBuf>,
         /// Otherwise the usual one
         name: Option<String>,
+        /// Which version of the flake, and where in the folder
+        query: Query,
         /// The text, if it was read as a folder but could also have been meant as a name
         ambiguous: Option<String>,
     },
 }
 
 impl FromStr for Choice {
-    type Err = &'static str;
+    type Err = String;
 
     /// `none`, `NAME`, `#NAME`, `FOLDER` or `FOLDER#NAME`. Without `#`, everything that looks like a folder is one.
+    ///
+    /// A folder, or nothing before `#`, can have a [`Query`] after `?`. The last `#` and the last `?` count, so another
+    /// one after the name of a folder makes everything before it a part of the name.
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         if text == "none" {
             return Ok(Self::None);
         }
         let (folder, name) = match text.rsplit_once('#') {
             Some((folder, name)) => (folder, name),
-            None if is_folder(text) => (text, ""),
+            None if is_folder(text) || text.contains('?') => (text, ""),
             None => ("", text),
         };
+        let has_empty_query = folder.ends_with('?');
+        let (folder, query) = folder.rsplit_once('?').unwrap_or((folder, ""));
         // Nix would understand more, such as a flake on a server.
         if is_address(folder) {
             return Err(
                 "this is the address of a flake, but only a flake in a folder can be used, for example \
-                 ./shells#name",
+                 ./shells#name"
+                    .to_owned(),
             );
         }
         check_name(name)?;
         if !folder.is_empty() && !is_folder(folder) {
-            return Err("before '#', the path of a folder is needed, for example ./shells#name");
+            return Err(
+                "before '#' or '?', the path of a folder is needed, for example ./shells#name"
+                    .to_owned(),
+            );
         }
-        if folder.is_empty() && name.is_empty() {
-            return Err("this is empty. Use 'none' to start without a dev shell");
+        // Otherwise, the end of the folder's name would be lost without a word.
+        if has_empty_query && !folder.is_empty() && !folder.contains('?') {
+            return Err(format!(
+                "there is nothing after '?'. If it belongs to the name of the folder, write '{folder}??'"
+            ));
+        }
+        let query = Query::parse(query)?;
+        if folder.is_empty() && name.is_empty() && query.is_empty() {
+            return Err("this is empty. Use 'none' to start without a dev shell".to_owned());
         }
         Ok(Self::Named {
             folder: (!folder.is_empty()).then(|| folder.into()),
             name: (!name.is_empty()).then(|| name.to_owned()),
+            query,
             ambiguous: could_be_name(text).then(|| text.to_owned()),
         })
     }
@@ -91,7 +112,10 @@ fn could_be_name(text: &str) -> bool {
         .iter()
         .any(|start| text.starts_with(start))
         || text.ends_with('/');
-    text.contains('/') && !text.contains('#') && !is_clearly_a_folder && check_name(text).is_ok()
+    text.contains('/')
+        && !text.contains(['#', '?'])
+        && !is_clearly_a_folder
+        && check_name(text).is_ok()
 }
 
 impl Choice {
@@ -102,10 +126,12 @@ impl Choice {
             Self::Named {
                 folder: Some(folder),
                 name,
+                query,
                 ambiguous,
             } => Self::Named {
                 folder: Some(change(&folder)),
                 name,
+                query,
                 ambiguous,
             },
             other => other,
@@ -140,17 +166,29 @@ impl fmt::Display for Choice {
         match self {
             Self::Project => formatter.write_str("that of the project"),
             Self::None => formatter.write_str("none"),
-            Self::Named { folder, name, .. } => {
+            Self::Named {
+                folder,
+                name,
+                query,
+                ..
+            } => {
                 let folder = folder.as_deref().unwrap_or(Path::new("")).display();
-                let name = name.as_deref().unwrap_or_default();
                 let folder = folder.to_string();
-                // Otherwise, a part of the folder would be taken for a name, or a name for a folder or "none".
-                let has_mark = !folder.is_empty() && !name.is_empty()
+                let name = name.as_deref().unwrap_or_default();
+                write!(formatter, "{folder}")?;
+                // Otherwise, a part of the folder would be taken for a query.
+                if !query.is_empty() || folder.contains('?') {
+                    write!(formatter, "?{query}")?;
+                }
+                // Otherwise, a part of the folder would be taken for a name, or a name for something else.
+                let is_alone = folder.is_empty() && query.is_empty();
+                let has_mark = !is_alone && !name.is_empty()
                     || folder.contains('#')
                     || name == "none"
+                    || name.contains('?')
                     || is_folder(name);
                 let mark = if has_mark { "#" } else { "" };
-                write!(formatter, "{folder}{mark}{name}")
+                write!(formatter, "{mark}{name}")
             }
         }
     }
@@ -166,6 +204,7 @@ mod tests {
             Ok(Choice::Named {
                 folder: folder.map(PathBuf::from),
                 name: name.map(str::to_owned),
+                query: Query::default(),
                 ambiguous: None,
             })
         };
@@ -179,7 +218,9 @@ mod tests {
         assert_eq!("#a/b.c".parse(), named(None, Some("a/b.c")));
         assert_eq!(".#a/b".parse(), named(Some("."), Some("a/b")));
         assert_eq!("./a:b/c#d".parse(), named(Some("./a:b/c"), Some("d")));
-        for wrong in ["", "#", "shells#ci", "#a#b"] {
+        assert_eq!("./a?b?#c".parse(), named(Some("./a?b"), Some("c")));
+        assert_eq!("#a?dir=b".parse(), named(None, Some("a?dir=b")));
+        for wrong in ["", "#", "?", "shells#ci", "#a#b", "ci?ref=main", "./a?b"] {
             assert!(wrong.parse::<Choice>().is_err(), "{wrong}");
         }
     }
@@ -251,6 +292,23 @@ mod tests {
     }
 
     #[test]
+    fn a_mark_at_the_end_of_a_folder_has_to_be_clear() {
+        for text in ["./what?", "./what?#ci"] {
+            let error = text.parse::<Choice>().unwrap_err();
+            assert!(error.contains("write './what??'"), "{text}: {error}");
+        }
+        for (text, expected) in [
+            ("./what??", "./what??"),
+            ("./a?dir=.", "./a"),
+            ("./a?dir=./#x", "./a#x"),
+        ] {
+            let choice = text.parse::<Choice>().unwrap();
+            assert_eq!(choice.to_string(), expected);
+            assert_eq!(expected.parse(), Ok(choice));
+        }
+    }
+
+    #[test]
     fn a_folder_that_could_be_a_name_has_a_hint() {
         for (text, has_hint) in [
             ("project/repo1", true),
@@ -277,8 +335,31 @@ mod tests {
     #[test]
     fn a_choice_can_be_written_and_read_again() {
         for text in [
-            "none", "ci", "#none", ".", "./ci", "~/a#b#ci", "/a#b#", "/a#b", "a/b", "#a/b", "a.b",
-            ".#a/b", "#.", "#..", "#~", "#./a",
+            "none",
+            "ci",
+            "#none",
+            ".",
+            "./ci",
+            "~/a#b#ci",
+            "/a#b#",
+            "/a#b",
+            "a/b",
+            "#a/b",
+            "a.b",
+            ".#a/b",
+            "#.",
+            "#..",
+            "#~",
+            "#./a",
+            "?ref=v1",
+            "?ref=v1#a/b",
+            ".?ref=v1#ci",
+            "./a?ref=v1&dir=b",
+            "/a?b?",
+            "/a?b?dir=c#d",
+            "/a#b?dir=c#",
+            "#a?b",
+            "/a?b#c?#d",
         ] {
             assert_eq!(text.parse::<Choice>().unwrap().to_string(), text);
         }

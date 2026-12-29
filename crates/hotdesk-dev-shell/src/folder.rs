@@ -4,7 +4,7 @@
 use std::{
     ffi::{OsStr, OsString},
     fs::File,
-    io::{self, ErrorKind},
+    io::{self, ErrorKind, Read},
     os::{
         fd::{AsFd, BorrowedFd, OwnedFd},
         unix::ffi::OsStringExt,
@@ -167,35 +167,42 @@ impl Tree {
         if matches!(item, Item::Folder) {
             return Ok(self.folder(path)?.is_some());
         }
+        if let Item::File(mut file) = item {
+            let is_executable = is_executable(&file)?;
+            return self.write_file(path, is_executable, &mut file);
+        }
         let Some((parent, name)) = self.parent(path)? else {
             return Ok(false);
         };
-        let result = match item {
-            Item::File(mut file) => {
-                let mut mode = Mode::RUSR | Mode::WUSR;
-                if is_executable(&file)? {
-                    mode |= Mode::XUSR;
-                }
-                let flags = OFlags::WRONLY
-                    | OFlags::CREATE
-                    | OFlags::EXCL
-                    | OFlags::NOFOLLOW
-                    | OFlags::CLOEXEC;
-                match openat(parent, name, flags, mode) {
-                    Ok(copy) => {
-                        io::copy(&mut file, &mut File::from(copy))?;
-                        Ok(())
-                    }
-                    Err(error) => Err(error),
-                }
+        match item {
+            Item::Link(target) => {
+                is_new(symlinkat(OsString::from_vec(target), parent, name)).map(|new| new.is_some())
             }
-            Item::Link(target) => symlinkat(OsString::from_vec(target), parent, name),
-            Item::Folder => Ok(()),
-        };
-        match result {
-            Err(Errno::EXIST) => Ok(false),
-            result => result.map(|()| true).map_err(Into::into),
+            Item::File(_) | Item::Folder => Ok(true),
         }
+    }
+
+    /// The same for a file whose content comes from elsewhere.
+    pub fn write_file(
+        &mut self,
+        path: &Path,
+        is_executable: bool,
+        content: &mut dyn Read,
+    ) -> io::Result<bool> {
+        let Some((parent, name)) = self.parent(path)? else {
+            return Ok(false);
+        };
+        let mut mode = Mode::RUSR | Mode::WUSR;
+        if is_executable {
+            mode |= Mode::XUSR;
+        }
+        let flags =
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let Some(copy) = is_new(openat(parent, name, flags, mode))? else {
+            return Ok(false);
+        };
+        io::copy(content, &mut File::from(copy))?;
+        Ok(true)
     }
 
     fn parent<'a>(&mut self, path: &'a Path) -> io::Result<Option<(BorrowedFd<'_>, &'a OsStr)>> {
@@ -218,6 +225,14 @@ fn is_usual(kind: FileType) -> bool {
         FileType::Directory,
     ]
     .contains(&kind)
+}
+
+/// Nothing if there already is something else.
+fn is_new<T>(result: rustix::io::Result<T>) -> io::Result<Option<T>> {
+    match result {
+        Err(Errno::EXIST) => Ok(None),
+        result => result.map(Some).map_err(Into::into),
+    }
 }
 
 /// These errors mean that there is nothing at a path, or something else than a moment ago.

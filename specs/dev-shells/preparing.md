@@ -12,8 +12,9 @@ interfering with one another.
 Because an agent may have modified the flake, the host never evaluates it directly. Instead, hotdesk prepares
 the shell inside a dedicated, isolated VM.
 
-That preparation VM receives only a read-only copy of the flake (Git-tracked files, or the whole folder without
-Git) and any [binary caches](../extensions/nix.md#binary-caches) from the configuration. It does not receive:
+That preparation VM receives only a read-only copy of the flake (Git-tracked files, the files of
+[a commit](versions.md), or the whole folder without Git) and any
+[binary caches](../extensions/nix.md#binary-caches) from the configuration. It does not receive:
 
 - an agent or any user secrets
 - Git metadata or other project files

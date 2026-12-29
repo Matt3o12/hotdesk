@@ -32,6 +32,9 @@ project's flake, but needs quotes on the command line. A name always means exact
 so `.#v1.2` is the shell called `v1.2`. Names with `"`, `#`, or control characters cannot be used. Flakes on a
 server, such as `github:owner/repo`, are not supported.
 
+A shell can also come from [another version of a flake](versions.md), such as a branch, a tag, or a commit, or from
+a flake in a subfolder.
+
 A missing shell name or a broken flake is an error: hotdesk prints Nix's error output rather than silently
 falling back to a plain system.
 

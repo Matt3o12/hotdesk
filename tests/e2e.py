@@ -7087,6 +7087,64 @@ class DevShells(DevShellTest):
             env=self.environment(HOTDESK_DEV_SHELL="not#valid"),
         )
 
+    def test_other_versions_of_a_flake(self):
+        def show(choice, prepared, version):
+            output = self.use(script, "--dev-shell", choice)
+            self.assertEqual(output, (f"default version {version}\n", prepared), choice)
+
+        def commit(name, text):
+            (self.project / name).write_text(text)
+            self.git("add", ".", cwd=self.project)
+            self.git("commit", "-qm", "change", cwd=self.project)
+
+        script = 'echo "$NAME $(tool)"'
+        self.write_flake(self.project / "sub")
+        commit("sub/version", "sub")
+        self.git("tag", "v1", cwd=self.project)
+        first = self.git("rev-parse", "HEAD", cwd=self.project)
+        commit("version", "2")
+        # An agent could have left this. Git on the host would run it.
+        mark = self.root / "mark"
+        self.git(
+            "config", "filter.evil.smudge", f"touch '{mark}'; cat", cwd=self.project
+        )
+        self.git("config", "filter.evil.clean", "cat", cwd=self.project)
+        commit(".gitattributes", "version filter=evil\n")
+        (self.project / "version").write_text("not committed")
+
+        show("?ref=v1", True, 1)
+        show(".?ref=main#default", True, 2)
+        show(f".?rev={first}#default", True, 1)
+        show("?ref=v1&dir=sub", True, "sub")
+        for choice, version in ("?ref=v1", 1), ("?ref=v1&dir=sub", "sub"):
+            show(choice, False, version)
+        # The branch moves, first without a change of the shell.
+        self.git("checkout", "-q", "-b", "other", cwd=self.project)
+        (self.project / "version").write_text("2")
+        commit("file", "new")
+        self.git("branch", "-f", "main", cwd=self.project)
+        show(".?ref=main#default", False, 2)
+        commit("version", "3")
+        self.git("branch", "-f", "main", cwd=self.project)
+        show(".?ref=main#default", True, 3)
+        self.assertFalse(mark.exists())
+        self.assertEqual((self.project / "version").read_text(), "3")
+
+        for choice, message in (
+            ("?ref=missing", "no branch, tag or other reference 'missing'"),
+            ("?rev=" + "0" * 40, "hotdesk does not download it"),
+            ("?submodules=1", "'submodules' is not known"),
+            ("?ref=--all", "cannot be the name"),
+        ):
+            result = run(
+                *("--dev-shell", choice, "shell", "-c", "echo started"),
+                cwd=self.project,
+                env=self.environment(),
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, b"")
+            self.assertIn(message, result.stderr.decode())
+
     def test_a_name_means_exactly_one_shell(self):
         """Nix alone would look for other things under some of these names."""
         names = ("project/repo1", "v1.2", "$(id) ^out %41'", "--impure")

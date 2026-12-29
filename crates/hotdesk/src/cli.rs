@@ -75,7 +75,8 @@ pub struct Cli {
     add_dir: Vec<OsString>,
 
     /// Dev shell for the session: NAME, FOLDER or FOLDER#NAME of a flake, or none for the plain system. A name
-    /// with a slash needs the #, as in .#a/b [default: that of the project, if it has one]
+    /// with a slash needs the #, as in .#a/b. After a folder, ?ref=BRANCH or ?rev=COMMIT chooses a version
+    /// [default: that of the project, if it has one]
     #[arg(long, value_name = "SHELL", value_hint = ValueHint::DirPath)]
     pub dev_shell: Option<Choice>,
 

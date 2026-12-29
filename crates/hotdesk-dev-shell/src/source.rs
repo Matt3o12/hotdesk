@@ -2,7 +2,7 @@
 
 use std::{
     borrow::Cow,
-    collections::{BTreeSet, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     ffi::{OsStr, OsString},
     io::{self, Read},
     os::unix::ffi::{OsStrExt, OsStringExt},
@@ -10,6 +10,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
+use hotdesk_repository::{Commit, Entry, Kind};
 use sha2::{Digest, Sha256, digest::Output};
 
 use crate::folder::{Item, Tree, is_executable};
@@ -20,14 +21,30 @@ const LOCK: &str = "flake.lock";
 const LARGE: u64 = 100 << 20;
 const MANY: usize = 1000;
 
-/// The whole source of a flake. Nix evaluates a flake with everything that Git knows in its worktree,
-/// or with a whole folder outside of Git.
+/// No system accepts a longer path in a link.
+const MAX_LINK: u64 = 64 << 10;
+
+/// The whole source of a flake. Nix evaluates a flake with everything that Git knows in its worktree or in a commit, or
+/// with a whole folder outside of Git.
 #[derive(Debug)]
 pub struct Source {
     /// Without links
     root: PathBuf,
     /// All paths in Git. Nothing outside of Git.
     files: Option<BTreeSet<PathBuf>>,
+    /// Where the files are if they do not come from the folder
+    commit: Option<Box<(Commit, BTreeMap<PathBuf, Entry>)>>,
+}
+
+/// What a part of a source is like
+enum Part {
+    File {
+        is_executable: bool,
+        hash: Output<Sha256>,
+    },
+    /// The hash of where it leads
+    Link(Output<Sha256>),
+    Folder,
 }
 
 /// Parts of a source that decide about something, relative to it.
@@ -59,7 +76,31 @@ impl Source {
         if let Some(files) = &files {
             check(files)?;
         }
-        Ok(Self { root, files })
+        Ok(Self {
+            root,
+            files,
+            commit: None,
+        })
+    }
+
+    /// The files of a commit, whatever there is in the folder.
+    pub fn of_commit(root: PathBuf, commit: Commit) -> Result<Self> {
+        let entries = commit.entries()?;
+        let paths = entries.iter().map(|entry| entry.path.clone()).collect();
+        let source = Self::new(root, Some(paths))?;
+        let entries = entries.into_iter().map(|entry| {
+            let path = PathBuf::from(OsString::from_vec(entry.path.clone()));
+            (path, entry)
+        });
+        Ok(Self {
+            commit: Some(Box::new((commit, entries.collect()))),
+            ..source
+        })
+    }
+
+    /// The hash of the commit, if there is one
+    pub fn commit(&self) -> Option<&str> {
+        self.commit.as_ref().map(|commit| commit.0.id.as_str())
     }
 
     /// The same source in the place where it was copied to
@@ -67,6 +108,7 @@ impl Source {
         Self {
             root: copy.to_owned(),
             files: self.files.clone(),
+            commit: None,
         }
     }
 
@@ -80,8 +122,12 @@ impl Source {
     /// because another one has almost the same name.
     pub fn copy_to(&self, target: &Path, copying: &Copying) -> Result<usize> {
         let paths = self.paths(copying.stopped)?;
-        let mut source = self.tree()?;
         let mut copy = Tree::create_in(target)?;
+        if let Some((commit, entries)) = self.commit.as_deref() {
+            let paths: Vec<_> = paths.iter().map(PathBuf::as_path).collect();
+            return copy_commit(commit, entries, &paths, &mut copy, copying.stopped);
+        }
+        let mut source = self.tree()?;
         let mut left_out = 0;
         let (mut size, mut is_large) = (0, false);
         for (count, path) in paths.iter().enumerate() {
@@ -118,25 +164,25 @@ impl Source {
         stopped: &dyn Fn() -> bool,
     ) -> Result<String> {
         let mut hasher = Sha256::new();
-        let mut tree = self.tree()?;
-        for path in parts.files.iter().chain(parts.links) {
-            ensure!(!stopped(), "interrupted");
-            let context = || format!("cannot read {}", self.root.join(path).display());
-            let item = if is_inside(path) {
-                tree.item(path).with_context(context)?
-            } else {
-                None
-            };
+        let paths: Vec<_> = parts.files.iter().chain(parts.links).collect();
+        let found = match self.commit.as_deref() {
+            Some((commit, entries)) => parts_of_commit(commit, entries, &paths, stopped)?,
+            None => self.parts_of_folder(&paths, stopped)?,
+        };
+        for (path, part) in paths.into_iter().zip(found) {
             add(&mut hasher, path);
-            match item {
-                Some(Item::File(file)) => {
-                    let kind: &[u8] = if is_executable(&file)? { b"x" } else { b"-" };
+            match part {
+                Some(Part::File {
+                    is_executable,
+                    hash,
+                }) => {
+                    let kind: &[u8] = if is_executable { b"x" } else { b"-" };
                     hasher.update(kind);
-                    hasher.update(hash(file, stopped).with_context(context)?);
+                    hasher.update(hash);
                 }
-                Some(Item::Link(target)) => {
+                Some(Part::Link(hash)) => {
                     hasher.update(b"l");
-                    hasher.update(Sha256::digest(target));
+                    hasher.update(hash);
                 }
                 other => {
                     ensure!(
@@ -163,13 +209,50 @@ impl Source {
                 inner = folder;
             }
         }
+        // What a commit lists is there.
+        let mut tree = match self.commit {
+            Some(_) => None,
+            None => Some(self.tree()?),
+        };
         for name in names {
             ensure!(!stopped(), "interrupted");
-            if tree.has(&name)? {
+            let exists = match &mut tree {
+                Some(tree) => tree.has(&name)?,
+                None => true,
+            };
+            if exists {
                 add(&mut hasher, &name);
             }
         }
         Ok(hex(&hasher.finalize()))
+    }
+
+    fn parts_of_folder(
+        &self,
+        paths: &[&PathBuf],
+        stopped: &dyn Fn() -> bool,
+    ) -> Result<Vec<Option<Part>>> {
+        let mut tree = self.tree()?;
+        let mut parts = Vec::new();
+        for path in paths {
+            ensure!(!stopped(), "interrupted");
+            let context = || format!("cannot read {}", self.root.join(path).display());
+            let item = if is_inside(path) {
+                tree.item(path).with_context(context)?
+            } else {
+                None
+            };
+            parts.push(match item {
+                Some(Item::File(file)) => Some(Part::File {
+                    is_executable: is_executable(&file)?,
+                    hash: hash(file, stopped).with_context(context)?,
+                }),
+                Some(Item::Link(target)) => Some(Part::Link(Sha256::digest(target))),
+                Some(Item::Folder) => Some(Part::Folder),
+                None => None,
+            });
+        }
+        Ok(parts)
     }
 
     fn tree(&self) -> Result<Tree> {
@@ -205,6 +288,111 @@ impl Source {
     }
 }
 
+/// Reads these paths of a commit. `read` gets the position in the list, and what is there unless it is a submodule.
+fn read_commit(
+    commit: &Commit,
+    entries: &BTreeMap<PathBuf, Entry>,
+    paths: &[impl AsRef<Path>],
+    stopped: &dyn Fn() -> bool,
+    read: &mut dyn FnMut(usize, Kind, &mut dyn Read) -> Result<()>,
+) -> Result<()> {
+    let wanted: Vec<_> = paths
+        .iter()
+        .enumerate()
+        .filter_map(|(number, path)| Some((number, entries.get(path.as_ref())?)))
+        .filter(|(_, entry)| entry.kind != Kind::Submodule)
+        .collect();
+    let ids: Vec<_> = wanted.iter().map(|(_, entry)| entry.id.as_str()).collect();
+    commit.read(&ids, &mut |position, content| {
+        ensure!(!stopped(), "interrupted");
+        let Some((number, entry)) = wanted.get(position) else {
+            return Ok(());
+        };
+        read(*number, entry.kind, &mut Stoppable(content, stopped))
+            .with_context(|| format!("cannot use {}", OsStr::from_bytes(&entry.path).display()))
+    })
+}
+
+fn copy_commit(
+    commit: &Commit,
+    entries: &BTreeMap<PathBuf, Entry>,
+    paths: &[&Path],
+    copy: &mut Tree,
+    stopped: &dyn Fn() -> bool,
+) -> Result<usize> {
+    let mut left_out = 0;
+    for path in paths {
+        // Git leaves an empty folder for it.
+        if entries.get(*path).is_some_and(is_submodule) && !copy.write(path, Item::Folder)? {
+            left_out += 1;
+        }
+    }
+    read_commit(
+        commit,
+        entries,
+        paths,
+        stopped,
+        &mut |number, kind, content| {
+            let Some(path) = paths.get(number) else {
+                return Ok(());
+            };
+            let is_written = match kind {
+                Kind::File { is_executable } => copy.write_file(path, is_executable, content)?,
+                _ => copy.write(path, Item::Link(link(content)?))?,
+            };
+            if !is_written {
+                left_out += 1;
+            }
+            Ok(())
+        },
+    )?;
+    Ok(left_out)
+}
+
+fn parts_of_commit(
+    commit: &Commit,
+    entries: &BTreeMap<PathBuf, Entry>,
+    paths: &[&PathBuf],
+    stopped: &dyn Fn() -> bool,
+) -> Result<Vec<Option<Part>>> {
+    let mut parts: Vec<_> = paths
+        .iter()
+        .map(|path| {
+            let is_folder = entries.get(*path).is_some_and(is_submodule);
+            is_folder.then_some(Part::Folder)
+        })
+        .collect();
+    read_commit(
+        commit,
+        entries,
+        paths,
+        stopped,
+        &mut |number, kind, content| {
+            if let Some(part) = parts.get_mut(number) {
+                *part = Some(match kind {
+                    Kind::File { is_executable } => Part::File {
+                        is_executable,
+                        hash: hash(content, stopped)?,
+                    },
+                    _ => Part::Link(Sha256::digest(link(content)?)),
+                });
+            }
+            Ok(())
+        },
+    )?;
+    Ok(parts)
+}
+
+fn is_submodule(entry: &Entry) -> bool {
+    entry.kind == Kind::Submodule
+}
+
+fn link(content: &mut dyn Read) -> io::Result<Vec<u8>> {
+    let mut target = Vec::new();
+    content.take(MAX_LINK).read_to_end(&mut target)?;
+    Ok(target)
+}
+
 /// In a worktree, nothing is a file and a folder at once. A forged list could say so to have files
 /// written through a link.
 fn check(files: &BTreeSet<PathBuf>) -> Result<()> {
@@ -224,17 +412,19 @@ fn add(hasher: &mut Sha256, path: &Path) {
     hasher.update([0]);
 }
 
-fn hash(file: impl Read, stopped: &dyn Fn() -> bool) -> io::Result<Output<Sha256>> {
-    /// Lets a signal end the work on a huge file.
-    struct Stoppable<'a, R>(R, &'a dyn Fn() -> bool);
-    impl<R: Read> Read for Stoppable<'_, R> {
-        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-            if self.1() {
-                return Err(io::Error::other("interrupted"));
-            }
-            self.0.read(buffer)
+/// Lets a signal end the work on a huge file.
+struct Stoppable<'a, R>(R, &'a dyn Fn() -> bool);
+
+impl<R: Read> Read for Stoppable<'_, R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if self.1() {
+            return Err(io::Error::other("interrupted"));
         }
+        self.0.read(buffer)
     }
+}
+
+fn hash(file: impl Read, stopped: &dyn Fn() -> bool) -> io::Result<Output<Sha256>> {
     let mut hasher = Sha256::new();
     io::copy(&mut Stoppable(file, stopped), &mut hasher)?;
     Ok(hasher.finalize())
@@ -430,6 +620,7 @@ mod tests {
         let forged = Source {
             root: source.clone(),
             files: Some(files.into_iter().collect()),
+            commit: None,
         };
         let done = AtomicBool::new(false);
         thread::scope(|scope| {

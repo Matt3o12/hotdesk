@@ -2,7 +2,7 @@ use std::{
     env,
     io::Read,
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Child, Command, ExitStatus, Stdio},
     sync::mpsc::{Receiver, channel},
     thread,
     time::Duration,
@@ -17,10 +17,13 @@ const NOT_FOUND: i32 = 1;
 /// or never begins.
 const TIMEOUT: Duration = Duration::from_secs(5);
 
+/// More than the list of files in any repository. A small commit can claim to have endlessly many.
+const MAX_OUTPUT: u64 = 256 << 20;
+
 /// Reads Git's configuration and its list of files on the host.
 ///
 /// An agent may have changed the configuration of a repository, and much in it names programs
-/// that Git runs. That is why nothing else is offered here. `git config` only reads: it looks at
+/// that Git runs. That is why nothing else is offered, except for what [`crate::Commit`] does. `git config` only reads: it looks at
 /// no files of the project, has no hooks, and cannot be replaced by an alias. Its pager is off.
 /// The same holds for `git ls-files`, except for one program that would watch the files.
 #[derive(Debug, Clone)]
@@ -33,7 +36,7 @@ pub struct Git {
 pub struct Answer {
     git: Child,
     /// What Git writes, and its errors
-    output: Receiver<(Vec<u8>, Vec<u8>)>,
+    output: Receiver<Option<(Vec<u8>, Vec<u8>)>>,
 }
 
 impl Git {
@@ -81,7 +84,7 @@ impl Git {
         spawn(command, &[])
     }
 
-    fn command(&self) -> Command {
+    pub(crate) fn command(&self) -> Command {
         let mut command = Command::new(&self.program);
         // They could refer to another repository. Those that choose the configuration may stay.
         for (name, _) in env::vars_os() {
@@ -104,8 +107,15 @@ fn ask(mut command: Command, arguments: &[&str]) -> Result<Answer> {
 }
 
 fn spawn(mut command: Command, arguments: &[&str]) -> Result<Answer> {
+    run(command.args(arguments))
+}
+
+pub fn run(command: &mut Command) -> Result<Answer> {
+    run_with(command, MAX_OUTPUT)
+}
+
+fn run_with(command: &mut Command, max: u64) -> Result<Answer> {
     let mut git = command
-        .args(arguments)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -117,29 +127,45 @@ fn spawn(mut command: Command, arguments: &[&str]) -> Result<Answer> {
     thread::spawn(move || {
         let (mut text, mut errors) = (Vec::new(), Vec::new());
         // Without the rest, Git's status still tells whether something went wrong.
-        let _ = stdout.as_mut().map(|pipe| pipe.read_to_end(&mut text));
+        let _ = stdout
+            .as_mut()
+            .map(|pipe| pipe.take(max + 1).read_to_end(&mut text));
+        if text.len() as u64 > max {
+            let _ = sender.send(None);
+            return;
+        }
         let _ = stderr.as_mut().map(|pipe| pipe.read_to_end(&mut errors));
-        let _ = sender.send((text, errors));
+        let _ = sender.send(Some((text, errors)));
     });
     Ok(Answer { git, output })
 }
 
 impl Answer {
-    /// The values, or none if nothing is set.
-    pub fn values(mut self) -> Result<Vec<Vec<u8>>> {
+    fn wait(&mut self) -> Result<(ExitStatus, Vec<u8>, String)> {
         let (text, errors) = self
             .output
             .recv_timeout(TIMEOUT)
-            .context("Git does not finish reading")?;
-        let status = self.git.wait()?;
+            .context("Git does not finish reading")?
+            .context("Git has found too much")?;
+        let errors = String::from_utf8_lossy(&errors).trim().to_owned();
+        Ok((self.git.wait()?, text, errors))
+    }
+
+    /// Everything that Git has written, or the first line of its message if it has failed.
+    pub(crate) fn output(mut self) -> Result<std::result::Result<Vec<u8>, String>> {
+        let (status, text, errors) = self.wait()?;
+        let reason = || errors.lines().next().unwrap_or_default().to_owned();
+        Ok(status.success().then_some(text).ok_or_else(reason))
+    }
+
+    /// The values, or none if nothing is set.
+    pub fn values(mut self) -> Result<Vec<Vec<u8>>> {
+        let (status, text, errors) = self.wait()?;
         if status.code() == Some(NOT_FOUND) {
             return Ok(Vec::new());
         }
         if !status.success() {
-            bail!(
-                "Git cannot read the repository: {}",
-                String::from_utf8_lossy(&errors).trim()
-            );
+            bail!("Git cannot read the repository: {errors}");
         }
         let mut values: Vec<_> = text.split(|b| *b == 0).map(<[u8]>::to_vec).collect();
         // Each value ends with a zero.
@@ -165,6 +191,17 @@ impl Drop for Answer {
 mod tests {
     use super::*;
     use std::time::Instant;
+
+    #[test]
+    fn output_is_used_completely_or_not_at_all() {
+        let answer = |max| {
+            let mut command = Command::new("sh");
+            run_with(command.args(["-c", "printf 12345"]), max)
+        };
+        assert_eq!(answer(5).unwrap().output().unwrap().unwrap(), b"12345");
+        assert!(answer(4).unwrap().output().is_err());
+        assert!(answer(4).unwrap().values().is_err());
+    }
 
     #[test]
     fn a_git_that_never_ends_is_given_up() {
