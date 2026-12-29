@@ -66,10 +66,19 @@ impl Backend for Mac {
         }
         let mut machine = machine.clone();
         let mut open = Vec::new();
-        for share in &mut machine.shares {
-            let (path, file) = shared::open(&share.folder)?;
-            share.folder = path;
+        let mut hold = |folder: &mut PathBuf| {
+            let (path, file) = shared::open(folder)?;
+            *folder = path;
             open.push(file);
+            anyhow::Ok(())
+        };
+        for share in &mut machine.shares {
+            hold(&mut share.folder)?;
+        }
+        if let Some(group) = &mut machine.group {
+            for (_, folder) in &mut group.folders {
+                hold(folder)?;
+            }
         }
         let mut command = Command::new(&self.helper);
         command.arg(RUN).args(arguments::write(&machine));
@@ -120,7 +129,7 @@ fn check_socket(path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hotdesk_vm::{Channel, Direction, Share};
+    use hotdesk_vm::{Channel, Direction, Group, Share};
 
     fn machine() -> Machine {
         Machine {
@@ -132,6 +141,7 @@ mod tests {
             disks: Vec::new(),
             channels: Vec::new(),
             shares: Vec::new(),
+            group: None,
             clock_port: None,
             nested: false,
             translator: None,
@@ -162,6 +172,26 @@ mod tests {
         let found = read(arguments).unwrap().shares;
         assert!(found.iter().all(|share| share.folder.starts_with("/.vol")));
         assert_eq!([false, true], [found[0].read_only, found[1].read_only]);
+    }
+
+    #[test]
+    fn all_folders_of_a_group_have_to_be_there() {
+        let command = |paths: &[&str]| {
+            let folders = paths.iter().map(|path| ("name".into(), path.into()));
+            command(&Machine {
+                group: Some(Group {
+                    tag: "many".into(),
+                    folders: folders.collect(),
+                }),
+                ..machine()
+            })
+        };
+        assert_eq!(command(&["/Users", "/Library"]).unwrap().open.len(), 2);
+        // The second one is a link.
+        for path in ["/missing", "/tmp"] {
+            let error = command(&["/Users", path]).unwrap_err();
+            assert!(error.to_string().contains(path), "{error}");
+        }
     }
 
     #[test]

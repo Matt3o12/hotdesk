@@ -26,6 +26,8 @@ pub struct Machine {
     pub disks: Vec<Disk>,
     pub channels: Vec<Channel>,
     pub shares: Vec<Share>,
+    /// One more device
+    pub group: Option<Group>,
     /// The vsock port of a guest agent that can set the clock after the host slept.
     pub clock_port: Option<u32>,
     /// The VM can run VMs of its own. Only if [`Backend::check_nesting`] succeeds.
@@ -181,6 +183,15 @@ pub struct Share {
     pub read_only: bool,
 }
 
+/// Many folders of the host on one device. The VM sees each of them under its name, and nothing that is around them.
+/// The host refuses all writes. Only if [`Backend::check_groups`] succeeds.
+#[derive(Debug, Clone)]
+pub struct Group {
+    pub tag: String,
+    /// Names, and real paths as in [`Share::folder`]. A backend must fail in the same cases.
+    pub folders: Vec<(String, PathBuf)>,
+}
+
 /// How to start a VM.
 #[derive(Debug)]
 pub struct Launch {
@@ -215,6 +226,11 @@ pub trait Backend {
 
     /// Fails with the reason if the platform has no translator that VMs can use. This is quick, but not free.
     fn check_translator(&self) -> anyhow::Result<()>;
+
+    /// Fails with the reason if this system does not allow a [`Group`]. This is quick, but not free.
+    fn check_groups(&self) -> anyhow::Result<()> {
+        Ok(())
+    }
 
     /// What the host has to send first on each connection to this port of the VM. One line comes back, and only
     /// then the connection belongs to the server in the VM.

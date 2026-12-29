@@ -6,7 +6,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use hotdesk_vm::{Channel, Direction, Disk, Machine, Share};
+use hotdesk_vm::{Channel, Direction, Disk, Group, Machine, Share};
 
 pub fn write(machine: &Machine) -> Vec<OsString> {
     let mut all: Vec<OsString> = vec![
@@ -38,6 +38,12 @@ pub fn write(machine: &Machine) -> Vec<OsString> {
         let option = if share.read_only { "--read" } else { "--write" };
         add(&[option.as_ref(), share.tag.as_ref(), share.folder.as_ref()]);
     }
+    if let Some(group) = &machine.group {
+        add(&["--group".as_ref(), group.tag.as_ref()]);
+        for (name, folder) in &group.folders {
+            add(&["--in-group".as_ref(), name.as_ref(), folder.as_ref()]);
+        }
+    }
     if let Some(port) = machine.clock_port {
         add(&["--clock".as_ref(), port.to_string().as_ref()]);
     }
@@ -60,6 +66,7 @@ pub fn read(arguments: impl IntoIterator<Item = OsString>) -> Result<Machine> {
         disks: Vec::new(),
         channels: Vec::new(),
         shares: Vec::new(),
+        group: None,
         clock_port: None,
         nested: false,
         translator: None,
@@ -92,6 +99,17 @@ pub fn read(arguments: impl IntoIterator<Item = OsString>) -> Result<Machine> {
                 tag: text(next()?)?,
                 folder: next()?.into(),
             }),
+            "--group" => {
+                machine.group = Some(Group {
+                    tag: text(next()?)?,
+                    folders: Vec::new(),
+                });
+            }
+            "--in-group" => {
+                let folder = (text(next()?)?, next()?.into());
+                let group = machine.group.as_mut().context("there is no group")?;
+                group.folders.push(folder);
+            }
             "--clock" => machine.clock_port = Some(text(next()?)?.parse()?),
             // The process has only one VM.
             "--rosetta" => machine.translator = Some(text(next()?)?.leak()),
@@ -148,6 +166,10 @@ mod tests {
                     read_only: false,
                 },
             ],
+            group: Some(Group {
+                tag: "many".into(),
+                folders: vec![("0".into(), "/a".into()), ("7".into(), "/b c".into())],
+            }),
             clock_port: Some(5),
             nested: true,
             translator: Some("rosetta"),

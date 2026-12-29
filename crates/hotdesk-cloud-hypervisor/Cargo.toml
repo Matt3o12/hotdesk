@@ -17,7 +17,8 @@ hotdesk-vm.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 landlock = "0.4"
-rustix.workspace = true
+libc.workspace = true
+rustix = { workspace = true, features = ["mount", "thread"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 tempfile.workspace = true

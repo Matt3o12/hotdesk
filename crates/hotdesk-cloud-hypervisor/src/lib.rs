@@ -1,10 +1,11 @@
 //! Describes VMs to Cloud Hypervisor, which runs them with KVM.
 //!
-//! Each shared folder needs a process of its own, virtiofsd. The helper `hotdesk-start-vm` starts them, and then
+//! Each device with shared folders needs a process of its own, virtiofsd. The helper `hotdesk-start-vm` starts them, and then
 //! becomes the hypervisor.
 #![cfg(target_os = "linux")]
 
 pub mod confine;
+pub mod gather;
 mod shared;
 
 use std::{
@@ -58,6 +59,21 @@ impl CloudHypervisor {
                 .arg(if share.read_only { "ro" } else { "rw" });
             folders.push(format!("tag={},socket={path}", share.tag).into());
             open.push(folder);
+        }
+        if let Some(group) = &machine.group {
+            let path = socket_path(&socket, "_group")?;
+            // Nothing that shares folders needs the other files of this VM, so the folder with them can be covered.
+            let top = Path::new(&socket)
+                .parent()
+                .context("a socket needs a folder")?;
+            command.arg(&path).arg(top).arg("group");
+            for (name, folder) in &group.folders {
+                let folder = shared::open(folder)?;
+                let link = format!("/proc/{own}/fd/{}", folder.as_raw_fd());
+                command.args([name, &link]);
+                open.push(folder);
+            }
+            folders.push(format!("tag={},socket={path}", group.tag).into());
         }
 
         command
@@ -153,6 +169,19 @@ impl Backend for CloudHypervisor {
             )
         }
         bail!("only Macs with an Apple processor have Rosetta, and this is another system")
+    }
+
+    fn check_groups(&self) -> Result<()> {
+        let output = hotdesk_vm::output(Command::new(&self.start).arg("check-group"))?;
+        let errors = String::from_utf8_lossy(&output.stderr);
+        // The causes come after it, and only repeat what Linux says.
+        let reason = errors.lines().next().unwrap_or_default();
+        ensure!(
+            output.status.success(),
+            "{}",
+            reason.trim_start_matches("Error: ")
+        );
+        Ok(())
     }
 
     fn greeting(&self, port: u32) -> Option<String> {
@@ -262,7 +291,7 @@ fn socket_path(start: &str, end: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hotdesk_vm::{Channel, Disk, Share};
+    use hotdesk_vm::{Channel, Disk, Group, Share};
 
     fn machine(folder: &Path) -> Machine {
         Machine {
@@ -299,6 +328,7 @@ mod tests {
                 },
             ],
             shares: Vec::new(),
+            group: None,
             clock_port: Some(1024),
             nested: false,
             translator: None,
@@ -388,6 +418,10 @@ mod tests {
             folder: folder.clone(),
             read_only,
         });
+        let group = Group {
+            tag: "many".into(),
+            folders: vec![("5".into(), folder.clone())],
+        };
         let backend = CloudHypervisor {
             program: "ch".into(),
             virtiofsd: "virtiofsd".into(),
@@ -396,17 +430,20 @@ mod tests {
         let launch = backend
             .describe(&Machine {
                 shares: shares.into(),
+                group: Some(group),
                 nested: true,
                 ..machine(&folder)
             })
             .unwrap();
-        assert_eq!(launch.open.len(), 2);
+        assert_eq!(launch.open.len(), 3);
         let arguments: Vec<_> = launch
             .command
             .get_args()
             .map(|argument| argument.to_str().unwrap())
             .collect();
         for expected in [
+            "group",
+            "5",
             "/kernel, too",
             "boot=1,nested=on",
             "path=/run dir/root.img,image_type=qcow2,backing_files=on",

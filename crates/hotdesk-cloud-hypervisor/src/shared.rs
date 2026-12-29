@@ -16,8 +16,9 @@ use rustix::fs::{CWD, Mode, OFlags, ResolveFlags, openat2};
 pub fn open(folder: &Path) -> Result<OwnedFd> {
     let name = folder.display();
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
-    let file = openat2(CWD, folder, flags, Mode::empty(), ResolveFlags::NO_SYMLINKS)
-        .with_context(|| format!("cannot open {name}, or it was replaced"))?;
+    let file = openat2(CWD, folder, flags, Mode::empty(), ResolveFlags::NO_SYMLINKS).with_context(
+        || format!("cannot open {name}. If it was just removed or replaced, please try again"),
+    )?;
     let real = fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))?;
     ensure!(real == folder, "{name} is not the real path of this folder");
     Ok(file)

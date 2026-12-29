@@ -3,22 +3,22 @@
 use std::{
     fs::File,
     os::fd::{IntoRawFd, OwnedFd},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 use anyhow::{Context, Result, ensure};
 use hotdesk_vm::{Disk, Machine};
 use objc2::{AnyThread, rc::Retained};
-use objc2_foundation::{NSArray, NSFileHandle, NSString, NSURL};
+use objc2_foundation::{NSArray, NSDictionary, NSFileHandle, NSString, NSURL};
 use objc2_virtualization::{
     VZDirectoryShare, VZDirectorySharingDeviceConfiguration, VZDiskImageCachingMode,
     VZDiskImageStorageDeviceAttachment, VZDiskImageSynchronizationMode,
     VZFileHandleSerialPortAttachment, VZGenericPlatformConfiguration, VZLinuxBootLoader,
-    VZLinuxRosettaDirectoryShare, VZSerialPortConfiguration, VZSharedDirectory,
-    VZSingleDirectoryShare, VZStorageDeviceConfiguration, VZVirtioBlockDeviceConfiguration,
-    VZVirtioConsoleDeviceSerialPortConfiguration, VZVirtioEntropyDeviceConfiguration,
-    VZVirtioFileSystemDeviceConfiguration, VZVirtioSocketDeviceConfiguration,
-    VZVirtualMachineConfiguration,
+    VZLinuxRosettaDirectoryShare, VZMultipleDirectoryShare, VZSerialPortConfiguration,
+    VZSharedDirectory, VZSingleDirectoryShare, VZStorageDeviceConfiguration,
+    VZVirtioBlockDeviceConfiguration, VZVirtioConsoleDeviceSerialPortConfiguration,
+    VZVirtioEntropyDeviceConfiguration, VZVirtioFileSystemDeviceConfiguration,
+    VZVirtioSocketDeviceConfiguration, VZVirtualMachineConfiguration,
 };
 
 use crate::{check_nesting, check_translator, queue::on_new_queue, refused};
@@ -54,6 +54,9 @@ pub fn create(
             &share.tag,
             &*folder(&share.folder, share.read_only)?,
         )?);
+    }
+    if let Some(all) = &machine.group {
+        folders.push(device(&all.tag, &*group(&all.folders)?)?);
     }
     if let Some(tag) = machine.translator {
         folders.push(device(tag, &*translator()?)?);
@@ -178,6 +181,27 @@ fn folder(path: &Path, read_only: bool) -> Result<Retained<VZDirectoryShare>> {
             VZSingleDirectoryShare::initWithDirectory(VZSingleDirectoryShare::alloc(), &folder);
         Ok(share.into_super())
     }
+}
+
+/// Nobody can write to any of them.
+fn group(all: &[(String, PathBuf)]) -> Result<Retained<VZDirectoryShare>> {
+    let mut names = Vec::new();
+    let mut folders = Vec::new();
+    for (name, path) in all {
+        let path = url(path, true)?;
+        names.push(NSString::from_str(name));
+        // SAFETY: As in `folder`
+        folders.push(unsafe {
+            VZSharedDirectory::initWithURL_readOnly(VZSharedDirectory::alloc(), &path, true)
+        });
+    }
+    let names: Vec<_> = names.iter().map(|name| &**name).collect();
+    let folders = NSDictionary::from_retained_objects(&names, &folders);
+    // SAFETY: On the queue. The names are numbers, which are valid.
+    let share = unsafe {
+        VZMultipleDirectoryShare::initWithDirectories(VZMultipleDirectoryShare::alloc(), &folders)
+    };
+    Ok(share.into_super())
 }
 
 fn translator() -> Result<Retained<VZDirectoryShare>> {

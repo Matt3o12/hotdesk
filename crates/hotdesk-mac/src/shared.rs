@@ -23,8 +23,9 @@ use rustix::fs::{Mode, OFlags, fstat, getpath, open as open_file};
 pub fn open(folder: &Path) -> Result<(PathBuf, OwnedFd)> {
     let name = folder.display();
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW_ANY | OFlags::CLOEXEC;
-    let file = open_file(folder, flags, Mode::empty())
-        .with_context(|| format!("cannot open {name}, or it was replaced"))?;
+    let file = open_file(folder, flags, Mode::empty()).with_context(|| {
+        format!("cannot open {name}. If it was just removed or replaced, please try again")
+    })?;
     let real = getpath(&file)?;
     ensure!(
         OsStr::from_bytes(real.as_bytes()) == folder.as_os_str(),

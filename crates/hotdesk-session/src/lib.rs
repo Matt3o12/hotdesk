@@ -519,6 +519,7 @@ impl Prestart {
                 },
             ],
             shares: shares(setup.plan),
+            group: None,
             clock_port: Some(CLOCK_PORT),
             nested: setup.nested,
             translator: setup.translator,

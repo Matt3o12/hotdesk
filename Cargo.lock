@@ -546,6 +546,7 @@ dependencies = [
  "anyhow",
  "hotdesk-vm",
  "landlock",
+ "libc",
  "rustix",
  "tempfile",
 ]
