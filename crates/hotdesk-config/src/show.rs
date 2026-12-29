@@ -161,7 +161,8 @@ fn section<T>(text: &mut String, name: &str, entries: &Entries<T>, show: impl Fn
     }
 }
 
-fn key(name: &str) -> String {
+/// The name of a setting or an entry, in quotes if it needs them
+pub fn key(name: &str) -> String {
     let is_plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
     if !name.is_empty() && name.chars().all(is_plain) {
         name.to_owned()
@@ -171,7 +172,7 @@ fn key(name: &str) -> String {
 }
 
 /// A string for TOML, on one line
-fn quote(text: &str) -> String {
+pub fn quote(text: &str) -> String {
     let mut quoted = String::from('"');
     for c in text.chars() {
         match c {

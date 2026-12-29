@@ -4,6 +4,7 @@
 
 mod binary_cache;
 mod built_in;
+mod choice;
 mod delay;
 mod document;
 mod entry;
@@ -14,8 +15,10 @@ mod key;
 mod layer;
 mod memory;
 mod profile;
+mod query;
 mod show;
 mod state;
+mod written;
 
 use std::{
     collections::BTreeMap,
@@ -28,6 +31,7 @@ use std::{
 pub use crate::{
     binary_cache::BinaryCache,
     built_in::BuiltIn,
+    choice::Choice,
     delay::Delay,
     document::Global,
     entry::{Cache, File, Kind, Mount, Port, Switch, Variable},
@@ -38,7 +42,10 @@ pub use crate::{
     layer::Layer,
     memory::Memory,
     profile::{Agent, Chosen, Limits, Profiles, State, is_name},
+    query::Query,
+    show::quote,
     state::StateChoice,
+    written::Written,
 };
 
 /// Where a setting comes from.

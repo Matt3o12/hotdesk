@@ -533,7 +533,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "hotdesk-notice",
+ "rustix",
  "serde",
+ "serde_json",
  "tempfile",
  "toml",
 ]
@@ -563,6 +565,7 @@ name = "hotdesk-dev-shell"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "hotdesk-config",
  "hotdesk-repository",
  "hotdesk-rules",
  "rustix",

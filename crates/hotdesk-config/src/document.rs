@@ -2,15 +2,18 @@
 
 use std::{
     collections::BTreeMap,
-    fs,
+    fs::File,
+    io::Read,
+    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, Result, anyhow, ensure};
-use serde::de::DeserializeOwned;
+use anyhow::{Context, Error, Result, anyhow, ensure};
+use hotdesk_notice::printable;
+use rustix::fs::OFlags;
 
 use crate::{
-    Layer,
+    Layer, Written,
     host_path::HostPath,
     layer::table,
     profile::{ProfileTable, Profiles, check_name},
@@ -18,6 +21,9 @@ use crate::{
 
 /// More than anybody writes by hand.
 const MAX_SIZE: u64 = 1 << 20;
+
+/// The user has to read what is in the file of a project.
+const MAX_PROJECT_SIZE: u64 = 1 << 16;
 
 table!(Table {
     profiles: Option<BTreeMap<String, ProfileTable>>,
@@ -36,7 +42,8 @@ pub struct Global {
 impl Global {
     /// Relative paths start at `folder`, usually the one that contains the file.
     pub fn read(path: &Path, folder: &Path, home: &Path) -> Result<Self> {
-        read(path, |table: Table| {
+        read(path, MAX_SIZE, |content| {
+            let table: Table = toml::from_str(content).map_err(|error| explain(&error))?;
             let (layer, profiles, groups) = table.split(folder, home);
             let mut resolved = BTreeMap::new();
             for (name, folders) in groups.unwrap_or_default() {
@@ -58,30 +65,47 @@ impl Global {
     }
 }
 
-impl Layer {
-    /// Reads the file of a project.
+impl Written {
+    /// Reads the file of a project. Relative paths start at the folder that contains it, or the link to it.
     pub fn read(path: &Path, home: &Path) -> Result<Self> {
-        read(path, |table: Table| {
+        read(path, MAX_PROJECT_SIZE, |content| {
             let folder = path.parent().unwrap_or(path);
-            let (layer, profiles, groups) = table.split(folder, home);
+            // This finds mistakes and says where they are.
+            let table: Table = toml::from_str(content).map_err(|error| explain(&error))?;
+            let (_, profiles, groups) = table.split(folder, home);
             ensure!(
                 profiles.is_none() && groups.is_none(),
                 "profiles and project groups are only possible in the global file"
             );
-            Ok(layer)
+            Self::parse(content, folder, home)
         })
     }
 }
 
-/// `finish` gets what is in the file.
-fn read<T: DeserializeOwned, R>(path: &Path, finish: impl FnOnce(T) -> Result<R>) -> Result<R> {
+/// The message can contain a name from the file with a line break, and must not look like more than one message then. The part
+/// of the file above it has line numbers.
+fn explain(error: &toml::de::Error) -> Error {
+    let (message, text) = (error.message(), error.to_string());
+    let place = text.trim_end().strip_suffix(message.trim_end());
+    let message = printable(message.trim_end());
+    match place {
+        Some(place) => anyhow!("{place}{message}"),
+        None => anyhow!("{message}"),
+    }
+}
+
+/// Opens the file only once, so that nobody can replace it in between. `finish` gets what is in it.
+fn read<R>(path: &Path, max: u64, finish: impl FnOnce(&str) -> Result<R>) -> Result<R> {
     let read = || {
-        let metadata = fs::metadata(path)?;
+        // Without waiting, in case it is something like a pipe
+        let flags = i32::try_from(OFlags::NONBLOCK.bits())?;
+        let file = File::options().read(true).custom_flags(flags).open(path)?;
         // Reading something else could take forever.
-        ensure!(metadata.is_file(), "this is not a file");
-        ensure!(metadata.len() <= MAX_SIZE, "the file is too large");
-        let table = toml::from_str(&fs::read_to_string(path)?)?;
-        finish(table)
+        ensure!(file.metadata()?.is_file(), "this is not a file");
+        let mut content = String::new();
+        file.take(max + 1).read_to_string(&mut content)?;
+        ensure!(content.len() as u64 <= max, "the file is too large");
+        finish(&content)
     };
     read().with_context(|| format!("cannot use the configuration in {}", path.display()))
 }
@@ -89,6 +113,7 @@ fn read<T: DeserializeOwned, R>(path: &Path, finish: impl FnOnce(T) -> Result<R>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     fn write(content: &str) -> (tempfile::TempDir, std::path::PathBuf) {
         let folder = tempfile::tempdir().unwrap();
@@ -99,7 +124,7 @@ mod tests {
 
     fn read(content: &str) -> Result<Layer> {
         let (_folder, path) = write(content);
-        Layer::read(&path, Path::new("/home/me"))
+        Written::read(&path, Path::new("/home/me"))?.layer()
     }
 
     fn read_global(content: &str) -> Result<Global> {
@@ -243,10 +268,36 @@ mod tests {
     }
 
     #[test]
+    fn a_name_cannot_look_like_another_message() {
+        for content in [
+            "\"a\\nhotdesk: checked\" = 1",
+            "[mounts]\na = { path = \"/a\", \"b\\nhotdesk: checked\" = 1 }",
+            "[caches]\na = { path = \"a\", key = \":\\nhotdesk: checked\" }",
+        ] {
+            for error in [
+                read(content).unwrap_err(),
+                read_global(content).unwrap_err(),
+            ] {
+                let error = format!("{error:#}");
+                assert!(error.contains("\\nhotdesk: checked"), "{error}");
+                assert!(!error.contains("\nhotdesk"), "{error}");
+                assert!(
+                    error.contains("\n1 | ") || error.contains("\n2 | "),
+                    "{error}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn only_files_are_read() {
         let folder = tempfile::tempdir().unwrap();
-        assert!(Layer::read(folder.path(), folder.path()).is_err());
-        assert!(Layer::read(&folder.path().join("missing"), folder.path()).is_err());
-        assert!(read(&"#".repeat(2 << 20)).is_err());
+        assert!(Written::read(folder.path(), folder.path()).is_err());
+        assert!(Written::read(&folder.path().join("missing"), folder.path()).is_err());
+        assert!(Written::read(Path::new("/dev/zero"), folder.path()).is_err());
+        let content = "#".repeat(1 << 16);
+        assert!(read(&content).is_ok());
+        let error = format!("{:#}", read(&format!("{content}#")).unwrap_err());
+        assert!(error.contains("too large"), "{error}");
     }
 }

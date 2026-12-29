@@ -10,10 +10,12 @@ publish.workspace = true
 [dependencies]
 anyhow.workspace = true
 hotdesk-notice.workspace = true
+rustix.workspace = true
 serde.workspace = true
 toml.workspace = true
 
 [dev-dependencies]
+serde_json.workspace = true
 tempfile.workspace = true
 
 [lints]

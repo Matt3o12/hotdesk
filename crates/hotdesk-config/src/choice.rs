@@ -197,6 +197,7 @@ impl fmt::Display for Choice {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashSet;
 
     #[test]
     fn folders_and_names_are_told_apart() {
@@ -328,6 +329,61 @@ mod tests {
                 let expected = format!("'{start}#{text}'");
                 assert_eq!(hint.contains(&expected), has_hint, "{text}");
                 assert_eq!(hint.is_empty(), !has_hint, "{text}");
+            }
+        }
+    }
+
+    /// Every combination of these, also without one of them
+    fn queries() -> Vec<Query> {
+        const DIRS: &str = "b b/c none a&ref=v1 a#b a?b %23 é";
+        const REFERENCES: &str =
+            "v1 refs/tags/v1 main none a&dir=b a&rev=b a#ci %23 % é a=b V1 a+b";
+        let mut queries = Vec::new();
+        for dir in options(DIRS) {
+            for reference in options(REFERENCES) {
+                for rev in options("0123456789012345678901234567890123456789") {
+                    queries.push(Query {
+                        dir: dir.as_ref().map(PathBuf::from),
+                        reference: reference.clone(),
+                        rev,
+                    });
+                }
+            }
+        }
+        queries
+    }
+
+    /// Nothing, and each of the words. `_` stands for a space.
+    fn options(words: &str) -> Vec<Option<String>> {
+        let words = words.split(' ').map(|word| Some(word.replace('_', " ")));
+        [None].into_iter().chain(words).collect()
+    }
+
+    /// What the user accepts is compared in this form, so two choices must never have the same one.
+    #[test]
+    fn different_choices_are_never_written_in_the_same_way() {
+        const FOLDERS: &str = "/ /a /a/b /none /a#b /a# /a? /a?b /a?? /a?# /a#? /a?ref=v1 /a?ref=v1#ci /a?dir=b \
+                               /a%23b /a%3Fref=v1 /a&ref=v1 /a_b /a_ /a:b /github:a /é /a\nb . ./a ~ ~/a?b#c";
+        const NAMES: &str =
+            "ci none . .. ~ / a/b ./a /a ~/a a?ref=v1 ? ?? ?ref=v1 a&b %23 % github:a/b -x _ é";
+        let mut texts = HashSet::from([Choice::None.to_string()]);
+        for folder in options(FOLDERS) {
+            for name in options(NAMES) {
+                for query in queries() {
+                    if folder.is_none() && name.is_none() && query.is_empty() {
+                        // Nobody can choose this.
+                        continue;
+                    }
+                    let choice = Choice::Named {
+                        folder: folder.as_ref().map(PathBuf::from),
+                        name: name.clone(),
+                        query,
+                        ambiguous: None,
+                    };
+                    let text = choice.to_string();
+                    assert_eq!(text.parse(), Ok(choice), "{text}");
+                    assert!(texts.insert(text.clone()), "{text}");
+                }
             }
         }
     }

@@ -8,9 +8,7 @@
 //! folders that Nix has listed are noticed too. What remains is a flake that asks whether a certain
 //! other file exists.
 
-mod choice;
 mod folder;
-mod query;
 mod source;
 
 use std::{
@@ -25,10 +23,10 @@ use hotdesk_rules::{Access, File, Mount, Rule};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-pub use crate::choice::Choice;
-use crate::query::Query;
 pub use crate::source::Copying;
 use crate::source::{Parts, Source, hex};
+pub use hotdesk_config::Choice;
+use hotdesk_config::Query;
 
 const FLAKE: &str = "flake.nix";
 

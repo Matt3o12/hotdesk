@@ -14,7 +14,7 @@ use std::{
 use anyhow::{Context, Error, Result, anyhow, bail, ensure};
 use hotdesk_config::{
     Agent, BuiltIn, Chosen, Config, Global, Instructions, Layer, Limits, Profiles, Setting, Source,
-    State, StateChoice, Switch, Variable, resolve,
+    State, StateChoice, Switch, Variable, Written, resolve,
 };
 use hotdesk_dev_shell::Choice;
 use hotdesk_folders::{Added, Folders, real};
@@ -198,7 +198,7 @@ impl Configuration {
             configuration.add_profile(name, chosen, home)?;
         }
         if let Some(project) = configuration.files.project.clone() {
-            let layer = Layer::read(&project, home)?;
+            let layer = Written::read(&project, home)?.layer()?;
             let folder = project.parent().unwrap_or(&project);
             configuration.add_layer(layer, folder, &Source::File(project.clone()), home)?;
         }
@@ -685,7 +685,7 @@ pub fn read_any_global(file: &Path) -> Result<Global> {
 pub fn check_project(home: &Path) -> Result<String> {
     let file = named(PROJECT)?;
     if let Some(file) = &file {
-        Layer::read(file, home)?;
+        Written::read(file, home)?;
     }
     Ok(describe_project(file.as_deref()))
 }

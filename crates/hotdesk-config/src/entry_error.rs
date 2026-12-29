@@ -3,6 +3,7 @@
 use std::fmt;
 
 use anyhow::{Error, Result};
+use hotdesk_notice::printable;
 
 use crate::{Config, Entries, Switch};
 
@@ -28,13 +29,13 @@ impl fmt::Display for EntryError {
 }
 
 impl Section {
-    /// Adds the entry to an error. The message stays the same.
+    /// Adds the entry to an error. The message has one line, whatever the entry is called and contains.
     pub fn explain<T>(self, name: &str, result: Result<T>) -> Result<T> {
         result.map_err(|error| {
             Error::msg(EntryError {
                 section: self,
                 name: name.to_owned(),
-                message: format!("{error:#}"),
+                message: printable(&format!("{error:#}")),
             })
         })
     }
