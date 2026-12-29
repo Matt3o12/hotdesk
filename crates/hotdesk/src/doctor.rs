@@ -31,16 +31,18 @@ use hotdesk_variables::Wanted;
 use hotdesk_vm::{Backend, check_devices};
 
 use crate::{
+    accept::Described,
     agent::{self, Note},
     backend, caches,
     cli::Cli,
-    configuration::{ANY_HOME, Configuration, check_global, check_project, read_any_global},
+    configuration::{ANY_HOME, Configuration, check_global, read_any_global},
     dev_shell::WITHOUT,
     extensions::nix,
     files,
     inputs::{Inputs, Planned, git},
     mentions,
     owners::size,
+    project_files::ProjectFiles,
     projects::{self, Preview},
     settings::{Settings, home},
     state::{self, AgentState, CLAIMS},
@@ -244,6 +246,18 @@ pub fn everything(cli: &Cli) -> Result<bool> {
                     is_blocked: is_blocked || abilities.is_none(),
                 }
                 .check(abilities.as_ref(), &mut report);
+                if server.is_some()
+                    && !cli.accept_project_files
+                    && is_server_suspicious(&configuration, &home)
+                {
+                    let profile = configuration.profile.as_deref().unwrap_or_default();
+                    let text = format!(
+                        "the server of the profile {profile} was not checked, because it is from project files that you \
+                         have not accepted yet"
+                    );
+                    report.add(Status::Info, "network", text);
+                    continue;
+                }
                 let profile = configuration.profile.zip(server);
                 servers.extend(profile.map(|(name, api)| (name, configuration.built_in, api)));
             }
@@ -384,10 +398,13 @@ fn configurations(cli: &Cli, home: &Path, report: &mut Report) -> Vec<(Configura
         Ok((file, _)) => report.add(Status::Ok, "global file", file),
         Err(error) => report.problem("global file", error),
     }
-    let project = check_project(home);
+    let project = ProjectFiles::read(home);
     match &project {
-        Ok(file) => report.add(Status::Ok, "project file", file),
-        Err(error) => report.problem("project file", error),
+        Ok(files) => {
+            report.add(Status::Ok, PROJECT_FILES, files.describe());
+            check_accepted(files, home, report);
+        }
+        Err(error) => report.problem(PROJECT_FILES, error),
     }
     let (Ok((_, global)), Ok(_)) = (global, project) else {
         return Vec::new();
@@ -414,6 +431,25 @@ fn configurations(cli: &Cli, home: &Path, report: &mut Report) -> Vec<(Configura
     found
 }
 
+/// Whether the user has accepted these files. Nothing is asked here.
+fn check_accepted(files: &ProjectFiles, home: &Path, report: &mut Report) {
+    match Described::new(files, home) {
+        Ok(Described { text: None, .. }) => {}
+        Ok(Described {
+            text: Some(text), ..
+        }) => report.add(Status::Info, PROJECT_FILES, text),
+        Err(error) => report.problem(PROJECT_FILES, &error),
+    }
+}
+
+/// Whether a server is only known from files that the user has not accepted. An agent could have written them, and learn from
+/// a connection that somebody is there, or reach something in the network of this computer.
+fn is_server_suspicious(configuration: &Configuration, home: &Path) -> bool {
+    configuration.has_server_of_project()
+        && !Described::new(configuration.project(), home).is_ok_and(|found| found.is_accepted)
+}
+
+const PROJECT_FILES: &str = "project files";
 const RESOURCES: &str = "memory and CPUs";
 const GROUPS: &str = "project groups";
 
@@ -605,10 +641,7 @@ impl Session<'_> {
                 report.problem("folders", &error);
             }
         }
-        for error in configuration
-            .check_files(folders, state)
-            .filter_map(Result::err)
-        {
+        if let Err(error) = configuration.check_global(folders, state) {
             report.problem("configuration", &error);
         }
         for error in configuration

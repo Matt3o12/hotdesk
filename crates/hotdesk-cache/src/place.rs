@@ -272,7 +272,7 @@ mod tests {
             error.to_string(),
             format!(
                 "the cache 'a', which the extension [tool] adds, cannot be at 'link': {} is a link. 'a = false' under \
-                 [caches] in the project file switches it off",
+                 [caches] in a project file switches it off",
                 link.display()
             )
         );

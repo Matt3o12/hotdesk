@@ -9,6 +9,7 @@ use std::{
 
 use anyhow::{Context, Error, Result, anyhow, bail, ensure};
 use hotdesk_files::open_plain;
+use hotdesk_notice::printable;
 use hotdesk_repository::{Alias, Git, Lost, Repository, project};
 use hotdesk_rules::{Access, HOME, Link, Mount, Rule};
 
@@ -73,6 +74,7 @@ pub struct Added {
 }
 
 impl Added {
+    /// The message has one line, whatever the folder is called.
     fn explain<T>(&self, result: Result<T>) -> Result<T> {
         let result = match &self.origin {
             Some(origin) => result.with_context(|| format!("cannot use {origin}")),
@@ -81,7 +83,7 @@ impl Added {
         result.map_err(|error| {
             Error::msg(AddedError {
                 path: self.path.clone(),
-                message: format!("{error:#}"),
+                message: printable(&format!("{error:#}")),
             })
         })
     }

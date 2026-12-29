@@ -66,6 +66,23 @@ impl Terminal<'_> {
     pub fn confirm(&mut self, question: &str) -> Result<bool> {
         (self.discard)();
         write!(self.output, "hotdesk: {} [y/N] ", printable(question))?;
+        self.is_yes()
+    }
+
+    /// The same for a longer text, in which the user may have to scroll. Whatever is typed until the question is there does
+    /// not count, because nobody has read the text by then.
+    pub fn review(&mut self, text: &[String], question: &str) -> Result<bool> {
+        write!(self.output, "hotdesk: ")?;
+        for line in text {
+            writeln!(self.output, "{}", printable(line))?;
+        }
+        write!(self.output, "{question} [y/N] ")?;
+        self.output.flush()?;
+        (self.discard)();
+        self.is_yes()
+    }
+
+    fn is_yes(&mut self) -> Result<bool> {
         let answer = self.answer()?.to_ascii_lowercase();
         Ok(["y", "yes"].contains(&answer.as_str()))
     }
@@ -88,6 +105,10 @@ impl Terminal<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{
+        cell::RefCell,
+        io::{self, Read},
+    };
 
     fn ask<T>(input: &str, ask: impl FnOnce(&mut Terminal) -> T) -> (T, String) {
         let mut output = Vec::new();
@@ -119,6 +140,60 @@ mod tests {
         for nothing in ["", "\n", "3\n"] {
             assert_eq!(choose(nothing).0, None, "{nothing:?}");
         }
+    }
+
+    #[test]
+    fn a_text_comes_before_its_question() {
+        let text = ["a\x1b".to_owned(), String::new()];
+        let (answer, output) = ask("y\n", |terminal| terminal.review(&text, "Use it?"));
+        assert!(answer.unwrap());
+        assert_eq!(output, "hotdesk: a\\u{1b}\n\nUse it? [y/N] ");
+        assert!(!ask("", |terminal| terminal.review(&text, "")).0.unwrap());
+    }
+
+    /// Writes down what happens, in this order.
+    struct Recorder<'a>(&'a RefCell<Vec<&'static str>>, &'a [u8]);
+
+    impl Write for Recorder<'_> {
+        fn write(&mut self, text: &[u8]) -> io::Result<usize> {
+            self.0.borrow_mut().push("shown");
+            Ok(text.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.0.borrow_mut().push("flushed");
+            Ok(())
+        }
+    }
+
+    impl Read for Recorder<'_> {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            unreachable!("answers are lines")
+        }
+    }
+
+    impl BufRead for Recorder<'_> {
+        fn fill_buf(&mut self) -> io::Result<&[u8]> {
+            self.0.borrow_mut().push("read");
+            Ok(self.1)
+        }
+
+        fn consume(&mut self, _: usize) {}
+    }
+
+    #[test]
+    fn what_is_typed_before_a_text_was_shown_does_not_count() {
+        let events = RefCell::new(Vec::new());
+        let answer = Terminal {
+            input: &mut Recorder(&events, b"y\n"),
+            output: &mut Recorder(&events, b""),
+            discard: &|| events.borrow_mut().push("discarded"),
+        }
+        .review(&["a".to_owned()], "Use it?");
+        assert!(answer.unwrap());
+        let mut events = events.into_inner();
+        events.dedup();
+        assert_eq!(events, ["shown", "flushed", "discarded", "flushed", "read"]);
     }
 
     #[test]

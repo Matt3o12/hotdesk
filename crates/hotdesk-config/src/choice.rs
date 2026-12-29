@@ -138,6 +138,25 @@ impl Choice {
         }
     }
 
+    /// Finds out again whether the user could have meant a name, when only the complete path is left. `start` is where relative
+    /// paths begin.
+    #[must_use]
+    pub fn or_name(mut self, start: &Path) -> Self {
+        if let Self::Named {
+            folder: Some(folder),
+            name: None,
+            query,
+            ambiguous,
+        } = &mut self
+            && query.is_empty()
+            && let Ok(rest) = folder.strip_prefix(start)
+            && let Some(rest) = rest.to_str().filter(|rest| could_be_name(rest))
+        {
+            *ambiguous = Some(rest.to_owned());
+        }
+        self
+    }
+
     /// The end of a message about a folder that cannot be used. It is empty if only a folder can have been meant.
     #[must_use]
     pub fn hint(&self, project: &Path) -> String {
@@ -385,6 +404,25 @@ mod tests {
                     assert!(texts.insert(text.clone()), "{text}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_complete_path_can_have_a_hint_again() {
+        for (text, name) in [
+            ("/a/project/repo1", Some("project/repo1")),
+            ("/a/ci", None),
+            ("/a", None),
+            ("/b/project/repo1", None),
+            ("/a/project/repo1#ci", None),
+            ("/a/project/repo1?ref=main", None),
+            ("#project/repo1", None),
+        ] {
+            let choice = text.parse::<Choice>().unwrap().or_name(Path::new("/a"));
+            let expected = name.map_or_else(String::new, |name| {
+                format!(". For the project's dev shell with this name, write '.#{name}'")
+            });
+            assert_eq!(choice.hint(Path::new("/a")), expected, "{text}");
         }
     }
 

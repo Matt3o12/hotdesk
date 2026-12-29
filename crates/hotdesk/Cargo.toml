@@ -11,6 +11,8 @@ publish.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 clap_complete.workspace = true
+hotdesk-accepted.workspace = true
+hotdesk-access.workspace = true
 hotdesk-agent-account.workspace = true
 hotdesk-agent-install.workspace = true
 hotdesk-agents.workspace = true
@@ -56,6 +58,7 @@ hotdesk-variables.workspace = true
 hotdesk-vm.workspace = true
 rustix.workspace = true
 signal-hook.workspace = true
+similar.workspace = true
 unicode-normalization.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]

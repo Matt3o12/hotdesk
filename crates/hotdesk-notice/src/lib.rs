@@ -14,10 +14,22 @@ pub fn notice(message: impl Display) {
     let _ = writeln!(stderr(), "hotdesk: {message}");
 }
 
-/// Says why hotdesk ends. This can have several lines.
+/// The same with more lines below the message.
+pub fn notice_with(message: impl Display, lines: &[String]) {
+    notice(message);
+    for line in lines {
+        let _ = writeln!(stderr(), "{}", printable(line));
+    }
+}
+
+/// Says why hotdesk ends. This can have several lines. All but the first one are indented, so that none of them looks like
+/// another message, whatever is in it.
 pub fn error(message: impl Display) {
-    let message = escape(&message.to_string(), |c| matches!(c, '\n' | '\t'));
-    let _ = writeln!(stderr(), "hotdesk: {message}");
+    let _ = writeln!(stderr(), "hotdesk: {}", indented(&message.to_string()));
+}
+
+fn indented(message: &str) -> String {
+    escape(message, |c| matches!(c, '\n' | '\t')).replace('\n', "\n  ")
 }
 
 /// Text for one line of output, for example the name of a file.
@@ -71,6 +83,12 @@ mod tests {
             "\\u{1b}]52;c;aGk=\\u{7}\\r\\nhotdesk:\\t\\u{9b}\\u{202e}\\u{200b}\\u{e0041}"
         );
         assert_eq!(escape("a\n\x1b", |c| c == '\n'), "a\n\\u{1b}");
+    }
+
+    #[test]
+    fn a_line_of_an_error_does_not_look_like_a_message() {
+        let error = indented("a\nhotdesk: b\r\n  1 | c");
+        assert_eq!(error, "a\n  hotdesk: b\\r\n    1 | c");
     }
 
     #[test]

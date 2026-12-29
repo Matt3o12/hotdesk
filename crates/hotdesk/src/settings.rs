@@ -139,8 +139,15 @@ fn required(variable: &str) -> Result<PathBuf> {
     existing(variable, path)
 }
 
+/// The file that a variable names, if it is set. It must not be missing.
+pub fn named(variable: &str) -> Result<Option<PathBuf>> {
+    path(variable)?
+        .map(|path| existing(variable, path))
+        .transpose()
+}
+
 /// A path that a variable has named must not be missing.
-pub fn existing(variable: &str, path: PathBuf) -> Result<PathBuf> {
+fn existing(variable: &str, path: PathBuf) -> Result<PathBuf> {
     ensure!(
         path.exists(),
         "{variable} refers to {}, which does not exist",

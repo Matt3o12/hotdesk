@@ -120,6 +120,7 @@ def main():
             ("hotdesk --kv", "--kvm"),
             ("hotdesk --ro", "--rosetta"),
             ("hotdesk --do", "--docker"),
+            ("hotdesk --ac", "--accept-project-files"),
             ("hotdesk do", "doctor"),
             ("hotdesk li", "list"),
             ("hotdesk for", "forward"),

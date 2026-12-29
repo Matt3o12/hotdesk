@@ -81,23 +81,29 @@ pub fn missing(owner: &Owner) -> Option<Missing<'_>> {
     }
 }
 
+/// Where Git expects the linked worktrees of a repository, as it has written them. Fails if the list is too long, because
+/// nobody could say then what is missing in it.
+pub fn known_worktrees(repository: &Repository) -> Result<Vec<PathBuf>> {
+    let start = Instant::now();
+    let mut folders = Vec::new();
+    for (number, path) in repository.known_worktrees()?.enumerate() {
+        ensure!(
+            number < MAX_WORKTREES && start.elapsed() < READING,
+            "Git's list of worktrees is too long"
+        );
+        folders.extend(path?);
+    }
+    Ok(folders)
+}
+
 /// The worktrees that Git has not forgotten. An agent can change this list, so nothing but what hotdesk keeps for its
 /// own project may depend on it.
 pub struct KnownWorktrees(Vec<String>);
 
 impl KnownWorktrees {
     pub fn of(repository: &Repository) -> Result<Self> {
-        let start = Instant::now();
-        let mut names = Vec::new();
-        for (number, path) in repository.known_worktrees()?.enumerate() {
-            // Without the rest, nobody can say what is missing in it.
-            ensure!(
-                number < MAX_WORKTREES && start.elapsed() < READING,
-                "Git's list of worktrees is too long"
-            );
-            names.extend(path?.as_deref().map(Self::name));
-        }
-        Ok(Self(names))
+        let folders = known_worktrees(repository)?;
+        Ok(Self(folders.iter().map(|path| Self::name(path)).collect()))
     }
 
     pub fn contains(&self, folder: &Path) -> bool {

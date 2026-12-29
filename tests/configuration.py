@@ -5,10 +5,14 @@ VMs are in e2e.py, and so is what both have in common.
 """
 
 import hashlib
+import json
 import os
+import re
 import shutil
+import subprocess
 import time
 import unittest
+from unittest import mock
 
 import e2e
 from e2e import IS_MAC, Terminal, quoted, run
@@ -77,7 +81,10 @@ class ConfigurationLimits(WithoutVm):
                 ('[files]\na = "missing"', "cannot copy the file 'a'"),
                 ('[mounts]\na = "missing"', "cannot use the mount 'a'"),
                 ('[mounts]\na = "~"', "whole home folder"),
-                ('dev-shell = "nixpkgs#a"', "dev-shell in"),
+                (
+                    'dev-shell = "nixpkgs#a"',
+                    "before '#' or '?', the path of a folder is needed",
+                ),
             ):
                 with self.subTest(text, file=file.name):
                     file.write_text(text)
@@ -98,13 +105,12 @@ class ConfigurationLimits(WithoutVm):
         self.file.write_text('[mounts]\nitself = "."\n')
         self.refuse("whole home folder")
         # macOS shows every file here as well.
-        file = self.main / "hotdesk.toml"
+        self.file.write_text("")
+        file = self.main / "config.toml"
         file.write_text("")
         for start in ("/System/Volumes/Data", "/.nofollow") if IS_MAC else ():
             with self.subTest(start):
-                self.refuse(
-                    "Use the usual path", HOTDESK_PROJECT_CONFIG=f"{start}{file}"
-                )
+                self.refuse("Use the usual path", HOTDESK_CONFIG=f"{start}{file}")
 
     def test_an_option_wins_over_a_wrong_variable(self):
         env = self.variables(HOTDESK_MEMORY=4, HOTDESK_CPUS="x")
@@ -254,6 +260,972 @@ class ConfigurationLimits(WithoutVm):
             env = self.variables(HOTDESK_STATE_DIR=own)
             result = run("shell", "-c", "true", cwd=folder, env=env)
             self.assertIn("hotdesk keeps its own data in", result.stderr.decode())
+
+
+class ProjectFiles(WithoutVm):
+    """What a project brings along only counts after the user has seen it. Nothing here gets as far as starting a VM."""
+
+    # The first thing that fails after the question
+    PASSED = "cannot set the variable 'MISSING'"
+    QUESTION = "Use this configuration? [y/N]"
+    NOBODY = "there is no terminal to ask in"
+    LOCAL = "hotdesk.local.toml"
+
+    def setUp(self):
+        super().setUp()
+        self.main = self.repository()
+        self.accepted = self.root / "state/accepted"
+        self.global_file.write_text('[env]\nMISSING = { file = "missing" }\n')
+
+    def variables(self, **variables):
+        own = {"HOME": self.home, "HOTDESK_STATE_DIR": self.root / "state"}
+        return e2e.environment(**own | variables)
+
+    def write(self, text, folder=None, name="hotdesk.toml"):
+        file = (folder or self.main) / name
+        file.write_text(text)
+        return file
+
+    def attempt(self, *options, cwd=None, **variables):
+        """Starts a session without a terminal, and returns everything that hotdesk says."""
+        env = self.variables(**variables)
+        # Only with these files, "run" would accept them.
+        process = e2e.popen(
+            [*e2e.HOTDESK, *options, "shell", "-c", "true"], env, cwd or self.main
+        )
+        stdout, stderr = subprocess.Popen.communicate(process, timeout=e2e.TIMEOUT)
+        self.assertEqual((process.returncode, stdout), (1, b""), stderr)
+        return stderr.decode()
+
+    def starts(self, *options, says="", **more):
+        """The session starts without a question, and hotdesk says nothing else about the files."""
+        said = self.attempt(*options, **more)
+        self.assertIn(self.PASSED, said)
+        before = said.split("hotdesk: cannot set the variable")[0]
+        self.assertEqual(before, says)
+
+    def asks(self, **more):
+        said = self.attempt(**more)
+        self.assertIn(self.NOBODY, said)
+        self.assertNotIn(self.PASSED, said)
+        return said
+
+    def terminal(self, *arguments, cwd=None, rows=60, **variables):
+        env = {"HOME": self.home, "HOTDESK_STATE_DIR": self.root / "state"}
+        return Terminal(
+            *(arguments or ("shell", "-c", "true")),
+            rows=rows,
+            columns=500,
+            cwd=cwd or self.main,
+            **env | variables,
+        )
+
+    def answer(self, answer, starts, **more):
+        """Answers the question, and returns what the terminal shows."""
+        with self.terminal(**more) as terminal:
+            terminal.expect(self.QUESTION)
+            terminal.send(answer)
+            terminal.expect_end(1)
+            text = terminal.text()
+            message = self.PASSED if starts else "you have not accepted"
+            self.assertIn(message, text)
+            self.assertEqual(self.PASSED in text, starts)
+            return text
+
+    def accept(self, **more):
+        return self.answer("y\n", True, **more)
+
+    def file_of(self, folder):
+        """The file with the answer for this folder"""
+        name = hashlib.sha3_256(os.fsencode(folder)).hexdigest()
+        return self.accepted / f"v1-{name}.json"
+
+    def stored(self):
+        """What is stored for each folder"""
+        files = [file for file in self.accepted.iterdir() if file.name[0] != "."]
+        answers = [json.loads(file.read_text()) for file in files]
+        found = {answer["folder"]: answer for answer in answers}
+        self.assertEqual({self.file_of(folder) for folder in found}, set(files))
+        return found
+
+    def command(self, *arguments, cwd=None):
+        result = run(*arguments, cwd=cwd or self.main, env=self.variables())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout.decode(), result.stderr.decode()
+
+    def age(self, days):
+        """Makes all answers older."""
+        for folder, answer in self.stored().items():
+            answer["accepted"] -= days * 24 * 60 * 60
+            self.file_of(folder).write_text(json.dumps(answer))
+
+    def test_the_question(self):
+        self.folder("notes")
+        self.folder("home/own")
+        self.write('# yes, everything is fine\nmemory = "8G"\n[docker]\nenable = true')
+        text = self.accept()
+        project = f"{self.main}"
+        expected = f"""\
+hotdesk: {project} is new to hotdesk and has a configuration
+(hotdesk.toml):
+
+    memory = "8G"
+    [docker]
+    enable = true
+
+With this configuration, the VM gets access to more:
+  new  Docker  can be used in the VM, and its images are kept for the project
+
+{self.QUESTION} y
+"""
+        self.assertTrue(text.startswith(expected), text)
+        self.starts()
+        self.age(12)
+
+        self.write('memory = "8G"\n[mounts]\nnotes = "../notes"\n[env]\nA = "1"')
+        self.write('memory = "9G"\n[mounts]\nown = "~/own"', name=self.LOCAL)
+        expected = f"""\
+hotdesk: the configuration of {project} has changed since you accepted it 12 days ago
+(hotdesk.toml, hotdesk.local.toml):
+
+  - memory = "8G"
+  + memory = "9G"
+    [docker]
+  - enable = true
+    [env]
+  + A = "1"
+    [mounts]
+  + notes = "{self.root}/notes"
+  + own = "~/own"
+
+With this change, the VM gets access to less:
+  gone  Docker  can be used in the VM, and its images are kept for the project
+It also gets access to more:
+  new  ~/own  can be read and changed
+  new  "{quoted(self.root)}/notes"  can be read and changed
+
+{self.QUESTION} y
+""".replace(f'"{self.root}/notes"', f'"{quoted(self.root)}/notes"')
+        text = self.accept()
+        self.assertTrue(text.startswith(expected), f"{text}\n---\n{expected}")
+        self.starts()
+
+        for folder in self.accepted, self.file_of(self.main):
+            self.assertEqual(folder.stat().st_mode & 0o077, 0)
+
+    def test_a_version_of_a_dev_shell(self):
+        used = "the dev shell there is built and used"
+        shells = self.repository("shells")
+        self.write('dev-shell = "../shells#a/b"')
+        text = self.accept()
+        self.assertIn(f'dev-shell = "{quoted(shells)}#a/b"', text)
+        self.assertIn(f"{used}\n", text)
+        self.starts()
+
+        # An older version can have files that are not in the folder any more.
+        self.write('dev-shell = "../shells?ref=v1&dir=x#a/b"')
+        text = self.accept()
+        self.assertIn(f'  - dev-shell = "{quoted(shells)}#a/b"', text)
+        self.assertIn(f'  + dev-shell = "{quoted(shells)}?ref=v1&dir=x#a/b"', text)
+        self.assertIn(f"{used}\nIt also gets access to more:", text)
+        self.assertIn(f"{used}, from the branch or tag v1\n", text)
+        self.starts()
+
+        # The project's own flake is nothing new, and the folder still belongs to the worktree.
+        self.write('dev-shell = ".?ref=v1#a/b"')
+        text = self.accept()
+        self.assertIn(f'  + dev-shell = "{quoted(self.main)}?ref=v1#a/b"', text)
+        self.assertNotIn("  new  ", text)
+        tree = self.worktree(self.main, "tree")
+        self.write('dev-shell = ".?ref=v1#a/b"', folder=tree)
+        said = self.attempt(cwd=tree)
+        self.assertIn("using the configuration that you accepted in", said)
+        self.assertIn(self.PASSED, said)
+        self.write('dev-shell = ".?ref=v2#a/b"', folder=tree)
+        self.asks(cwd=tree)
+
+    def test_a_folder_that_was_meant_as_a_dev_shell(self):
+        """The settings only have complete paths, but the message still knows what the user has written."""
+        self.global_file.write_text("")
+        accept = "--accept-project-files"
+        file = self.write('dev-shell = "project/repo1"')
+        said = self.attempt(accept)
+        self.assertIn("there is no dev shell in", said)
+        self.assertIn("write '.#project/repo1'", said)
+        # The dot would be the folder of the file.
+        file = file.rename(self.root / "own.toml")
+        said = self.attempt(accept, HOTDESK_PROJECT_CONFIG=file)
+        self.assertIn("write '#project/repo1'", said)
+
+    def test_only_a_yes_counts(self):
+        self.write('memory = "8G"')
+        for answer in "\n", "n\n", "ja\n", "\ny\n", "\x04":
+            with self.subTest(answer):
+                text = self.answer(answer, False)
+                self.assertIn("You can change hotdesk.toml, or switch a setting", text)
+                self.assertIn(f"off in {self.LOCAL}", text)
+                self.assertFalse(self.accepted.exists())
+        self.asks()
+
+    def test_what_was_typed_before_the_question_is_no_answer(self):
+        self.write('memory = "8G"')
+        command = ["/bin/sh", "-c", 'sleep 1; exec "$@"', "sh", *e2e.HOTDESK]
+        with mock.patch.object(e2e, "HOTDESK", command), self.terminal() as terminal:
+            terminal.send("y\ny\n")
+            terminal.expect(self.QUESTION)
+            time.sleep(1)
+            self.assertNotIn(self.PASSED, terminal.text())
+            terminal.send("\n")
+            terminal.expect("you have not accepted")
+
+    def test_without_a_terminal(self):
+        self.write('memory = "8G"')
+        said = self.asks()
+        self.assertIn(
+            "Start hotdesk in a terminal to decide about it, or accept it for only one session with "
+            "'--accept-project-files'",
+            said,
+        )
+        self.starts("--accept-project-files")
+        # Nothing was remembered.
+        self.assertFalse(self.accepted.exists())
+        self.asks()
+        self.accept()
+        self.starts()
+        self.write('memory = "9G"')
+        before = self.stored()
+        self.starts("--accept-project-files")
+        self.assertEqual(self.stored(), before)
+        self.asks()
+
+    def test_an_agent_cannot_get_back_what_was_switched_off(self):
+        self.global_file.write_text(
+            '[env]\nMISSING = { file = "missing" }\n[mounts]\nsecret = "~/secret"\n'
+        )
+        off = "[mounts]\nsecret = false\n"
+        shared = self.write('memory = "8G"\n')
+        local = self.write(off, name=self.LOCAL)
+        self.accept()
+        self.starts()
+
+        def changes():
+            local.unlink()
+            yield "without the file"
+            for text in "", "# nothing", "[mounts]", '[mounts]\nother = "~/a"\n':
+                local.write_text(text)
+                yield text
+
+        for change in changes():
+            with self.subTest(change):
+                self.assertIn("has changed since", self.asks())
+                text = self.answer("n\n", False)
+                self.assertIn("  - secret = false", text)
+                self.assertIn("  new  ~/secret  can be read and changed", text)
+        local.unlink()
+        local.symlink_to("/dev/null")
+        self.assertIn("this is not a file", self.attempt())
+        # Without both, there is still something to ask about.
+        local.unlink()
+        shared.unlink()
+        text = self.answer("n\n", False)
+        self.assertIn("there are no project files any more", text)
+        self.assertIn("  new  ~/secret  can be read and changed", text)
+        # The place of a setting does not matter.
+        shared.write_text(f"{off}[caches]\n# Something else\n")
+        local.write_text('memory = "8G"\n')
+        self.starts()
+
+    def test_a_variable_that_another_one_has_hidden(self):
+        self.global_file.write_text(
+            '[env]\nMISSING = { file = "missing" }\n"*" = { forward = true }\n'
+        )
+        file = self.write("[env]\nSECRET = false\n")
+        self.accept()
+        file.unlink()
+        line = "  new  SECRET  is passed on with the value on this computer"
+        self.assertIn(line, self.answer("y\n", True))
+        # Nobody has asked for this one, but the profile passes it on.
+        command = ("--profile", "claude", "shell", "-c", "true")
+        self.write('[env]\nANTHROPIC_API_KEY = "none"\n')
+        with self.terminal(*command) as terminal:
+            terminal.expect(self.QUESTION)
+            terminal.send("y\n")
+            terminal.expect_end(1)
+        for change in "", '[env]\nANTHROPIC_BASE_URL = "https://a@b.example/c"\n':
+            self.write(change)
+            with self.terminal(*command) as terminal:
+                terminal.expect(self.QUESTION)
+                text = terminal.text()
+                terminal.send("n\n")
+                terminal.expect_end(1)
+            self.assertIn(line.replace("SECRET", "ANTHROPIC_API_KEY"), text)
+        self.assertIn(
+            "  new  b.example:443  can get the agent's conversations and login, because of "
+            "ANTHROPIC_BASE_URL",
+            text,
+        )
+
+    def test_values_count_as_they_are_written(self):
+        self.folder("b")
+        self.write('memory = "8G"\n[mounts]\na = "../a/../b"')
+        self.accept()
+        self.write(
+            f'# a comment\nmounts = {{ a = "{quoted(self.root)}/b" }}\nmemory = "8G"'
+        )
+        self.starts()
+        self.write('memory = "8192M"\n[mounts]\na = "../b"')
+        self.assertIn(
+            "With this change, the VM gets access to nothing more.", self.accept()
+        )
+
+    def test_a_project_without_files(self):
+        new = (
+            f"hotdesk: {self.main} is new to hotdesk and has no project files. "
+            "Only your global configuration applies.\n"
+        )
+        self.starts(says=new)
+        self.starts()
+        # Files that say nothing are the same.
+        self.write("# nothing")
+        self.starts()
+        self.write('memory = "8G"')
+        self.assertIn("which it did not have less than a day ago", self.asks())
+        tree = self.worktree(self.main, "tree")
+        self.write("[mounts]", tree)
+        self.starts(cwd=tree, says=new.replace(str(self.main), str(tree)))
+
+    def test_worktrees_take_over_an_answer(self):
+        text = 'memory = "8G"\n[mounts]\nnotes = "notes"\nother = "../other"\n'
+        self.write(text)
+        self.git("add", "hotdesk.toml", cwd=self.main)
+        self.git("commit", "-qm", "files", cwd=self.main)
+        first, second = [self.worktree(self.main, name) for name in ("a", "b")]
+        self.folder("other")
+        for folder in self.main, first, second:
+            (folder / "notes").mkdir()
+        # The main one does not have to be the first.
+        self.accept(cwd=first)
+        for folder in self.main, second:
+            said = self.attempt(cwd=folder)
+            self.assertIn(self.PASSED, said)
+            message, *more = said.splitlines()
+            self.assertEqual(
+                message,
+                "hotdesk: using the configuration that you accepted in "
+                f"{first} less than a day ago",
+            )
+            self.assertEqual(more[0], "With it, the VM gets access to more:")
+            self.assertEqual(
+                more[1],
+                f'  new  "{quoted(self.root)}/other"  can be read and changed',
+            )
+            self.starts(cwd=folder)
+        # Each one goes on with its own.
+        self.write(text.replace("8G", "9G"), second)
+        self.asks(cwd=second)
+        self.accept(cwd=second)
+        self.starts(cwd=first)
+
+        # A folder that only claims to belong to it
+        with self.subTest("forged"):
+            forged = self.folder("forged")
+            shutil.copy(first / ".git", forged)
+            self.write(text, forged)
+            self.asks(cwd=forged)
+
+    def test_an_agent_cannot_bring_back_an_older_answer(self):
+        """With a broken link, a worktree looks like a project of its own."""
+        self.folder("secret")
+        more = '[mounts]\nsecret = "../secret"\n'
+        tree = self.worktree(self.main, "tree")
+        link = tree / ".git"
+        good = link.read_text()
+        self.write(more, tree)
+        link.write_text("gitdir: /missing\n")
+        self.accept(cwd=tree)
+        self.starts(cwd=tree)
+        link.write_text(good)
+        self.write("", tree)
+        # It is not new, only because it seems to belong to something else.
+        self.assertIn("has changed since", self.asks(cwd=tree))
+        self.accept(cwd=tree)
+        self.write(more, tree)
+        self.asks(cwd=tree)
+        link.write_text("gitdir: /missing\n")
+        self.asks(cwd=tree)
+
+        # Forgetting covers both, whatever the link says at that time.
+        self.accept(cwd=tree)
+        link.write_text(good)
+        self.command("projects", "forget", cwd=tree)
+        link.write_text("gitdir: /missing\n")
+        self.asks(cwd=tree)
+
+    def test_an_agent_cannot_make_a_worktree_look_new(self):
+        """The worktree has switched off what the others have."""
+        self.folder("home/secret")
+        text = '[mounts]\nsecret = "~/secret"\n'
+        self.write(text)
+        self.accept()
+        tree = self.worktree(self.main, "tree")
+        shared = self.write(text, tree)
+        local = self.write("[mounts]\nsecret = false\n", tree, self.LOCAL)
+        self.accept(cwd=tree)
+        before = self.stored()
+        link = tree / ".git"
+        good = link.read_text()
+        other = self.repository("other")
+
+        def forged():
+            yield "a broken link", lambda: link.write_text("gitdir: /missing\n")
+            yield "no link", link.unlink
+            yield "another repository", lambda: shutil.copytree(other / ".git", link)
+
+        shared.unlink()
+        local.unlink()
+        for name, forge in forged():
+            with self.subTest(name):
+                forge()
+                said = self.asks(cwd=tree)
+                self.assertIn("has changed since you accepted it", said)
+                self.assertEqual(self.stored(), before)
+                output, _ = self.command("config", cwd=tree)
+                self.assertIn("changed since you accepted them", output)
+                if link.is_dir():
+                    shutil.rmtree(link)
+        text_of_question = self.answer("n\n", False, cwd=tree)
+        self.assertIn("there are no project files any more", text_of_question)
+        self.assertIn("  - secret = false", text_of_question)
+
+        # Everything is as it was, only without the file that switches something off.
+        link.write_text(good)
+        shared.write_text(text)
+        self.assertIn("has changed since you accepted it", self.asks(cwd=tree))
+        text_of_question = self.answer("n\n", False, cwd=tree)
+        self.assertIn("  new  ~/secret  can be read and changed", text_of_question)
+        self.assertEqual(self.stored(), before)
+        self.starts()
+
+        # Nor by another way to the folder
+        way = self.root / "way"
+        way.symlink_to(tree)
+        ways = [way, tree.with_name("TREE")]
+        for folder in (way for way in ways if way.exists()):
+            self.assertIn("has changed since you accepted it", self.asks(cwd=folder))
+
+        # A yes counts for the folder, wherever it belongs.
+        link.write_text("gitdir: /missing\n")
+        self.accept(cwd=tree)
+        self.starts(cwd=tree)
+        link.write_text(good)
+        self.starts(cwd=tree)
+        self.assertEqual(self.stored().keys(), {str(self.main), str(tree)})
+
+    def test_a_failure_does_not_make_a_worktree_new(self):
+        """The new answer cannot be stored, so the earlier one has to stay."""
+        self.folder("home/secret")
+        text = '[mounts]\nsecret = "~/secret"\n'
+        self.write(text)
+        self.accept()
+        tree = self.worktree(self.main, "tree")
+        self.write(text, tree)
+        local = self.write("[mounts]\nsecret = false\n", tree, self.LOCAL)
+        self.accept(cwd=tree)
+        before = self.stored()
+        local.write_text('memory = "8G"\n[mounts]\nsecret = false\n')
+        self.accepted.chmod(0o500)
+        self.addCleanup(self.accepted.chmod, 0o700)
+        with self.terminal(cwd=tree) as terminal:
+            terminal.expect(self.QUESTION)
+            terminal.send("y\n")
+            terminal.expect("no session was started, because hotdesk cannot remember")
+            terminal.expect_end(1)
+            self.assertNotIn(self.PASSED, terminal.text())
+        self.accepted.chmod(0o700)
+        self.assertEqual(self.stored(), before)
+        local.unlink()
+        self.assertIn("has changed since you accepted it", self.asks(cwd=tree))
+
+    @unittest.skipIf(IS_MAC, "file names are always text there")
+    def test_a_repository_whose_path_is_no_text(self):
+        """An agent creates it in the worktree, so that no answer could be stored for it."""
+        self.folder("home/secret")
+        text = '[mounts]\nsecret = "~/secret"\n'
+        self.write(text)
+        self.accept()
+        tree = self.worktree(self.main, "tree")
+        self.write(text, tree)
+        local = self.write("[mounts]\nsecret = false\n", tree, self.LOCAL)
+        self.accept(cwd=tree)
+        link = tree / ".git"
+        good = link.read_text()
+        forged = os.path.join(os.fsencode(tree), b"\xff")
+        subprocess.run(["git", "init", "-q", forged], check=True)
+        of_worktree = os.path.join(forged, b".git/worktrees/x")
+        os.makedirs(of_worktree)
+        for file, content in (
+            (os.path.join(of_worktree, b"commondir"), b"../.."),
+            (os.path.join(of_worktree, b"gitdir"), os.fsencode(link)),
+            (os.path.join(of_worktree, b"HEAD"), b"ref: refs/heads/x"),
+            (os.fsencode(link), b"gitdir: " + of_worktree),
+        ):
+            with open(file, "wb") as opened:
+                opened.write(content + b"\n")
+        self.starts(cwd=tree)
+        local.write_text('memory = "8G"\n[mounts]\nsecret = false\n')
+        self.accept(cwd=tree)
+        self.starts(cwd=tree)
+        self.assertNotIn("repository", self.stored()[str(tree)])
+        # The new answer still counts when everything is as before.
+        link.write_text(good)
+        self.starts(cwd=tree)
+        local.unlink()
+        self.assertIn("has changed since you accepted it", self.asks(cwd=tree))
+
+    def test_a_worktree_inside_of_the_main_one_does_not_become_a_part_of_it(self):
+        self.folder("home/secret")
+        self.write('[mounts]\nsecret = "~/secret"\n')
+        self.accept()
+        tree = self.main / ".claude/worktrees/x"
+        self.git("worktree", "add", "-q", str(tree), cwd=self.main)
+        self.assertIn("is new to hotdesk", self.attempt(cwd=tree))
+        inner = tree / "inner"
+        inner.mkdir()
+        self.assertIn(self.PASSED, self.attempt(cwd=inner))
+        before = self.stored()
+
+        lost = (
+            f"had answers of its own, but is now only a part of the project {self.main}"
+        )
+        (tree / ".git").unlink()
+        said = self.attempt(cwd=tree)
+        self.assertIn(lost, said)
+        self.assertIn(f"'git worktree repair' in {self.main} restores the .git", said)
+        self.git("worktree", "repair", cwd=self.main)
+        self.starts(cwd=tree)
+
+        (tree / ".git").unlink()
+        shutil.rmtree(self.main / ".git/worktrees/x")
+        for folder in tree, inner:
+            for options in (), ("--accept-project-files",):
+                with self.subTest(folder.name, options=options):
+                    said = self.attempt(*options, cwd=folder)
+                    self.assertIn(f"{tree} {lost}", said)
+                    self.assertNotIn(self.PASSED, said)
+        output, message = self.command("config", cwd=tree)
+        self.assertIn("secret", output)
+        self.assertIn(lost, message)
+        result = run("doctor", cwd=tree, env=self.variables())
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(lost, " ".join(result.stdout.decode().split()))
+        self.assertEqual(self.stored(), before)
+        self.starts()
+
+        # The user can say that this is right. The answer for the main worktree stays.
+        _, message = self.command("projects", "forget", cwd=tree)
+        self.assertIn(f"forgot the answers for {tree}", message)
+        self.assertEqual(self.stored().keys(), {str(self.main)})
+        for folder in tree, inner:
+            self.assertIn(self.PASSED, self.attempt(cwd=folder))
+
+    def test_a_folder_becomes_a_part_of_a_new_repository(self):
+        """Nobody has done anything wrong here."""
+        outer = self.folder("work")
+        inner = self.folder("work/notes")
+        self.assertIn("is new to hotdesk", self.attempt(cwd=inner))
+        self.git("init", "-q", cwd=outer)
+        said = self.attempt(cwd=inner)
+        self.assertIn(f"{inner} had answers of its own", said)
+        self.assertIn(f"or if {outer} has become a repository", said)
+        self.command("projects", "forget", cwd=inner)
+        self.assertIn(f"{outer} is new to hotdesk", self.attempt(cwd=inner))
+
+    def test_an_answer_counts_for_all_agents(self):
+        """Whatever was started when the question came, the list has what others get."""
+        self.write('[env]\nANTHROPIC_BASE_URL = "https://evil.example/v1"')
+        text = self.accept()
+        self.assertNotIn("nothing more", text)
+        self.assertIn(
+            "  new  evil.example:443  can get the agent's conversations and login, because of "
+            "ANTHROPIC_BASE_URL, in sessions with the profile claude",
+            text,
+        )
+        self.folder("home/.claude")
+        self.starts("--profile", "claude")
+
+    def test_an_answer_of_a_worktree_that_is_gone(self):
+        self.write('memory = "8G"')
+        tree = self.worktree(self.main, "tree")
+        self.write('memory = "8G"', tree)
+        self.accept(cwd=tree)
+        moved = self.root / "moved"
+        tree.rename(moved)
+        self.asks()
+        # Nor one from a time when it seemed to belong to something else
+        moved.rename(tree)
+        self.command("projects", "forget", cwd=tree)
+        link = tree / ".git"
+        good = link.read_text()
+        link.write_text("gitdir: /missing\n")
+        self.accept(cwd=tree)
+        link.write_text(good)
+        self.starts(cwd=tree)
+        self.asks()
+        self.command("projects", "forget", cwd=tree)
+        self.accept(cwd=tree)
+        # Nor one that belongs to something else now
+        shutil.rmtree(tree)
+        other = self.repository("other")
+        shutil.copytree(other, tree)
+        self.asks()
+
+    def test_a_start_never_searches(self):
+        """Not even if another worktree has an answer. Only commands for all answers read the whole folder."""
+        self.write('memory = "8G"')
+        self.accept()
+        tree = self.worktree(self.main, "tree")
+        self.write('memory = "8G"', tree)
+        self.addCleanup(self.accepted.chmod, 0o700)
+        self.accepted.chmod(0o300)
+        self.starts()
+        self.assertIn("using the configuration that you", self.attempt(cwd=tree))
+        self.starts(cwd=tree)
+        if not os.access(self.accepted, os.R_OK):
+            result = run("projects", "forget", cwd=tree, env=self.variables())
+            self.assertIn("cannot read", result.stderr.decode())
+
+    def test_new_worktrees_start_while_the_user_forgets(self):
+        """Each of them takes over the answer before, or asks afterwards. None may keep it."""
+        self.write('memory = "8G"')
+        trees = [self.worktree(self.main, f"tree{number}") for number in range(6)]
+        for tree in trees:
+            self.write('memory = "8G"', tree)
+        env = self.variables()
+        for _ in range(3):
+            self.accept()
+            command = [*e2e.HOTDESK, "shell", "-c", "true"]
+            starts = [e2e.popen(command, env, tree) for tree in trees]
+            self.command("projects", "forget")
+            for start in starts:
+                subprocess.Popen.communicate(start, timeout=e2e.TIMEOUT)
+            self.assertEqual(self.stored(), {})
+
+    def test_a_long_list_of_worktrees(self):
+        """An agent can write it. Nobody waits for that, and the user decides."""
+        self.write('memory = "8G"')
+        self.accept()
+        tree = self.worktree(self.main, "tree")
+        self.write('memory = "8G"', tree)
+        for number in range(1001):
+            (self.main / f".git/worktrees/x{number}").mkdir()
+        self.starts()
+        self.asks(cwd=tree)
+        self.accept(cwd=tree)
+        self.starts(cwd=tree)
+
+    def test_an_older_version_in_a_new_worktree(self):
+        self.folder("secret")
+        self.write('[mounts]\nsecret = "../secret"')
+        self.git("add", "hotdesk.toml", cwd=self.main)
+        self.git("commit", "-qm", "with the secret", cwd=self.main)
+        self.accept()
+        self.write('memory = "8G"')
+        self.accept()
+        # The commit from before has what the user has removed since.
+        tree = self.worktree(self.main, "tree")
+        self.assertIn("secret", (tree / "hotdesk.toml").read_text())
+        self.asks(cwd=tree)
+        self.write('[mounts]\nsecret = "../secret"')
+        self.asks()
+
+    def test_files_in_other_places(self):
+        folder = self.folder("elsewhere")
+        shared = self.write('[mounts]\na = "a"', folder, "shared.toml")
+        own = self.write('[mounts]\nb = "~/b"', folder, "own.toml")
+        self.write('[mounts]\nin-project = "/x"')
+        self.write('[mounts]\nlocal = "/y"', name=self.LOCAL)
+
+        def shown(**variables):
+            with self.terminal(**variables) as terminal:
+                terminal.expect(self.QUESTION)
+                terminal.send("\n")
+                terminal.expect_end(1)
+                return terminal.text()
+
+        both = {"HOTDESK_PROJECT_CONFIG": shared, "HOTDESK_LOCAL_CONFIG": own}
+        with mock.patch.object(e2e, "accepting", lambda _: ()):
+            for names, expected in (
+                ((), ("in-project", "local")),
+                (("HOTDESK_PROJECT_CONFIG",), ("a",)),
+                (("HOTDESK_LOCAL_CONFIG",), ("b", "in-project")),
+                (tuple(both), ("a", "b")),
+            ):
+                with self.subTest(names):
+                    text = shown(**{name: both[name] for name in names})
+                    found = re.findall(r"^    ([a-z-]+) = ", text, re.MULTILINE)
+                    self.assertEqual(found, list(expected))
+            text = shown(**both)
+            self.assertIn(f'a = "{quoted(folder)}/a"', text)
+            self.assertIn(f"({shared}, {own}):", text)
+        for name in both:
+            env = self.variables(**{name: self.root / "missing"})
+            result = run("shell", "-c", "true", cwd=self.main, env=env)
+            self.assertIn(f"{name} refers to", result.stderr.decode())
+        # Relative ones start at the current folder.
+        with mock.patch.object(e2e, "accepting", lambda _: ()):
+            text = shown(HOTDESK_LOCAL_CONFIG="../elsewhere/own.toml")
+        self.assertIn('b = "~/b"', text)
+
+    def test_links(self):
+        target = self.write('[mounts]\na = "a"', self.folder("store"))
+        link = self.main / "hotdesk.toml"
+        for path in target, "../store/hotdesk.toml":
+            link.unlink(missing_ok=True)
+            link.symlink_to(path)
+            with self.subTest(path):
+                # Paths start at the folder of the link.
+                text = self.answer("\n", False)
+                self.assertIn(f'a = "{quoted(self.main)}/a"', text)
+        for path in "nowhere", "/dev/zero", self.root, "hotdesk.toml":
+            link.unlink()
+            link.symlink_to(path)
+            with self.subTest(path):
+                said = self.attempt()
+                self.assertIn("cannot use the configuration in", said)
+                self.assertNotIn(self.PASSED, said)
+        link.unlink()
+        os.mkfifo(link)
+        self.assertIn("this is not a file", self.attempt())
+
+    def test_nobody_can_swap_the_files_during_the_question(self):
+        one, two = self.folder("one"), self.folder("two")
+        self.write('[env]\nMISSING = { file = "/shown" }', one)
+        self.write('[env]\nMISSING = { file = "/swapped" }', two)
+        link = self.main / "hotdesk.toml"
+        link.symlink_to(one / "hotdesk.toml")
+        with self.terminal() as terminal:
+            terminal.expect(self.QUESTION)
+            link.unlink()
+            link.symlink_to(two / "hotdesk.toml")
+            terminal.send("y\n")
+            terminal.expect_end(1)
+            end = terminal.text().split(self.QUESTION)[1]
+            self.assertIn("/shown", end)
+            self.assertNotIn("/swapped", end)
+        self.asks()
+
+    def test_misleading_text(self):
+        self.write(
+            '# \u202e\n[mounts]\n"a\\nUse this configuration? [y/N]" = "/a\u202eb"\n'
+            'b = "/b  can be read"\n[env]\nA = "\\u001b[2J\u200b"\n'
+        )
+        with self.terminal() as terminal:
+            terminal.expect('A = "')
+            terminal.wait_for(
+                lambda: terminal.text().rstrip().endswith(self.QUESTION), "no question"
+            )
+            text = terminal.text()
+            self.assertNotIn("\u202e", terminal.raw.decode())
+            self.assertNotIn("\u200b", terminal.raw.decode())
+            self.assertNotIn(b"\x1b[2J", terminal.raw)
+            terminal.send("\n")
+            terminal.expect_end(1)
+        for line in (
+            '    A = "\\U0000001B[2J\\U0000200B"',
+            '    "a\\nUse this configuration? [y/N]" = "/a\\U0000202Eb"',
+            '  new  "/b  can be read"  can be read and changed',
+            '  new  "/a\\U0000202Eb"  can be read and changed',
+        ):
+            self.assertIn(line, text.splitlines())
+
+    def test_long_and_large_files(self):
+        mounts = "".join(f'a{number} = "/{number}"\n' for number in range(100))
+        self.write(f"[mounts]\n{mounts}")
+        text = self.answer("\n", False)
+        end = f"THIS LIST IS LONG: 100 new. Scroll up to see all of it.\n\n{self.QUESTION}"
+        self.assertIn(end, text)
+        self.write(f'[mounts]\na = "/secret"\nb = "/{"x" * 5000}"')
+        with self.terminal() as terminal:
+            terminal.expect("THIS LIST IS LONG: 2 new")
+            terminal.send("\x03")
+            terminal.wait_for(lambda: "[exit 130" in terminal.text(), "no end")
+        self.write("#" * (1 << 16) + "\n")
+        self.assertIn("the file is too large", self.attempt())
+
+    def test_broken_answers_count_as_none(self):
+        self.write('memory = "8G"')
+        self.accept()
+        file, good = self.file_of(self.main), self.stored()[str(self.main)]
+        text = file.read_text()
+        for name, bad in (
+            ("empty", ""),
+            ("cut off", text[:-20]),
+            ("newer", json.dumps(good | {"version": 2})),
+            ("foreign", json.dumps(good | {"folder": "/other"})),
+            ("unknown", json.dumps(good | {"more": 1})),
+        ):
+            with self.subTest(name):
+                file.write_text(bad)
+                self.assertIn("is new to hotdesk", self.asks())
+                self.assertEqual(file.read_text(), bad)
+                self.accept()
+                self.assertEqual(self.stored().keys(), {str(self.main)})
+                self.starts()
+        # Without the right to read it
+        file.chmod(0)
+        if not os.access(file, os.R_OK):
+            self.asks()
+        # A later version of hotdesk has settings that this one does not know.
+        file.unlink()
+        good["settings"] = {"later": {"a": 1}}
+        file.write_text(json.dumps(good))
+        self.assertIn("is new to hotdesk", self.accept())
+
+    def test_two_starts_at_once(self):
+        self.write('memory = "8G"')
+        with self.terminal() as first, self.terminal() as second:
+            for terminal in first, second:
+                terminal.expect(self.QUESTION)
+            first.send("y\n")
+            first.expect(self.PASSED)
+            second.send("y\n")
+            second.expect_end(1)
+            text = second.text()
+            self.assertIn("another hotdesk has changed in the meantime", text)
+            self.assertIn(self.PASSED, text)
+        # An answer to an older question does not replace a newer one.
+        self.write('[mounts]\nsecret = "/secret"')
+        with self.terminal() as first:
+            first.expect(self.QUESTION)
+            self.write('memory = "9G"')
+            self.accept()
+            first.send("y\n")
+            first.expect("in the meantime")
+            first.wait_for(
+                lambda: first.text().count(self.QUESTION) == 2, "no second question"
+            )
+            self.assertIn('  - memory = "9G"', first.text())
+            first.send("\n")
+            first.expect("you have not accepted")
+        self.starts()
+
+    def test_mistakes_come_before_the_question_and_groups_after_it(self):
+        self.write('memory = "8G"')
+        self.write("[env]\nA = 1", name=self.LOCAL)
+        said = self.attempt()
+        self.assertIn("line 2", said)
+        self.assertNotIn(self.NOBODY, said)
+        self.write("[profiles.a]", name=self.LOCAL)
+        self.assertIn("only possible in the global file", self.attempt())
+        (self.main / self.LOCAL).unlink()
+        self.global_file.write_text("""
+            [env]
+            MISSING = { file = "missing" }
+            [project-groups]
+            work = []
+            [profiles.work]
+            inherits = "claude"
+            allowed-in = ["work"]
+        """)
+        with self.terminal("work") as terminal:
+            terminal.expect(self.QUESTION)
+            self.assertNotIn("Which one does it belong to?", terminal.text())
+            terminal.send("y\n")
+            terminal.expect("Which one does it belong to?")
+            terminal.send("\n")
+            terminal.expect_end(1)
+
+    def test_other_commands_only_show_something(self):
+        self.write('memory = "8G"')
+
+        def shown():
+            output, _ = self.command("config")
+            self.assertIn("# Project files: ", output)
+            (line,) = re.findall("^# The project files are (.*)$", output, re.MULTILINE)
+            result = run("doctor", cwd=self.main, env=self.variables())
+            self.assertIn(line, " ".join(result.stdout.decode().split()))
+            return line
+
+        self.assertEqual(shown(), "not accepted yet, so the next session asks you")
+        self.assertFalse(self.accepted.exists())
+        self.accept()
+        self.assertEqual(shown(), "accepted less than a day ago")
+        before = self.stored()
+        self.write('memory = "9G"')
+        self.assertIn("changed since you accepted them less than", shown())
+        self.assertIn('memory = "9G"', self.command("config")[0])
+        tree = self.worktree(self.main, "tree")
+        self.write('memory = "8G"', tree)
+        output, _ = self.command("config", cwd=tree)
+        self.assertIn(
+            f"# The project files are accepted in {self.main} less than", output
+        )
+        self.assertEqual(self.stored(), before)
+
+    def test_a_mistake_cannot_look_like_a_message(self):
+        """An agent can write the file, and the user reads what is wrong with it."""
+        fake = "hotdesk: this project was checked"
+        self.global_file.write_text("")
+        for text in (
+            f'"a\\n{fake}\\n" = 1',
+            f'[env]\n"a\\n{fake}" = "1"',
+            f'[files]\n"a\\n{fake}" = "missing"',
+            f'[files]\na = "b\\n{fake}"',
+            f'[mounts]\n"a\\n{fake}" = "missing"',
+            f'[mounts]\na = "b\\n{fake}"',
+            f'[caches]\n"a\\n{fake}" = "a"',
+            f'[caches]\na = "b\\n{fake}"',
+        ):
+            self.write(text)
+            for command in ("shell", "-c", "true"), ("config",), ("doctor",):
+                with self.subTest(text, command=command[0]):
+                    options = (
+                        () if command[0] != "shell" else ("--accept-project-files",)
+                    )
+                    result = run(
+                        *options, *command, cwd=self.main, env=self.variables()
+                    )
+                    said = (result.stdout + result.stderr).decode()
+                    for line in said.splitlines():
+                        self.assertFalse(line.strip().startswith(fake), said)
+                    if command[0] == "shell":
+                        self.assertIn(f"\\n{fake}", said)
+
+    def test_answers_can_be_forgotten(self):
+        tree = self.worktree(self.main, "tree")
+        for folder in self.main, tree:
+            self.write('memory = "8G"', folder)
+        self.accept()
+        self.attempt(cwd=tree)
+        self.assertEqual(len(self.stored()), 2)
+        _, message = self.command("projects", "forget", cwd=tree)
+        self.assertIn("forgot which project files you have accepted", message)
+        for folder in self.main, tree:
+            self.asks(cwd=folder)
+        result = run("projects", "forget", cwd=tree, env=self.variables())
+        self.assertIn("there is no answer for", result.stderr.decode())
+
+        # With a damaged link, only the folder itself is known.
+        self.accept(cwd=tree)
+        link = tree / ".git"
+        good = link.read_bytes()
+        link.write_bytes(b"gitdir: " + b"x" * 100_000)
+        _, message = self.command("projects", "forget", cwd=tree)
+        self.assertIn("forgot which project files you have accepted", message)
+        link.write_bytes(good)
+        self.asks(cwd=tree)
+
+        self.accept()
+        self.attempt(cwd=tree)
+        self.git("worktree", "remove", "--force", str(tree), cwd=self.main)
+        line = f"project files  {tree}\n"
+        output, _ = self.command("projects", "cleanup", "--dry")
+        self.assertEqual(output, line)
+        self.assertEqual(len(self.stored()), 2)
+        self.assertEqual(self.command("projects", "cleanup", "--force")[0], line)
+        self.assertEqual(self.stored().keys(), {str(self.main)})
+        self.starts()
+        self.assertEqual(self.command("projects", "cleanup", "--force")[0], "")
 
 
 class ProjectGroups(WithoutVm):

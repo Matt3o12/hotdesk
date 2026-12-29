@@ -133,7 +133,7 @@ pub fn cache_title(name: &str, extension: Option<&str>) -> String {
 pub fn cache_way_out(name: &str, extension: Option<&str>) -> String {
     match extension {
         Some(_) => {
-            format!(". '{name} = false' under [caches] in the project file switches it off")
+            format!(". '{name} = false' under [caches] in a project file switches it off")
         }
         None => String::new(),
     }
@@ -821,7 +821,7 @@ mod tests {
             let message = error([vec![writable("/p")], rules].concat());
             for part in [
                 "'added', which the extension [tool] adds,",
-                "'added = false' under [caches] in the project file",
+                "'added = false' under [caches] in a project file",
             ] {
                 assert!(message.contains(part), "{message}");
             }

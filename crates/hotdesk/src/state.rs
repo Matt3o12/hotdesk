@@ -9,7 +9,7 @@ use std::{
 };
 
 use anyhow::{Context, Error, Result};
-use hotdesk_agent_account::{Account, Address};
+use hotdesk_agent_account::{Account, Address, Influence};
 use hotdesk_config::{BuiltIn, Instructions, Key, Profiles, State as Named, StateChoice};
 use hotdesk_folders::Folders;
 use hotdesk_notice::notice;
@@ -45,6 +45,26 @@ pub fn overlaps(agent: BuiltIn, pattern: &str) -> bool {
     match agent {
         BuiltIn::Claude => hotdesk_claude::overlaps(pattern),
         BuiltIn::Antigravity => hotdesk_antigravity::overlaps(pattern),
+    }
+}
+
+/// Those of the environment that the agent gets because it understands them
+pub fn forwarded(
+    agent: BuiltIn,
+    environment: Vec<(OsString, OsString)>,
+) -> Vec<(String, OsString)> {
+    let environment = environment.into_iter();
+    match agent {
+        BuiltIn::Claude => hotdesk_claude::forwarded(environment).collect(),
+        BuiltIn::Antigravity => hotdesk_antigravity::forwarded(environment).collect(),
+    }
+}
+
+/// What a variable can change about where the conversations and the login of the agent go
+pub fn influence(agent: BuiltIn, name: &str, value: &str) -> Option<Influence> {
+    match agent {
+        BuiltIn::Claude => hotdesk_claude::influence(name, value),
+        BuiltIn::Antigravity => hotdesk_antigravity::influence(name, value),
     }
 }
 
@@ -356,11 +376,11 @@ pub fn usual_address(agent: BuiltIn) -> Address {
     }
 }
 
-/// The variables that name another server, for messages
-pub fn server_variables(agent: BuiltIn) -> &'static str {
+/// The variables that name another server
+pub fn server_variables(agent: BuiltIn) -> &'static [&'static str] {
     match agent {
-        BuiltIn::Claude => "ANTHROPIC_BASE_URL",
-        BuiltIn::Antigravity => "GOOGLE_GEMINI_BASE_URL or AGY_LLM_GATEWAY_URL",
+        BuiltIn::Claude => &["ANTHROPIC_BASE_URL"],
+        BuiltIn::Antigravity => &["GOOGLE_GEMINI_BASE_URL", "AGY_LLM_GATEWAY_URL"],
     }
 }
 

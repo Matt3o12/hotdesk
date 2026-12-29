@@ -27,7 +27,8 @@ Some issues do not prevent startup but can make a session unusable or require cl
 
 - low available disk space
 - unreachable API endpoints for configured profiles (hotdesk opens a connection without sending data, and skips
-  cloud provider endpoints)
+  cloud provider endpoints). If the address comes from [project files](../configuration/project-files.md) that you have
+  not accepted, hotdesk does not connect to it, and says so
 - profiles with no stored login (hotdesk cannot verify whether a login is still valid, and never inspects the
   macOS Keychain)
 - [agents](../agents/installing.md#download) that are not installed yet, and downloads and updates that failed

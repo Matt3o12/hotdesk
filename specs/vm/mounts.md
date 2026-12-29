@@ -67,7 +67,7 @@ swapped out during VM startup are also rejected. Known gaps remain:
 - A path passed via `--add-dir` may traverse a symlink an agent can modify; hotdesk prints the resolved target
   so you can verify it. In a configuration file, such a symlink is an error because you do not see its target on
   every run.
-- An agent can make a project look new, which affects its [project files](../configuration/project-files.md#limits).
+- An agent can make a subfolder look like a new project, which affects its [project files](../configuration/project-files.md#limits).
 
 ## Known problem
 

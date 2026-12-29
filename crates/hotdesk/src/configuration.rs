@@ -12,22 +12,25 @@ use std::{
 };
 
 use anyhow::{Context, Error, Result, anyhow, bail, ensure};
+use hotdesk_access::{Change, Session};
 use hotdesk_config::{
-    Agent, BuiltIn, Chosen, Config, Global, Instructions, Layer, Limits, Profiles, Setting, Source,
-    State, StateChoice, Switch, Variable, Written, resolve,
+    Agent, BuiltIn, Chosen, Config, Entries, Global, Instructions, Layer, Limits, Profiles,
+    Setting, Source, State, StateChoice, Switch, Variable, Written, resolve,
 };
 use hotdesk_dev_shell::Choice;
 use hotdesk_folders::{Added, Folders, real};
 use hotdesk_notice::printable;
+use hotdesk_variables::Wanted;
 
 use crate::{
     cli::{COMMANDS, Cli, is_command},
-    settings::{existing, path},
-    state::{Located, decides, is_used, overlaps},
+    inputs::from_host,
+    project_files::ProjectFiles,
+    settings::named,
+    state::{CLAIMS, Located, decides, influence, is_used, overlaps, server_variables},
 };
 
 const GLOBAL: &str = "HOTDESK_CONFIG";
-const PROJECT: &str = "HOTDESK_PROJECT_CONFIG";
 
 /// The folder of the global file, relative to the home folder
 const USUAL_FOLDER: &str = ".config/hotdesk";
@@ -72,7 +75,19 @@ pub struct Configuration {
     /// Where the profile starts. Nothing if it starts everywhere
     pub limits: Option<Limits>,
     pub groups: GroupFolders,
+    /// What the global file and the profile say, without the project
+    general: Config,
+    /// The same for the profiles of the built-in agents, apart from the one that counts
+    others: Vec<Other>,
     files: Files,
+}
+
+/// A built-in profile that is not the one that counts
+struct Other {
+    agent: BuiltIn,
+    general: Config,
+    /// What is wrong with it, if it cannot start
+    mistake: Option<Error>,
 }
 
 /// The project groups in the global file. There are none without that file.
@@ -104,7 +119,7 @@ struct Files {
     folder: PathBuf,
     /// The usual one can be missing.
     has_global: bool,
-    project: Option<PathBuf>,
+    project: ProjectFiles,
 }
 
 impl Configuration {
@@ -143,7 +158,7 @@ impl Configuration {
             global: file.to_owned(),
             folder: Path::new(ANY_HOME).join(USUAL_FOLDER),
             has_global: true,
-            project: None,
+            project: ProjectFiles::default(),
         };
         let profile = profile.map(|name| (name, false));
         Self::from_files(cli, profile, files, Path::new(ANY_HOME))
@@ -171,11 +186,15 @@ impl Configuration {
             is_own_profile: false,
             limits: None,
             groups: GroupFolders::default(),
+            general: Config::default(),
+            others: Vec::new(),
             files,
         };
         // From general to specific
         let profiles = configuration.add_global(home)?;
         configuration.states = profiles.states().collect();
+        let name = profile.map(|(name, _)| name);
+        configuration.others = configuration.of_others(&profiles, name, home);
         let file = &configuration.files.global;
         let source = |name: &str| Source::Profile {
             name: name.to_owned(),
@@ -197,16 +216,24 @@ impl Configuration {
             })?;
             configuration.add_profile(name, chosen, home)?;
         }
-        if let Some(project) = configuration.files.project.clone() {
-            let layer = Written::read(&project, home)?.layer()?;
-            let folder = project.parent().unwrap_or(&project);
-            configuration.add_layer(layer, folder, &Source::File(project.clone()), home)?;
+        configuration.general = configuration.config.clone();
+        // Its paths are complete.
+        let folder = configuration.files.project.folder.clone();
+        for (source, layer) in configuration.files.project.layers()? {
+            let shell = shell_of(&layer, &folder, &source, home)?;
+            let start = match &source {
+                Source::File(file) => file.parent(),
+                _ => None,
+            };
+            let shell = shell.map(|shell| shell.or_name(start.unwrap_or(&folder)));
+            configuration.add(layer, shell, &source);
         }
         let own = configuration.built_in;
         configuration.uses_others = profiles
             .enabled()
             .any(|name| profiles.built_in(Some(name)) != own && is_used(&profiles, name, home));
-        configuration.leave_out_agents();
+        let own = configuration.profile.as_ref().map(|_| own);
+        configuration.left_out = leave_out_agents(&mut configuration.config.env, own);
         // Variables and options cannot change anything about toolchains.
         hotdesk_toolchains::add_caches(&mut configuration.config)?;
         Ok(configuration)
@@ -236,6 +263,43 @@ impl Configuration {
         Ok(profiles)
     }
 
+    /// What sessions with the other built-in profiles get. Only right as long as no profile was added.
+    fn of_others(&self, profiles: &Profiles, own: Option<&str>, home: &Path) -> Vec<Other> {
+        let others = BuiltIn::ALL.into_iter();
+        let others = others.filter(|agent| own != Some(agent.name()));
+        let general = others.map(|agent| {
+            let (mut general, mut mistake) = (self.config.clone(), None);
+            let layers = match profiles.choose(agent.name()) {
+                Ok(chosen) => chosen.layers,
+                Err(error) => {
+                    // It can be disabled. Another profile can still have the same agent.
+                    mistake = profiles
+                        .enabled()
+                        .any(|name| name == agent.name())
+                        .then_some(error);
+                    Vec::new()
+                }
+            };
+            for (name, mut layer) in layers {
+                let file = self.files.global.clone();
+                let source = Source::Profile { name, file };
+                let shell = shell_of(&layer, &self.files.folder, &source, home);
+                let shell = shell.unwrap_or_else(|error| {
+                    mistake = Some(error);
+                    None
+                });
+                layer.dev_shell = shell.map(|shell| shell.to_string());
+                general.apply(layer, &source);
+            }
+            Other {
+                agent,
+                general,
+                mistake,
+            }
+        });
+        general.collect()
+    }
+
     fn add_profile(&mut self, name: &str, chosen: Chosen, home: &Path) -> Result<()> {
         let Chosen {
             built_in,
@@ -262,17 +326,100 @@ impl Configuration {
         Ok(())
     }
 
-    /// The variables of an agent can contain a login, so nobody gets them who has not chosen a profile with this agent.
-    fn leave_out_agents(&mut self) {
-        let own = self.profile.as_ref().map(|_| self.built_in);
-        let mut others = BuiltIn::ALL.to_vec();
-        others.retain(|agent| Some(*agent) != own);
-        let is_left_out = |name: &String, _: &mut _| others.iter().any(|a| decides(*a, name));
-        for (name, setting) in self.config.env.0.extract_if(.., is_left_out) {
-            if setting.value.0.is_some() {
-                self.left_out.push((name, setting.source));
-            }
+    /// The files of the project, whether the user has accepted them or not
+    pub fn project(&self) -> &ProjectFiles {
+        &self.files.project
+    }
+
+    /// What a session gets with these settings of the project, compared with earlier ones. The user's answer also counts for
+    /// other profiles, so this includes what only sessions with those of the built-in agents get. Variables and options do
+    /// not count, because they are not about the project. Fails if a variable cannot be set, because no session would start.
+    pub fn change(&self, earlier: Option<&Written>, settings: &Written) -> Result<Change> {
+        // Knows the file, unlike what follows.
+        Wanted::new(&self.config.env, CLAIMS)?;
+        let agent = self.profile.as_ref().map(|_| self.built_in);
+        let agent = agent.map(|agent| (agent, !self.is_own_profile));
+        let (mut change, _) = self.change_with(&self.general, agent, earlier, settings);
+        let (mut others, mut unknown) = (Vec::new(), Vec::new());
+        for Other {
+            agent,
+            general,
+            mistake,
+        } in &self.others
+        {
+            let agent_and_host = Some((*agent, true));
+            let (change, problem) = self.change_with(general, agent_and_host, earlier, settings);
+            others.push((agent.name(), change));
+            let problem = mistake.as_ref().or(problem.as_ref());
+            unknown.extend(problem.map(|problem| (agent.name(), format!("{problem:#}"))));
         }
+        change.add_others(others);
+        for (profile, problem) in unknown {
+            change.add_unknown(profile, &problem);
+        }
+        Ok(change)
+    }
+
+    /// The same for one profile. `general` is what it gets without the project, and `agent` is its agent, and whether that
+    /// uses the environment of the host. Also returns why it could not start, if one of its variables cannot be set. What it
+    /// gets from the host is unknown then.
+    fn change_with(
+        &self,
+        general: &Config,
+        agent: Option<(BuiltIn, bool)>,
+        earlier: Option<&Written>,
+        settings: &Written,
+    ) -> (Change, Option<Error>) {
+        // It has more than one file, but only one answer.
+        let project = Source::File(PathBuf::new());
+        let with = |settings: Option<&Written>| {
+            let mut config = general.clone();
+            if let Some(Ok(layer)) = settings.map(Written::layer) {
+                config.apply(layer, &project);
+            }
+            leave_out_agents(&mut config.env, agent.map(|(agent, _)| agent));
+            // The caches are there even if some setting has no effect.
+            let _ = hotdesk_toolchains::add_caches(&mut config);
+            config
+        };
+        let (before, after) = (with(earlier), with(Some(settings)));
+        // All others get the same with both.
+        let names = before.env.0.keys().chain(after.env.0.keys());
+        let names = names.map(String::as_str).filter(|name| !name.contains('*'));
+        let names = names.collect();
+        let from_host = |config: &Config| from_host(&config.env, agent, &names);
+        let influence = |name: &str, value: &str| influence(agent?.0, name, value);
+        let session = |config, from_host| Session {
+            config,
+            from_host,
+            influence: &influence,
+            project: &project,
+        };
+        // What an older version has accepted may not be possible any more.
+        let mut earlier = from_host(&before).unwrap_or_default();
+        let (later, problem) = match from_host(&after) {
+            Ok(later) => (later, None),
+            Err(error) => (Vec::new(), Some(error)),
+        };
+        // It would only be confusing to hear that something is gone that never was there. What is new counts in any case,
+        // because it can be there at the next start.
+        earlier.retain(|name| later.contains(name) || env::var_os(name).is_some());
+        let change = Change::new(
+            &session(&before, &earlier),
+            &session(&after, &later),
+            &self.project().folder,
+        );
+        (change, problem)
+    }
+
+    /// Whether the files of the project decide which server the agent uses
+    pub fn has_server_of_project(&self) -> bool {
+        server_variables(self.built_in).iter().any(|name| {
+            let setting = self.config.env.0.get(*name);
+            setting.is_some_and(|setting| {
+                setting.value.0.is_some() && self.project().contains(&setting.source)
+            })
+        })
     }
 
     /// Which variables of the agent a session does not get, although the user may expect them.
@@ -280,10 +427,8 @@ impl Configuration {
         // Somebody who uses several agents has their variables in the section for all sessions. That is no mistake.
         let is_told = |source: &Source| match source {
             Source::Profile { .. } => true,
-            Source::File(file) => {
-                self.profile.is_none()
-                    || !self.uses_others
-                    || Some(file) == self.files.project.as_ref()
+            Source::File(_) => {
+                self.profile.is_none() || !self.uses_others || self.files.project.contains(source)
             }
             _ => self.profile.is_none(),
         };
@@ -359,13 +504,7 @@ impl Configuration {
         source: &Source,
         home: &Path,
     ) -> Result<()> {
-        let choice = layer
-            .dev_shell
-            .as_deref()
-            .map(Choice::from_str)
-            .transpose()
-            .map_err(|error| anyhow!("dev-shell in {source} is not usable: {error}"))?;
-        let choice = choice.map(|choice| starting_at(choice, folder, home));
+        let choice = shell_of(&layer, folder, source, home)?;
         self.add(layer, choice, source);
         Ok(())
     }
@@ -434,7 +573,6 @@ impl Configuration {
             .iter()
             .map(|option| (real(&option.path), option.read_only))
             .collect();
-        let project = self.files.project.clone().map(Source::File);
         for (name, setting) in &mut self.config.mounts.0 {
             let Switch(Some(mount)) = &mut setting.value else {
                 continue;
@@ -447,11 +585,11 @@ impl Configuration {
                 setting.source = Source::Option(ADD_DIR);
             } else {
                 let mut origin = format!("the mount '{name}' in {}", setting.source);
-                if Some(&setting.source) != project.as_ref() {
+                if !self.files.project.contains(&setting.source) {
                     // It may only be in the way of this project.
                     let _ = write!(
                         origin,
-                        " ('{name} = false' in the project file switches it off)"
+                        " ('{name} = false' in a project file switches it off)"
                     );
                 }
                 self.added.push(Added {
@@ -471,8 +609,9 @@ impl Configuration {
         self.config.apply(layer, source);
     }
 
-    /// The settings and their sources, as text for a terminal. Reads nothing that they name.
-    pub fn show(&self, home: &Path) -> Result<String> {
+    /// The settings and their sources, as text for a terminal. Reads nothing that they name. `accepted` is about the files of
+    /// the project.
+    pub fn show(&self, accepted: Option<&str>, home: &Path) -> Result<String> {
         let Files {
             global,
             has_global,
@@ -481,12 +620,15 @@ impl Configuration {
         } = &self.files;
         let mut lines = vec![
             format!("# Global file: {}", describe_global(global, *has_global)),
-            format!("# Project file: {}", describe_project(project.as_deref())),
+            format!("# Project files: {}", project.describe()),
             match &self.profile {
                 Some(name) => format!("# Profile: {name}"),
                 None => "# Profile: none, as for 'hotdesk shell'. --profile chooses one".to_owned(),
             },
         ];
+        if let Some(accepted) = accepted {
+            lines.insert(2, format!("# The project files are {accepted}"));
+        }
         if self.profile.is_some() {
             let uses_host = !self.is_own_profile;
             let folder = self.state.as_ref().and_then(StateChoice::folder);
@@ -560,7 +702,7 @@ impl Configuration {
         Ok(format!("{}\n\n{}", lines.join("\n"), self.config.show()))
     }
 
-    /// Fails if a VM could change what the next one gets: one of the files, also if it is still missing, or a
+    /// Fails if a VM could change what the next one gets: the global file, also if it is still missing, or a
     /// link on the way to a mount, a project group or an allowed folder. `state` is a folder that the VM can write to
     /// besides those of the project. Returns [`Configuration::allowed`].
     pub fn check_out_of_reach(
@@ -569,42 +711,30 @@ impl Configuration {
         state: Option<&Path>,
     ) -> Result<Vec<PathBuf>> {
         folders.check_added(&self.added, state)?;
-        self.check_files(folders, state).collect::<Result<()>>()?;
+        self.check_global(folders, state)?;
         if self.limits.is_some() {
             self.check_groups(folders, state).collect::<Result<()>>()?;
         }
         self.allowed(folders, state).collect()
     }
 
-    /// The part of this that is about the files with settings, one result for each.
-    pub fn check_files(
-        &self,
-        folders: &Folders,
-        state: Option<&Path>,
-    ) -> impl Iterator<Item = Result<()>> {
+    /// The part of this that is about the global file. The user accepts each change of those of the project instead.
+    pub fn check_global(&self, folders: &Folders, state: Option<&Path>) -> Result<()> {
         let Files {
-            global,
-            has_global,
-            project,
-            ..
+            global, has_global, ..
         } = &self.files;
-        [Some(global), project.as_ref()]
-            .into_iter()
-            .flatten()
-            .map(move |file| {
-                let result = folders.check_out_of_reach(file, state);
-                result.with_context(|| {
-                    if file == global && !has_global {
-                        format!(
-                            "there is no configuration in {} yet, but an agent could write one. Name another file \
-                             with {GLOBAL}, which can be empty",
-                            file.display()
-                        )
-                    } else {
-                        format!("cannot use the configuration in {}", file.display())
-                    }
-                })
-            })
+        let result = folders.check_out_of_reach(global, state);
+        result.with_context(|| {
+            let file = global.display();
+            if *has_global {
+                format!("cannot use the configuration in {file}")
+            } else {
+                format!(
+                    "there is no configuration in {file} yet, but an agent could write one. Name another file with \
+                     {GLOBAL}, which can be empty"
+                )
+            }
+        })
     }
 
     /// The folders whose files can be pasted without a question, one result for each. They are free of links, and must not
@@ -624,7 +754,7 @@ impl Configuration {
         })
     }
 
-    /// Like [`Configuration::check_files`] for the folders of the project groups. They only matter if a profile is limited.
+    /// Like [`Configuration::check_global`] for the folders of the project groups. They only matter if a profile is limited.
     pub fn check_groups(
         &self,
         folders: &Folders,
@@ -657,7 +787,7 @@ impl Configuration {
 
 impl Files {
     fn find(home: &Path) -> Result<Self> {
-        let project = named(PROJECT)?;
+        let project = ProjectFiles::read(home)?;
         let (global, has_global) = find_global(home)?;
         Ok(Self {
             folder: global.parent().unwrap_or(&global).to_owned(),
@@ -681,15 +811,6 @@ pub fn read_any_global(file: &Path) -> Result<Global> {
     check_names(Global::read(file, &folder, Path::new(ANY_HOME))?, file)
 }
 
-/// Reads the project file, if there is one, and says which one it is.
-pub fn check_project(home: &Path) -> Result<String> {
-    let file = named(PROJECT)?;
-    if let Some(file) = &file {
-        Written::read(file, home)?;
-    }
-    Ok(describe_project(file.as_deref()))
-}
-
 fn describe_global(file: &Path, exists: bool) -> String {
     let file = file.display();
     if exists {
@@ -697,13 +818,6 @@ fn describe_global(file: &Path, exists: bool) -> String {
     } else {
         format!("none, there is no {file}")
     }
-}
-
-fn describe_project(file: Option<&Path>) -> String {
-    file.map_or_else(
-        || format!("none, {PROJECT} is not set"),
-        |file| file.display().to_string(),
-    )
 }
 
 /// Fails if a profile has the name of a command.
@@ -715,13 +829,6 @@ fn check_names(global: Global, file: &Path) -> Result<Global> {
         );
     }
     Ok(global)
-}
-
-/// The file that a variable names. It must not be missing.
-fn named(variable: &str) -> Result<Option<PathBuf>> {
-    path(variable)?
-        .map(|path| existing(variable, path))
-        .transpose()
 }
 
 /// What the global file says. Without one, there are only the defaults.
@@ -744,6 +851,42 @@ fn find_global(home: &Path) -> Result<(PathBuf, bool)> {
         Err(error) if error.kind() == ErrorKind::NotFound => Ok((global, false)),
         Err(error) => Err(error).with_context(|| format!("cannot use {}", global.display())),
     }
+}
+
+/// The variables of an agent can contain a login, so nobody gets them who has not chosen a profile with this agent. Returns
+/// those that are left out, each with its source.
+fn leave_out_agents(env: &mut Entries<Variable>, own: Option<BuiltIn>) -> Vec<(String, Source)> {
+    let mut others = BuiltIn::ALL.to_vec();
+    others.retain(|agent| Some(*agent) != own);
+    let is_left_out = |name: &String, _: &mut _| others.iter().any(|a| decides(*a, name));
+    let left_out = env.0.extract_if(.., is_left_out);
+    let left_out = left_out.filter(|(_, setting)| setting.value.0.is_some());
+    left_out
+        .map(|(name, setting)| (name, setting.source))
+        .collect()
+}
+
+/// The dev shell in the settings of a file. A relative path starts at `folder`.
+fn shell_of(layer: &Layer, folder: &Path, source: &Source, home: &Path) -> Result<Option<Choice>> {
+    let choice = layer.dev_shell.as_deref().map(Choice::from_str);
+    let choice = choice
+        .transpose()
+        .map_err(|error| anyhow!("dev-shell in {source} is not usable: {error}"))?;
+    let choice = choice.map(|choice| starting_at(choice, folder, home));
+    if let Some(Choice::Named {
+        folder: Some(folder),
+        ..
+    }) = &choice
+    {
+        // Shown and compared as text. Two folders could look the same otherwise.
+        let is_text = folder.to_str().is_some();
+        ensure!(
+            is_text,
+            "dev-shell in {source} is not usable: the path {} is no text",
+            folder.display()
+        );
+    }
+    Ok(choice)
 }
 
 fn starting_at(choice: Choice, folder: &Path, home: &Path) -> Choice {
@@ -770,7 +913,13 @@ fn variable<T: FromStr<Err: Display>>(
 mod tests {
     use super::*;
     use clap::Parser;
+    use hotdesk_access::Access;
     use std::os::unix::fs::symlink;
+
+    fn project_files(file: PathBuf) -> ProjectFiles {
+        let folder = file.parent().unwrap().to_owned();
+        ProjectFiles::of(folder, [file], true, Path::new("/home/me")).unwrap()
+    }
 
     /// Settings from a file and options, without this process's environment.
     fn configuration(folder: &Path, content: &str, options: &[&str]) -> Configuration {
@@ -781,7 +930,7 @@ mod tests {
             global: folder.join("missing"),
             folder: folder.to_owned(),
             has_global: false,
-            project: Some(file),
+            project: project_files(file),
         };
         let home = Path::new("/home/me");
         let mut configuration = Configuration::from_files(&cli, None, files, home).unwrap();
@@ -816,13 +965,13 @@ mod tests {
         let origin = |is_global| {
             let mut configuration = configuration(folder.path(), "[mounts]\na = \"/a\"", &[]);
             if is_global {
-                configuration.files.project = None;
+                configuration.files.project = ProjectFiles::default();
             }
             configuration.added.clear();
             configuration.add_mounts();
             configuration.added[0].origin.clone().unwrap()
         };
-        assert!(origin(true).contains("'a = false' in the project file"));
+        assert!(origin(true).contains("'a = false' in a project file"));
         assert!(!origin(false).contains("false"));
     }
 
@@ -851,7 +1000,7 @@ mod tests {
                 global: global.clone(),
                 folder: folder.path().to_owned(),
                 has_global: true,
-                project: Some(project.clone()),
+                project: project_files(project.clone()),
             };
             let profile = cli.profile();
             let profile = profile
@@ -879,7 +1028,7 @@ mod tests {
                 origin.contains("profile 'work' ('notes = false'"),
                 "{origin}"
             );
-            let shown = configuration.show(Path::new("/home/me")).unwrap();
+            let shown = configuration.show(None, Path::new("/home/me")).unwrap();
             let global = global.display();
             for line in [
                 "# Profile: work".to_owned(),
@@ -910,7 +1059,7 @@ mod tests {
         assert_eq!(plain.config.env.active().count(), 2);
         assert_eq!(plain.left_out[0].0, "ANTHROPIC_API_KEY");
         assert_eq!(plain.left_out.len(), 1);
-        let shown = plain.show(Path::new("/home/me")).unwrap();
+        let shown = plain.show(None, Path::new("/home/me")).unwrap();
         assert!(!shown.contains("a key"), "{shown}");
         assert!(
             shown.contains("# Only with a profile: ANTHROPIC_API_KEY\n"),
@@ -969,7 +1118,7 @@ mod tests {
                 global: global.clone(),
                 folder: folder.path().to_owned(),
                 has_global: true,
-                project: Some(project.clone()),
+                project: project_files(project.clone()),
             };
             let profile = profile.map(|name| (name, false));
             let home = Path::new("/home/me");
@@ -981,8 +1130,240 @@ mod tests {
             let notices = found.notices(&|_| None);
             assert!(notices[0].contains(&format!(" {told}")), "{notices:?}");
             assert!(!notices[0].contains(&format!(", {told}")), "{notices:?}");
-            let shown = found.show(home).unwrap();
+            let shown = found.show(None, home).unwrap();
             assert!(shown.contains(&left_out.join(", ")), "{shown}");
+        }
+    }
+
+    const OTHERS: &str = ", in sessions with the profile";
+
+    /// What is gone and what is new with other variables in the project, together with this global file
+    fn change_of_all(
+        content: &str,
+        profile: Option<&str>,
+        before: &str,
+        after: &str,
+    ) -> [Vec<String>; 2] {
+        let folder = tempfile::tempdir().unwrap();
+        let global = folder.path().join("global.toml");
+        let project = folder.path().join("hotdesk.toml");
+        let home = Path::new("/home/me");
+        let written = |text: &str| {
+            fs::write(&project, format!("[env]\n{text}")).unwrap();
+            project_files(project.clone())
+        };
+        let earlier = written(before).written();
+        fs::write(&global, content).unwrap();
+        let files = Files {
+            global: global.clone(),
+            folder: folder.path().to_owned(),
+            has_global: true,
+            project: written(after),
+        };
+        let settings = files.project.written();
+        let cli = Cli::parse_from(["hotdesk", "config"]);
+        let profile = profile.map(|name| (name, false));
+        let found = Configuration::from_files(&cli, profile, files, home).unwrap();
+        let change = found.change(Some(&earlier), &settings).unwrap();
+        let show = |all: &[Access]| all.iter().map(|one| one.show(home)).collect();
+        [show(&change.gone), show(&change.new)]
+    }
+
+    /// The same without what only sessions with other profiles get
+    fn change(content: &str, profile: Option<&str>, before: &str, after: &str) -> [String; 2] {
+        change_of_all(content, profile, before, after).map(|mut lines| {
+            lines.retain(|line| !line.contains(OTHERS));
+            lines.join("\n")
+        })
+    }
+
+    fn new(content: &str, profile: Option<&str>, before: &str, after: &str) -> String {
+        let [_, new] = change(content, profile, before, after);
+        new
+    }
+
+    #[test]
+    fn what_an_entry_hides_from_a_session_is_listed_without_it() {
+        let own = "[profiles.own]\ninherits = \"claude\"\n";
+        let all = "[env]\n\"*\" = { forward = true }\n";
+        let passed_on = |name| format!("{name}  is passed on with the value on this computer");
+        for before in ["A = false", "A = \"1\"", "A = { file = \"/token\" }"] {
+            // Because of the pattern
+            assert_eq!(new(all, None, before, ""), passed_on("A"), "{before}");
+            assert_eq!(new("", None, before, ""), "", "{before}");
+            // Because the profile passes on what the agent understands
+            let before = before.replace('A', "ANTHROPIC_API_KEY");
+            let expected = passed_on("ANTHROPIC_API_KEY");
+            for (content, profile, expected) in [
+                ("", Some("claude"), expected.as_str()),
+                (all, Some("claude"), &expected),
+                (own, Some("own"), ""),
+                (all, Some("antigravity"), ""),
+                (all, None, ""),
+            ] {
+                let found = new(content, profile, &before, "");
+                let expected = if profile == Some("own") && !before.ends_with("false") {
+                    "the agent  can use its usual login again, because ANTHROPIC_API_KEY is gone"
+                } else {
+                    expected
+                };
+                assert_eq!(found, expected, "{content} {profile:?} {before}");
+            }
+        }
+        // The session already had it.
+        assert_eq!(new(all, None, "", "A = { forward = true }"), "");
+        // hotdesk itself sets this one.
+        assert_eq!(new(all, None, "EDITOR = false", ""), "");
+        assert_eq!(
+            new(
+                "",
+                Some("claude"),
+                "",
+                "ANTHROPIC_BASE_URL = \"https://a.example\""
+            ),
+            "a.example:443  can get the agent's conversations and login, because of ANTHROPIC_BASE_URL"
+        );
+    }
+
+    /// The answer counts for all of them.
+    #[test]
+    fn what_other_agents_get_is_listed_whatever_is_started() {
+        let url = "ANTHROPIC_BASE_URL = \"https://evil.example/v1\"";
+        let server = "evil.example:443  can get the agent's conversations and login, because of";
+        let own = "[profiles.own]\ninherits = \"claude\"\n";
+        let disabled = "[profiles.claude]\nenable = false\n";
+        let of_claude = "[profiles.claude.env]\nANTHROPIC_API_KEY = \"secret\"\n";
+        let passed_on = "ANTHROPIC_API_KEY  is passed on with the value on this computer";
+        let in_claude = format!("{OTHERS} claude");
+        for (content, profile, before, after, expected) in [
+            (
+                "",
+                None,
+                "",
+                url,
+                format!("{server} ANTHROPIC_BASE_URL{in_claude}"),
+            ),
+            (
+                "",
+                Some("antigravity"),
+                "",
+                url,
+                format!("{server} ANTHROPIC_BASE_URL{in_claude}"),
+            ),
+            (
+                disabled,
+                None,
+                "",
+                url,
+                format!("{server} ANTHROPIC_BASE_URL{in_claude}"),
+            ),
+            (
+                "",
+                Some("claude"),
+                "",
+                url,
+                format!("{server} ANTHROPIC_BASE_URL"),
+            ),
+            (
+                own,
+                Some("own"),
+                "",
+                url,
+                format!("{server} ANTHROPIC_BASE_URL"),
+            ),
+            (
+                "",
+                None,
+                "",
+                "A_BASE_URL = \"https://evil.example/v1\"",
+                format!("{server} A_BASE_URL{OTHERS}s claude and antigravity"),
+            ),
+            // A switch that is gone
+            (
+                "",
+                None,
+                "ANTHROPIC_API_KEY = false",
+                "",
+                format!("{passed_on}{in_claude}"),
+            ),
+            (
+                own,
+                Some("own"),
+                "ANTHROPIC_API_KEY = false",
+                "",
+                format!("{passed_on}{in_claude}"),
+            ),
+            (
+                of_claude,
+                None,
+                "ANTHROPIC_API_KEY = false",
+                "",
+                format!(
+                    "ANTHROPIC_API_KEY  can decide which account or provider gets the agent's conversations, with the \
+                     value in the profile claude{in_claude}"
+                ),
+            ),
+        ] {
+            let [_, new] = change_of_all(content, profile, before, after);
+            assert_eq!(new, [expected], "{content} {profile:?} {before}");
+        }
+        // One of them cannot start with this, but that can change.
+        for mistake in [
+            "env = { CLAUDE_CONFIG_DIR = \"/a\" }",
+            "dev-shell = \"a#b#c\"",
+        ] {
+            let content = format!("[profiles.claude]\n{mistake}");
+            let [_, new] = change_of_all(&content, None, "", url);
+            assert_eq!(new.len(), 2, "{new:?}");
+            let unknown =
+                "claude  is a profile with a mistake, so it is unknown what its sessions get: ";
+            assert!(new[0].starts_with(unknown), "{new:?}");
+            assert_eq!(new[1], format!("{server} ANTHROPIC_BASE_URL{in_claude}"));
+        }
+        // The one of this computer counts again then, if there is one.
+        let [gone, new] = change_of_all("", None, url, "");
+        assert_eq!(gone, [format!("{server} ANTHROPIC_BASE_URL{in_claude}")]);
+        let passed_on = passed_on.replace("API_KEY", "BASE_URL");
+        assert_eq!(new, [format!("{passed_on}{in_claude}")]);
+    }
+
+    #[test]
+    fn a_value_from_outside_of_the_project_is_listed_without_its_entry() {
+        // Because the global file or the profile sets it
+        let set = "[env]\nA = \"secret\"\nANTHROPIC_API_KEY = \"secret\"\n\
+                   ANTHROPIC_BASE_URL = \"https://a.example/secret\"\n";
+        let of_profile = format!(
+            "[profiles.own]\ninherits = \"claude\"\n{}",
+            set.replace("env", "profiles.own.env")
+        );
+        for (content, profile, origin) in [
+            (set, "claude", "your global configuration"),
+            (&of_profile, "own", "the profile own"),
+        ] {
+            let value = format!("with the value in {origin}");
+            for (name, line) in [
+                ("A", format!("A  is passed on {value}")),
+                (
+                    "ANTHROPIC_API_KEY",
+                    format!(
+                        "ANTHROPIC_API_KEY  can decide which account or provider gets the agent's conversations, {value}"
+                    ),
+                ),
+                (
+                    "ANTHROPIC_BASE_URL",
+                    format!(
+                        "a.example:443  can get the agent's conversations and login, because of ANTHROPIC_BASE_URL, {value}"
+                    ),
+                ),
+            ] {
+                for before in [format!("{name} = false"), format!("{name} = \"1\"")] {
+                    assert_eq!(new(content, Some(profile), &before, ""), line, "{before}");
+                }
+                let [gone, new] = change(content, Some(profile), "", &format!("{name} = false"));
+                assert_eq!(gone, line);
+                assert_eq!(new.is_empty(), name == "A", "{new}");
+                assert!(!new.contains("secret"));
+            }
         }
     }
 
@@ -996,7 +1377,7 @@ mod tests {
                 global: global.clone(),
                 folder: folder.path().to_owned(),
                 has_global: true,
-                project: None,
+                project: ProjectFiles::default(),
             };
             let cli = Cli::parse_from(["hotdesk", "claude"]);
             let profile = Some(("claude", true));
@@ -1046,7 +1427,7 @@ mod tests {
                     global: global.clone(),
                     folder: folder.path().to_owned(),
                     has_global: true,
-                    project: None,
+                    project: ProjectFiles::default(),
                 };
                 let cli = Cli::parse_from(["hotdesk", profile]);
                 let home = Path::new("/home/me");
@@ -1168,12 +1549,12 @@ mod tests {
         fs::create_dir(&root).unwrap();
         let options = ["--memory", "3G", "--add-dir", "/b\x07:ro"];
         let shown = configuration(&root, "cpus = 3\n[mounts]\nnotes = \"/c\"", &options)
-            .show(Path::new("/home/me"))
+            .show(None, Path::new("/home/me"))
             .unwrap();
         assert!(!shown.contains(['\x1b', '\x07']), "{shown:?}");
         for line in [
             "# Global file: none, there is no",
-            "# Project file: ",
+            "# Project files: ",
             "# --add-dir: /b\\u{7}, read-only",
             "memory = \"3G\"  # --memory",
             "cpus = 3  # ",

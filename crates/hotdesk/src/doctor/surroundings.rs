@@ -88,7 +88,7 @@ pub fn check_network(profiles: &[(String, BuiltIn, Api)], report: &mut Report) {
     let other = other.flatten();
     let mut servers: Vec<(Address, Vec<&str>)> = Vec::new();
     for (profile, agent, api) in profiles {
-        let variable = server_variables(*agent);
+        let variable = server_variables(*agent).join(" or ");
         let address = match api {
             Api::Usual => other.clone().unwrap_or_else(|| usual_address(*agent)),
             Api::At(address) => address.clone(),

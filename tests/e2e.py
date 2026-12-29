@@ -228,7 +228,14 @@ def run(*arguments, stdin=b"", env=None, cwd=PROJECT):
 
 def start(*arguments, cache=CACHE, env=None, cwd=PROJECT, **options):
     """Starts hotdesk without a terminal and returns immediately."""
-    return popen([*HOTDESK, *arguments], env or environment(cache), cwd, **options)
+    env = env or environment(cache)
+    return popen([*HOTDESK, *accepting(env), *arguments], env, cwd, **options)
+
+
+def accepting(env):
+    """The option for a test that names a project file, because that is hardly ever about the question. The tests of the
+    question have their files in the project."""
+    return ("--accept-project-files",) if "HOTDESK_PROJECT_CONFIG" in env else ()
 
 
 def share_agents(arguments, env):
@@ -245,6 +252,11 @@ def share_agents(arguments, env):
             agents.symlink_to(AGENTS)
 
 
+# What hotdesk says at the first start in a project. Nearly every test has a new one.
+NEW_PROJECT = (
+    r"hotdesk: .* is new to hotdesk and has no project files\. "
+    r"Only your global configuration applies\.\n"
+)
 # What hotdesk says only because the computer is busy. That can happen in every test.
 SAVING = r"hotdesk: saving everything takes a moment\. Ctrl-C shows what is lost by quitting\n"
 BUSY = (
@@ -253,22 +265,29 @@ BUSY = (
     r"hotdesk: waiting for another hotdesk, which prepares the disk for new VMs\n",
     r"hotdesk: waiting for another hotdesk, which cleans up after earlier sessions\n",
 )
+# What no test expects
+USUAL = (NEW_PROJECT, *BUSY)
 
 
 class Process(subprocess.Popen):
-    """A hotdesk whose messages do not depend on how busy the computer is."""
+    """A hotdesk whose messages depend neither on how busy the computer is nor on earlier tests."""
 
     def communicate(self, *arguments, **options):
         stdout, stderr = super().communicate(*arguments, **options)
-        for message in BUSY:
+        for message in USUAL:
             # It says each of them only once.
             stderr = stderr and re.sub(message.encode(), b"", stderr, count=1)
         return stdout, stderr
 
+    def line(self):
+        """The next line, but not that the project is new."""
+        line = self.stderr.readline().decode()
+        return self.line() if re.fullmatch(NEW_PROJECT, line) else line
+
     def message(self):
         """The next line that does not depend on it."""
         while True:
-            line = self.stderr.readline().decode()
+            line = self.line()
             if not any(re.fullmatch(message, line) for message in BUSY):
                 return line
 
@@ -476,7 +495,8 @@ class Terminal:
                 fcntl.ioctl(
                     0, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0)
                 )
-                command = ["/bin/sh", "-c", self.SHELL, "sh", *HOTDESK, *arguments]
+                command = ["/bin/sh", "-c", self.SHELL, "sh", *HOTDESK]
+                command += [*accepting(env), *arguments]
                 os.chdir(cwd)
                 os.execve("/bin/sh", command, env)
             finally:
@@ -1012,7 +1032,7 @@ class FirstStart(Test):
     def test_interrupted(self):
         for number in signal.SIGTERM, signal.SIGKILL:
             process = start("shell", "-c", "true", cache=self.cache)
-            process.stderr.readline()
+            process.line()
             time.sleep(0.05)
             process.send_signal(number)
             process.communicate(timeout=TIMEOUT)
@@ -5988,7 +6008,7 @@ class ForcedExit(CacheTest):
                 else:
                     # This ends the session, and does not count.
                     process.send_signal(signal.SIGTERM)
-                self.assertRegex(process.stderr.readline().decode(), SAVING)
+                self.assertRegex(process.line(), SAVING)
                 # Once for longer than the second in which no signal counts
                 repeated = 20 if has_ended else 5
                 loss = "stay as they were"
@@ -6004,7 +6024,7 @@ class ForcedExit(CacheTest):
         process.stdin.write(b"\n")
         process.stdin.flush()
         doing = "saving the caches and the Docker images"
-        self.assertRegex(process.stderr.readline().decode(), SAVING)
+        self.assertRegex(process.line(), SAVING)
         self.interrupt(process, doing, "stay as they were")
         self.assertIn("are not saved: a further signal", self.force(process))
         output = self.use(f"{images}; cat rust/target/file")
@@ -6030,7 +6050,7 @@ class ForcedExit(CacheTest):
         process.stdin.write(b"\n")
         process.stdin.flush()
         doing = "saving what Nix has built"
-        self.assertRegex(process.stderr.readline().decode(), SAVING)
+        self.assertRegex(process.line(), SAVING)
         self.interrupt(process, doing, "the caches of this session are lost")
         self.assertIn("Nix has to build again", self.force(process))
         self.assertEqual(self.use("cat rust/target/file"), "old\n")
@@ -6046,7 +6066,7 @@ class ForcedExit(CacheTest):
         process = self.start(script)
         process.stdin.write(b"\n")
         process.stdin.flush()
-        self.assertRegex(process.stderr.readline().decode(), SAVING)
+        self.assertRegex(process.line(), SAVING)
         doing = "making sure that your folders contain everything"
         self.interrupt(process, doing, loss)
         process.send_signal(signal.SIGINT)
@@ -6079,7 +6099,7 @@ class ForcedExit(CacheTest):
                 os.write(writer, b"x")
         os.set_blocking(writer, True)
         process = subprocess.Popen(
-            [*HOTDESK, "shell", "-ec", self.HANG],
+            [*HOTDESK, "--accept-project-files", "shell", "-ec", self.HANG],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=writer,
@@ -6118,7 +6138,7 @@ class ForcedExit(CacheTest):
                 begin = time.monotonic()
                 process.stdin.write(b"\n")
                 process.stdin.flush()
-                self.assertRegex(process.stderr.readline().decode(), SAVING)
+                self.assertRegex(process.line(), SAVING)
                 if case == "forced":
                     self.interrupt(process, "saving the caches", "stay as they were")
                     process.send_signal(signal.SIGINT)
@@ -6211,20 +6231,24 @@ class CacheLimits(CacheTest):
                 self.assertIn(b"the cache 'a'", result.stderr)
                 self.assertIn(b"/home/agent/.claude", result.stderr)
 
-    def test_the_file_has_to_be_out_of_reach(self):
+    def test_the_global_file_has_to_be_out_of_reach(self):
+        """Nobody is asked about a change of it."""
         tree = self.worktree(self.main, "tree")
-        original = self.file
+
+        def refuse(message, file, cwd=self.main):
+            env = environment(HOTDESK_CONFIG=file)
+            self.assert_refused(message, cwd=cwd, env=env)
+
         for folder in self.main, self.main / ".git", tree:
-            self.file = folder / "hotdesk.toml"
-            self.file.write_text(self.TWO)
+            file = folder / "config.toml"
+            file.write_text(self.TWO)
             for cwd in self.main, tree:
                 with self.subTest(folder=folder.name, cwd=cwd.name):
-                    self.refuse("an agent could change it", cwd=cwd)
-        self.file = original
-        self.file.unlink()
-        self.refuse("which does not exist")
-        self.file.symlink_to(tree / "hotdesk.toml")
-        self.refuse("an agent could change it")
+                    refuse("an agent could change it", file, cwd)
+        link = self.root / "config.toml"
+        refuse("which does not exist", link)
+        link.symlink_to(tree / "config.toml")
+        refuse("an agent could change it", link)
 
     def test_links_and_files_are_refused(self):
         (self.main / "rust").symlink_to(self.root)
@@ -6960,7 +6984,7 @@ class DevShells(DevShellTest):
         process = start(
             *("shell", "-c", "echo ready; read -r _"), cwd=self.project, env=env
         )
-        self.assertIn(self.PREPARING, process.stderr.readline().decode())
+        self.assertIn(self.PREPARING, process.line())
         cache = Path(env["HOTDESK_CACHE_DIR"])
         wait_until(lambda: runs(cache), "no VM")
         result = run("list", env=env)
@@ -7438,6 +7462,82 @@ class DevShellCache(DevShellTest):
         plain = self.folder("plain")
         self.assertEqual(self.use("echo ok", cwd=plain), ("ok\n", False))
         self.assertEqual((self.kept(), work.exists()), ([], False))
+
+
+class AcceptedFiles(ProjectTest):
+    """An agent suggests a configuration, and the user decides at the next start. configuration.py has the rest."""
+
+    QUESTION = "Use this configuration? [y/N]"
+
+    def setUp(self):
+        super().setUp()
+        self.main = self.repository()
+        self.home = self.folder("home")
+        self.notes = self.folder("notes")
+        (self.notes / "file").write_text("a note\n")
+
+    def start(self, script, answer=None, cwd=None):
+        """Runs a script in a VM, and returns what the terminal shows."""
+        with Terminal(
+            *("shell", "-ec", script),
+            rows=60,
+            columns=300,
+            cwd=cwd or self.main,
+            HOME=self.home,
+        ) as terminal:
+            if answer:
+                terminal.expect(self.QUESTION)
+                terminal.send(answer)
+            terminal.wait_for(lambda: "settings same]" in terminal.text(), "no end")
+            text = terminal.text()
+            self.assertEqual(self.QUESTION in text, answer is not None, text)
+            return text
+
+    def test_an_agent_suggests_and_the_user_decides(self):
+        shown = 'echo "A is ${A-missing}"; cat ../notes/file || true'
+        suggestion = '[env]\nA = "1"\n[mounts]\nnotes = "../notes"\n'
+        suggest = f"printf %s {shlex.quote(suggestion)} > hotdesk.toml"
+        text = self.start(f"{suggest}; {shown}")
+        self.assertIn("is new to hotdesk and has no project files", text)
+        # Nothing changes for the session itself.
+        self.assertIn("A is missing", text)
+        self.assertNotIn("a note", text)
+
+        text = self.start(shown, answer="\n")
+        self.assertIn("which it did not have", text)
+        self.assertIn("no session was started", text)
+        self.assertNotIn("A is", text)
+        text = self.start(shown, answer="y\n")
+        self.assertIn("A is 1\na note\n[exit 0", text)
+        self.assertIn("A is 1\na note\n[exit 0", self.start(shown))
+        result = run(
+            *("shell", "-c", shown), cwd=self.main, env=environment(HOME=self.home)
+        )
+        self.assertEqual((result.stdout, result.stderr), (b"A is 1\na note\n", b""))
+
+    def test_an_agent_cannot_get_back_what_was_switched_off(self):
+        global_file = self.home / ".config/hotdesk/config.toml"
+        global_file.parent.mkdir(parents=True)
+        global_file.write_text(f'[mounts]\nnotes = "{quoted(self.notes)}"\n')
+        local = self.main / "hotdesk.local.toml"
+        local.write_text("[mounts]\nnotes = false\n")
+        look = f"cat {shlex.quote(str(self.notes / 'file'))} || echo nothing"
+        self.assertIn("nothing\n[exit 0", self.start(look, answer="y\n"))
+        text = self.start(f"rm hotdesk.local.toml; {look}")
+        self.assertIn("nothing\n[exit 0", text)
+        text = self.start(look, answer="n\n")
+        self.assertIn("  - notes = false", text)
+        self.assertNotIn("a note", text)
+
+    def test_another_worktree_takes_over_the_answer(self):
+        (self.main / "hotdesk.toml").write_text('[env]\nA = "1"\n')
+        self.git("add", "hotdesk.toml", cwd=self.main)
+        self.git("commit", "-qm", "configuration", cwd=self.main)
+        self.start("true", answer="y\n")
+        tree = self.worktree(self.main, "tree")
+        text = self.start('echo "A is $A"', cwd=tree)
+        self.assertIn("using the configuration that you accepted in", text)
+        self.assertIn("A is 1\n[exit 0", text)
 
 
 class ConfigurationTest(ProjectTest):
@@ -8273,6 +8373,34 @@ class Doctor(ConfigurationTest):
         self.assertEqual(with_login(found), logins | {"claude"})
         self.assertEqual(found["problem"], [])
 
+    def test_a_server_that_only_the_project_names(self):
+        (self.home / ".claude").mkdir()
+        # Too long for a name, so nobody is asked for it. Every attempt to connect leads to a warning.
+        server = "x" * 64
+        (self.main / "hotdesk.toml").write_text(
+            f'[env]\nANTHROPIC_BASE_URL = "https://{server}"\n'
+        )
+        # Without HOTDESK_PROJECT_CONFIG, because "run" accepts such a file.
+        env = environment(
+            HOME=self.home,
+            HOTDESK_CACHE_DIR=self.root / "cache",
+            HOTDESK_STATE_DIR=self.root / "state",
+            HOTDESK_DOCTOR_SERVER=self.url(self.server),
+        )
+        found = self.doctor("doctor", status=0, env=env)
+        self.expect(
+            sorted(found["info"]),
+            "network: the server of the profile claude was not checked, because it is from project files",
+            "project files: not accepted yet",
+        )
+        self.assertEqual(found["warning"], [])
+        self.assertFalse([ok for ok in found["ok"] if ok.startswith("network")])
+        # The user accepts them for this once.
+        found = self.doctor("--accept-project-files", "doctor", status=0, env=env)
+        self.expect(
+            found["warning"], f"{server}:443 (profile claude) cannot be reached"
+        )
+
     def test_the_network(self):
         (self.home / ".claude").mkdir()
         closed = socket.create_server(("127.0.0.1", 0))
@@ -8367,7 +8495,12 @@ class Doctor(ConfigurationTest):
             "profile two: cannot use the folder with Claude's state",
         )
         self.expect(found["warning"], "profile one: the folder ~/one")
-        self.expect(found["info"], "profile one: does not", "profile two: does not")
+        self.expect(
+            found["info"],
+            "project files: not accepted yet",
+            "profile one: does not",
+            "profile two: does not",
+        )
         self.assertEqual(self.summary, "10 problems, 1 warning")
         shown = str(found)
         self.assertNotIn("sk-the-secret", shown)
@@ -8439,7 +8572,7 @@ class Doctor(ConfigurationTest):
     def test_an_agent_must_not_reach_the_files(self):
         file = self.main / "hotdesk.toml"
         file.write_text("")
-        found = self.doctor("doctor", status=1, HOTDESK_PROJECT_CONFIG=file)
+        found = self.doctor("doctor", status=1, HOTDESK_CONFIG=file)
         self.expect(found["problem"], "an agent could change it")
 
         (self.home / ".claude").mkdir()
@@ -9538,6 +9671,32 @@ class DockerInDevShell(DevShellTest):
 
 
 class ConfiguredDevShell(DevShellTest):
+    def test_a_project_brings_a_version_of_its_dev_shell(self):
+        flake = self.project / "flake.nix"
+        flake.write_text(self.FLAKE.replace("ci =", '"project/repo1" ='))
+        self.git("add", ".", cwd=self.project)
+        self.git("commit", "-qm", "shell", cwd=self.project)
+        self.git("tag", "v1", cwd=self.project)
+        (self.project / "version").write_text("2")
+        (self.project / "sub").mkdir()
+        file = self.project / "hotdesk.toml"
+        script = 'echo "$NAME $(tool)"'
+        # Relative to the file, and not to the current folder
+        for choice, version in (
+            (".?ref=v1#project/repo1", 1),
+            (".#project/repo1", 2),
+            ("?ref=v1#project/repo1", 1),
+        ):
+            file.write_text(f"dev-shell = {json.dumps(choice)}")
+            result = run(
+                *("--accept-project-files", "shell", "-ec", script),
+                cwd=self.project / "sub",
+                env=self.environment(),
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            output = result.stdout.decode()
+            self.assertEqual(output, f"ci version {version}\n", choice)
+
     def test_only_the_session_gets_what_the_file_says(self):
         look = """
             grep virtiofs /proc/mounts; ls /dev /run | grep -xE 'kvm|rosetta' || true; ls /srv
@@ -9797,7 +9956,7 @@ class Sessions(SessionTest):
         self.assertEqual(process.stdout.readline(), b"ready\n")
         process.stdin.write(b"\n")
         process.stdin.flush()
-        self.assertRegex(process.stderr.readline().decode(), SAVING)
+        self.assertRegex(process.line(), SAVING)
         self.assertEqual(self.list(), [["main", str(self.main), "shell"]])
         self.assertEqual(self.sessions_in_doctor(), [])
         process.kill()
@@ -10426,7 +10585,7 @@ class Exec(SessionTest):
                     lambda: list(self.cache.glob("runs/*/session.json")), "no session"
                 )
                 process = start("exec", "echo", "hi", cwd=self.main, env=env)
-                self.assertEqual(process.stderr.readline().decode(), self.WAITING)
+                self.assertEqual(process.line(), self.WAITING)
                 if is_stopped:
                     session.terminate()
                 output, errors = process.communicate(timeout=TIMEOUT)
@@ -10451,7 +10610,7 @@ class Exec(SessionTest):
         # It does not wait for the caches.
         _, errors = process.communicate(timeout=TIMEOUT)
         self.assertEqual(errors.decode(), f"{self.ENDED}\n")
-        self.assertRegex(session.stderr.readline().decode(), SAVING)
+        self.assertRegex(session.line(), SAVING)
         self.assertEqual(
             self.refused("true"), "hotdesk: the session 'main' is already ending\n"
         )
@@ -10492,7 +10651,7 @@ class Ports(SessionTest):
         process = start(
             "forward", *arguments, cwd=cwd or self.main, env=self.variables()
         )
-        return process, process.stderr.readline().decode()
+        return process, process.line()
 
     def refused(self, *arguments, cwd=None):
         """What the command says that does not succeed."""
@@ -10945,7 +11104,7 @@ class PortsWithServers(ServerTest):
         command = start(
             "forward", f"{chosen}:{port}", cwd=self.main, env=self.variables()
         )
-        self.assertIn(f"localhost:{chosen}", command.stderr.readline().decode())
+        self.assertIn(f"localhost:{chosen}", command.line())
 
         def download(host):
             client = self.connect(host)
@@ -11582,7 +11741,7 @@ END
 
         def forward(*arguments):
             command = start("forward", *arguments, str(port), env=self.variables())
-            return command, command.stderr.readline().decode()
+            return command, command.line()
 
         command, text = forward("--exclusive", "--vm", "first")
         self.assertEqual(
@@ -11619,7 +11778,7 @@ END
 
         def forward(name):
             command = start("forward", "--vm", name, str(port), env=self.variables())
-            return command, command.stderr.readline().decode()
+            return command, command.line()
 
         command, _ = forward("first")
         other, text = forward("second")

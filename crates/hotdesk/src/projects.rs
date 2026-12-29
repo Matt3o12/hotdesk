@@ -8,6 +8,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
+use hotdesk_accepted::{Accepted, Answer};
 use hotdesk_config::Limits;
 use hotdesk_dev_shell::Choice;
 use hotdesk_folders::{Folders, real};
@@ -16,6 +17,7 @@ use hotdesk_projects::{Answers, Groups, Project, Reason, Verdict, verdict};
 use hotdesk_repository::{Git, Repository};
 
 use crate::{
+    accept::accepted,
     cli::ProjectsAction,
     configuration::{Configuration, GroupFolders},
     question::with_terminal,
@@ -33,6 +35,11 @@ pub fn identity(folder: &Path, home: &Path) -> Result<PathBuf> {
 /// Whether this folder, which must be free of links, is a project itself, and not only a part of one.
 pub fn is_root(folder: &Path, home: &Path) -> bool {
     root(folder, home) == folder
+}
+
+/// Whether this folder exists and is a worktree of the repository, which has the path of its main worktree.
+pub fn is_worktree(folder: &Path, repository: &Path, home: &Path) -> bool {
+    is_root(folder, home) && identity(folder, home).is_ok_and(|other| other == repository)
 }
 
 /// The folder must be free of links.
@@ -374,11 +381,18 @@ pub fn command(action: Option<&ProjectsAction>, settings: &Settings) -> Result<(
             // Also if it does not exist any more
             let folder = absolute(folder.as_deref())?;
             let project = root(&folder, &settings.home);
+            if project != folder && forget_lost(&folder, settings)? {
+                return Ok(());
+            }
+            let has_accepted = forget_accepted(&folder, settings)?;
             for folder in [&folder, project] {
                 if answers(settings).forget(folder)? {
                     notice(format!("forgot the answer for {}", folder.display()));
                     return Ok(());
                 }
+            }
+            if has_accepted {
+                return Ok(());
             }
             refuse_assigned(&groups, project, &assigned.file)?;
             bail!(
@@ -386,8 +400,48 @@ pub fn command(action: Option<&ProjectsAction>, settings: &Settings) -> Result<(
                 project.display()
             );
         }
-        Some(ProjectsAction::Cleanup(how)) => cleanup(&answers(settings), how.dry),
+        Some(ProjectsAction::Cleanup(how)) => cleanup(settings, how.dry),
     }
+}
+
+/// Forgets everything about a folder that was a project itself when the user gave an answer for it, and is only a part of
+/// another one now. The answers for that one stay. Returns whether it was such a folder.
+fn forget_lost(folder: &Path, settings: &Settings) -> Result<bool> {
+    let deleted = accepted(&settings.state).delete(&[folder], |_, _| false)?;
+    if deleted.is_empty() {
+        return Ok(false);
+    }
+    answers(settings).forget(folder)?;
+    notice(format!(
+        "forgot the answers for {}, which is a part of {} now",
+        folder.display(),
+        root(folder, &settings.home).display()
+    ));
+    Ok(true)
+}
+
+/// Forgets which project files the user has accepted in any worktree of the repository, also in one that did not seem to
+/// belong to it at that time. Returns whether there were some.
+fn forget_accepted(folder: &Path, settings: &Settings) -> Result<bool> {
+    let accepted = accepted(&settings.state);
+    let root = root(folder, &settings.home);
+    // With damaged files of Git, nobody can say which repository it is. The answer of the folder still has to go.
+    let repository = identity(folder, &settings.home).unwrap_or_else(|_| root.to_owned());
+    let is_wanted = |other: &Path, answer: &Answer| {
+        // A worktree that is gone does not say any more to which repository it belonged.
+        answer.repository.as_deref().map(Path::new) == Some(&repository)
+            || is_worktree(other, &repository, &settings.home)
+    };
+    // Those of the folders themselves also if they are damaged
+    let deleted = accepted.delete(&[folder, root, &repository], is_wanted)?;
+    let has_accepted = !deleted.is_empty();
+    if has_accepted {
+        notice(format!(
+            "forgot which project files you have accepted for {}",
+            repository.display()
+        ));
+    }
+    Ok(has_accepted)
 }
 
 fn absolute(folder: Option<&Path>) -> Result<PathBuf> {
@@ -464,15 +518,28 @@ fn gone(answers: &Answers) -> Result<BTreeMap<PathBuf, String>> {
     Ok(answers.filter(|(folder, _)| is_gone(folder)).collect())
 }
 
+/// The folders that are gone and whose project files the user has accepted
+fn gone_files(accepted: &Accepted) -> Result<Vec<PathBuf>> {
+    let folders = accepted.all()?.into_iter().map(|(folder, _)| folder);
+    Ok(folders.filter(|folder| is_gone(folder)).collect())
+}
+
 /// How many answers the command for cleaning up would remove.
 pub fn count_gone(settings: &Settings) -> Result<usize> {
-    Ok(gone(&answers(settings))?.len())
+    let accepted = gone_files(&accepted(&settings.state))?;
+    Ok(gone(&answers(settings))?.len() + accepted.len())
 }
 
 /// Removes the answers for folders that are gone, or only shows them.
-fn cleanup(answers: &Answers, is_dry: bool) -> Result<()> {
-    let gone = gone(answers)?;
-    if gone.is_empty() {
+fn cleanup(settings: &Settings, is_dry: bool) -> Result<()> {
+    let (answers, accepted) = (answers(settings), accepted(&settings.state));
+    let gone = gone(&answers)?;
+    let gone_files = if is_dry {
+        gone_files(&accepted)?
+    } else {
+        accepted.delete(&[], |folder, _| is_gone(folder))?
+    };
+    if gone.is_empty() && gone_files.is_empty() {
         notice("there is no answer for a folder that no longer exists");
         return Ok(());
     }
@@ -482,6 +549,10 @@ fn cleanup(answers: &Answers, is_dry: bool) -> Result<()> {
         }
         let folder = printable(&folder.display().to_string());
         writeln!(stdout(), "{group}  {folder}")?;
+    }
+    for folder in &gone_files {
+        let folder = printable(&folder.display().to_string());
+        writeln!(stdout(), "project files  {folder}")?;
     }
     notice(if is_dry {
         "nothing was removed. '--force' removes these answers"

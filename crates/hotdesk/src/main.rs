@@ -1,3 +1,4 @@
+mod accept;
 mod agent;
 mod backend;
 mod caches;
@@ -14,6 +15,7 @@ mod inherited;
 mod inputs;
 mod list;
 mod owners;
+mod project_files;
 mod projects;
 mod question;
 mod sessions;
@@ -86,7 +88,17 @@ fn start(cli: &Cli) -> Result<Outcome> {
         Task::Config => {
             let home = settings::home()?;
             let configuration = Configuration::load(cli, &home)?;
-            stdout().write_all(configuration.show(&home)?.as_bytes())?;
+            let described = accept::Described::new(configuration.project(), &home);
+            // The settings are still worth seeing.
+            let accepted = described.map_or_else(
+                |error| {
+                    notice(format!("{error:#}"));
+                    None
+                },
+                |described| described.text,
+            );
+            let shown = configuration.show(accepted.as_deref(), &home)?;
+            stdout().write_all(shown.as_bytes())?;
         }
         Task::Cache(action) => caches::command(action, &Settings::from_environment()?)?,
         Task::State(action) => states::command(action, &Settings::from_environment()?)?,
@@ -112,7 +124,7 @@ fn start(cli: &Cli) -> Result<Outcome> {
 
 /// Runs a command in a VM.
 fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
-    let configuration = Configuration::load(cli, &settings.home)?;
+    let configuration = accepted_configuration(cli, settings)?;
     let config = &configuration.config;
     let (is_agent, command) = agent::command(configuration.built_in, program);
     let folders = folders(&configuration, &configuration.added, true, settings)?;
@@ -218,6 +230,18 @@ fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
         // Another hotdesk has cleaned up at the wrong moment.
         wish.refresh = false;
     }
+}
+
+/// Asks the user about the files of the project if they are new. No setting in them has any effect before that.
+fn accepted_configuration(cli: &Cli, settings: &Settings) -> Result<Configuration> {
+    let home = &settings.home;
+    let configuration = Configuration::load(cli, home)?;
+    // Nothing would be remembered for a folder in which no session starts anyway.
+    let current = env::current_dir().context("cannot use the current folder")?;
+    hotdesk_folders::check_current(&current, home)?;
+    let is_accepted = cli.accept_project_files;
+    accept::check(&configuration, is_accepted, &settings.state, home)?;
+    Ok(configuration)
 }
 
 /// Deletes what later sessions of this project do not need.

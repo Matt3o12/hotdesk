@@ -1,6 +1,7 @@
 //! Everything that a session gets from the host.
 
 use std::{
+    collections::BTreeSet,
     env,
     ffi::OsString,
     fmt::Write,
@@ -10,7 +11,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use hotdesk_config::{BuiltIn, Config, Instructions};
+use hotdesk_config::{BuiltIn, Config, Entries, Instructions, Variable};
 use hotdesk_folders::Folders;
 use hotdesk_rules::{Plan, Rule};
 use hotdesk_state_files::{Kept, Programs};
@@ -23,7 +24,7 @@ use crate::{
     caches,
     files::{Files, Reader},
     settings::Settings,
-    state::{AgentState, CLAIMS, Located, Login, Section, decides, places},
+    state::{AgentState, CLAIMS, Located, Login, Section, decides, forwarded, places},
     trust::Trust,
 };
 
@@ -271,12 +272,7 @@ fn agent(
     if kept == Kept::WithUser {
         visible.push(folder.clone());
     }
-    let environment = if *uses_host {
-        variables.environment.clone()
-    } else {
-        variables.exact().collect()
-    };
-    let environment = environment.into_iter();
+    let environment = environment(variables, *uses_host).into_iter();
     let home = fs::canonicalize(&settings.home).unwrap_or_else(|_| settings.home.clone());
     // An image from somewhere else may not have this list.
     let mut of_image = fs::read_to_string(settings.image.join("programs")).unwrap_or_default();
@@ -314,6 +310,43 @@ fn agent(
     };
     section.warnings.extend(warnings);
     Ok(section)
+}
+
+/// The variables in which the agent looks for its own
+fn environment(variables: &Found, uses_host: bool) -> Vec<(OsString, OsString)> {
+    if uses_host {
+        variables.environment.clone()
+    } else {
+        variables.exact().collect()
+    }
+}
+
+/// Which of these variables a session gets from the host if they are set there, because an entry, a pattern or the agent
+/// passes them on. `agent` is the one of the profile, and whether it uses the environment of the host. This decides in the
+/// same way as [`Inputs::plan`], but reads nothing. An exact name can be in here that the rules of the agent replace.
+pub fn from_host(
+    env: &Entries<Variable>,
+    agent: Option<(BuiltIn, bool)>,
+    names: &BTreeSet<&str>,
+) -> Result<Vec<String>> {
+    // Stands for every value of the host.
+    const VALUE: &str = "from the host";
+    let host = names.iter().map(|name| (name.into(), VALUE.into()));
+    let found = Wanted::new(env, CLAIMS)?.find(host, &|_, _| Ok(Vec::new()))?;
+    let own = agent.map(|(agent, uses_host)| forwarded(agent, environment(&found, uses_host)));
+    let own = own.into_iter().flatten();
+    let own = own.map(|(name, value)| Rule::Variable(name, value));
+    let combined = found.combine(own.chain(terminal()).collect());
+    let has_value = |name: &str| {
+        let setting = env.0.get(name).and_then(|setting| setting.value.0.as_ref());
+        matches!(setting, Some(Variable::Value(_) | Variable::File(_)))
+    };
+    let variables = combined.rules.into_iter().filter_map(|rule| match rule {
+        Rule::Variable(name, value) if value == VALUE && !has_value(&name) => Some(name),
+        _ => None,
+    });
+    let variables: BTreeSet<_> = variables.collect();
+    Ok(variables.into_iter().collect())
 }
 
 /// Longer ones would be a mistake. An agent reads them in every conversation.

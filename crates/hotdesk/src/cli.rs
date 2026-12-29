@@ -96,6 +96,10 @@ pub struct Cli {
     #[arg(long)]
     pub docker: bool,
 
+    /// Accept the settings in hotdesk.toml and hotdesk.local.toml for this session, without a question. For scripts
+    #[arg(long)]
+    pub accept_project_files: bool,
+
     // Everything from the first word on is kept as it is, including options and "--".
     #[command(subcommand)]
     start: Start,
@@ -283,7 +287,8 @@ pub enum ProjectsAction {
         #[arg(value_hint = ValueHint::DirPath)]
         folder: Option<PathBuf>,
     },
-    /// Forget to which group a project belongs. hotdesk asks again when it has to know
+    /// Forget to which group a project belongs, and which project files you have accepted in all of its worktrees. hotdesk
+    /// asks again when it has to know
     Forget {
         /// A folder in the project [default: the current one]
         #[arg(value_hint = ValueHint::DirPath)]
