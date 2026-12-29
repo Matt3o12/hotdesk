@@ -80,6 +80,10 @@ const TRIES: [Duration; 5] = [
 /// 100 ms if a client has only just connected and says nothing yet. It only takes longer if the other session hangs.
 const MAX_HANDING_OVER: Duration = Duration::from_millis(300);
 
+/// How long to wait for ports that are just being closed. Closing one takes not much longer than handing over, and
+/// whoever has asked does not wait for long either.
+const MAX_CLOSING: Duration = Duration::from_secs(1);
+
 const STACK: usize = 256 << 10;
 
 /// Opens a new connection to `hotdesk-bridge` in the VM.
@@ -131,11 +135,18 @@ struct Inner {
     connect: Box<Connect>,
     tunnels: Tunnels,
     others: Box<dyn Others>,
-    open: Mutex<Vec<Weak<Port>>>,
+    open: Mutex<Vec<Entry>>,
     places: Arc<Places>,
     waiting: Arc<Waiting>,
     /// The ports of the host that this session has had
     had: Mutex<BTreeSet<u16>>,
+}
+
+/// A port that is open, or was
+struct Entry {
+    port: Weak<Port>,
+    /// Is there until the port of the host is free again, so a bit longer than the port.
+    sockets: Weak<()>,
 }
 
 /// A port of the VM that is available on the host. When the last copy is dropped, it is closed, and with it all of its
@@ -152,6 +163,8 @@ pub struct Port {
     /// Dropping it ends the thread.
     stop: Mutex<Option<OwnedFd>>,
     thread: Option<JoinHandle<()>>,
+    /// Says that the sockets are closed, so it has to be dropped after them, as the last one.
+    _sockets: Arc<()>,
 }
 
 /// Whether the name of the session leads to a port of the VM under the same number
@@ -247,13 +260,13 @@ impl Ports {
         }
         // This can take a moment, and the others can ask us at the same time. They keep their names there.
         let before = (!exclusive).then(|| self.0.get_back(host.unwrap_or(vm)));
-        let mut open = self.0.lock();
-        if let Some(port) = open.iter().filter_map(Weak::upgrade).find(fits) {
+        let mut open = self.0.lock_settled();
+        if let Some(port) = open.iter().filter_map(Entry::port).find(fits) {
             return check(port);
         }
         // Somebody else can have opened that one for another port of the VM in the meantime.
         let is_open = |number| {
-            let mut ports = open.iter().filter_map(Weak::upgrade);
+            let mut ports = open.iter().filter_map(Entry::port);
             ports.any(|port| port.host == number)
         };
         let before = before.flatten().filter(|place| !is_open(place.port));
@@ -277,7 +290,7 @@ impl Ports {
 
     /// Breaks off all connections, and waits a short time until the clients know it. Call this before the process ends.
     pub fn end(&self) {
-        let ports = self.list();
+        let ports = self.0.ports();
         for port in &ports {
             port.stop();
         }
@@ -289,9 +302,11 @@ impl Ports {
         wait_until_closed(&clients);
     }
 
-    /// Sorted by their number in the VM
+    /// Sorted by their number in the VM. The ports of the host that are not in it are free again.
     pub fn list(&self) -> Vec<Arc<Port>> {
-        let mut ports = self.0.ports();
+        let open = self.0.lock_settled();
+        let mut ports: Vec<_> = open.iter().filter_map(Entry::port).collect();
+        drop(open);
         ports.sort_by_key(|port| (port.vm, port.host));
         ports
     }
@@ -335,12 +350,26 @@ impl Ports {
 }
 
 impl Inner {
-    fn lock(&self) -> MutexGuard<'_, Vec<Weak<Port>>> {
+    fn lock(&self) -> MutexGuard<'_, Vec<Entry>> {
         self.open.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The same, but waits a short time if ports are just being closed.
+    fn lock_settled(&self) -> MutexGuard<'_, Vec<Entry>> {
+        let start = Instant::now();
+        loop {
+            let open = self.lock();
+            if start.elapsed() > MAX_CLOSING || !open.iter().any(Entry::is_closing) {
+                return open;
+            }
+            // Closing may need the lock.
+            drop(open);
+            sleep(Duration::from_millis(1));
+        }
+    }
+
     fn ports(&self) -> Vec<Arc<Port>> {
-        self.lock().iter().filter_map(Weak::upgrade).collect()
+        self.lock().iter().filter_map(Entry::port).collect()
     }
 
     /// Waits a short time for connections that may belong to another session. Before this, their port must be stopped.
@@ -378,7 +407,7 @@ impl Inner {
         self: &Arc<Self>,
         Wanted { vm, exclusive }: Wanted,
         place: Place,
-        open: &mut Vec<Weak<Port>>,
+        open: &mut Vec<Entry>,
     ) -> Result<Arc<Port>> {
         let (stop, owner) = end().context("cannot open a port")?;
         let host = place.port;
@@ -403,6 +432,7 @@ impl Inner {
             .stack_size(STACK)
             .spawn(move || accepting.run(&theirs.listeners, &theirs.owner, exclusive))
             .context("cannot start a thread for a port")?;
+        let sockets = Arc::new(());
         let port = Arc::new(Port {
             vm,
             host,
@@ -413,13 +443,17 @@ impl Inner {
             names: Mutex::new(Names::No),
             stop: Mutex::new(Some(stop)),
             thread: Some(thread),
+            _sockets: Arc::clone(&sockets),
         });
         self.join(&port);
         if !exclusive {
             self.had().insert(host);
         }
-        open.retain(|port| port.strong_count() > 0);
-        open.push(Arc::downgrade(&port));
+        open.retain(|entry| entry.sockets.strong_count() > 0);
+        open.push(Entry {
+            port: Arc::downgrade(&port),
+            sockets: Arc::downgrade(&sockets),
+        });
         Ok(port)
     }
 
@@ -449,6 +483,17 @@ impl Inner {
         if thread.is_err() {
             *names = Names::No;
         }
+    }
+}
+
+impl Entry {
+    fn port(&self) -> Option<Arc<Port>> {
+        self.port.upgrade()
+    }
+
+    fn is_closing(&self) -> bool {
+        // In this order, because the sockets are gone last.
+        self.port.strong_count() == 0 && self.sockets.strong_count() > 0
     }
 }
 
@@ -758,6 +803,33 @@ mod tests {
         let port = ports.open(shared(3000), Some(free())).unwrap();
         ports.end();
         assert!(!port.stop());
+    }
+
+    #[test]
+    fn a_port_that_is_not_in_the_list_is_free() {
+        let (ports, _ended) = ports();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = Arc::new(TcpStream::connect(listener.local_addr().unwrap()).unwrap());
+        // It stays on its way, so closing a port takes as long as possible.
+        let _ticket = ports.0.waiting.enter(&client);
+        let host = free();
+        let open = || ports.open(shared(host), None).unwrap();
+        let close = |port: Arc<Port>| {
+            let weak = Arc::downgrade(&port);
+            let thread = spawn(move || drop(port));
+            while weak.strong_count() > 0 {
+                sleep(Duration::from_millis(1));
+            }
+            thread
+        };
+        let first = close(open());
+        assert_eq!(list(&ports), []);
+        assert!(TcpStream::connect(("127.0.0.1", host)).is_err());
+        first.join().unwrap();
+        // Whoever wants it again at this moment does not get the next one.
+        let second = close(open());
+        assert_eq!(open().host, host);
+        second.join().unwrap();
     }
 
     /// The program sends without an end.
