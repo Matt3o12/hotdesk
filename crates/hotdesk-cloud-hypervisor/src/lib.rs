@@ -147,6 +147,11 @@ impl Backend for CloudHypervisor {
     }
 
     fn check_translator(&self) -> Result<()> {
+        if cfg!(target_arch = "x86_64") {
+            bail!(
+                "only Macs with an Apple processor have Rosetta. This computer runs programs for x86_64 without it"
+            )
+        }
         bail!("only Macs with an Apple processor have Rosetta, and this is another system")
     }
 
