@@ -5758,6 +5758,48 @@ class CacheKeys(CacheTest):
         output = self.use(f"{script}touch ~/another/new", other)
         self.assertEqual(output, "linked\nlinked\n")
 
+    def test_a_profile_has_its_own(self):
+        """Another profile does not get it, also if one inherits from the other. Neither does a shell without one."""
+        names = [f"{name}-{self.root.stat().st_ino}" for name in ("one", "two")]
+        config = self.root / "global.toml"
+        config.write_text(f"""
+            [caches]
+            shared = {{ path = "~/shared", key = ":profile" }}
+            [profiles.{names[0]}]
+            inherits = "claude"
+            state = "state"
+            [profiles.{names[1]}]
+            inherits = "{names[0]}"
+        """)
+        (self.root / "state").mkdir()
+        other = self.repository("other")
+
+        def use(name, script, cwd):
+            options = ("--profile", name) if name else ()
+            result = run(
+                *(*options, "shell", "-ec", script),
+                env=environment(HOTDESK_CONFIG=config),
+                cwd=cwd,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout.decode()
+
+        run("cache", "delete", "--profile", "shell", env=environment())
+        for name in *names, None:
+            self.assertEqual(use(name, "ls ~/shared", self.main), "")
+            use(name, f"echo {name} > ~/shared/file", self.main)
+        for name in *names, None:
+            self.assertEqual(use(name, "cat ~/shared/file", other), f"{name}\n")
+
+        self.cache("delete", "--profile", names[0])
+        listed = self.cache()[0]
+        self.assertNotIn(names[0], listed)
+        self.assertIn(f":profile  {names[1]}\n", listed)
+        self.assertIn(":profile  shells without a profile\n", listed)
+        self.assertEqual(use(names[0], "ls ~/shared", other), "")
+        _, error = self.cache("delete", "--profile", "missing", status=1)
+        self.assertIn("no caches of the profile 'missing'", error)
+
     def test_a_project_without_git(self):
         folder = self.folder("plain")
         self.fill("plain", folder)

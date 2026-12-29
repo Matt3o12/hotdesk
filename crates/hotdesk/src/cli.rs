@@ -160,8 +160,8 @@ enum Start {
 pub enum CacheAction {
     /// Show all caches and the space that they take. The same as without a command
     List,
-    /// Delete the caches of a project and its worktrees, or those with a common key. Sessions that still run keep their
-    /// copies until they end
+    /// Delete the caches of a project and its worktrees, of a profile, or those with a common key. Sessions that still
+    /// run keep their copies until they end
     Delete {
         /// A folder in the project [default: the current one]
         #[arg(value_hint = ValueHint::DirPath)]
@@ -169,6 +169,10 @@ pub enum CacheAction {
         /// Delete the caches that all projects with this key share, for example :global, and none of a project
         #[arg(long, value_name = "KEY", conflicts_with = "folder", value_parser = shared_key)]
         key: Option<String>,
+        /// Delete the caches with the key :profile that belong to this profile, and none of a project. 'shell' stands for
+        /// sessions without a profile
+        #[arg(long, value_name = "NAME", conflicts_with_all = ["folder", "key"], value_hint = ValueHint::Other)]
+        profile: Option<String>,
     },
     /// Delete the caches of projects and worktrees that no longer exist
     Cleanup(How),
@@ -218,6 +222,9 @@ fn shared_key(text: &str) -> Result<String, String> {
         Key::Repo | Key::Worktree => Err(
             "these caches belong to a project. 'hotdesk cache delete' in the project, or with its folder, deletes them"
                 .to_owned(),
+        ),
+        Key::Profile => Err(
+            "these caches belong to a profile. 'hotdesk cache delete --profile NAME' deletes them".to_owned(),
         ),
         key @ (Key::Global | Key::Own(_)) => Ok(key.to_string()),
     }
@@ -447,7 +454,11 @@ mod tests {
         assert_eq!(action(&["cache"]), None);
         let delete = |folder: Option<&str>| {
             let folder = folder.map(PathBuf::from);
-            Some(CacheAction::Delete { folder, key: None })
+            Some(CacheAction::Delete {
+                folder,
+                key: None,
+                profile: None,
+            })
         };
         assert_eq!(action(&["cache", "delete"]), delete(None));
         assert_eq!(action(&["cache", "delete", "/a b"]), delete(Some("/a b")));
@@ -456,9 +467,17 @@ mod tests {
             let expected = CacheAction::Delete {
                 folder: None,
                 key: Some(key.to_owned()),
+                profile: None,
             };
             assert_eq!(action(&["cache", "delete", "--key", key]), Some(expected));
         }
+        let expected = CacheAction::Delete {
+            folder: None,
+            key: None,
+            profile: Some("work".to_owned()),
+        };
+        let found = action(&["cache", "delete", "--profile", "work"]);
+        assert_eq!(found, Some(expected));
         let error = |args: &[&str]| parse(&[&["cache", "delete"], args].concat()).unwrap_err();
         for key in [":repo", ":worktree"] {
             let error = error(&["--key", key]).to_string();
@@ -467,9 +486,16 @@ mod tests {
                 "{error}"
             );
         }
+        let of_profile = error(&["--key", ":profile"]).to_string();
+        assert!(of_profile.contains("--profile NAME"), "{of_profile}");
         assert!(error(&["--key", ":a"]).to_string().contains("Possible are"));
-        let both = error(&["--key", "work", "/a"]);
-        assert_eq!(both.kind(), ErrorKind::ArgumentConflict);
+        for both in [
+            ["--key", "work", "/a"].as_slice(),
+            &["--profile", "work", "/a"],
+            &["--profile", "work", "--key", "work"],
+        ] {
+            assert_eq!(error(both).kind(), ErrorKind::ArgumentConflict);
+        }
         assert!(parse(&["cache", "remove"]).is_err());
     }
 

@@ -11,6 +11,7 @@ use anyhow::Result;
 use sha2::{Digest, Sha256};
 
 const KEY: &str = "key";
+const PROFILE: &str = "profile";
 const PROJECT: &str = "project";
 const WORKTREE: &str = "worktree";
 /// Exists if new worktrees start with a copy
@@ -22,6 +23,8 @@ const SERVICE: &str = "service";
 pub enum Owner {
     /// All projects that set this key
     Key(String),
+    /// All projects, but only with this profile
+    Profile(String),
     /// All worktrees of a repository. A project without Git counts as one too.
     Project(PathBuf),
     /// A single worktree. It has a second disk for caches that new worktrees start with a copy of. That way, a copy never
@@ -39,7 +42,7 @@ impl Owner {
     /// Nothing if several projects can share the disk.
     pub fn project(&self) -> Option<&Path> {
         match self {
-            Self::Key(_) => None,
+            Self::Key(_) | Self::Profile(_) => None,
             Self::Project(project)
             | Self::Worktree { project, .. }
             | Self::Service { project, .. } => Some(project),
@@ -51,6 +54,7 @@ impl Owner {
         // No path contains a zero, so none of these can be the same as another.
         let text = match self {
             Self::Key(key) => [b"\0key\0", key.as_bytes()].concat(),
+            Self::Profile(name) => [b"\0profile\0", name.as_bytes()].concat(),
             Self::Project(project) => project.as_os_str().as_bytes().to_vec(),
             Self::Worktree {
                 project,
@@ -82,6 +86,7 @@ impl Owner {
     pub(crate) fn write(&self, folder: &Path) -> Result<()> {
         match self {
             Self::Key(key) => fs::write(folder.join(KEY), key)?,
+            Self::Profile(name) => fs::write(folder.join(PROFILE), name)?,
             Self::Project(project) => {
                 fs::write(folder.join(PROJECT), project.as_os_str().as_bytes())?;
             }
@@ -112,6 +117,9 @@ impl Owner {
         };
         if let Ok(key) = fs::read_to_string(folder.join(KEY)) {
             return Some(Self::Key(key));
+        }
+        if let Ok(name) = fs::read_to_string(folder.join(PROFILE)) {
+            return Some(Self::Profile(name));
         }
         let project = path(PROJECT)?;
         if let Ok(name) = fs::read_to_string(folder.join(SERVICE)) {
@@ -146,6 +154,8 @@ mod tests {
         let owners = [
             Owner::Key("a".into()),
             Owner::Key(":global".into()),
+            Owner::Profile("a".into()),
+            Owner::Profile("b".into()),
             Owner::Project("a".into()),
             Owner::Project("/a".into()),
             worktree("/a", "/a", false),

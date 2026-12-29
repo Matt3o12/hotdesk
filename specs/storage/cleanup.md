@@ -9,6 +9,7 @@ hotdesk cache                       # list stored data and disk usage
 hotdesk cache delete                # delete all stored data for the current project
 hotdesk cache delete ~/old-project  # delete stored data for another project
 hotdesk cache delete --key :global  # delete caches under a shared key
+hotdesk cache delete --profile claude-work  # delete the caches of a profile
 hotdesk cache cleanup --dry         # preview data for projects and worktrees that no longer exist
 hotdesk cache cleanup --force       # delete it
 ```
@@ -27,7 +28,8 @@ Caches are excluded from host backups wherever the platform supports it.
 folder has already been deleted. When targeting a deleted worktree directly, only that worktree's own data is
 removed, because hotdesk can no longer resolve its parent repository.
 
-Shared caches are never deleted alongside a project; delete them explicitly with `--key`.
+Shared caches are never deleted alongside a project; delete them explicitly with `--key` or
+`--profile`. `--profile shell` deletes the cache that shells without a profile share.
 
 Deleting caches does not disrupt running sessions. Active sessions keep using their in-progress copies of
 caches and Docker images, but skip saving them on exit. Nix builds produced by running sessions are still

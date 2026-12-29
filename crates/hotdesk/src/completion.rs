@@ -28,25 +28,19 @@ pub fn answer() -> clap::error::Result<bool> {
         let home = settings::home().ok()?;
         read_global(&home).ok()
     };
-    let keys = || {
-        let cache = settings::cache(&settings::home().ok()?).ok()?;
-        caches::shared_keys(&cache).ok()
-    };
-    let sessions = || {
+    let existing = || {
         let cache = settings::cache(&settings::home().ok()?).ok()?;
         let sessions = hotdesk_session::running(&cache).sessions.into_iter();
-        Some(
-            sessions
-                .map(|contact| contact.session.name)
-                .collect::<Vec<_>>(),
-        )
+        Some(Existing {
+            keys: caches::shared_keys(&cache).unwrap_or_default(),
+            profiles: caches::profiles(&cache).unwrap_or_default(),
+            sessions: sessions.map(|contact| contact.session.name).collect(),
+        })
     };
     CompleteEnv::with_factory(|| {
-        let (global, keys, sessions) = (global(), keys(), sessions());
         command(
-            &global.unwrap_or_default(),
-            &keys.unwrap_or_default(),
-            &sessions.unwrap_or_default(),
+            &global().unwrap_or_default(),
+            &existing().unwrap_or_default(),
             &words,
         )
     })
@@ -57,9 +51,20 @@ pub fn answer() -> clap::error::Result<bool> {
     .try_complete(words.clone(), env::current_dir().ok().as_deref())
 }
 
-/// The command line with everything that is possible for this user. `keys` are those that several projects share, and
-/// `sessions` the names of those that run.
-fn command(global: &Global, keys: &[String], sessions: &[String], words: &[OsString]) -> Command {
+/// What hotdesk has stored, as far as somebody can name it.
+#[derive(Default)]
+struct Existing {
+    /// Those of caches that several projects share
+    keys: Vec<String>,
+    /// Those with caches of their own
+    profiles: Vec<String>,
+    /// The names of those that run
+    sessions: Vec<String>,
+}
+
+/// The command line with everything that is possible for this user.
+fn command(global: &Global, existing: &Existing, words: &[OsString]) -> Command {
+    let sessions = &existing.sessions;
     // hotdesk refuses a profile with the name of a command when it is used.
     let profiles = global.profiles.enabled().filter(|name| !is_command(name));
     let profiles: Vec<_> = profiles.map(ToOwned::to_owned).collect();
@@ -89,7 +94,11 @@ fn command(global: &Global, keys: &[String], sessions: &[String], words: &[OsStr
             forward.mut_args(one_of("vm", sessions))
         })
         .mut_subcommand("cache", |cache| {
-            cache.mut_subcommand("delete", |delete| delete.mut_args(one_of("key", keys)))
+            cache.mut_subcommand("delete", |delete| {
+                delete
+                    .mut_args(one_of("key", &existing.keys))
+                    .mut_args(one_of("profile", &existing.profiles))
+            })
         })
         // The help lists them in another way.
         .mut_subcommands(|command| command.hide(false))
@@ -152,9 +161,13 @@ mod tests {
             .chain(words)
             .map(OsString::from)
             .collect();
-        let keys = [":global".to_owned(), "team".to_owned()];
-        let sessions = ["api".to_owned(), "main".to_owned()];
-        let mut command = command(&global, &keys, &sessions, &words);
+        let names = |names: [&str; 2]| names.map(ToOwned::to_owned).into();
+        let existing = Existing {
+            keys: names([":global", "team"]),
+            profiles: names(["shell", "work"]),
+            sessions: names(["api", "main"]),
+        };
+        let mut command = command(&global, &existing, &words);
         let last = words.len() - 1;
         let found = complete(&mut command, words, last, Some(folder.path())).unwrap();
         let mut found: Vec<_> = found
@@ -169,7 +182,7 @@ mod tests {
     #[test]
     fn the_definition_is_valid() {
         for words in [&[] as &[OsString], &["--profile".into()]] {
-            command(&Global::default(), &[], &[], words).debug_assert();
+            command(&Global::default(), &Existing::default(), words).debug_assert();
         }
     }
 
@@ -228,6 +241,10 @@ mod tests {
             [":global", "team"]
         );
         assert_eq!(completed(&["cache", "delete", "--key", ":"]), [":global"]);
+        assert_eq!(
+            completed(&["cache", "delete", "--profile", ""]),
+            ["shell", "work"]
+        );
         assert_eq!(
             completed(&["doctor", "--config", "a"]),
             ["a-file", "a-folder/"]

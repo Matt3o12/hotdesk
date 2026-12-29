@@ -21,7 +21,7 @@ use hotdesk_vm::check_devices;
 use unicode_normalization::UnicodeNormalization;
 
 use crate::{
-    cli::CacheAction,
+    cli::{CacheAction, SHELL},
     projects::{identity, is_gone, is_root},
     settings::Settings,
 };
@@ -136,15 +136,19 @@ fn caches_in(cache: &Path) -> Caches {
 pub struct Disks<'a> {
     caches: Caches,
     folders: &'a Folders,
+    /// Whom caches with the key `:profile` belong to
+    profile: String,
     mke2fs: &'a Path,
     tickets: RefCell<BTreeMap<Owner, Ticket>>,
 }
 
 impl<'a> Disks<'a> {
-    pub fn new(settings: &'a Settings, folders: &'a Folders) -> Self {
+    pub fn new(settings: &'a Settings, folders: &'a Folders, profile: Option<&str>) -> Self {
         Self {
             caches: all(settings),
             folders,
+            // No profile can have this name.
+            profile: profile.unwrap_or(SHELL).to_owned(),
             mke2fs: &settings.mke2fs,
             tickets: RefCell::default(),
         }
@@ -172,6 +176,7 @@ impl<'a> Disks<'a> {
         Ok(match key.parse().map_err(Error::msg)? {
             Key::Repo => Owner::Project(project),
             Key::Worktree => worktree(false),
+            Key::Profile => Owner::Profile(self.profile.clone()),
             key @ (Key::Global | Key::Own(_)) => Owner::Key(key.to_string()),
         })
     }
@@ -351,7 +356,19 @@ pub fn command(action: Option<&CacheAction>, settings: &Settings) -> Result<()> 
     let caches = all(settings);
     match action {
         None | Some(CacheAction::List) => list(&caches),
-        Some(CacheAction::Delete { key: Some(key), .. }) => delete_shared(&caches, key),
+        Some(CacheAction::Delete { key: Some(key), .. }) => delete_shared(
+            &caches,
+            &Owner::Key(key.clone()),
+            &format!("with the key '{key}'"),
+        ),
+        Some(CacheAction::Delete {
+            profile: Some(name),
+            ..
+        }) => delete_shared(
+            &caches,
+            &Owner::Profile(name.clone()),
+            &format!("of the profile '{name}'"),
+        ),
         Some(CacheAction::Delete { folder, .. }) => {
             delete(&caches, folder.as_deref(), &settings.home)
         }
@@ -386,6 +403,10 @@ fn describe(owner: &Owner, lists: &mut Lists) -> String {
     let path = |path: &Path| printable(&path.display().to_string());
     let name = match owner {
         Owner::Key(key) => printable(key),
+        Owner::Profile(name) if name == SHELL => {
+            format!("{}  shells without a profile", Key::Profile)
+        }
+        Owner::Profile(name) => format!("{}  {}", Key::Profile, printable(name)),
         Owner::Project(project) => path(project),
         Owner::Worktree {
             project,
@@ -443,9 +464,19 @@ pub fn shared_keys(cache: &Path) -> Result<Vec<String>> {
     let owners = caches_in(cache).list()?.into_iter();
     let keys = owners.filter_map(|saved| match saved.owner {
         Owner::Key(key) => Some(key),
-        Owner::Project(_) | Owner::Worktree { .. } | Owner::Service { .. } => None,
+        _ => None,
     });
     Ok(keys.collect())
+}
+
+/// The profiles that have caches of their own.
+pub fn profiles(cache: &Path) -> Result<Vec<String>> {
+    let owners = caches_in(cache).list()?.into_iter();
+    let names = owners.filter_map(|saved| match saved.owner {
+        Owner::Profile(name) => Some(name),
+        _ => None,
+    });
+    Ok(names.collect())
 }
 
 /// Deletes the caches of the project that contains this folder, or the current one, with those of its worktrees.
@@ -493,14 +524,15 @@ fn delete(caches: &Caches, folder: Option<&Path>, home: &Path) -> Result<()> {
     Ok(())
 }
 
-fn delete_shared(caches: &Caches, key: &str) -> Result<()> {
-    let deleted = caches.delete(|owner| matches!(owner, Owner::Key(other) if other == key))?;
+/// Deletes the caches of an owner that is no project. `which` says in a message who that is.
+fn delete_shared(caches: &Caches, owner: &Owner, which: &str) -> Result<()> {
+    let deleted = caches.delete(|other| other == owner)?;
     ensure!(
         !deleted.is_empty(),
-        "there are no caches with the key '{key}'. 'hotdesk cache' lists those that exist"
+        "there are no caches {which}. 'hotdesk cache' lists those that exist"
     );
     notice(format!(
-        "deleted the caches with the key '{key}' ({})",
+        "deleted the caches {which} ({})",
         size(space(&deleted))
     ));
     Ok(())
@@ -543,7 +575,7 @@ fn space(saved: &[Saved]) -> u64 {
 
 /// Whether other projects can use the caches with this key.
 pub fn is_shared(key: &str) -> bool {
-    matches!(key.parse(), Ok(Key::Global | Key::Own(_)))
+    matches!(key.parse(), Ok(Key::Profile | Key::Global | Key::Own(_)))
 }
 
 /// As the Finder shows it

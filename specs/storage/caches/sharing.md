@@ -15,6 +15,7 @@ models = { path = "~/.cache/models", key = "ml" }    # custom shared key
 | ----------- | ------------------------------------------------------------------------ |
 | `:repo`     | All worktrees of a repository, or a single project without Git (default) |
 | `:worktree` | Only sessions in the same worktree (equivalent to `:repo` without Git)   |
+| `:profile`  | All projects that use this key, but only with the same profile           |
 | `:global`   | All projects that use this key                                           |
 | any other   | All projects that use the same custom key                                |
 
@@ -26,6 +27,17 @@ date, so a session could take the build of another branch as its own, without a 
 `:worktree` fits build folders such as `target`, because sessions in different worktrees do not replace each other's
 builds. This needs more disk space. In a new worktree, such a cache starts empty. With a copy of another worktree's
 builds, there would be the same danger as with `:repo`.
+
+`:profile` fits package downloads that all projects of an account may share, while those of other accounts stay
+separate, for example for work and personal projects:
+
+```toml
+[caches]
+cargo-registry = { path = "~/.cargo/registry", key = ":profile" }
+```
+
+What counts is the [profile](../../configuration/profiles.md) that a session was started with, not the one that it inherits
+from. Shells without a profile share a cache of their own.
 
 `:global` fits immutable package downloads that are identical across projects. Note that any projects sharing a
 key can read and modify each other's cached files, even across different

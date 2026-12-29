@@ -193,7 +193,7 @@ mod tests {
             ),
             (
                 "[caches]\na = { path = \"a\", key = \":wortree\" }",
-                "':wortree' cannot be the key of a cache. Possible are ':repo', ':worktree', ':global'",
+                "':wortree' cannot be the key of a cache. Possible are ':repo', ':worktree', ':profile', ':global'",
             ),
             ("[caches]\na = \"a\"\na = \"b\"", "duplicate key"),
             ("caches = 1", "invalid type"),
