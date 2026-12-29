@@ -32,6 +32,7 @@ assert lib.assertMsg (lib.hasInfix "\n# CONFIG_VSOCKETS_LOOPBACK is not set\n" (
   configfile = ./config;
 }).overrideAttrs
   {
-    # With so few options it builds in about a minute, so any builder will do.
+    # With so few options, any builder will do: a fast one needs about a minute, and one with two small
+    # ARM cores about 20.
     requiredSystemFeatures = [ ];
   }
