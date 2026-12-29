@@ -61,7 +61,7 @@ runCommand hotdesk.name
   }
   ''
     makeWrapper ${lib.getExe hotdesk} $out/bin/hotdesk \
-      --set-default HOTDESK_KERNEL ${vm-kernel}/Image \
+      --set-default HOTDESK_KERNEL ${vm-kernel}/${vm-kernel.target} \
       --set-default HOTDESK_IMAGE ${vm-image} \
       --set-default HOTDESK_TOOLS ${tools}
     ln -s ${hotdesk}/share $out/share
