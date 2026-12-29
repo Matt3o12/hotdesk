@@ -73,7 +73,11 @@ fi
 if [ -n "$name" ]; then
   shell=$flake
   # Without a name, Nix also finds a shell in the place where flakes had it earlier.
-  if [ "$name" != default ]; then shell+="#$name"; fi
+  if [ "$name" != default ]; then
+    # The dot at the start is for this place and no other. The quotes keep a dot in the name from leading to another
+    # attribute, and the encoding keeps Nix from giving a meaning to anything else in it.
+    shell+="#.devShells.$system."$(jq --null-input --raw-output --arg name "$name" '"\"\($name)\"" | @uri')
+  fi
   nix print-dev-env "${options[@]}" --profile "$work/profile" "$shell" > "$work/shell"
   sudo install -m 644 "$work/shell" /etc/hotdesk/dev-shell
   sudo install -m 644 "$input/enter" /etc/profile.d/hotdesk-dev-shell.sh

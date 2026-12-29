@@ -130,7 +130,7 @@ pub fn find(
     let (folder, name) = match choice {
         Choice::None => return Ok(Found::Nothing),
         Choice::Project => (None, None),
-        Choice::Named { folder, name } => (folder.as_deref(), name.clone()),
+        Choice::Named { folder, name, .. } => (folder.as_deref(), name.clone()),
     };
     let folder = match folder {
         Some(folder) => check(folder).context("cannot use the folder of the dev shell")?,
@@ -140,8 +140,14 @@ pub fn find(
     if fs::symlink_metadata(&flake).is_err() {
         ensure!(
             *choice == Choice::Project,
-            "there is no dev shell in {}, because it has no {FLAKE}",
-            folder.display()
+            "there is no dev shell in {}, because {}{}",
+            folder.display(),
+            if folder.exists() {
+                format!("it has no {FLAKE}")
+            } else {
+                "it does not exist".to_owned()
+            },
+            choice.hint(current_project)
         );
         return Ok(Found::Nothing);
     }
@@ -520,8 +526,13 @@ mod tests {
         fs::remove_file(fixture.project.join("flake.nix")).unwrap();
         assert!(matches!(fixture.find(""), Ok(Found::Nothing)));
         assert!(matches!(fixture.find("none"), Ok(Found::Nothing)));
-        for choice in ["ci", "./missing"] {
-            assert!(fixture.find(choice).is_err(), "{choice}");
+        for (choice, reason) in [
+            ("ci", "it has no flake.nix"),
+            ("./missing", "it does not exist"),
+            ("project/repo1", "write '.#project/repo1'"),
+        ] {
+            let error = fixture.find(choice).unwrap_err().to_string();
+            assert!(error.ends_with(reason), "{choice}: {error}");
         }
     }
 

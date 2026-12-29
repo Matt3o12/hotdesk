@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use hotdesk_config::Limits;
 use hotdesk_dev_shell::Choice;
 use hotdesk_folders::{Folders, real};
@@ -185,6 +185,7 @@ fn prepare<'a>(
     {
         let folder = folder
             .canonicalize()
+            .map_err(|error| anyhow!("{error}{}", configuration.dev_shell.hint(&folders.project)))
             .with_context(|| format!("cannot use the dev shell in {}", folder.display()))?;
         projects.push(find(&folder, Use::DevShell)?);
     }

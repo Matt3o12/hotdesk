@@ -77,7 +77,7 @@ class ConfigurationLimits(WithoutVm):
                 ('[files]\na = "missing"', "cannot copy the file 'a'"),
                 ('[mounts]\na = "missing"', "cannot use the mount 'a'"),
                 ('[mounts]\na = "~"', "whole home folder"),
-                ('dev-shell = "a b"', "dev-shell in"),
+                ('dev-shell = "nixpkgs#a"', "dev-shell in"),
             ):
                 with self.subTest(text, file=file.name):
                     file.write_text(text)

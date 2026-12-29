@@ -892,7 +892,7 @@ mod tests {
         let found = found(
             "[env]\nPATH = \"/bin\"\nHOME = \"/\"\nGOOD = \"1\"\n[files]\na = \"/etc/passwd\"\n\
              [files.b]\nsource = \"~/b\"\ntarget = \"b\"\n[caches]\na = \"../a\"\n\
-             \"b c\" = \"/somewhere/target\"\n[profiles.work]\ninherits = \"claude\"\ndev-shell = \"a b\"\n\
+             \"b c\" = \"/somewhere/target\"\n[profiles.work]\ninherits = \"claude\"\ndev-shell = \"nixpkgs#a\"\n\
              [profiles.other]\ninherits = \"claude\"\n[profiles.other.env]\nPATH = \"/bin\"",
         );
         let expected = [

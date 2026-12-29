@@ -799,7 +799,7 @@ mod tests {
             (DEV_SHELL, "--dev-shell", "none"),
         ] {
             let mut configuration = configuration(folder.path(), "", &[]);
-            let read = |name: &str| (name == variable).then(|| "not valid".into());
+            let read = |name: &str| (name == variable).then(|| "not#valid".into());
             let mut add = |options: &[&str]| {
                 let cli = Cli::parse_from([&["hotdesk"], options, &["shell"]].concat());
                 configuration.add_variable(variable, &cli, &read, folder.path(), folder.path())

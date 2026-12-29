@@ -74,8 +74,8 @@ pub struct Cli {
     #[arg(long, value_name = "FOLDER[:ro]", value_hint = ValueHint::DirPath)]
     add_dir: Vec<OsString>,
 
-    /// Dev shell for the session: NAME, FOLDER or FOLDER#NAME of a flake, or none for the plain system
-    /// [default: that of the project, if it has one]
+    /// Dev shell for the session: NAME, FOLDER or FOLDER#NAME of a flake, or none for the plain system. A name
+    /// with a slash needs the #, as in .#a/b [default: that of the project, if it has one]
     #[arg(long, value_name = "SHELL", value_hint = ValueHint::DirPath)]
     pub dev_shell: Option<Choice>,
 

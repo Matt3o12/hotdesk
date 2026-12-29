@@ -11,9 +11,10 @@ shell, and finally to the plain Debian image if there is no flake or it has neit
 different shell for a single session or in the [configuration](../configuration/overview.md):
 
 ```sh
-hotdesk --dev-shell ci claude             # another shell from the project's flake
-hotdesk --dev-shell ~/shells#rust claude  # a shell from an external flake
-hotdesk --dev-shell none claude           # plain system without a dev shell
+hotdesk --dev-shell ci claude                # another shell from the project's flake
+hotdesk --dev-shell .#project/repo1 claude   # a shell from the flake in this folder, also with a slash
+hotdesk --dev-shell ~/shells#rust claude     # a shell from an external flake
+hotdesk --dev-shell none claude              # plain system without a dev shell
 ```
 
 ```toml
@@ -24,6 +25,12 @@ A value containing a slash—or equal to `.`, `..`, or `~`—is treated as a fol
 name in the project's flake. Thus `./tools` refers to a folder, while `tools` refers to a shell named `tools`.
 If only a folder is given, hotdesk picks `agent`, then `default`, just as it does for a project. Relative paths
 resolve from the configuration file, or from the current directory for `--dev-shell` and `HOTDESK_DEV_SHELL`.
+
+Everything after the last `#` is the name of a shell, even if it contains a slash: `project/repo1` is a folder,
+while `.#project/repo1` is a shell from the flake in the current folder. `#project/repo1` always uses the
+project's flake, but needs quotes on the command line. A name always means exactly one of the flake's dev shells,
+so `.#v1.2` is the shell called `v1.2`. Names with `"`, `#`, or control characters cannot be used. Flakes on a
+server, such as `github:owner/repo`, are not supported.
 
 A missing shell name or a broken flake is an error: hotdesk prints Nix's error output rather than silently
 falling back to a plain system.

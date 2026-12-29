@@ -7078,13 +7078,43 @@ class DevShells(DevShellTest):
         output = self.use(script, HOTDESK_DEV_SHELL="ci")
         self.assertEqual(output, ("ci version 1\n", False))
         plain = 'echo "[$NAME]"'
-        for variable in "ci", "not valid":
+        for variable in "ci", "not#valid":
             output = self.use(plain, "--dev-shell", "none", HOTDESK_DEV_SHELL=variable)
             self.assertEqual(output, ("[]\n", False))
         self.assert_refused(
             "HOTDESK_DEV_SHELL is not usable",
             cwd=self.project,
-            env=self.environment(HOTDESK_DEV_SHELL="not valid"),
+            env=self.environment(HOTDESK_DEV_SHELL="not#valid"),
+        )
+
+    def test_a_name_means_exactly_one_shell(self):
+        """Nix alone would look for other things under some of these names."""
+        names = ("project/repo1", "v1.2", "$(id) ^out %41'", "--impure")
+        shells = "".join(
+            f"{json.dumps(name).replace('$', chr(92) + '$')} = shell {json.dumps(label)};\n"
+            for name, label in zip(names, ("repo1", "dotted", "hostile", "option"))
+        )
+        # What a dot would lead to without quotes
+        shells += 'v1 = { "2" = shell "wrong"; };\n'
+        flake = self.project / "flake.nix"
+        flake.write_text(self.FLAKE.replace('ci = shell "ci";', shells))
+        script = 'echo "$NAME $(tool)"'
+        for choice, label in (
+            (".#project/repo1", "repo1"),
+            ("v1.2", "dotted"),
+            ("#$(id) ^out %41'", "hostile"),
+            ("#--impure", "option"),
+        ):
+            for prepared in True, False:
+                output = self.use(script, "--dev-shell", choice)
+                self.assertEqual(output, (f"{label} version 1\n", prepared), choice)
+        output = self.use(script, "--dev-shell", "#project/repo1")
+        self.assertEqual(output, ("repo1 version 1\n", False))
+        self.assert_refused(
+            "write '.#project/repo1'",
+            *("--dev-shell", "project/repo1"),
+            cwd=self.project,
+            env=self.environment(),
         )
 
     def test_unsuitable_folders_are_refused(self):
@@ -8562,6 +8592,10 @@ class Doctor(ConfigurationTest):
         self.file.write_text('dev-shell = "./missing"')
         found = self.doctor("doctor", status=1)
         self.expect(found["problem"], "there is no dev shell in")
+        self.file.write_text('dev-shell = "project/repo1"')
+        found = self.doctor("doctor", status=1)
+        # The file is outside of the project, so a dot would be another folder.
+        self.expect(found["problem"], "write '#project/repo1'")
         self.file.write_text("")
         (self.main / "flake.nix").write_text("this is no flake")
         found = self.doctor("doctor", status=0)
