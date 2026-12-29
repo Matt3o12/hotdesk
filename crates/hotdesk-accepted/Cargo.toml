@@ -1,0 +1,21 @@
+[package]
+name = "hotdesk-accepted"
+description = "Remembers which settings of project files the user has accepted"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+hotdesk-config.workspace = true
+hotdesk-stored.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

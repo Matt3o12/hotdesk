@@ -13,7 +13,8 @@ v1-HASH
 - **`v1`** is the version of the name and of the format together. If either changes, the number changes, so hotdesk never
   takes old data for something else.
 
-A repository is always represented by the path of its main worktree, so that all worktrees find the same data.
+A repository is always represented by the path of its main worktree, so that all worktrees find the same data. Accepted
+project files are the exception: each worktree has its own, named after its folder.
 
 These names apply to caches, Docker images, Nix builds, prepared [dev shells](../dev-shells/preparing.md), agents' states
 for VMs only, [accepted project files](../configuration/project-files.md#how-answers-are-stored), assignments to

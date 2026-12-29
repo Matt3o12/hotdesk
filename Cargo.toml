@@ -94,6 +94,7 @@ toml = { version = "1", default-features = false, features = [
   "std",
 ] }
 
+hotdesk-accepted.path = "crates/hotdesk-accepted"
 hotdesk-agent-account.path = "crates/hotdesk-agent-account"
 hotdesk-agent-install.path = "crates/hotdesk-agent-install"
 hotdesk-agents.path = "crates/hotdesk-agents"

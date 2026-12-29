@@ -372,6 +372,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "hotdesk-accepted"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "hotdesk-config",
+ "hotdesk-stored",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "hotdesk-agent-account"
 version = "0.1.0"
 
