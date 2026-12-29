@@ -24,6 +24,12 @@ const MAX_SOCKET_PATH: usize = 107;
 
 const KVM: &str = "/dev/kvm";
 
+/// Where Linux shows the parameters of its parts.
+const MODULES: &str = "/sys/module";
+
+const NO_NESTING: &str = "this computer cannot run VMs inside of a VM. That needs a processor and a Linux kernel that \
+                          support it, and it may have to be turned on";
+
 #[derive(Debug)]
 pub struct CloudHypervisor {
     pub program: PathBuf,
@@ -121,6 +127,10 @@ impl Backend for CloudHypervisor {
     /// The hypervisor creates a VM before it looks at the kernel, which is empty here, so nothing ever runs.
     fn check_nesting(&self) -> Result<()> {
         check_kvm(Path::new(KVM))?;
+        // There, the hypervisor starts the VM without a complaint, and KVM is just missing in it.
+        if cfg!(target_arch = "x86_64") {
+            check_nesting_of_kvm(Path::new(MODULES))?;
+        }
         let output = hotdesk_vm::output(
             Command::new(&self.program)
                 .args(["--cpus", "boot=1,nested=on", "--memory", "size=64M"])
@@ -179,12 +189,22 @@ fn explain_nesting(errors: &str) -> Result<()> {
     }
     ensure!(
         !errors.contains("Nested virtualization requested but not supported"),
-        "this computer cannot run VMs inside of a VM. That needs a processor and a Linux kernel that support it, \
-         and it may have to be turned on"
+        NO_NESTING
     );
     // The last line is the cause of all others.
     let reason = errors.lines().last().unwrap_or("no reason given").trim();
     bail!("the hypervisor cannot tell whether this computer runs VMs inside of a VM: {reason}")
+}
+
+/// On x86_64, KVM has a part for each vendor of processors, which says whether its VMs can run others. Only the one for
+/// this processor is there.
+fn check_nesting_of_kvm(modules: &Path) -> Result<()> {
+    let is_on = ["kvm_amd", "kvm_intel"].iter().any(|module| {
+        fs::read_to_string(modules.join(module).join("parameters/nested"))
+            .is_ok_and(|value| matches!(value.trim(), "1" | "Y"))
+    });
+    ensure!(is_on, NO_NESTING);
+    Ok(())
 }
 
 fn check_kvm(device: &Path) -> Result<()> {
@@ -302,6 +322,24 @@ mod tests {
         assert!(check_kvm(&device).is_ok());
         fs::set_permissions(&device, fs::Permissions::from_mode(0o400)).unwrap();
         assert!(error().contains("no access"));
+    }
+
+    #[test]
+    fn the_part_of_kvm_for_the_processor_decides_about_nesting() {
+        for (module, value, works) in [
+            ("kvm_amd", "1\n", true),
+            ("kvm_amd", "0\n", false),
+            ("kvm_intel", "Y\n", true),
+            ("kvm_intel", "N\n", false),
+            ("kvm", "Y\n", false),
+        ] {
+            let modules = tempfile::tempdir().unwrap();
+            let parameters = modules.path().join(module).join("parameters");
+            fs::create_dir_all(&parameters).unwrap();
+            fs::write(parameters.join("nested"), value).unwrap();
+            let result = check_nesting_of_kvm(modules.path());
+            assert_eq!(result.is_ok(), works, "{module}: {value}");
+        }
     }
 
     #[test]
