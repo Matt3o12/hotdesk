@@ -77,6 +77,11 @@ impl Session {
         (self.since, &self.name)
     }
 
+    /// When it has started. Nothing if that is not a usable time.
+    pub fn started(&self) -> Option<SystemTime> {
+        UNIX_EPOCH.checked_add(Duration::from_secs(self.since))
+    }
+
     /// For how long it runs. Zero if the clock was set back.
     pub fn age(&self) -> Duration {
         now().saturating_sub(Duration::from_secs(self.since))
@@ -328,5 +333,8 @@ mod tests {
         assert_eq!(names, ["b", "c", "a"]);
         let future = Session::read(&session("a", u64::MAX)).unwrap();
         assert_eq!(future.age(), Duration::ZERO);
+        assert_eq!(future.started(), None);
+        let started = UNIX_EPOCH + Duration::from_secs(5);
+        assert_eq!(sorted[0].started(), Some(started));
     }
 }

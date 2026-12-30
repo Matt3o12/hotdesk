@@ -114,9 +114,9 @@ fn start(cli: &Cli) -> Result<Outcome> {
         }
         Task::Storage(action) => storage::command(action, &Settings::from_environment()?)?,
         Task::State(action) => states::command(action, &Settings::from_environment()?)?,
-        Task::List => {
+        Task::List { json } => {
             let home = settings::home()?;
-            list::command(&settings::cache(&home)?, &home)?;
+            list::command(json, &settings::cache(&home)?, &home)?;
         }
         Task::Forward(port, session) => {
             let home = settings::home()?;

@@ -3,6 +3,7 @@
 use std::{
     io::{Write, stdout},
     iter::{self, repeat},
+    net::Ipv4Addr,
     ops::Range,
     path::Path,
     thread,
@@ -16,13 +17,20 @@ use hotdesk_notice::{memory_size, notice, printable};
 use hotdesk_running::Session;
 use hotdesk_session::{Contact, Running, ports, url, usage};
 use hotdesk_usage::Usage;
+use humantime::format_rfc3339_seconds;
+use serde::Serialize;
 
 const MIB: u64 = 1 << 20;
 
-pub fn command(cache: &Path, home: &Path) -> Result<()> {
+/// `json` is for scripts, without messages except for errors.
+pub fn command(json: bool, cache: &Path, home: &Path) -> Result<()> {
     let Running { sessions, errors } = hotdesk_session::running(cache);
     for error in errors {
         notice(format!("{error:#}"));
+    }
+    if json {
+        writeln!(stdout(), "{}", in_json(&look_at(&sessions))?)?;
+        return Ok(());
     }
     if sessions.is_empty() {
         notice("there are no running sessions");
@@ -154,6 +162,58 @@ fn percent(value: f64) -> String {
     format!("{value:.0}%")
 }
 
+/// A session in JSON. The names are an interface: programs of others rely on them, and specs/cli/sessions.md explains them.
+#[derive(Serialize)]
+struct ForScripts<'a> {
+    name: &'a str,
+    project: &'a str,
+    runs: &'a str,
+    started: Option<String>,
+    cpu_percent: Option<f64>,
+    memory_bytes: Option<u64>,
+    memory_limit_bytes: Option<u64>,
+    ports: Option<Vec<PortForScripts>>,
+}
+
+/// The same for a port
+#[derive(Serialize)]
+struct PortForScripts {
+    vm_port: u16,
+    host_port: u16,
+    host_address: Ipv4Addr,
+    url: String,
+}
+
+fn in_json(entries: &[Entry]) -> Result<String> {
+    let entries: Vec<_> = entries
+        .iter()
+        .map(|entry| {
+            let session = entry.session;
+            let started = session.started();
+            let port = |port: &Port| PortForScripts {
+                vm_port: port.vm,
+                host_port: port.host,
+                // Without one, only this computer can reach it.
+                host_address: port.address.unwrap_or(Ipv4Addr::LOCALHOST),
+                url: url(&session.name, port.host),
+            };
+            let ports = entry.ports.as_ref();
+            ForScripts {
+                name: &session.name,
+                project: &session.project,
+                runs: &session.runs,
+                started: started.map(|time| format_rfc3339_seconds(time).to_string()),
+                // More digits would only be noise.
+                cpu_percent: entry.usage.cpu.map(|cpu| (cpu * 10.0).round() / 10.0),
+                memory_bytes: entry.usage.memory,
+                memory_limit_bytes: limit(session),
+                ports: ports.map(|ports| ports.iter().map(port).collect()),
+            }
+        })
+        .collect();
+    Ok(serde_json::to_string_pretty(&entries)?)
+}
+
 /// In the form that 'hotdesk forward' understands
 fn in_command(Port { vm, host, address }: Port) -> String {
     match address {
@@ -215,7 +275,6 @@ fn duration(duration: Duration) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::net::Ipv4Addr;
 
     #[test]
     fn durations_are_short() {
@@ -318,6 +377,70 @@ old        /work     claude     ?          ? / ?  1 second    ?                ?
         );
         entries.push(entry(Usage::default()));
         assert_eq!(total(&entries), "3 sessions use ? CPU and ? of memory");
+    }
+
+    #[test]
+    fn scripts_get_the_same_in_json() {
+        let sessions = [
+            session("review", "/home/me/größer", Some(8192)),
+            session("old", "/work", None),
+        ];
+        let open = Port {
+            address: Some(Ipv4Addr::UNSPECIFIED),
+            ..port(80, 8080)
+        };
+        let [review, old] = &sessions;
+        let entries = [
+            Entry {
+                session: review,
+                age: Duration::ZERO,
+                usage: usage(22.44, 1_503_238_554),
+                ports: Some(vec![port(3000, 3000), open]),
+            },
+            Entry {
+                session: old,
+                age: Duration::ZERO,
+                usage: Usage::default(),
+                ports: None,
+            },
+        ];
+        let expected = r#"[
+  {
+    "name": "review",
+    "project": "/home/me/größer",
+    "runs": "claude",
+    "started": "1970-01-01T00:00:00Z",
+    "cpu_percent": 22.4,
+    "memory_bytes": 1503238554,
+    "memory_limit_bytes": 8589934592,
+    "ports": [
+      {
+        "vm_port": 3000,
+        "host_port": 3000,
+        "host_address": "127.0.0.1",
+        "url": "http://review.localhost:3000"
+      },
+      {
+        "vm_port": 80,
+        "host_port": 8080,
+        "host_address": "0.0.0.0",
+        "url": "http://review.localhost:8080"
+      }
+    ]
+  },
+  {
+    "name": "old",
+    "project": "/work",
+    "runs": "claude",
+    "started": "1970-01-01T00:00:00Z",
+    "cpu_percent": null,
+    "memory_bytes": null,
+    "memory_limit_bytes": null,
+    "ports": null
+  }
+]"#;
+        assert_eq!(in_json(&entries).unwrap(), expected);
+        assert_eq!(in_json(&[]).unwrap(), "[]");
     }
 
     #[test]

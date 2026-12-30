@@ -31,6 +31,42 @@ hotdesk measures CPU and memory directly on the host rather than asking the VM, 
 numbers. Helper processes that hotdesk runs alongside the VM, such as for networking, are not included. On Linux,
 neither is memory that the host has moved to its swap space.
 
+### In scripts
+
+`hotdesk list --json` outputs the same information as a JSON array with one object per session:
+
+```json
+[
+  {
+    "name": "review",
+    "project": "/home/me/dev/website",
+    "runs": "claude",
+    "started": "2026-12-30T09:15:00Z",
+    "cpu_percent": 22.4,
+    "memory_bytes": 1512345600,
+    "memory_limit_bytes": 8589934592,
+    "ports": [
+      {
+        "vm_port": 3000,
+        "host_port": 3000,
+        "host_address": "127.0.0.1",
+        "url": "http://review.localhost:3000"
+      }
+    ]
+  }
+]
+```
+
+- Without running sessions, the array is empty.
+- Project folders are full paths. Memory is in bytes, the start is a point in time in UTC, and CPU is a number where 100
+  equals one core.
+- Each port is an object with the port in the VM, the port and address on the host, and the URL. The address is
+  `127.0.0.1` if only your computer can reach the port. A session without ports has an empty array.
+- A value that hotdesk cannot find out is `null`. Errors go to standard error, so the output is always valid JSON.
+
+The names and meanings of these fields stay the same. Later versions can add fields, so scripts should ignore those they
+do not know.
+
 ### What is not shown
 
 `hotdesk list` never displays the arguments passed to an agent or shell, because they may contain prompts or

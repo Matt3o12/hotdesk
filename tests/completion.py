@@ -123,6 +123,7 @@ def main():
             ("hotdesk --ac", "--accept-project-files"),
             ("hotdesk do", "doctor"),
             ("hotdesk li", "list"),
+            ("hotdesk list --j", "--json"),
             ("hotdesk for", "forward"),
             ("hotdesk ex", "exec"),
             ("hotdesk exec --v", "--vm"),

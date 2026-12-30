@@ -43,6 +43,7 @@ import unittest
 import zlib
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import suppress
+from datetime import datetime
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -12105,12 +12106,19 @@ class SessionTest(ConfigurationTest):
         self.assertRegex(result.stderr.decode(), total if len(rows) > 1 else "^$")
         return rows
 
+    def list_for_scripts(self):
+        """The sessions by their names"""
+        result = run("list", "--json", cwd=ROOT, env=self.variables())
+        self.assertEqual((result.returncode, result.stderr), (0, b""))
+        return {session["name"]: session for session in json.loads(result.stdout)}
+
     def assert_no_session(self):
         result = run("list", cwd=ROOT, env=self.variables())
         self.assertEqual(
             (result.returncode, result.stdout, result.stderr),
             (0, b"", b"hotdesk: there are no running sessions\n"),
         )
+        self.assertEqual(self.list_for_scripts(), {})
 
     def sessions_in_doctor(self, topic="sessions"):
         """What doctor says about sessions, or about another topic."""
@@ -12341,6 +12349,111 @@ class Sessions(SessionTest):
         self.assert_starts(self.sessions_in_doctor(), [("info", "a session runs that")])
         self.end(session)
 
+    def test_what_the_vms_use(self):
+        # Random, because the system could compress anything else.
+        script = """
+            echo ready; read -r _
+            head -c 400M /dev/urandom > /dev/shm/file; while :; do :; done & busy=$!
+            read -r _; kill $busy
+        """
+        options = {"busy": (), "idle": ("--memory", "1536M")}
+        sessions = {}
+        for name, more in options.items():
+            process = start(
+                *("--name", name, *more, "shell", "-c", script),
+                cwd=self.main,
+                env=self.variables(),
+            )
+            self.assertEqual(process.stdout.readline(), b"ready\n", process.stderr)
+            sessions[name] = process
+
+        def cpu(name):
+            return self.list_for_scripts()[name]["cpu_percent"]
+
+        def memory(sessions):
+            return {name: one["memory_bytes"] >> 20 for name, one in sessions.items()}
+
+        # What the system does at its start takes a moment.
+        wait_until(lambda: max(cpu("busy"), cpu("idle")) < 40, "never idle")
+        before = memory(self.list_for_scripts())
+        sessions["busy"].stdin.write(b"\n")
+        sessions["busy"].stdin.flush()
+
+        def has_grown():
+            return memory(self.list_for_scripts())["busy"] >= before["busy"] + 350
+
+        wait_until(has_grown, "the memory does not grow")
+        wait_until(lambda: cpu("busy") > 60, "never busy")
+        wait_until(lambda: cpu("idle") < 40, "both are busy")
+        listed = self.list_for_scripts()
+        after = memory(listed)
+        self.assertLess(after["idle"], before["idle"] + 200)
+        # The process needs some for itself.
+        self.assertLess(after["busy"], 2048 + 256)
+        limits = {name: one["memory_limit_bytes"] for name, one in listed.items()}
+        self.assertEqual(limits, {"busy": 2 << 30, "idle": 1536 << 20})
+
+        shown = run("list", cwd=ROOT, env=self.variables()).stdout.decode()
+        self.assertRegex(shown, r"\nbusy .*% +[\d.]+[MG]B / 2GB ")
+        self.assertRegex(shown, r"\nidle .*% +[\d.]+[MG]B / 1.5GB ")
+        sessions["busy"].stdin.write(b"\n")
+        for session in sessions.values():
+            # The other one has two lines to read.
+            _, errors = session.communicate(b"\n\n", timeout=TIMEOUT)
+            self.assertEqual((session.returncode, errors), (0, b""))
+
+    def test_the_list_for_scripts(self):
+        begin = time.time()
+        port, other = free_ports(2)
+        self.file.write_text(f"[ports]\na = {port}\nb = {other}")
+        session = self.begin()
+        found = self.list_for_scripts()["main"]
+        self.assertGreater(found.pop("memory_bytes"), 50 << 20)
+        self.assertGreaterEqual(found.pop("cpu_percent"), 0)
+        started = datetime.fromisoformat(found.pop("started")).timestamp()
+        self.assertTrue(int(begin) <= started <= time.time(), started)
+
+        def describe(port):
+            return {
+                "vm_port": port,
+                "host_port": port,
+                "host_address": "127.0.0.1",
+                "url": f"http://main.localhost:{port}",
+            }
+
+        expected = {
+            "name": "main",
+            "project": str(self.main),
+            "runs": "shell",
+            "memory_limit_bytes": 2 << 30,
+        }
+        ports = sorted(found.pop("ports"), key=lambda one: one["vm_port"])
+        self.assertEqual(ports, [describe(one) for one in sorted((port, other))])
+        self.assertEqual(found, expected)
+        # Each of them has a line for people.
+        (row,) = self.list_with_ports()
+        self.assertEqual(set(row[3].split(", ")), {str(port), str(other)})
+
+        # An older version does not say how much memory the VM can use, and one that does not answer has unknown ports.
+        file = runs(self.cache)[0] / "session.json"
+        description = json.loads(file.read_text())
+        del description["memory_mib"]
+        file.write_text(json.dumps(description))
+        session.send_signal(signal.SIGSTOP)
+        try:
+            found = self.list_for_scripts()["main"]
+            shown = run("list", cwd=ROOT, env=self.variables()).stdout.decode()
+        finally:
+            session.send_signal(signal.SIGCONT)
+        self.assertIsNone(found["memory_limit_bytes"])
+        self.assertIsNone(found["ports"])
+        self.assertGreater(found["memory_bytes"], 50 << 20)
+        self.assertIsNotNone(found["cpu_percent"])
+        self.assertRegex(
+            shown, r"\d+% +[\d.]+[MG]B / \? +\d+ (second|minute)s? +\? +\?\n$"
+        )
+        self.end(session)
+
     def test_a_run_that_cannot_be_read(self):
         runs_folder = self.cache / "runs"
         runs_folder.mkdir()
@@ -12356,6 +12469,9 @@ class Sessions(SessionTest):
         message = result.stderr.decode()
         self.assertTrue(message.startswith(f"hotdesk: cannot read {closed}: "), message)
         self.assertEqual(message.count("\n"), 1)
+        result = run("list", "--json", cwd=ROOT, env=self.variables())
+        self.assertEqual((result.returncode, result.stderr.decode()), (0, message))
+        self.assertEqual(json.loads(result.stdout)[0]["name"], "main")
         self.assert_starts(
             self.sessions_in_doctor(), [("warning", f"cannot read {closed}: ")]
         )

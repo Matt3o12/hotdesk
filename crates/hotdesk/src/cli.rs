@@ -130,7 +130,11 @@ enum Start {
     },
     /// Show the running sessions, and how much CPU and memory they use
     #[command(hide = true)]
-    List,
+    List {
+        /// Print JSON for scripts
+        #[arg(long)]
+        json: bool,
+    },
     /// Make a port of a running session available on this computer, until Ctrl-C or the end of the session
     #[command(hide = true)]
     Forward {
@@ -409,8 +413,10 @@ pub enum Task<'a> {
     Run(Program),
     /// Run a command in a running session, or open a shell if it is empty. The text is the name of the session.
     Exec(&'a [OsString], Option<&'a str>),
-    /// Show the running sessions.
-    List,
+    /// Show the running sessions, as JSON if a script asks for it.
+    List {
+        json: bool,
+    },
     /// Make a port available. The text is the name of the session.
     Forward(Forwarding, Option<&'a str>),
     /// Show the settings.
@@ -472,9 +478,9 @@ impl Cli {
                 self.refuse_profile("exec")?;
                 return Ok(Task::Exec(command, vm.as_deref()));
             }
-            Start::List => {
+            Start::List { json } => {
                 self.refuse_profile("list")?;
-                return Ok(Task::List);
+                return Ok(Task::List { json: *json });
             }
             Start::Forward { port, vm } => {
                 self.refuse_profile("forward")?;
@@ -794,8 +800,10 @@ mod tests {
 
     #[test]
     fn sessions_can_be_shown_and_named() {
-        let cli = parse(&["list"]).unwrap();
-        assert!(matches!(cli.task().unwrap(), Task::List));
+        for (words, expected) in [(&["list"] as &[_], false), (&["list", "--json"], true)] {
+            let cli = parse(words).unwrap();
+            assert!(matches!(cli.task().unwrap(), Task::List { json } if json == expected));
+        }
         assert!(parse(&["list", "a"]).is_err());
         for start in ["shell", "claude"] {
             let cli = parse(&["--name", "a-1", start, "--name", "B"]).unwrap();
