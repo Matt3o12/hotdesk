@@ -35,6 +35,7 @@ rustPlatform.buildRustPackage {
   cargoBuildFlags = [
     "--package=hotdesk"
     "--package=hotdesk-update-agent"
+    "--package=hotdesk-update-system"
     "--package=hotdesk-connect"
   ]
   ++ lib.optional stdenv.hostPlatform.isLinux "--package=hotdesk-cloud-hypervisor"

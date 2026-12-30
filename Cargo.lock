@@ -1054,6 +1054,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "hotdesk-update-system"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "hotdesk-backend",
+ "hotdesk-disk",
+ "hotdesk-disk-mount",
+ "hotdesk-notice",
+ "hotdesk-rules",
+ "hotdesk-session",
+ "hotdesk-system",
+ "tempfile",
+]
+
+[[package]]
 name = "hotdesk-variables"
 version = "0.1.0"
 dependencies = [
