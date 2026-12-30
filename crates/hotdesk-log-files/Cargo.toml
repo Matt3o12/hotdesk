@@ -1,0 +1,19 @@
+[package]
+name = "hotdesk-log-files"
+description = "The files with hotdesk's log: their names, what they say about a session, and when they are deleted"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+hotdesk-notice.workspace = true
+humantime.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

@@ -14,6 +14,7 @@ use hotdesk_dialog::{Choice, Dialog, Reply, Subject};
 use hotdesk_input::{Reaction, User, Waiter};
 use hotdesk_notice::size;
 use hotdesk_safe_name::safe;
+use tracing::{debug, info};
 
 use crate::{IsFree, Setup, message::quoted, process::Processes};
 
@@ -181,6 +182,7 @@ impl<P: Programs> Delivery<P> {
                     return Ok(refusal("it takes too long to convert the image"));
                 }
                 Line::Late => {
+                    info!("the clipboard cannot be read in time");
                     job.close_input();
                     job.ignore_output();
                     self.late = Some(job);
@@ -210,6 +212,13 @@ impl<P: Programs> Delivery<P> {
             }
         };
         let content = || File::open(folder.join(CONTENT));
+        // Nothing about the content, and not even a name.
+        match &outcome {
+            Outcome::Nothing => debug!("there is nothing to paste but text"),
+            Outcome::Refused { .. } => info!("what is in the clipboard cannot be pasted"),
+            Outcome::Image(kind) => info!("pasting an image as {}", kind.name()),
+            Outcome::Files(files) => info!("pasting {} files", files.len()),
+        }
         match outcome {
             Outcome::Nothing => Ok(Reaction::PassOn),
             Outcome::Refused { .. } if is_secret => Ok(refusal(

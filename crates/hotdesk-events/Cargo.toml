@@ -1,0 +1,16 @@
+[package]
+name = "hotdesk-events"
+description = "Turns the events of a program into lines of text, and prints those that the user wants to see"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+hotdesk-notice.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

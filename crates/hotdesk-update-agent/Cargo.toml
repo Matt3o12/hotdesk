@@ -12,7 +12,9 @@ anyhow.workspace = true
 hotdesk-agent-install.workspace = true
 hotdesk-antigravity-release.workspace = true
 hotdesk-claude-release.workspace = true
+hotdesk-log.workspace = true
 hotdesk-release.workspace = true
+tracing.workspace = true
 
 [lints]
 workspace = true

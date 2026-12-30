@@ -16,6 +16,7 @@ use hotdesk_rules::{COPIED, HOME, Kept, Plan, Rule, key_title};
 use hotdesk_session::Signals;
 use hotdesk_stored::{InUse, Missing};
 use hotdesk_vm::check_devices;
+use tracing::{debug, info};
 
 use crate::{cli::SHELL, owners::KnownWorktrees, settings::Settings};
 
@@ -172,6 +173,7 @@ impl<'a> Disks<'a> {
 
     pub fn open(&self, kept: Kept, disk: &Path) -> Result<()> {
         let owner = self.owner(kept)?;
+        debug!("providing {}", which(kept));
         let ticket = self
             .caches
             .open(&owner, disk, self.mke2fs)
@@ -181,6 +183,7 @@ impl<'a> Disks<'a> {
     }
 
     pub fn keep(&self, kept: Kept, disk: &Path) -> Result<()> {
+        info!("saving {}", which(kept));
         let tickets = self.tickets.borrow();
         if let Some(ticket) = tickets.get(&self.owner(kept)?)
             && !self.caches.save(ticket, disk)?
@@ -197,6 +200,14 @@ impl<'a> Disks<'a> {
             ));
         }
         Ok(())
+    }
+}
+
+/// For the log
+fn which(kept: Kept) -> String {
+    match kept {
+        Kept::ServiceData(data) => data.title.to_owned(),
+        Kept::Caches(key) => format!("the caches {}", key_title(key)),
     }
 }
 

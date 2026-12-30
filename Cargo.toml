@@ -96,6 +96,12 @@ toml = { version = "1", default-features = false, features = [
   "serde",
   "std",
 ] }
+tracing = { version = "0.1", default-features = false, features = ["std"] }
+tracing-subscriber = { version = "0.3", default-features = false, features = [
+  "env-filter",
+  "registry",
+  "std",
+] }
 
 hotdesk-accepted.path = "crates/hotdesk-accepted"
 hotdesk-access.path = "crates/hotdesk-access"
@@ -125,12 +131,15 @@ hotdesk-disk-mount.path = "crates/hotdesk-disk-mount"
 hotdesk-download.path = "crates/hotdesk-download"
 hotdesk-editor.path = "crates/hotdesk-editor"
 hotdesk-editor-request.path = "crates/hotdesk-editor-request"
+hotdesk-events.path = "crates/hotdesk-events"
 hotdesk-exec.path = "crates/hotdesk-exec"
 hotdesk-files.path = "crates/hotdesk-files"
 hotdesk-folders.path = "crates/hotdesk-folders"
 hotdesk-git.path = "crates/hotdesk-git"
 hotdesk-input.path = "crates/hotdesk-input"
 hotdesk-kvm.path = "crates/hotdesk-kvm"
+hotdesk-log.path = "crates/hotdesk-log"
+hotdesk-log-files.path = "crates/hotdesk-log-files"
 hotdesk-mac.path = "crates/hotdesk-mac"
 hotdesk-nix.path = "crates/hotdesk-nix"
 hotdesk-nix-package.path = "crates/hotdesk-nix-package"

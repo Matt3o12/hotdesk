@@ -30,6 +30,7 @@ hotdesk-vm.workspace = true
 libc.workspace = true
 rustix.workspace = true
 signal-hook.workspace = true
+tracing.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

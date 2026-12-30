@@ -12,10 +12,12 @@ anyhow.workspace = true
 hotdesk-backend.workspace = true
 hotdesk-disk.workspace = true
 hotdesk-disk-mount.workspace = true
+hotdesk-log.workspace = true
 hotdesk-notice.workspace = true
 hotdesk-rules.workspace = true
 hotdesk-session.workspace = true
 hotdesk-system.workspace = true
+tracing.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

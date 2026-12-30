@@ -15,6 +15,7 @@ use std::{
 };
 
 use hotdesk_editor_request::{Answer, Request, WRITTEN, read_content};
+use tracing::info;
 
 use crate::copy::Copy;
 
@@ -148,7 +149,9 @@ fn handle(
     stream.set_write_timeout(Some(VM_LIMIT))?;
     let mut limited = Limited::new(&stream)?;
     let Request { path, size } = Request::read(&mut limited)?;
+    info!("a program in the VM wants to edit {}", path.display());
     let Some(claim) = desk.claim() else {
+        info!("another file is already open");
         return Answer::Busy.write(stream);
     };
     Answer::Send.write(&mut stream)?;
@@ -169,6 +172,7 @@ fn handle(
         .then(|| answered.recv().ok())
         .flatten()
         .unwrap_or((Answer::UseVi, None));
+    info!("the editor is over: {}", meaning(&answer));
     let result = send(&mut stream, &answer);
     let is_sent = matches!(answer, Answer::Changed(_)) && result.is_ok();
     match copy {
@@ -181,6 +185,19 @@ fn handle(
     // Whoever waits for the end may delete everything else after this.
     drop(claim);
     result
+}
+
+/// For the log, which never has the content of a file
+fn meaning(answer: &Answer) -> &'static str {
+    match answer {
+        Answer::Changed(_) => "the user has changed the file",
+        Answer::Unchanged => "the user has changed nothing",
+        Answer::Declined => "the user did not want to open it",
+        Answer::Expired => "the user has not answered",
+        Answer::NoEditor => "the editor was not found",
+        Answer::UseVi => "the dialog is not possible",
+        _ => "the editor has failed",
+    }
 }
 
 /// Reads until a fixed time, however small the parts are.

@@ -11,6 +11,7 @@ publish.workspace = true
 anyhow.workspace = true
 hotdesk-chunks.workspace = true
 rustix.workspace = true
+tracing.workspace = true
 
 [dev-dependencies]
 hotdesk-bridge.workspace = true

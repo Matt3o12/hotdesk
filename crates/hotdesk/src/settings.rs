@@ -124,6 +124,11 @@ pub fn states(state: &Path) -> PathBuf {
     state.join("states")
 }
 
+/// The folder with the log
+pub fn log(state: &Path) -> PathBuf {
+    state.join("log")
+}
+
 pub fn home() -> Result<PathBuf> {
     env::home_dir().context("the home folder is unknown")
 }

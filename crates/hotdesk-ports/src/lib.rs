@@ -29,6 +29,7 @@ use rustix::{
     io::Errno,
 };
 use socket2::SockRef;
+use tracing::{debug, info, trace};
 
 pub use crate::{address::is_free, tunnel::Tunnels};
 use crate::{
@@ -230,6 +231,10 @@ impl Ports {
             port: Arc::downgrade(&port),
             sockets: Arc::downgrade(&sockets),
         });
+        match others {
+            None => info!("port {vm} of the VM is available as port {host}"),
+            Some(address) => info!("port {vm} of the VM is available as {address}:{host}"),
+        }
         Ok(port)
     }
 }
@@ -329,7 +334,10 @@ impl Way {
         let handle = move || {
             let _place = place;
             // The client sees that it is closed.
-            let _ = this.pass_on(vm, &connection);
+            match this.pass_on(vm, &connection) {
+                Ok(()) => trace!("a connection to port {vm} of the VM is over"),
+                Err(error) => debug!("a connection to port {vm} of the VM has failed: {error}"),
+            }
         };
         Builder::new().stack_size(STACK).spawn(handle).map(drop)
     }

@@ -6,6 +6,7 @@ use std::{env, ffi::OsString, process::ExitCode};
 
 use hotdesk_agent_install::from_arguments;
 use hotdesk_release::Releases;
+use tracing::warn;
 
 fn main() -> ExitCode {
     let Some((installer, channel)) = from_arguments(env::args_os().skip(1).collect(), vendor)
@@ -13,9 +14,10 @@ fn main() -> ExitCode {
         eprintln!("Only hotdesk can use this program.");
         return ExitCode::from(2);
     };
-    match installer.update(channel) {
+    match hotdesk_log::start_in_background().and_then(|()| installer.update(channel)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
+            warn!("cannot update an agent: {error:#}");
             eprintln!("{error:#}");
             ExitCode::FAILURE
         }

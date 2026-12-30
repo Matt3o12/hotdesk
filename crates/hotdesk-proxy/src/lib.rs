@@ -29,6 +29,8 @@ use std::{
 use anyhow::{Context, Result};
 use hotdesk_chunks::{Place, Places, Reader, Writer, pass_on, refuse};
 
+use tracing::{debug, trace};
+
 pub use crate::check::{Unreachable, check};
 
 /// Far more than programs usually need.
@@ -123,6 +125,7 @@ fn handle(client: &UnixStream, reach: &Reach) -> io::Result<()> {
 /// Connects to what the client asks for. If this fails, the client knows why.
 fn open(input: &mut impl BufRead, output: &mut impl Write, reach: &Reach) -> io::Result<TcpStream> {
     let request = request::read(input, output)?;
+    let (host, port) = (&request.host, request.port);
     let server = if reach.contains(&request.host, request.port) {
         connect::connect(&request.host, request.port)
     } else {
@@ -131,10 +134,12 @@ fn open(input: &mut impl BufRead, output: &mut impl Write, reach: &Reach) -> io:
     };
     match server {
         Ok(server) => {
+            trace!("connected to {host}:{port}");
             request.accept(output)?;
             Ok(server)
         }
         Err(error) => {
+            debug!("no connection to {host}:{port}: {error}");
             request.refuse(output, &error)?;
             Err(error)
         }

@@ -19,6 +19,7 @@ use hotdesk_notice::{notice, size};
 use hotdesk_rules::{Access, File as Copied, Mount, Plan, Rule};
 use hotdesk_session::{Outcome, Preparation, Reach, Setup, Signals, Tools, prepare, try_out};
 use hotdesk_system::{Cause, System, Systems, Updating};
+use tracing::info;
 
 /// Where the packages come from. The image names the same servers, see `nix/vm-image/build.sh`.
 const SERVERS: [(&str, u16); 2] = [("deb.debian.org", 443), ("snapshot.debian.org", 443)];
@@ -134,6 +135,7 @@ impl Updater {
             return Ok(Updated::Nothing);
         }
         updating.begin(cause)?;
+        info!("looking for security updates for the system of the VMs");
         let result = self
             .install(&updating, systems.current()?.as_ref(), signals)
             // Messages have one line.
@@ -141,6 +143,16 @@ impl Updater {
         if let Some(signal) = signals.stop() {
             // Errors are only a consequence.
             return Ok(Updated::Stopped(signal));
+        }
+        match &result {
+            Err(_) => {}
+            Ok(Updated::Installed(names)) => {
+                info!(
+                    "new sessions use an updated system. Changed: {}",
+                    names.join(", ")
+                );
+            }
+            Ok(updated) => info!("the system stays as it is: {updated:?}"),
         }
         if let Err(error) = &result {
             updating.fail(&format!("{error:#}"))?;

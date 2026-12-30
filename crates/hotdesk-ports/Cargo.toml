@@ -12,6 +12,7 @@ anyhow.workspace = true
 hotdesk-chunks.workspace = true
 rustix.workspace = true
 socket2 = { workspace = true, features = ["all"] }
+tracing.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc.workspace = true

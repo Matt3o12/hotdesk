@@ -159,7 +159,7 @@ fn end(steps: &Steps, limit: Duration, signals: &Signals) -> Ended {
         caches: Some(&caches),
         disks: &disks,
         is_lost: false,
-        tell: &|message| RefCell::<Vec<String>>::borrow_mut(&told).push(message),
+        tell: &|_, message| RefCell::<Vec<String>>::borrow_mut(&told).push(message.to_owned()),
     };
     let start = Instant::now();
     let mut storing = Storing::within(limit, "a test takes a moment");

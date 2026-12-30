@@ -66,6 +66,11 @@ hotdesk exits with the agent's exit status. If hotdesk itself fails, it reports 
 or `2` for invalid command-line usage. Pressing Ctrl+C during startup cleans up and exits.
 [Ending a session](../vm/ending.md) describes how Ctrl+C behaves once the session is running.
 
+## Logging
+
+hotdesk [logs](logging.md) what it does so you can diagnose issues afterwards, including work that runs in the
+background.
+
 ## Completion
 
 The package ships shell completions for bash, fish, and zsh. Completions cover commands, options, and dynamic

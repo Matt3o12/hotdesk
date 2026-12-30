@@ -13,6 +13,7 @@ hotdesk-agents.workspace = true
 hotdesk-background.workspace = true
 hotdesk-download.workspace = true
 hotdesk-release.workspace = true
+tracing.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

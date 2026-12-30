@@ -37,7 +37,8 @@ Disposable data is stored under `~/.cache/hotdesk` on the host, unless you [choo
 hotdesk records when a session last used each entry.
 
 [Agent states](../agents/state.md#where-it-is-stored) and saved answers live under `~/.local/state/hotdesk`
-instead, because they are not disposable.
+instead, because they are not disposable. [Logs](../cli/logging.md) live there too, so clearing the cache does not
+delete them.
 
 ### Other folders
 
@@ -46,7 +47,7 @@ hotdesk follows the XDG variables, on macOS as well as on Linux. Its own variabl
 | Contents                                                    | Default                         | With an XDG variable                   | hotdesk's own variable |
 | ----------------------------------------------------------- | ------------------------------- | -------------------------------------- | ---------------------- |
 | Disposable data                                             | `~/.cache/hotdesk`              | `$XDG_CACHE_HOME/hotdesk`              | `HOTDESK_CACHE_DIR`    |
-| Agent states and saved answers                              | `~/.local/state/hotdesk`        | `$XDG_STATE_HOME/hotdesk`              | `HOTDESK_STATE_DIR`    |
+| Agent states, saved answers, and logs                       | `~/.local/state/hotdesk`        | `$XDG_STATE_HOME/hotdesk`              | `HOTDESK_STATE_DIR`    |
 | The [global file](../configuration/overview.md#global-file) | `~/.config/hotdesk/config.toml` | `$XDG_CONFIG_HOME/hotdesk/config.toml` | `HOTDESK_CONFIG`       |
 
 An XDG variable only counts if it is an absolute path. An empty or relative one is ignored. All other specs name the

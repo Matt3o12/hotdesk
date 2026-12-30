@@ -9,6 +9,7 @@ use anyhow::Result;
 use hotdesk_background::run_in_background;
 use hotdesk_notice::notice;
 use hotdesk_system::{State, System, Systems, Worry};
+use tracing::debug;
 
 use crate::{configuration::Configuration, date::Date, settings::Settings, version};
 
@@ -49,7 +50,10 @@ pub fn disk(configuration: &Configuration, settings: &Settings) -> Option<PathBu
         ));
         None
     });
-    system.map(|system| system.disk)
+    let disk = system.map(|system| system.disk);
+    let shown = disk.as_deref().unwrap_or(&settings.image);
+    debug!("the VM gets the system {}", shown.display());
+    disk
 }
 
 /// Stands for the kernel and the system of a session, to compare them. `disk` is that of an updated system.

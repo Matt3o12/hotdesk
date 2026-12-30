@@ -7,6 +7,7 @@ use hotdesk_release::Wanted;
 use hotdesk_session::{Outcome, Signals};
 use hotdesk_system::{Cause, Systems};
 use hotdesk_update_system::Updated;
+use tracing::warn;
 
 use crate::{
     agent::{self, NEWEST},
@@ -92,7 +93,10 @@ fn roll_back(settings: &Settings) -> Result<()> {
 }
 
 fn update_system(settings: &Settings, signals: &Signals) -> Result<()> {
-    let result = settings.updater().update(Cause::User, signals);
+    let result = settings
+        .updater()
+        .update(Cause::User, signals)
+        .inspect_err(|error| warn!("cannot update the system of the VMs: {error:#}"));
     let updated = result.map_err(|error| error.context("cannot update the system of the VMs"))?;
     let state = Systems::new(&settings.cache, &settings.image)?.state()?;
     let missing =

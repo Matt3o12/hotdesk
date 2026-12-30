@@ -19,6 +19,7 @@ use hotdesk_session::{
 };
 use hotdesk_ssh::{Client, Connection, Program, SSH_ERROR, code, silent};
 use hotdesk_terminal::Terminal;
+use tracing::{info, warn};
 
 /// How long the VM may take to pass on a signal.
 const SIGNAL_TIMEOUT: Duration = Duration::from_secs(2);
@@ -70,6 +71,7 @@ pub fn run(
         .environment
         .extend(desk.as_ref().map(Desk::variable));
     let connection = entrance.connection;
+    info!("running another program in the session");
     let (end, lost) = connect(
         &connection,
         &program,
@@ -78,6 +80,13 @@ pub fn run(
         desk,
         requests,
     );
+    match &end {
+        Ok(End::Exited(status)) => info!("the other program has ended with status {status}"),
+        Ok(End::Stopped(signal)) => info!("the other program is given up after signal {signal}"),
+        Ok(End::Session) => info!("the other program has ended together with the session"),
+        Ok(End::Lost) => warn!("the connection to the other program was lost"),
+        Err(error) => warn!("the other program is given up: {error:#}"),
+    }
     let tell = || lost.iter().for_each(Lost::tell);
     if let Ok(End::Exited(status)) = end {
         terminal.restore();

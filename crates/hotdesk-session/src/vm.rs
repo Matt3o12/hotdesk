@@ -17,6 +17,7 @@ use hotdesk_rules::{Finish, Plan};
 use hotdesk_run::Run;
 use hotdesk_setup::Saved;
 use hotdesk_ssh::{Client, Connection, Program, SSH_ERROR, code, silent};
+use tracing::warn;
 
 use crate::{START_TIMEOUT, console::Console, ports::Open, signals::Signals, storing::Storing};
 
@@ -153,7 +154,7 @@ impl Vm<'_> {
                     }
                     return Ok(());
                 }
-                return Err(self.lost(&format!("cannot set up the VM: {}", messages.trim())));
+                return Err(self.lost_because("cannot set up the VM", messages.trim()));
             }
             self.wait(Some(deadline))?;
             if Instant::now() >= deadline {
@@ -193,10 +194,8 @@ impl Vm<'_> {
             return Err(anyhow!("the VM has too much to say about its disk").into());
         }
         if !status.success() {
-            return Err(self.lost(&format!(
-                "the VM could not finish: {}",
-                String::from_utf8_lossy(&errors).trim()
-            )));
+            let errors = String::from_utf8_lossy(&errors);
+            return Err(self.lost_because("the VM could not finish", errors.trim()));
         }
         Ok(answer)
     }
@@ -435,7 +434,19 @@ impl Vm<'_> {
         ))
     }
 
+    /// `details` come from the VM, and can contain anything. So they do not get into the log.
+    fn lost_because(&self, message: &str, details: &str) -> End {
+        warn!("{message}");
+        self.described(&format!("{message}: {details}"))
+    }
+
     fn lost(&self, message: &str) -> End {
+        warn!("{message}");
+        self.described(message)
+    }
+
+    /// With what the VM has written
+    fn described(&self, message: &str) -> End {
         End::VmLost(match self.console.text().as_str() {
             "" => anyhow!("{message}"),
             log => anyhow!("{message}. This is what it has written:\n{log}"),

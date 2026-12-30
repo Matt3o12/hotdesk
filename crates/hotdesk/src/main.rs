@@ -39,7 +39,7 @@ use std::{
     thread::{self, JoinHandle},
 };
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Error, Result, ensure};
 use hotdesk_config::{Config, Port, Refresh};
 use hotdesk_folders::{Added, Folders, Request};
 use hotdesk_notice::notice;
@@ -48,6 +48,7 @@ use hotdesk_running::Newcomer;
 use hotdesk_session::{DiskGone, Outcome, Question, Reach, Setup, Signals, Tools};
 use hotdesk_vm::Backend;
 use signal_hook::low_level::emulate_default_handler;
+use tracing::{info, warn};
 
 use crate::{
     cli::{Cli, Program, SHELL, Task},
@@ -85,8 +86,15 @@ fn main() -> ExitCode {
 }
 
 fn start(cli: &Cli) -> Result<Outcome> {
-    match cli.task()? {
-        Task::Run(program) => return run(cli, &program, &Settings::from_environment()?),
+    let task = cli.task()?;
+    hotdesk_log::start(settings::log(&hotdesk_places::state(&settings::home()?)?))?;
+    match task {
+        Task::Run(program) => {
+            // It can quote a file of the user, so the log does not get it.
+            let failed =
+                |_: &Error| info!("hotdesk ends with an error, which only the terminal shows");
+            return run(cli, &program, &Settings::from_environment()?).inspect_err(failed);
+        }
         Task::Exec(command, session) => {
             return exec::command(command, session, &Settings::from_environment()?);
         }
@@ -335,6 +343,7 @@ fn tidy(configuration: &Configuration, settings: &Settings) -> JoinHandle<Result
     let system = system::update_in_background(configuration, settings);
     let (cache, image) = (settings.cache.clone(), settings.image.clone());
     let resize2fs = settings.tools.resize2fs.clone();
+    let log = settings::log(&settings.state);
     thread::spawn(move || {
         // One failure does not keep the others from their work.
         agent
@@ -343,12 +352,21 @@ fn tidy(configuration: &Configuration, settings: &Settings) -> JoinHandle<Result
             .and(agent::clean(&cache))
             .and(hotdesk_system::clean(&cache))
             .and(hotdesk_session::template(&cache, &image, &resize2fs).clean())
+            .and(clean_log(&cache, &log))
     })
+}
+
+/// A session can run for longer than its log would stay without it.
+fn clean_log(cache: &Path, log: &Path) -> Result<()> {
+    let running = hotdesk_session::running(cache).sessions.into_iter();
+    let in_use: Vec<_> = running.filter_map(|one| one.session.log).collect();
+    hotdesk_log_files::clean(log, &in_use)
 }
 
 /// Waits for it. A failure does not affect the session.
 fn finish_tidying(tidying: JoinHandle<Result<()>>) {
     if let Ok(Err(error)) = tidying.join() {
+        warn!("cannot update or delete something: {error:#}");
         notice(format!(
             "cannot update agents and the VM's system, or delete what is old: {error:#}"
         ));
@@ -400,12 +418,18 @@ fn newcomer(cli: &Cli, folders: &Folders, settings: &Settings) -> Result<Newcome
         project: folders.project.clone(),
         runs,
         system: String::new(),
+        log: Some(hotdesk_log::name_session),
     };
-    if newcomer.name.is_some() {
-        let others = hotdesk_session::running(&settings.cache).sessions;
-        let others: Vec<_> = others.into_iter().map(|other| other.session).collect();
-        newcomer.choose_name(&others)?;
-    }
+    let others = hotdesk_session::running(&settings.cache).sessions;
+    let others: Vec<_> = others.into_iter().map(|other| other.session).collect();
+    // Without a choice of the user, it can still change until the VM starts.
+    let name = newcomer.choose_name(&others)?;
+    hotdesk_log::begin_session(&name, &newcomer.project);
+    info!(
+        "hotdesk {} starts '{}'",
+        env!("CARGO_PKG_VERSION"),
+        newcomer.runs
+    );
     Ok(newcomer)
 }
 

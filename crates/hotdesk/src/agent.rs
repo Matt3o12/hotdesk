@@ -17,6 +17,7 @@ use hotdesk_notice::notice;
 use hotdesk_release::{Releases, Wanted};
 use hotdesk_rules::{Plan, Rule};
 use hotdesk_session::{Programs, Signals};
+use tracing::warn;
 
 use crate::{cli::Program, configuration::Configuration, settings::Settings, state::Login};
 
@@ -272,7 +273,7 @@ pub fn install(
     stopped: &dyn Fn() -> bool,
 ) -> Result<PathBuf> {
     let display = Display::default();
-    installer(agent, settings).install(
+    let result = installer(agent, settings).install(
         wanted,
         &Listener {
             waiting: &waiting,
@@ -289,7 +290,13 @@ pub fn install(
                 stopped,
             },
         },
-    )
+    );
+    if let Err(error) = &result
+        && !stopped()
+    {
+        warn!("cannot install {agent}: {error:#}");
+    }
+    result
 }
 
 /// Shows how much of a download is there, in one line of the terminal that disappears at the end.

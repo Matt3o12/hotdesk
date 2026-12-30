@@ -78,8 +78,9 @@ pub struct Left<'a> {
     pub disks: &'a [CacheDisk],
     /// The VM does not answer any more.
     pub is_lost: bool,
-    /// Tells the user what is lost, as soon as that is certain. What follows can hang.
-    pub tell: &'a dyn Fn(String),
+    /// Tells the user what is lost, as soon as that is certain. What follows can hang. The first text is for the log. It
+    /// has no reason, because the VM can choose that.
+    pub tell: &'a dyn Fn(&str, &str),
 }
 
 /// Lets the VM store everything, and stops it if there are disks to keep. No step depends on whether one before it has
@@ -110,7 +111,8 @@ pub fn store(
             };
             let all: Vec<_> = left.plan.finishes.iter().collect();
             // The rest will say itself what is missing.
-            (left.tell)(unconfirmed(if can_go_on.is_ok() { &[] } else { &all }));
+            let message = unconfirmed(if can_go_on.is_ok() { &[] } else { &all });
+            (left.tell)(&message, &message);
             // The VM may not have come as far as to say what it needs.
             (all, can_go_on)
         }
@@ -123,10 +125,9 @@ pub fn store(
         answer = vm.answer(question.script, root, storing);
     }
     if left.question.is_some() && answer.is_none() && signals.is_over() {
-        (left.tell)(
-            "what the next session should remember is lost, because you did not want to wait"
-                .to_owned(),
-        );
+        let message =
+            "what the next session should remember is lost, because you did not want to wait";
+        (left.tell)(message, message);
     }
     if can_go_on.is_ok() {
         finish_parts(&parts, title, left, vm, root, storing);
@@ -145,9 +146,9 @@ pub fn store(
             vm.save_caches(left.plan, root, left.disks, storing, &keep)
         });
         for (what, reason) in summarize(&reasons(lost, kept.len()), &kept) {
-            (left.tell)(format!(
-                "{what} are not saved: {reason}. The next one starts with those from before"
-            ));
+            let message = format!("{what} are not saved");
+            let rest = "The next one starts with those from before";
+            (left.tell)(&message, &format!("{message}: {reason}. {rest}"));
         }
     }
     if !signals.is_over() {
@@ -181,10 +182,8 @@ fn finish_parts(
             vm.finish_part(part, root, storing)
         });
         if let Err(reason) = result {
-            let Finish { title, loss, .. } = part;
-            (left.tell)(format!(
-                "{title} is not saved completely: {reason:#}. {loss}"
-            ));
+            let what = format!("{} is not saved completely", part.title);
+            (left.tell)(&what, &format!("{what}: {reason:#}. {}", part.loss));
         }
     }
 }

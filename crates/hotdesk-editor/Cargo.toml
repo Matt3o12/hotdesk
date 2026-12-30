@@ -17,6 +17,7 @@ hotdesk-safe-name.workspace = true
 libc.workspace = true
 rustix.workspace = true
 tempfile.workspace = true
+tracing.workspace = true
 
 [lints]
 workspace = true

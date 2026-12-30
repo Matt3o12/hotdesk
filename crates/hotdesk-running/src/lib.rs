@@ -64,6 +64,9 @@ pub struct Session {
     /// Stands for its kernel and its system. Empty for older versions
     #[serde(default)]
     pub system: String,
+    /// The name of the file with its log. Missing if it has none, and for older versions
+    #[serde(default)]
+    pub log: Option<String>,
 }
 
 impl Session {
@@ -116,6 +119,8 @@ pub struct Newcomer {
     pub runs: String,
     /// Stands for its kernel and its system.
     pub system: String,
+    /// Tells the log how the session is called. Returns the name of its file, if there is one.
+    pub log: Option<fn(&str) -> Option<String>>,
 }
 
 impl Newcomer {
@@ -127,9 +132,11 @@ impl Newcomer {
     /// The description for this session with this ID and this much memory, given those of the others. No other session may
     /// start in the meantime.
     pub fn describe(&self, id: &str, memory_mib: u64, others: &[Vec<u8>]) -> Result<Vec<u8>> {
+        let name = self.choose_name(&sessions(others))?;
         let session = Session {
             id: id.to_owned(),
-            name: self.choose_name(&sessions(others))?,
+            log: self.log.and_then(|log| log(&name)),
+            name,
             project: self.project.to_string_lossy().into_owned(),
             runs: self.runs.clone(),
             memory_mib: Some(memory_mib),
@@ -215,6 +222,7 @@ mod tests {
             project: project.into(),
             runs: "shell".to_owned(),
             system: "kernel image".to_owned(),
+            log: None,
         }
     }
 
@@ -229,6 +237,18 @@ mod tests {
         }
         let name = |description: &Vec<u8>| Session::read(description).unwrap().name;
         descriptions.iter().map(name).collect()
+    }
+
+    #[test]
+    fn the_log_gets_the_name_that_is_free() {
+        let new = Newcomer {
+            log: Some(|name| Some(format!("{name}.log"))),
+            ..newcomer(None, "/a")
+        };
+        let first = new.describe("1", 2048, &[]).unwrap();
+        let second = new.describe("2", 2048, &[first]).unwrap();
+        let log = Session::read(&second).unwrap().log;
+        assert_eq!(log.as_deref(), Some("a-2.log"));
     }
 
     #[test]
@@ -348,6 +368,7 @@ mod tests {
         let later = r#"{"name":"a","project":"/a","runs":"shell","since":5,"later":[1]}"#;
         let session = Session::read(later.as_bytes()).unwrap();
         assert_eq!((session.name.as_str(), session.memory_mib), ("a", None));
+        assert_eq!(session.log, None);
         for unknown in [b"" as &[u8], b"{", b"[]", b"{}", PREPARING] {
             assert_eq!(Session::read(unknown), None, "{unknown:?}");
         }

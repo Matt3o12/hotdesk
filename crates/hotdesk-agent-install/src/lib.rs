@@ -7,6 +7,7 @@ use std::{
     ffi::OsString,
     path::{Path, PathBuf},
     process::Command,
+    time::Instant,
 };
 
 use anyhow::Result;
@@ -15,6 +16,7 @@ use hotdesk_agents::{Channel as Memory, Installed, Reason};
 use hotdesk_background::run_in_background;
 use hotdesk_download::Progress;
 use hotdesk_release::{Channel, Releases, Version, Wanted};
+use tracing::{debug, info};
 
 #[derive(Debug, Clone)]
 pub struct Installer<V> {
@@ -80,9 +82,13 @@ impl<V: Releases> Installer<V> {
             stopped: listener.progress.stopped,
         };
         let disk = installed.find_or_create(version.as_str(), reason(wanted), &turn, |disk| {
+            let (source, start) = (self.vendor.source(), Instant::now());
+            info!("installing {source} {version}");
             let started = |bytes| (listener.started)(version, bytes);
             self.vendor
-                .create_disk(version, disk, &self.mke2fs, &started, listener.progress)
+                .create_disk(version, disk, &self.mke2fs, &started, listener.progress)?;
+            info!("{source} {version} is there after {:.1?}", start.elapsed());
+            Ok(())
         })?;
         match wanted {
             Wanted::Exact(_) => memory.forget()?,
@@ -116,6 +122,7 @@ impl<V: Releases> Installer<V> {
         // Another session may have started the same.
         self.installed()?.ensure_idle()?;
         if !memory.read().is_due() {
+            debug!("somebody else has just looked for a new version");
             return Ok(());
         }
         memory.begin()?;
@@ -127,7 +134,13 @@ impl<V: Releases> Installer<V> {
                 stopped: &|| false,
             },
         };
-        self.install(&wanted, &listener).map(drop)
+        self.install(&wanted, &listener)?;
+        let version = self.known(&wanted).unwrap_or_default();
+        info!(
+            "the newest version of {} is {version}",
+            self.vendor.source()
+        );
+        Ok(())
     }
 
     /// Looks for a new version if it is time for that, and installs it. Does not wait for the result. `helper` is a

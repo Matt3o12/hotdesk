@@ -31,6 +31,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use hotdesk_stored::{InUse, Owner, create_folder, is_used, lock, open_lock, read, write};
+use tracing::debug;
 
 /// Where results of one kind are
 #[derive(Debug, Clone)]
@@ -219,6 +220,7 @@ impl Entry {
     }
 
     pub fn delete(&self) -> Result<()> {
+        debug!("deleting {}", self.folder.display());
         // Without this file, the rest does not count.
         for result in [
             fs::remove_file(&self.info_file),

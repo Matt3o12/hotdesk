@@ -17,6 +17,11 @@ pub fn command(
 ) -> Result<Outcome> {
     let sessions = running(&settings.cache).sessions;
     let contact = choose(&sessions, session, &settings.home)?;
+    contact
+        .session
+        .log
+        .iter()
+        .for_each(|log| hotdesk_log::join_session(log));
     let entrance = contact.enter(&settings.cache, &settings.tools)?;
     // It may have been deleted, and does not matter then.
     let current = env::current_dir().ok().map(|current| real(&current));

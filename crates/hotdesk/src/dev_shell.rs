@@ -4,7 +4,7 @@ use std::{
     ffi::{OsStr, OsString},
     fs,
     path::{Path, PathBuf},
-    time::SystemTime,
+    time::{Instant, SystemTime},
 };
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -21,6 +21,7 @@ use hotdesk_session::{Outcome, Preparation, Programs, Setup, Signals, prepare};
 use hotdesk_shell_disk::{FINISH, NEW_SERIAL, SERIAL, store};
 use hotdesk_ssh::quote;
 use hotdesk_stored::{InUse, Owner};
+use tracing::{debug, info};
 
 use crate::{accept::short, settings::Settings};
 
@@ -171,6 +172,9 @@ fn find_or_prepare(
     signals: &Signals,
 ) -> Result<(Entry, Shell)> {
     let stopped = || signals.stop().is_some();
+    if wish.refresh {
+        debug!("no dev shell from before is used, because the user wants a new one");
+    }
     if !wish.refresh
         && let Some(found) = fitting(prepared, flake, &stopped)?
     {
@@ -240,6 +244,7 @@ fn fitting(
             // It may have been deleted at this moment.
             && entry.touch().is_ok()
         {
+            debug!("using the dev shell that was prepared as {}", entry.name());
             return Ok(Some((entry, shell)));
         }
     }
@@ -254,6 +259,7 @@ fn earlier(prepared: &Prepared, flake: &Flake) -> Result<Option<(Entry, Shell, S
             // It may have been deleted at this moment.
             && entry.touch().is_ok()
         {
+            info!("the dev shell has changed, but the user updates it by hand");
             return Ok(Some((entry, shell, place)));
         }
     }
@@ -320,6 +326,8 @@ fn prepare_shell(
     earlier: &Earlier,
     signals: &Signals,
 ) -> Result<(Entry, Shell)> {
+    info!("preparing the dev shell");
+    let start = Instant::now();
     notice(format!(
         "preparing the dev shell of {} in a VM of its own. This can take minutes, but is only \
          repeated when the shell changes",
@@ -391,6 +399,7 @@ fn prepare_shell(
     match outcome {
         Outcome::Exited(0) => {}
         Outcome::Exited(status) => {
+            info!("the dev shell could not be prepared: status {status}");
             return Err(anyhow!("it has failed with status {status}, see above"));
         }
         Outcome::Stopped(_) => bail!("interrupted"),
@@ -398,6 +407,7 @@ fn prepare_shell(
     let (entry, shell, origin) = saved
         .take()
         .context("the VM has not finished preparing it")?;
+    info!("the dev shell is ready after {:.1?}", start.elapsed());
     // They describe the same, and this one is newer.
     for old in &earlier.entries {
         if flake.fits(&old.info, origin.as_ref(), &stopped)?.is_some() {
@@ -445,6 +455,7 @@ mod tests {
                 project: "/project".into(),
                 runs: "claude".to_owned(),
                 system: String::new(),
+                log: None,
             }),
             backend: &backend,
             tools: Tools {

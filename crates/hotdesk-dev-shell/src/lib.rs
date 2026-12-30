@@ -26,6 +26,7 @@ use anyhow::{Context, Result, bail, ensure};
 use hotdesk_repository::{Commit, Git, Repository, Version, project};
 use hotdesk_rules::{Access, File, Mount, Rule};
 use serde::{Deserialize, Serialize};
+use tracing::debug;
 
 use crate::source::{Parts, Source};
 pub use crate::{origin::Origin, source::Copying};
@@ -307,17 +308,24 @@ impl Flake {
         origin: Option<&Origin>,
         stopped: &dyn Fn() -> bool,
     ) -> Result<Option<Shell>> {
+        let not_used = |reason| debug!("a dev shell from before is not used, because {reason}");
         let Ok(info) = serde_json::from_slice::<Info>(info) else {
+            not_used("another version of hotdesk has prepared it");
             return Ok(None);
         };
-        let fits = info.system == system()
-            && info.wanted.folder == self.wanted.folder
-            && info.wanted.name == self.wanted.name
-            && match &self.source {
-                Place::Folder(source) => self.is_same_version(source, &info, stopped)?,
-                Place::Address(_) => origin.is_some() && info.report.origin.as_ref() == origin,
-            };
-        Ok(fits.then(|| info.report.into()))
+        if info.system != system() {
+            not_used("it is for another processor");
+        } else if info.wanted.folder != self.wanted.folder || info.wanted.name != self.wanted.name {
+            not_used("it is another one of the project");
+        } else if !match &self.source {
+            Place::Folder(source) => self.is_same_version(source, &info, stopped)?,
+            Place::Address(_) => origin.is_some() && info.report.origin.as_ref() == origin,
+        } {
+            not_used("something has changed that decides about it");
+        } else {
+            return Ok(Some(info.report.into()));
+        }
+        Ok(None)
     }
 
     /// What was prepared from an earlier version of the same shell, for somebody who does without the current one, and

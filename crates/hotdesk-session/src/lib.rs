@@ -42,6 +42,7 @@ use hotdesk_ssh::{Client, Connection, Program};
 use hotdesk_terminal::Terminal;
 use hotdesk_vm::{Backend, Channel, Direction, Disk, Group, Launch, Machine, Share, check_devices};
 use rustix::termios::tcgetwinsize;
+use tracing::{debug, info, trace, warn};
 
 use crate::door::Door;
 use crate::ending::Step;
@@ -295,6 +296,7 @@ pub fn run(setup: &Setup, signals: &Signals) -> Result<Outcome> {
     let mut state = State::default();
     let result = run_in_vm(setup, signals, &terminal, &mut state);
 
+    log_end(&result, signals);
     let ended_by_itself = matches!(result, Ok(End::Program(_))) && signals.stop().is_none();
     state.leave(&terminal, ended_by_itself);
     // Otherwise, there is another start.
@@ -360,6 +362,16 @@ pub fn try_out(setup: &Setup, script: &str, signals: &Signals) -> Result<Outcome
     outcome(result, signals)
 }
 
+/// Errors that the VM has caused are already in the log.
+fn log_end(result: &Result<End>, signals: &Signals) {
+    match (result, signals.stop()) {
+        (_, Some(signal)) => info!("the session has ended after signal {signal}"),
+        (Ok(End::Program(status)), None) => info!("the session has ended with status {status}"),
+        (Ok(End::VmLost(_) | End::Stopped), None) => warn!("the session has ended early"),
+        (Err(error), None) => warn!("the session has failed: {error:#}"),
+    }
+}
+
 fn outcome(result: Result<End>, signals: &Signals) -> Result<Outcome> {
     if let Some(signal) = signals.stop() {
         // Errors are only a consequence.
@@ -403,6 +415,7 @@ pub fn running(cache: &Path) -> Running {
     };
     let mut sessions: Vec<_> = alive.filter_map(contact).collect();
     sessions.sort_by(|a, b| a.session.order().cmp(&b.session.order()));
+    trace!("{} sessions run with {}", sessions.len(), cache.display());
     Running {
         sessions,
         errors: seen.errors,
@@ -602,6 +615,7 @@ impl Prestart {
         signals: &'a Signals,
         deadline: &mut Instant,
     ) -> Result<Vm<'a>, End> {
+        let start = Instant::now();
         let folder = self.run.path().to_owned();
         let disk = folder.join(DISK);
         match &setup.system {
@@ -634,6 +648,12 @@ impl Prestart {
             }
             None => None,
         };
+        debug!("the disks are ready after {:.1?}", start.elapsed());
+        info!(
+            "starting a VM with {} CPUs and {} MB of memory",
+            setup.cpus, setup.memory_mib
+        );
+        let start = Instant::now();
         // Everything before this can take as long as it needs.
         *deadline = Instant::now() + START_TIMEOUT;
         let mut run = self.run;
@@ -646,7 +666,9 @@ impl Prestart {
             _open: self.launch.open,
         };
         vm.wait_until_ready(*deadline)?;
+        debug!("the VM has booted after {:.1?}", start.elapsed());
         vm.set_up(setup.plan, &self.root, *deadline)?;
+        info!("the VM is ready after {:.1?}", start.elapsed());
         Ok(vm)
     }
 }
@@ -657,6 +679,7 @@ fn clone_prepared(original: &Path, disk: &Path) -> Result<()> {
         if original.exists() {
             error
         } else {
+            info!("a disk was deleted while the VM was starting");
             DiskGone.into()
         }
     })
@@ -764,6 +787,8 @@ fn run_in_vm(
     let end = vm
         .wait_for_program(&mut client, (&connection, &program), &login, deadline)
         .unwrap_or_else(|end| end);
+    info!("the program is over");
+    let start = Instant::now();
     // Other programs in the VM end before it stores everything.
     door.close();
     state.connected = login.exists();
@@ -797,9 +822,13 @@ fn run_in_vm(
         caches,
         disks: &cache_disks,
         is_lost: matches!(end, End::VmLost(_)),
-        tell: &|message| notice(message),
+        tell: &|loss, message| {
+            warn!("{loss}");
+            notice(message);
+        },
     };
     state.answer = store(&left, &mut vm, &root, &mut storing);
+    info!("storing everything took {:.1?}", start.elapsed());
     Ok(end)
 }
 

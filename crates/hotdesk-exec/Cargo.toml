@@ -14,6 +14,7 @@ hotdesk-running.workspace = true
 hotdesk-session.workspace = true
 hotdesk-ssh.workspace = true
 hotdesk-terminal.workspace = true
+tracing.workspace = true
 
 [lints]
 workspace = true
