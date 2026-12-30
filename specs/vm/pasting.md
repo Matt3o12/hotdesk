@@ -41,6 +41,16 @@ protection. Allowed folders whose path passes through a symlink an agent can mod
 Screenshots and copied images are not files, so they never need a dialog. If your terminal cannot show
 dialogs, only files in mounted and allowed folders can be pasted.
 
+## Turning it off
+
+```toml
+[paste]
+enable = false   # default: true
+```
+
+Ctrl+V is then a normal key. hotdesk never reads the clipboard, so nothing from it gets into the VM, and the program
+that hands images to agents there is left out. Pasting text with your terminal still works.
+
 ## What is never pasted
 
 Because the host clipboard may contain passwords, a VM can never read it on demand. Only an explicit Ctrl+V
@@ -55,6 +65,9 @@ message never says whether it exists or what is wrong with it.
 
 A dialog only opens for a file that can be pasted, and a program in the VM can notice that one is open. An agent
 that puts a path on the clipboard can therefore find out whether that file exists, but only when you press Ctrl+V.
+
+Some terminals let programs read the clipboard by themselves. hotdesk does not prevent this, whether pasting is on or
+off, so make sure that your terminal forbids it or asks you first.
 
 ## Waiting
 

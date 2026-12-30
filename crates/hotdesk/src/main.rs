@@ -41,7 +41,7 @@ use hotdesk_folders::{Added, Folders, Request};
 use hotdesk_notice::notice;
 use hotdesk_rules::Plan;
 use hotdesk_running::Newcomer;
-use hotdesk_session::{DiskGone, Outcome, Question, Setup, Signals};
+use hotdesk_session::{DiskGone, Outcome, Question, Setup, Signals, Tools};
 use hotdesk_vm::Backend;
 use signal_hook::low_level::emulate_default_handler;
 
@@ -385,9 +385,13 @@ fn setup<'a>(
     folders: &Folders,
     nothing: &'a Plan,
 ) -> Setup<'a> {
+    let clipboard = settings.tools.clipboard.clone();
     Setup {
         backend: &settings.backend,
-        tools: settings.tools.clone(),
+        tools: Tools {
+            clipboard: clipboard.filter(|_| config.paste.enable.value),
+            ..settings.tools.clone()
+        },
         cache: settings.cache.clone(),
         kernel: settings.kernel.clone(),
         image: settings.image.clone(),

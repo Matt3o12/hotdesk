@@ -194,12 +194,18 @@ pub fn everything(cli: &Cli) -> Result<bool> {
         .and_then(|settings| check_computer(&settings.backend, &mut report));
     if let Some(settings) = &settings {
         surroundings::check_space(&settings.cache, &mut report);
-        // Nothing else needs dialogs yet.
-        if settings.tools.clipboard.is_some() {
-            surroundings::check_terminal(&mut report);
-        }
     }
     let configurations = configurations(cli, &home, &mut report);
+    let is_wanted = |enable: fn(&Config) -> bool| {
+        let mut all = configurations.iter();
+        all.any(|(configuration, _)| enable(&configuration.config))
+    };
+    let has_clipboard = |settings: &Settings| settings.tools.clipboard.is_some();
+    // Nothing else needs dialogs yet.
+    if settings.as_ref().is_some_and(has_clipboard) && is_wanted(|config| config.paste.enable.value)
+    {
+        surroundings::check_terminal(&mut report);
+    }
     let mut wanted_ports = BTreeMap::new();
     for (configuration, _) in &configurations {
         let ports = crate::ports(&configuration.config).into_iter();
@@ -207,10 +213,6 @@ pub fn everything(cli: &Cli) -> Result<bool> {
     }
 
     if let Some(Abilities { kvm, rosetta }) = &abilities {
-        let is_wanted = |enable: fn(&Config) -> bool| {
-            let mut all = configurations.iter();
-            all.any(|(configuration, _)| enable(&configuration.config))
-        };
         for (topic, ability, is_wanted) in [
             (KVM, kvm, is_wanted(|config| config.kvm.enable.value)),
             (

@@ -3079,6 +3079,43 @@ class Pasting(PastingTest):
             terminal.expect("DONE")
             self.assertRegex(terminal.text(), r"\b16\s+Nothing is copied")
 
+    def test_switched_off(self):
+        self.copy_image("public.png", self.image("png"))
+        tools, read = self.root / "tools", self.root / "read"
+        tools.mkdir()
+        for tool in self.tools.iterdir():
+            if tool.name != "hotdesk-clipboard":
+                (tools / tool.name).symlink_to(tool.resolve())
+        helper = tools / "hotdesk-clipboard"
+        helper.write_text(
+            f"#!/bin/sh\ntouch {shlex.quote(str(read))}\nexec '{self.tools}/hotdesk-clipboard' \"$1\"\n"
+        )
+        helper.chmod(0o755)
+        config = self.root / "config.toml"
+        script = """
+            stty raw -echo; echo READY; dd bs=1 count=1 2> /dev/null | od -An -tx1; stty sane
+            command -v wl-paste || echo no program
+            ls -d /tmp/.hotdesk-clipboard /tmp/pasted 2> /dev/null; echo DONE
+        """
+        for enable, expected in (
+            # Shows that the test would notice it.
+            ("true", "16 /usr/local/bin/wl-paste /tmp/.hotdesk-clipboard"),
+            ("false", "16 no program"),
+        ):
+            with self.subTest(enable=enable):
+                read.unlink(missing_ok=True)
+                config.write_text(f"[paste]\nenable = {enable}")
+                env = {"HOTDESK_TOOLS": tools, "HOTDESK_CONFIG": config}
+                env["HOME"] = self.home
+                command = ("shell", "-c", script)
+                with Terminal(*command, cwd=self.project, **env) as terminal:
+                    terminal.expect("READY")
+                    terminal.send(self.CTRL_V)
+                    terminal.expect("DONE")
+                    text = terminal.text().split("READY")[1].split("DONE")[0]
+                    self.assertEqual(" ".join(text.split()), expected)
+                self.assertEqual(read.exists(), enable == "true")
+
     def test_copied_image_file(self):
         jpeg = self.image("jpeg")
         self.copy_files(jpeg)
@@ -8580,6 +8617,18 @@ class Doctor(ConfigurationTest):
         # Without a terminal, there is nothing to say.
         found = self.doctor("doctor", status=0)
         self.assertNotIn("dialogs", str(found))
+        # The same if no session can show one.
+        config = self.root / "without-pasting.toml"
+        config.write_text("[paste]\nenable = false")
+        variables = self.variables() | {
+            "HOTDESK_DOCTOR_SERVER": self.url(self.server),
+            "HOTDESK_CONFIG": str(config),
+        }
+        options = {"rows": 40, "columns": 200, "cwd": self.main, "answers": True}
+        with Terminal("doctor", **options, **variables) as terminal:
+            terminal.wait_for(lambda: "settings same]" in terminal.text(), "no end")
+            self.assertRegex(terminal.text(), r"\nok +profile claude")
+            self.assertNotIn("dialogs", terminal.text())
 
     def test_logins(self):
         (self.home / ".claude").mkdir()

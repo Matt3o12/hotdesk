@@ -259,6 +259,7 @@ mod tests {
         url = "https://a.example"
         public-keys = ["main:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="]
         [paste]
+        enable = false
         allow = ["~/Downloads", "b"]
         [dialogs]
         delay = 1.0

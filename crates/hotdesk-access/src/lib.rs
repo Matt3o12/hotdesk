@@ -516,10 +516,15 @@ fn of_extensions(
     enabled.map(|(_, name, how)| access(Topic::Extension, What::Text(name), 0, how))
 }
 
-fn of_paste(Paste { allow }: &Paste) -> impl Iterator<Item = Access> {
+fn of_paste(Paste { enable, allow }: &Paste) -> impl Iterator<Item = Access> {
+    let enabled = enable.value.then(|| {
+        let what = What::Text("images and files");
+        access(Topic::Paste, what, 0, "can be pasted with Ctrl+V")
+    });
     let how = "files in it can be pasted without a question";
     let folders = allow.value.iter().cloned();
-    folders.map(move |folder| access(Topic::Paste, What::Path(folder), 0, how))
+    let folders = folders.map(move |folder| access(Topic::Paste, What::Path(folder), 0, how));
+    enabled.into_iter().chain(folders)
 }
 
 /// The shorter, the easier it is to agree by accident.
@@ -651,14 +656,15 @@ mod tests {
 
     #[test]
     fn a_missing_line_can_mean_more() {
-        let off = "[git]\nother-worktrees = false\ncopy-ignore = false";
+        let off = "[git]\nother-worktrees = false\ncopy-ignore = false\n[paste]\nenable = false";
         let [gone, new] = change(off, "");
         assert_eq!(gone, [""; 0]);
         assert_eq!(
             new,
             [
                 "the other worktrees of the project  can be read",
-                "your global ignore file for Git  is copied into the VM"
+                "your global ignore file for Git  is copied into the VM",
+                "images and files  can be pasted with Ctrl+V"
             ]
         );
     }

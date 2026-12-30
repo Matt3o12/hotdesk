@@ -76,6 +76,7 @@ pub struct Nix {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Paste {
+    pub enable: Option<bool>,
     #[serde(deserialize_with = "plain_folders")]
     pub allow: Option<Vec<PathBuf>>,
 }

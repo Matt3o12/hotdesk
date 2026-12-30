@@ -199,9 +199,10 @@ impl Cargo {
     pub const TARGET: &str = "target";
 }
 
-/// Which files the user can paste.
+/// Whether the user can paste images and files, and which.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Paste {
+    pub enable: Setting<bool>,
     /// Folders whose files need no question
     pub allow: Setting<Vec<PathBuf>>,
 }
@@ -251,6 +252,7 @@ impl Default for Config {
             },
             nix: Nix::default(),
             paste: Paste {
+                enable: Setting::default(true),
                 allow: Setting::default(Vec::new()),
             },
             dialogs: Dialogs {
@@ -302,6 +304,7 @@ impl Config {
         self.cargo.target.replace(cargo.target, source);
         self.cargo.copy_target.replace(cargo.copy_target, source);
         self.nix.caches.replace(nix.caches, source);
+        self.paste.enable.replace(paste.enable, source);
         self.paste.allow.replace(paste.allow, source);
         self.dialogs.delay.replace(dialogs.delay, source);
     }
@@ -378,6 +381,11 @@ mod tests {
             (allow.value.as_slice(), &allow.source),
             (&[PathBuf::from("/c")][..], &project)
         );
+        assert!(config.paste.enable.value);
+        config.apply(layer("[paste]\nenable = false"), &global);
+        config.apply(layer("[paste]"), &project);
+        let enable = &config.paste.enable;
+        assert_eq!((enable.value, &enable.source), (false, &global));
 
         assert_eq!(config.dialogs.delay.value, Delay::DEFAULT);
         config.apply(layer("[dialogs]\ndelay = 1"), &global);

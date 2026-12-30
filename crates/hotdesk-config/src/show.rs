@@ -104,7 +104,12 @@ impl Config {
             value: format!("[{}]", folders.join(", ")),
             source: paste.allow.source.clone(),
         };
-        settings(&mut text, "paste", &[("allow", &allow)]);
+        let enable = Setting {
+            value: paste.enable.value.to_string(),
+            source: paste.enable.source.clone(),
+        };
+        let all = [("enable", &enable), ("allow", &allow)];
+        settings(&mut text, "paste", &all);
         settings(&mut text, "dialogs", &[("delay", &dialogs.delay)]);
         text
     }
@@ -224,6 +229,7 @@ mod tests {
         target = "backend/target"
         copy-target = true
         [paste]
+        enable = false
         allow = ["/a \"b\"", "/c"]
         [dialogs]
         delay = 1.5
@@ -292,6 +298,7 @@ target = "backend/target"  # /x.toml
 copy-target = true  # /x.toml
 
 [paste]
+enable = false  # /x.toml
 allow = ["/a \"b\"", "/c"]  # /x.toml
 
 [dialogs]
@@ -322,6 +329,7 @@ delay = 1.5  # /x.toml
             assert_eq!(second.caches, first.caches);
             assert_eq!(second.ports, first.ports);
             assert_eq!(second.nix, first.nix);
+            assert_eq!(second.paste.enable.value, first.paste.enable.value);
             assert_eq!(second.paste.allow.value, first.paste.allow.value);
             assert_eq!(second.dialogs.delay.value, first.dialogs.delay.value);
             assert_eq!(second.show().lines().count(), shown.lines().count());
