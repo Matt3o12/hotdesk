@@ -12315,8 +12315,9 @@ class Sessions(SessionTest):
         )
         self.end(first)
         self.assertEqual(self.list(), [["main-2", path, "shell"]])
+        # The number of a session that has ended is not used again while others run.
         third = self.begin()
-        self.assertEqual({row[0] for row in self.list()}, {"main", "main-2"})
+        self.assertEqual([row[0] for row in self.list()], ["main-2", "main-3"])
         self.end(second)
         self.end(third)
         self.assert_no_session()

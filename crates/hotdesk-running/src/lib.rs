@@ -152,15 +152,27 @@ impl Newcomer {
             return Ok(name.clone());
         }
         let base = from_folder(&self.project);
-        let mut name = base.clone();
-        let mut number = 1_u32;
-        while user_of(&name).is_some() {
-            number += 1;
-            let end = format!("-{number}");
-            name = shorten(&base, MAX_LENGTH - end.len()) + &end;
-        }
-        Ok(name)
+        let highest = others.iter().filter_map(|other| number(&base, &other.name));
+        let Some(highest) = highest.max() else {
+            return Ok(base);
+        };
+        // Numbers of sessions that have ended are not used again, so that the names stay in the order of the starts.
+        Ok(numbered(&base, u64::from(highest) + 1))
     }
+}
+
+fn numbered(base: &str, number: u64) -> String {
+    let end = format!("-{number}");
+    shorten(base, MAX_LENGTH - end.len()) + &end
+}
+
+/// The number of a session whose name comes from this one. The first has none, and counts as 1.
+fn number(base: &str, name: &str) -> Option<u32> {
+    if name == base {
+        return Some(1);
+    }
+    let number = name.rsplit_once('-')?.1.parse().ok()?;
+    (name == numbered(base, u64::from(number))).then_some(number)
 }
 
 fn now() -> Duration {
@@ -262,13 +274,32 @@ mod tests {
     }
 
     #[test]
-    fn a_name_is_free_after_the_end() {
-        let first = newcomer(None, "/a").describe("id", 2048, &[]).unwrap();
-        let second = newcomer(None, "/a").describe("id", 2048, &[first]).unwrap();
-        // The second one keeps its name.
-        let others = sessions(&[second]);
-        assert_eq!(others[0].name, "a-2");
-        assert_eq!(newcomer(None, "/a").choose_name(&others).unwrap(), "a");
+    fn names_stay_in_the_order_of_the_starts() {
+        let next = |running: &[&str], project| {
+            let describe = |name: &&str| {
+                newcomer(Some(*name), "/b")
+                    .describe("id", 2048, &[])
+                    .unwrap()
+            };
+            let others: Vec<_> = running.iter().map(describe).collect();
+            newcomer(None, project)
+                .choose_name(&sessions(&others))
+                .unwrap()
+        };
+        for (running, expected) in [
+            (&[][..], "a"),
+            (&["a-2"], "a-3"),
+            (&["a", "a-2", "a-4"], "a-5"),
+            (&["a-9", "a-10"], "a-11"),
+            (&["b", "ab-2", "a-b", "a-2-7", "a-03"], "a"),
+            (&["a-4294967295"], "a-4294967296"),
+        ] {
+            assert_eq!(next(running, "/a"), expected, "{running:?}");
+        }
+        let long = "a".repeat(50);
+        let ninth = format!("{}-9", "a".repeat(38));
+        let tenth = format!("{}-10", "a".repeat(37));
+        assert_eq!(next(&[&ninth], &format!("/{long}")), tenth);
     }
 
     #[test]

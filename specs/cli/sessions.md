@@ -79,8 +79,9 @@ so it is not listed, although it can use a lot of CPU for minutes.
 ## Names
 
 Every session gets a name, used in commands such as `hotdesk forward` and in browser URLs. By default, the name is
-derived from the project folder. If another running session already has that name, a numeric suffix is added
-(for example, `fix-login-2`). Use `--name` to pick a custom name:
+derived from the project folder. If other sessions with that name are running, a numeric suffix is added (for
+example, `fix-login-2`). It is always one higher than the highest one still running, so the names stay in the order
+in which the sessions started. Use `--name` to pick a custom name:
 
 ```sh
 hotdesk --name review claude
