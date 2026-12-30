@@ -415,7 +415,7 @@ fn in_sections(entries: impl Iterator<Item = (char, Entry)>) -> Vec<String> {
 }
 
 /// With `~` for the home folder
-fn short(path: &Path, home: &Path) -> String {
+pub fn short(path: &Path, home: &Path) -> String {
     let path = match path.strip_prefix(home) {
         Ok(rest) if rest.as_os_str().is_empty() => "~".into(),
         Ok(rest) => Path::new("~").join(rest),

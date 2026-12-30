@@ -85,7 +85,8 @@ pub struct Cli {
     #[arg(long, value_name = "SHELL", value_hint = ValueHint::DirPath)]
     pub dev_shell: Option<Choice>,
 
-    /// Prepare the dev shell again, for example if it depends on something that hotdesk cannot notice
+    /// Prepare the dev shell again, for example if it depends on something that hotdesk cannot notice, or with
+    /// 'dev-shell-refresh = "manual"'
     #[arg(long)]
     pub refresh_dev_shell: bool,
 

@@ -27,8 +27,8 @@ The parameters can be combined with `&`. Any other parameter is an error. Withou
 `?ref=v1.2#rust`, they refer to the project's flake.
 
 With `ref` or `rev`, uncommitted changes do not count. The working tree stays as it is, because hotdesk reads the
-files directly from the commit. A shell from a branch is
-[prepared again](preparing.md#when-a-shell-is-prepared-again) if the branch moves and the files defining the shell
+files directly from the commit. A shell from a branch counts as
+[changed](preparing.md#when-a-shell-is-prepared-again) if the branch moves and the files defining the shell
 have changed. Branches and tags with the same shell share it. A shell from a `rev` never changes, unless somebody
 tampers with the repository: Git does not check the hashes of objects when it reads them.
 

@@ -214,6 +214,8 @@ fn all(session: &Session, project: &Path) -> Vec<Access> {
         // They decide how much of this computer a VM can use, but not what it sees.
         memory: _,
         cpus: _,
+        // Only when the dev shell below is prepared
+        dev_shell_refresh: _,
         // Files of a project cannot contain it.
         editor: _,
         dev_shell,

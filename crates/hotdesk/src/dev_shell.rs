@@ -4,18 +4,21 @@ use std::{
     ffi::OsString,
     fs,
     path::{Path, PathBuf},
+    time::SystemTime,
 };
 
 use anyhow::{Context, Result, anyhow, bail};
+use hotdesk_accepted::{ago, now};
 use hotdesk_dev_shell::{Choice, Copying, Flake, Found, RESULT, Shell, many_files, unknown};
 use hotdesk_disk::free_space;
+use hotdesk_folders::real;
 use hotdesk_notice::notice;
 use hotdesk_prepared::{Entry, Prepared};
 use hotdesk_rules::{Plan, Rule};
 use hotdesk_session::{Outcome, Preparation, Programs, Setup, Signals, prepare};
 use hotdesk_shell_disk::{FINISH, NEW_SERIAL, SERIAL, store};
 
-use crate::settings::Settings;
+use crate::{accept::short, settings::Settings};
 
 /// Evaluating a flake alone can need more than a session has.
 const MEMORY_MIB: u64 = 4096;
@@ -40,8 +43,10 @@ pub enum DevShell {
 /// What the user wants.
 pub struct Wish<'a> {
     pub choice: &'a Choice,
-    /// Do not use what was prepared earlier.
+    /// Prepare it again, also if what was prepared earlier fits.
     pub refresh: bool,
+    /// Whether an earlier one does if the shell has changed
+    pub is_manual: bool,
     pub project: &'a Path,
     /// What Nix gets from the user
     pub nix: &'a [Rule],
@@ -103,7 +108,7 @@ pub fn get(wish: &Wish, settings: &Settings, setup: &Setup, signals: &Signals) -
     };
     let prepared = Prepared::open(&store(&setup.cache), &flake.project)?;
 
-    let result = find_or_prepare(wish, &flake, &prepared, &settings.mke2fs, setup, signals);
+    let result = find_or_prepare(wish, &flake, &prepared, settings, setup, signals);
     if let Some(signal) = signals.stop() {
         // Errors are only a consequence.
         return Ok(DevShell::Stopped(signal));
@@ -124,7 +129,7 @@ fn find_or_prepare(
     wish: &Wish,
     flake: &Flake,
     prepared: &Prepared,
-    mke2fs: &Path,
+    settings: &Settings,
     setup: &Setup,
     signals: &Signals,
 ) -> Result<(Entry, Shell)> {
@@ -133,6 +138,14 @@ fn find_or_prepare(
         && let Some(found) = fitting(prepared, flake, &stopped)?
     {
         return Ok(found);
+    }
+    if wish.is_manual
+        && !wish.refresh
+        && let Some((entry, shell, place)) = earlier(prepared, flake)?
+    {
+        let place = short(Path::new(&place), &real(&settings.home));
+        notice(changed(&entry, &place));
+        return Ok((entry, shell));
     }
     let waiting = || notice("waiting for another hotdesk, which prepares a dev shell here");
     let lock = prepared.lock(&waiting, &stopped)?;
@@ -143,7 +156,16 @@ fn find_or_prepare(
         return Ok(found);
     }
     let earlier = prepared.entries()?;
-    prepare_shell(wish, flake, mke2fs, setup, &lock, &earlier, signals).with_context(|| {
+    prepare_shell(
+        wish,
+        flake,
+        &settings.mke2fs,
+        setup,
+        &lock,
+        &earlier,
+        signals,
+    )
+    .with_context(|| {
         if !stopped() {
             if free_space(&setup.cache).is_ok_and(|space| space < LOW_SPACE) {
                 notice(format!(
@@ -173,6 +195,33 @@ fn fitting(
         }
     }
     Ok(None)
+}
+
+/// The version of the shell that was used last, and where it was prepared
+fn earlier(prepared: &Prepared, flake: &Flake) -> Result<Option<(Entry, Shell, String)>> {
+    for entry in prepared.entries()? {
+        if let Some((shell, place)) = flake.earlier(&entry.info)
+            && entry.disk().is_some()
+            // It may have been deleted at this moment.
+            && entry.touch().is_ok()
+        {
+            return Ok(Some((entry, shell, place)));
+        }
+    }
+    Ok(None)
+}
+
+fn changed(entry: &Entry, place: &str) -> String {
+    let stored = entry
+        .stored()
+        .and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok());
+    let ago = stored
+        .and_then(|time| ago(time.as_secs(), now()))
+        .map_or_else(String::new, |ago| format!(" {ago}"));
+    format!(
+        "the dev shell has changed. This session uses the one that was prepared{ago} in {place}. The same command with \
+         --refresh-dev-shell updates it"
+    )
 }
 
 /// The disk whose packages can be used again: that of the same shell, or of another one of the project, if possible the
@@ -242,8 +291,7 @@ fn prepare_shell(
         ));
     }
 
-    // Somebody who wants a new one may not trust the old one.
-    let reused = (!wish.refresh).then(|| reusable(flake, earlier)).flatten();
+    let reused = reusable(flake, earlier);
     let mut rules = [&flake.rules(copy.clone()), wish.nix].concat();
     rules.extend(reused.as_ref().map(|_| hotdesk_shell_disk::show()));
     let plan = Plan::new(rules)?;

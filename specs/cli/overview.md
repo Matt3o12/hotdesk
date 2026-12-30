@@ -47,7 +47,7 @@ not count as a project.
 | `--memory`, `--cpus`             | Override the [VM size](../vm/overview.md#size)                                                                      |
 | `--add-dir FOLDER`               | [Mount an extra host folder](../vm/mounts.md#other-folders) (repeatable; append `:ro` for read-only)                |
 | `--dev-shell SHELL`              | Use a different [dev shell](../dev-shells/overview.md#choosing-a-shell), or `none`                                  |
-| `--refresh-dev-shell`            | [Rebuild the dev shell](../dev-shells/preparing.md#when-a-shell-is-prepared-again) from scratch                     |
+| `--refresh-dev-shell`            | [Prepare the dev shell again](../dev-shells/refreshing.md#refreshing-manually) before the session starts            |
 | `--docker`, `--kvm`, `--rosetta` | Enable an [extension](../extensions/overview.md)                                                                    |
 | `--accept-project-files`         | Accept the [project files](../configuration/project-files.md#without-a-terminal) for one session without a question |
 | `--name NAME`                    | Set the [session name](sessions.md#names)                                                                           |

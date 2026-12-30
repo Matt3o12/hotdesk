@@ -157,6 +157,12 @@ impl Entry {
         Some(self.disk_file.clone()).filter(|disk| disk.exists())
     }
 
+    /// When it was stored, which its folder is named after.
+    pub fn stored(&self) -> Option<SystemTime> {
+        let nanoseconds = self.folder.file_name()?.to_str()?.parse().ok()?;
+        SystemTime::UNIX_EPOCH.checked_add(Duration::from_nanos(nanoseconds))
+    }
+
     /// Remembers that it is still in use.
     pub fn touch(&self) -> Result<()> {
         self.set_used(SystemTime::now())
@@ -389,6 +395,8 @@ mod tests {
         let entry = lock(&project).save(Some(&disk), b"info").unwrap();
         assert!(!disk.exists());
         assert_eq!(fs::read(entry.disk().unwrap()).unwrap(), b"content");
+        let age = entry.stored().unwrap().elapsed().unwrap();
+        assert!(age < Duration::from_mins(1));
 
         // It can also come from the folder for work.
         let work = {

@@ -7637,9 +7637,9 @@ class DevShells(DevShellTest):
         """)
         variables = {"HOTDESK_PROJECT_CONFIG": file}
         self.assertEqual(self.use(script, **variables), ("", False))
-        output, prepared = self.use(
-            f"{script}; echo; cat {settings}", "--refresh-dev-shell", **variables
-        )
+        # A refresh would take over what is built already.
+        self.delete_dev_shells()
+        output, prepared = self.use(f"{script}; echo; cat {settings}", **variables)
         self.assertTrue(prepared)
         before, after = output.split("\n\n")
         for text in before, after:
@@ -7994,8 +7994,10 @@ class DevShells(DevShellTest):
                 )
             (self.project / "build.sh").write_text(build)
             with self.subTest(link=link):
+                # What an earlier flake has broken on the disk stays broken after a refresh.
+                self.delete_dev_shells()
                 result = run(
-                    *("--refresh-dev-shell", "shell", "-ec", script),
+                    *("shell", "-ec", script),
                     cwd=self.project,
                     env=self.environment(HOTDESK_CONFIG=config),
                 )
@@ -8120,9 +8122,52 @@ class DevShellCache(WithUpdates, DevShellTest):
             output, prepared = self.use(script, *options)
             self.assertTrue(prepared)
             self.assertEqual(output, first.replace("one", "one two"))
+        # A refresh does the same, and replaces what fits.
+        count = len(self.kept())
+        self.assertEqual(self.use(script, "--refresh-dev-shell"), (output, True))
+        self.assertEqual(len(self.kept()), count)
         # Somebody who does not trust them gets others.
-        output, _ = self.use(script, "--refresh-dev-shell")
+        shutil.rmtree(self.cache / "dev-shells")
+        output, _ = self.use(script)
         self.assertNotEqual(output.splitlines()[0], first.splitlines()[0])
+
+    def test_the_user_decides_when_it_changes(self):
+        config = self.root / "hotdesk.toml"
+        config.write_text('dev-shell-refresh = "manual"\n')
+        manual = {"HOTDESK_PROJECT_CONFIG": config}
+        self.git("commit", "-qm", "flake", cwd=self.project)
+        linked = self.worktree(self.project, "linked")
+        # There is nothing yet that could do.
+        self.assertEqual(self.use("tool", cwd=linked, **manual), ("version 1\n", True))
+        self.assertEqual(self.use("tool", **manual), ("version 1\n", False))
+        (self.project / "version").write_text("2")
+
+        def start(expected, *options):
+            result = run(
+                *(*options, "shell", "-c", "tool"),
+                cwd=self.project,
+                env=self.environment(**manual),
+            )
+            errors = result.stderr.decode()
+            self.assertEqual((result.returncode, result.stdout), expected, errors)
+            return errors
+
+        for _ in range(2):
+            errors = start((0, b"version 1\n"))
+            self.assertIn("less than a day ago in", errors)
+            self.assertIn("/linked. The same command with --refresh", errors)
+            self.assertNotIn(self.PREPARING, errors)
+        # Another shell is no version of this one.
+        errors = start((0, b"version 2\n"), "--dev-shell", "ci")
+        self.assertIn(self.PREPARING, errors)
+        # If an update fails, the earlier one is still there.
+        (self.project / "flake.nix").write_text("broken")
+        start((1, b""), "--refresh-dev-shell")
+        start((0, b"version 1\n"))
+        self.git("checkout", "-q", "flake.nix", cwd=self.project)
+        errors = start((0, b"version 2\n"), "--refresh-dev-shell")
+        self.assertIn(self.PREPARING, errors)
+        self.assertEqual(self.use("tool", **manual), ("version 2\n", False))
 
     @manual("a change of what a dev shell needs from the image")
     def test_a_new_image_can_use_it(self):
@@ -8157,6 +8202,14 @@ class DevShellCache(WithUpdates, DevShellTest):
             errors = result.stderr.decode()
             self.assertEqual((result.returncode, result.stdout), (0, output), errors)
             self.assertNotIn(self.PREPARING, errors)
+        # Also a shell that only stands for the current one
+        (self.project / "version").write_text("2")
+        env |= {"HOTDESK_PROJECT_CONFIG": str(self.root / "manual.toml")}
+        (self.root / "manual.toml").write_text('dev-shell-refresh = "manual"\n')
+        result = run(*command, cwd=self.project, env=env)
+        errors = result.stderr.decode()
+        self.assertEqual((result.returncode, result.stdout), (0, output), errors)
+        self.assertIn("The same command with --refresh-dev-shell", errors)
 
     def without_agents(self):
         file = self.root / "without-agents.toml"

@@ -7,7 +7,9 @@ use std::{
 use anyhow::Result;
 use serde::{Deserialize, Deserializer, de::Error};
 
-use crate::{BinaryCache, Cache, Delay, File, Memory, Mount, Port, Switch, Variable, host_path};
+use crate::{
+    BinaryCache, Cache, Delay, File, Memory, Mount, Port, Refresh, Switch, Variable, host_path,
+};
 
 /// What one source says. Everything is optional.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -16,6 +18,7 @@ pub struct Layer {
     pub memory: Option<Memory>,
     pub cpus: Option<NonZeroU32>,
     pub dev_shell: Option<String>,
+    pub dev_shell_refresh: Option<Refresh>,
     pub mounts: BTreeMap<String, Switch<Mount>>,
     pub files: BTreeMap<String, Switch<File>>,
     pub env: BTreeMap<String, Switch<Variable>>,
@@ -108,6 +111,7 @@ macro_rules! table {
             memory: Option<$crate::Memory>,
             cpus: Option<std::num::NonZeroU32>,
             dev_shell: Option<String>,
+            dev_shell_refresh: Option<$crate::Refresh>,
             mounts: std::collections::BTreeMap<String, $crate::Switch<$crate::Mount>>,
             files: std::collections::BTreeMap<String, $crate::Switch<$crate::File>>,
             env: std::collections::BTreeMap<String, $crate::Switch<$crate::Variable>>,
@@ -132,6 +136,7 @@ macro_rules! table {
                     memory: self.memory,
                     cpus: self.cpus,
                     dev_shell: self.dev_shell,
+                    dev_shell_refresh: self.dev_shell_refresh,
                     mounts: self.mounts,
                     files: self.files,
                     env: self.env,

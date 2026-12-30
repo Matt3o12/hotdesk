@@ -7,15 +7,15 @@ use std::fmt::{Display, Write};
 use hotdesk_notice::{is_visible, printable};
 
 use crate::{
-    BinaryCache, Cache, Cargo, Config, Editor, Entries, File, Kind, Mount, Port, Setting, Source,
-    Switch, Variable,
+    BinaryCache, Cache, Cargo, Config, Editor, Entries, File, Kind, Mount, Paste, Port, Setting,
+    Source, Switch, Variable,
 };
 
 impl Config {
     /// Can be used as a file again. Contains no secrets, only where they are.
     pub fn show(&self) -> String {
         let mut text = String::new();
-        let mut line = |name: &str, value: &str, source: &Source| {
+        let line = |text: &mut String, name: &str, value: &str, source: &Source| {
             let source = printable(&source.to_string());
             let _ = writeln!(text, "{name} = {value}  # {source}");
         };
@@ -23,6 +23,7 @@ impl Config {
             memory,
             cpus,
             dev_shell,
+            dev_shell_refresh,
             mounts,
             files,
             env,
@@ -38,12 +39,23 @@ impl Config {
             editor,
             dialogs,
         } = self;
-        line("memory", &quote(&memory.value.to_string()), &memory.source);
-        line("cpus", &cpus.value.to_string(), &cpus.source);
+        line(
+            &mut text,
+            "memory",
+            &quote(&memory.value.to_string()),
+            &memory.source,
+        );
+        line(&mut text, "cpus", &cpus.value.to_string(), &cpus.source);
         match &dev_shell.value {
-            Some(name) => line("dev-shell", &quote(name), &dev_shell.source),
+            Some(name) => line(&mut text, "dev-shell", &quote(name), &dev_shell.source),
             None => text.push_str("# dev-shell: that of the project, if it has one\n"),
         }
+        line(
+            &mut text,
+            "dev-shell-refresh",
+            &quote(&dev_shell_refresh.value.to_string()),
+            &dev_shell_refresh.source,
+        );
         section(&mut text, "mounts", mounts, |Mount { path, read_only }| {
             let path = quote(&path.display().to_string());
             format!("{{ path = {path}, read-only = {read_only} }}")
@@ -97,24 +109,28 @@ impl Config {
             self::settings(&mut text, section, settings);
         }
         show_cargo(&mut text, cargo);
-        let folders = paste.allow.value.iter();
-        let folders: Vec<_> = folders
-            .map(|folder| quote(&folder.display().to_string()))
-            .collect();
-        let allow = Setting {
-            value: format!("[{}]", folders.join(", ")),
-            source: paste.allow.source.clone(),
-        };
-        let enable = Setting {
-            value: paste.enable.value.to_string(),
-            source: paste.enable.source.clone(),
-        };
-        let all = [("enable", &enable), ("allow", &allow)];
-        settings(&mut text, "paste", &all);
+        show_paste(&mut text, paste);
         show_editor(&mut text, editor);
         settings(&mut text, "dialogs", &[("delay", &dialogs.delay)]);
         text
     }
+}
+
+fn show_paste(text: &mut String, paste: &Paste) {
+    let folders = paste.allow.value.iter();
+    let folders: Vec<_> = folders
+        .map(|folder| quote(&folder.display().to_string()))
+        .collect();
+    let allow = Setting {
+        value: format!("[{}]", folders.join(", ")),
+        source: paste.allow.source.clone(),
+    };
+    let enable = Setting {
+        value: paste.enable.value.to_string(),
+        source: paste.enable.source.clone(),
+    };
+    let all = [("enable", &enable), ("allow", &allow)];
+    settings(text, "paste", &all);
 }
 
 fn show_editor(text: &mut String, editor: &Editor) {
@@ -224,6 +240,7 @@ mod tests {
     const CONTENT: &str = r#"
         memory = "1536M"
         dev-shell = "~/shells#ci"
+        dev-shell-refresh = "manual"
         [mounts]
         notes = "/notes"
         "with space" = false
@@ -282,6 +299,7 @@ mod tests {
             r#"memory = "1536M"  # /x.toml
 cpus = 3  # default
 dev-shell = "~/shells#ci"  # /x.toml
+dev-shell-refresh = "manual"  # /x.toml
 
 [mounts]
 notes = { path = "/notes", read-only = false }  # /x.toml

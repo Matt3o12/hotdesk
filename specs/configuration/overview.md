@@ -82,6 +82,7 @@ error.
 | `memory`, `cpus`                            | [VM size](../vm/overview.md#size)                                                          |
 | `image-updates`                             | [Daily updates](../updates.md#the-system-of-the-vms) of the VM's system (global file only) |
 | `dev-shell`                                 | [Dev shell](../dev-shells/overview.md#choosing-a-shell) to use                             |
+| `dev-shell-refresh`                         | When to [update the dev shell](../dev-shells/refreshing.md)                                |
 | `[mounts]`                                  | Extra [host folders](../vm/mounts.md#other-folders) to mount                               |
 | `[files]`                                   | [Host files](../host-configuration/files.md) to copy into the VM                           |
 | `[env]`                                     | [Environment variables](../host-configuration/variables.md)                                |

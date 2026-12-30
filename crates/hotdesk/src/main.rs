@@ -39,7 +39,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use hotdesk_config::{Config, Port};
+use hotdesk_config::{Config, Port, Refresh};
 use hotdesk_folders::{Added, Folders, Request};
 use hotdesk_notice::notice;
 use hotdesk_rules::Plan;
@@ -167,6 +167,7 @@ fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
     let mut wish = Wish {
         choice: &configuration.dev_shell,
         refresh: cli.refresh_dev_shell,
+        is_manual: config.dev_shell_refresh.value == Refresh::Manual,
         project: &folders.project,
         nix: &extensions::nix(config, None),
         check: &|folder| folders.usable(folder, state_folder),

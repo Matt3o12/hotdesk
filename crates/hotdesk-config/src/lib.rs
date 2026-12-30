@@ -16,6 +16,7 @@ mod layer;
 mod memory;
 mod profile;
 mod query;
+mod refresh;
 mod show;
 mod state;
 mod written;
@@ -43,6 +44,7 @@ pub use crate::{
     memory::Memory,
     profile::{Agent, Chosen, Limits, Profiles, State, is_name},
     query::Query,
+    refresh::Refresh,
     show::quote,
     state::StateChoice,
     written::Written,
@@ -138,6 +140,7 @@ pub struct Config {
     pub cpus: Setting<NonZeroU32>,
     /// As the user has written it. Otherwise that of the project.
     pub dev_shell: Setting<Option<String>>,
+    pub dev_shell_refresh: Setting<Refresh>,
     pub mounts: Entries<Mount>,
     pub files: Entries<File>,
     /// By the name of the variable, which can contain `*`
@@ -236,6 +239,7 @@ impl Default for Config {
             memory: Setting::default(Memory::DEFAULT),
             cpus: Setting::default(default_cpus()),
             dev_shell: Setting::default(None),
+            dev_shell_refresh: Setting::default(Refresh::Auto),
             mounts: Entries::default(),
             files: Entries::default(),
             env: Entries::default(),
@@ -285,6 +289,7 @@ impl Config {
             memory,
             cpus,
             dev_shell,
+            dev_shell_refresh,
             mounts,
             files,
             env,
@@ -303,6 +308,7 @@ impl Config {
         self.memory.replace(memory, source);
         self.cpus.replace(cpus, source);
         self.dev_shell.replace(dev_shell.map(Some), source);
+        self.dev_shell_refresh.replace(dev_shell_refresh, source);
         self.mounts.replace(mounts, source);
         self.files.replace(files, source);
         self.env.replace(env, source);

@@ -149,7 +149,7 @@ stay as they are after an update.
 
 - **Agents** are [installed separately](agents/installing.md), and have their own updates.
 - **Programs of a project**, including most browsers, come from its [dev shell](dev-shells/overview.md). Update the flake of the
-  project for them.
+  project for them. `hotdesk update` never changes a dev shell, but [`--refresh-dev-shell`](dev-shells/refreshing.md) does.
 - **On a Mac**, macOS itself runs the VM. Install the updates from Apple.
 
 ## Limits

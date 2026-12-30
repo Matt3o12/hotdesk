@@ -77,7 +77,8 @@ timestamp when the shell was stored, in nanoseconds since 1970.
 - `ref` and `rev` record the requested [flake version](versions.md), when specified.
 - `commit` is the commit that `ref` or `rev` led to. A session that asks for the same commit in another way can
   use the shell too.
-- `worktree` is the worktree where the shell was prepared.
+- `worktree` is the worktree where the shell was prepared, shown in
+  [the warning](refreshing.md#using-an-earlier-shell) when a session falls back to an older shell.
 - `files`, `links`, and `folders` list everything Nix read from the flake, and `state` is the SHA-256 hash of
   their contents. hotdesk uses this to detect when a shell [has changed](preparing.md#when-a-shell-is-prepared-again)
   without invoking Nix.
@@ -109,9 +110,8 @@ is for. Running sessions are unaffected.
 
 - Nix normally builds packages in a sandbox, where they cannot see the rest of the VM's system, but a flake can
   switch this off for a package. Such a package may depend on files from the VM image it was built on and stop
-  working after an image upgrade. Pass
-  [`--refresh-dev-shell`](preparing.md#when-a-shell-is-prepared-again) to rebuild the shell from scratch if this
-  happens.
+  working after an image upgrade. A normal refresh reuses existing packages, so rebuild the shell
+  [from scratch](refreshing.md#rebuilding-from-scratch) if this happens.
 - A session only has what the shell needs to run, not what was needed to prepare it. Running `nix develop` for
   the same flake inside a session downloads the flake's inputs again.
 - The kernel of each session's VM mounts the shell's disk, whose file system a flake could have forged. An error

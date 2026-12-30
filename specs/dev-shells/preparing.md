@@ -44,12 +44,14 @@ constant rebuilds. Interrupted or failed preparations are never reused.
 
 ## When a shell is prepared again
 
-hotdesk automatically re-prepares a shell when the files defining it change. Upgrading hotdesk normally does
-not require re-preparing shells, even when the upgrade brings a new VM image. Shells are only rebuilt after an
-upgrade if the VM's CPU architecture changed or the new version uses a different [storage format](storing.md).
+hotdesk automatically re-prepares a shell when the files defining it change, though you can
+[switch to manual refreshes](refreshing.md) to keep using the previous shell until you are ready. Upgrading
+hotdesk normally does not require re-preparing shells, even when the upgrade brings a new VM image. Shells are
+only rebuilt after an upgrade if the VM's CPU architecture changed or the new version uses a different
+[storage format](storing.md).
 
 hotdesk cannot detect every possible dependency—for example, a flake that only checks whether a file
-exists. Pass `--refresh-dev-shell` to rebuild the shell from scratch.
+exists. Pass [`--refresh-dev-shell`](refreshing.md#refreshing-manually) to prepare it again anyway.
 
 If a shell copies the entire project source into its build inputs, nearly every edit will trigger a rebuild;
 hotdesk warns when this happens.
@@ -65,10 +67,9 @@ while the shell is prepared, and Nix cannot tell that from the real one. Every f
 takes the forged package over if it still needs that package, even after the flake is back to normal. So can other
 shells of the same project: a forged package from `ci` can end up in `agent`. Other projects are not affected.
 
-`--refresh-dev-shell` reuses nothing, so the new shell is free of such packages. It only replaces the stored
-version that fits the flake as it is now. Other versions, and other shells of the project, stay
-[until they expire](storing.md#how-long-shells-are-kept). A session uses them again if the flake changes back to
-what they were prepared for, and a later preparation can take packages from them.
+`--refresh-dev-shell` does not help, because it reuses packages as well. The way out is to restore the flake and
+then [delete the stored shells](refreshing.md#rebuilding-from-scratch), so that everything is built or downloaded
+again.
 
 ## Limits
 

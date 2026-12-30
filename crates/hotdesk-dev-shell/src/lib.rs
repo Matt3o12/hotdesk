@@ -275,6 +275,18 @@ impl Flake {
         Ok(fits.then(|| info.report.into()))
     }
 
+    /// What was prepared from an earlier version of the same shell, for somebody who does without the current one, and
+    /// where that was. Nothing can stand for a commit that the user has named.
+    pub fn earlier(&self, info: &[u8]) -> Option<(Shell, String)> {
+        let info: Info = serde_json::from_slice(info).ok()?;
+        let is_usable = info.system == system()
+            && info.wanted == self.wanted
+            && self.wanted.rev.is_none()
+            // Without one, the flake may have a shell by now.
+            && info.report.shell.is_some();
+        is_usable.then(|| (info.report.into(), info.worktree))
+    }
+
     /// Whether this describes a version of the same shell, which can have much in common with the one that is needed.
     pub fn is_same_shell(&self, info: &[u8]) -> bool {
         wanted(info).as_ref() == Some(&self.wanted)
@@ -778,6 +790,44 @@ mod integration {
             let error = format!("{:#}", find_in(&project, choice).unwrap_err());
             assert!(error.contains(reason), "{choice}: {error}");
         }
+    }
+
+    #[test]
+    fn an_earlier_version_can_do_without_the_current_one() {
+        let folder = tempfile::tempdir().unwrap();
+        let project = fs::canonicalize(folder.path()).unwrap();
+        git(&project, &["init", "-q", "-b", "main"]);
+        std::os::unix::fs::symlink("flake.nix", project.join("link")).unwrap();
+        fs::create_dir(project.join("sub")).unwrap();
+        let first = commit(&project, "flake.nix", "first");
+        let rev = format!("?rev={first}");
+        let choices = [".", "#ci", "?ref=main", &rev];
+        let infos = choices.map(|choice| {
+            let info = prepare(&find_in(&project, choice).unwrap(), &["flake.nix"]);
+            (choice, info)
+        });
+        commit(&project, "flake.nix", "second");
+        for (choice, info) in &infos {
+            let flake = find_in(&project, choice).unwrap();
+            for (other, info) in &infos {
+                let earlier = flake.earlier(info);
+                // The same one only, and what a commit has never changes.
+                let is_possible = other == choice && *choice != rev;
+                assert_eq!(earlier.is_some(), is_possible, "{choice} {other}");
+            }
+            if let Some((_, place)) = flake.earlier(info) {
+                assert_eq!(Path::new(&place), project);
+            }
+        }
+        // There was no shell, but there may be one now, and other systems cannot use it.
+        let (_, info) = &infos[0];
+        let flake = find_in(&project, ".").unwrap();
+        for (key, value) in [("shell", None), ("system", Some("other"))] {
+            let mut info: serde_json::Value = serde_json::from_slice(info).unwrap();
+            info[key] = value.into();
+            assert!(flake.earlier(info.to_string().as_bytes()).is_none());
+        }
+        assert!(flake.earlier(b"damaged").is_none());
     }
 
     #[test]
