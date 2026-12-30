@@ -10531,9 +10531,14 @@ class Editing(ConfigurationTest):
                 self.assertIn("COMMIT_EDITMSG", terminal.text())
                 terminal.send("y")
                 terminal.expect("# Please enter the commit message")
-                terminal.send("iX\x03")
-                terminal.send("0xi")
-                terminal.send("\x1b")
+                # vi throws away other keys that come at the same time as Ctrl+C, so each one has to show first.
+                terminal.send("iX")
+                terminal.wait_for(lambda: terminal.text()[0] == "X", "no text")  # noqa: B023
+                terminal.send("\x03")
+                terminal.wait_for(lambda: terminal.screen.cursor.x == 0, "no Ctrl+C")  # noqa: B023
+                terminal.send("0x")
+                terminal.wait_for(lambda: terminal.text()[0] != "X", "still there")  # noqa: B023
+                terminal.send("i\x1b")
                 terminal.send("\x1a")
                 terminal.go_on(0.5)
                 terminal.send("ia subject\x1b")
