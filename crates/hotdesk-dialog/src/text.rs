@@ -214,6 +214,7 @@ mod tests {
             }],
             otherwise: "cancel",
             delay: Duration::ZERO,
+            limit: Duration::ZERO,
         }
     }
 

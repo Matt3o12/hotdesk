@@ -23,6 +23,9 @@ use crate::{
 const COPY_TIMEOUT: Duration = Duration::from_secs(3);
 const SEND_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// How long the user has for an answer
+const ANSWER_LIMIT: Duration = Duration::from_secs(60);
+
 /// Where the copies of files are in the VM
 const FILES: &str = "/tmp/pasted";
 
@@ -285,6 +288,7 @@ fn dialog(files: &[OpenFile], delay: Duration) -> Dialog {
         }],
         otherwise: "cancel",
         delay,
+        limit: ANSWER_LIMIT,
     }
 }
 

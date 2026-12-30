@@ -47,6 +47,24 @@ impl Mode {
 /// the same, but there is nothing to change.
 const WHEEL: u16 = 1007;
 
+/// What a program of the host does not expect: other sequences for the arrow keys, reports about the mouse, the focus and
+/// the colours, and [`SIZE_REPORTS`]. A program in the VM that starts an editor turns them off by itself, but another one can still use them.
+const OTHERS: [u16; 13] = [
+    1,
+    9,
+    1000,
+    1001,
+    1002,
+    1003,
+    1004,
+    1005,
+    1006,
+    1015,
+    1016,
+    2031,
+    SIZE_REPORTS,
+];
+
 /// With this mode, the terminal reports the size of the window in its input. Some programs then ignore the signal.
 const SIZE_REPORTS: u16 = 2048;
 
@@ -64,7 +82,8 @@ pub fn queries() -> String {
     for mode in ALTERNATE
         .into_iter()
         .chain(MODES.map(|mode| mode.number))
-        .chain([WHEEL, SIZE_REPORTS])
+        .chain([WHEEL])
+        .chain(OTHERS)
     {
         let _ = write!(text, "\x1b[?{mode}$p");
     }
@@ -169,6 +188,36 @@ impl State {
             text.push_str("\x1b_Ga=d,q=2\x1b\\");
         }
         text
+    }
+
+    /// After [`State::enter`], makes the screen what a program expects when it starts.
+    ///
+    /// The protocols for keys have no mode. The one of kitty keeps the settings from before for later. The one of xterm does
+    /// not, so the program in the VM has to turn it on again by itself.
+    pub fn lend(&self) -> String {
+        let mut text = String::new();
+        for (mode, is_set) in [(7, true), (25, true), (2004, false)] {
+            set(&mut text, mode, is_set);
+        }
+        self.set_others(&mut text, false);
+        text.push_str("\x1b>\x1b[>0u\x1b[>4m\x1b[0m\x1b[2J\x1b[H");
+        text
+    }
+
+    /// The state from before [`State::lend`]. `is_same` is whether the program has left the alternate screen on.
+    pub fn take_back(&self, is_same: bool) -> String {
+        let mut text = if is_same { "" } else { "\x1b[?1049h" }.to_owned();
+        text.push_str("\x1b[<u");
+        self.set_others(&mut text, true);
+        text
+    }
+
+    fn set_others(&self, text: &mut String, is_set: bool) {
+        for mode in OTHERS {
+            if self.is_set(mode) == Some(true) {
+                set(text, mode, is_set);
+            }
+        }
     }
 
     /// After this, only a program on the alternate screen has to draw it again.
@@ -316,6 +365,7 @@ mod tests {
             }],
             otherwise: "cancel",
             delay: Duration::ZERO,
+            limit: Duration::ZERO,
         };
         for is_unicode in [true, false] {
             let layout = Layout::new(&dialog, 24, 80, is_unicode);
@@ -346,6 +396,34 @@ mod tests {
             let probe = super::probe(2, 3, random).unwrap();
             assert!(probe.contains("\x1b[1;2H") && probe.contains("\x1b[2;3H"));
         }
+    }
+
+    #[test]
+    fn a_program_of_the_host_gets_an_ordinary_screen() {
+        let state = State {
+            modes: [
+                (9, 1),
+                (1000, 1),
+                (1001, 1),
+                (1004, 2),
+                (1006, 0),
+                (2004, 1),
+            ]
+            .into(),
+            is_alternate: false,
+        };
+        let (lent, back) = (state.lend(), state.take_back(true));
+        for (text, letter) in [(&lent, 'l'), (&back, 'h')] {
+            for mode in [9, 1000, 1001] {
+                assert!(text.contains(&format!("\x1b[?{mode}{letter}")), "{text:?}");
+            }
+            // Those that were off or that the terminal does not know
+            assert!(!text.contains("1004") && !text.contains("1006"));
+        }
+        assert!(lent.contains("\x1b[?2004l") && lent.contains("\x1b[?25h"));
+        assert!(state.leave().contains("\x1b[?2004h"));
+        // Otherwise, leaving it would clear the main screen.
+        assert!(!back.contains("1049") && state.take_back(false).starts_with("\x1b[?1049h"));
     }
 
     #[test]

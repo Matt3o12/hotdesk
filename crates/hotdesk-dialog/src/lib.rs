@@ -3,6 +3,8 @@
 //! The program is stopped meanwhile. On the main screen, the dialog is on the alternate one, and leaving that brings
 //! everything back. If the program already uses the alternate one, it has to draw everything again, which it does when
 //! the window seems to have another size for a moment.
+//!
+//! In the same way, a program of the host can use the terminal for as long as it needs.
 
 mod answer;
 mod input;
@@ -13,7 +15,7 @@ mod terminal;
 mod text;
 
 use std::{
-    io::PipeReader,
+    io::{PipeReader, stdin},
     os::fd::OwnedFd,
     thread::sleep,
     time::{Duration, Instant},
@@ -23,7 +25,7 @@ use anyhow::Result;
 use rustix::{
     io::write,
     process::{Pid, Signal, kill_process},
-    termios::{Winsize, tcsetwinsize},
+    termios::{Winsize, tcgetwinsize, tcsetwinsize},
 };
 
 pub use crate::terminal::{cannot_work, check, output};
@@ -36,8 +38,8 @@ use crate::{
     text::Layout,
 };
 
-/// The dialog goes away after this. Output of the program that has to wait can also block other things.
-const LIMIT: Duration = Duration::from_secs(60);
+/// How long the terminal may take for something if there is no dialog
+const PATIENCE: Duration = Duration::from_secs(60);
 
 /// How long the end of the dialog may wait for the rest of something, such as pasted text
 const END_LIMIT: Duration = Duration::from_secs(5);
@@ -58,6 +60,8 @@ pub struct Dialog {
     pub otherwise: &'static str,
     /// No key counts before this, or while the user still types.
     pub delay: Duration,
+    /// The dialog goes away after this. The program has to wait in the meantime.
+    pub limit: Duration,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -110,10 +114,41 @@ pub struct Program<'a> {
 /// itself.
 pub fn ask(program: &Program, dialog: &Dialog, rest: &mut Vec<u8>) -> Reply {
     // Whatever fails here, nobody has agreed to anything.
-    try_to_ask(program, dialog, rest).unwrap_or(Reply::Impossible)
+    use_terminal(program, Some(dialog), None, rest).unwrap_or(Reply::Impossible)
 }
 
-fn try_to_ask(program: &Program, dialog: &Dialog, rest: &mut Vec<u8>) -> Result<Reply> {
+/// Whether the window is large enough for everything in it
+pub fn fits(dialog: &Dialog) -> bool {
+    let layout = |size: Winsize| layout(dialog, size, terminal::is_unicode());
+    tcgetwinsize(stdin()).is_ok_and(|size| layout(size).fits)
+}
+
+fn layout(dialog: &Dialog, size: Winsize, is_unicode: bool) -> Layout {
+    let (rows, columns) = (size.ws_row.max(1).into(), size.ws_col.max(1).into());
+    Layout::new(dialog, rows, columns, is_unicode)
+}
+
+/// Something that uses the terminal
+pub struct Work<'a> {
+    /// The key of the choice with which the user agrees to it
+    pub agreed: char,
+    /// It gets an empty screen, on which it can do whatever it wants, and all of the input. The settings of the terminal
+    /// have to be the same again when it returns.
+    pub run: &'a mut dyn FnMut(),
+}
+
+/// The same as [`ask`], but does the work if the user agrees. Without a dialog, this is like an immediate agreement. If it
+/// is not possible to bring the screen back, the work is not done.
+pub fn lend(program: &Program, dialog: Option<&Dialog>, work: Work, rest: &mut Vec<u8>) -> Reply {
+    use_terminal(program, dialog, Some(work), rest).unwrap_or(Reply::Impossible)
+}
+
+fn use_terminal(
+    program: &Program,
+    dialog: Option<&Dialog>,
+    work: Option<Work>,
+    rest: &mut Vec<u8>,
+) -> Result<Reply> {
     if cannot_work() {
         return Ok(Reply::Impossible);
     }
@@ -121,11 +156,11 @@ fn try_to_ask(program: &Program, dialog: &Dialog, rest: &mut Vec<u8>) -> Result<
         output: output()?,
         resized: Some(program.resized),
         stopped: Some(program.stopped),
-        patience: LIMIT,
+        patience: dialog.map_or(PATIENCE, |dialog| dialog.limit),
     };
     let paused = Paused::new(program.id)?;
     let mut to_redraw = None;
-    let reply = ask_in(&terminal, dialog, rest, &mut to_redraw);
+    let reply = use_screen(&terminal, dialog, work, rest, &mut to_redraw);
     drop(paused);
     // The answer counts, whatever happens to the screen now.
     let _ = match to_redraw {
@@ -137,9 +172,10 @@ fn try_to_ask(program: &Program, dialog: &Dialog, rest: &mut Vec<u8>) -> Result<
 }
 
 /// If the program has to draw everything again, `to_redraw` is the state of the terminal.
-fn ask_in(
+fn use_screen(
     terminal: &Terminal,
-    dialog: &Dialog,
+    dialog: Option<&Dialog>,
+    work: Option<Work>,
     rest: &mut Vec<u8>,
     to_redraw: &mut Option<State>,
 ) -> Result<Reply> {
@@ -161,11 +197,29 @@ fn ask_in(
         *to_redraw = Some(state.clone());
     }
     let shown = Shown::new(terminal, &state)?;
-    let mut judge = Judge::new(Input::after(rest), dialog.delay, Instant::now());
-    let reply = answer(terminal, dialog, &mut judge, rest);
-    finish(terminal, &mut judge, rest);
+    let reply = match (dialog, &work) {
+        (Some(dialog), _) => {
+            let mut judge = Judge::new(Input::after(rest), dialog.delay, Instant::now());
+            let reply = answer(terminal, dialog, &mut judge, rest);
+            finish(terminal, &mut judge, rest);
+            reply?
+        }
+        (None, Some(work)) => Reply::Chosen(work.agreed),
+        (None, None) => Reply::Declined,
+    };
+    if let Some(work) = work
+        && reply == Reply::Chosen(work.agreed)
+    {
+        terminal.print(&state.lend())?;
+        (work.run)();
+        // It can have ended in the middle of something, and on the other screen.
+        terminal.print(GROUND)?;
+        let now = terminal.state(rest);
+        let is_same = matches!(now, Ok(Asked::Known(state)) if state.is_alternate);
+        terminal.print(&state.take_back(is_same))?;
+    }
     drop(shown);
-    reply
+    Ok(reply)
 }
 
 fn answer<'a>(
@@ -175,12 +229,12 @@ fn answer<'a>(
     rest: &mut Vec<u8>,
 ) -> Result<Reply> {
     let is_unicode = terminal::is_unicode();
-    let end = Instant::now() + LIMIT;
+    let end = Instant::now() + dialog.limit;
     // Again from the start whenever the window has another size, because the user has not seen that yet.
     loop {
         let size = terminal.size()?;
         let (rows, columns) = (size.ws_row.max(1).into(), size.ws_col.max(1).into());
-        let layout = Layout::new(dialog, rows, columns, is_unicode);
+        let layout = layout(dialog, size, is_unicode);
         let draw = |only_keys| draw(&layout, rows, columns, is_unicode, only_keys);
         terminal.print(&draw(false))?;
         let choices: &[_] = if layout.fits { &dialog.choices } else { &[] };

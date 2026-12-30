@@ -6,7 +6,7 @@ use std::{
 };
 
 use anyhow::Result;
-use hotdesk_input::{Input, Shortcut};
+use hotdesk_input::{Input, Setup as Reactions, Shortcut};
 use hotdesk_notice::notice;
 use hotdesk_paste::Delivery;
 use hotdesk_rules::is_inside;
@@ -36,9 +36,12 @@ pub fn watch(
             delay: setup.delay,
             run: Box::new(move |script| connection.script(script)),
         });
-        let mut input = Input::new(Shortcut {
-            key: hotdesk_paste::KEY,
-            react: Box::new(move |keyboard| delivery.react(keyboard)),
+        let mut input = Input::new(Reactions {
+            shortcut: Some(Shortcut {
+                key: hotdesk_paste::KEY,
+                react: Box::new(move |keyboard| delivery.react(keyboard)),
+            }),
+            requests: None,
         })?;
         let for_ssh = input.for_ssh()?;
         Ok((input, for_ssh))

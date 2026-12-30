@@ -7,9 +7,13 @@ mod keys;
 mod pump;
 
 use std::{
-    io::{PipeWriter, pipe, stdin},
+    io::{PipeReader, PipeWriter, pipe, stdin},
     os::fd::{BorrowedFd, OwnedFd},
-    sync::mpsc::{Sender, channel},
+    sync::{
+        Arc,
+        atomic::AtomicBool,
+        mpsc::{Sender, channel},
+    },
     thread::{Builder, JoinHandle},
     time::Instant,
 };
@@ -50,6 +54,13 @@ pub trait User: Waiter {
     fn ask(&mut self, dialog: &Dialog) -> Reply;
 }
 
+/// Somebody who can let a program of the host use the terminal
+pub trait Screen {
+    /// Like [`hotdesk_dialog::lend`], with the settings of the terminal from before ssh. A dialog that does not fit is not
+    /// possible.
+    fn lend(&mut self, dialog: Option<&Dialog>, agreed: char, run: &mut dyn FnMut()) -> Reply;
+}
+
 /// What a key leads to
 #[derive(Debug, PartialEq, Eq)]
 pub enum Reaction {
@@ -72,6 +83,27 @@ pub struct Shortcut {
     pub react: Box<React>,
 }
 
+/// Something else than the user that wants the terminal
+pub struct Requests {
+    /// Gets one byte for each request.
+    pub arrived: PipeReader,
+    /// The letter of the key with Ctrl that may be the reason for a request. The program gets it as usual.
+    pub key: Option<char>,
+    /// True while hotdesk uses the terminal, for whatever reason
+    pub in_use: Arc<AtomicBool>,
+    pub react: Box<Answer>,
+}
+
+/// Answers a request. The time is that of the key, if this is the first request after it and nothing else was typed since.
+pub type Answer = dyn FnMut(&mut Keyboard, Option<Instant>) -> Reply + Send;
+
+/// What to do besides passing everything on
+#[derive(Default)]
+pub struct Setup {
+    pub shortcut: Option<Shortcut>,
+    pub requests: Option<Requests>,
+}
+
 /// The terminal that ssh reads from. When this is dropped, nothing reads from the user's terminal any more, whose settings
 /// stay as ssh wanted them.
 pub struct Input {
@@ -91,7 +123,7 @@ pub struct Input {
 
 impl Input {
     /// The user's terminal has to be standard input. Everything that can fail happens here, before ssh depends on it.
-    pub fn new(shortcut: Shortcut) -> Result<Self> {
+    pub fn new(setup: Setup) -> Result<Self> {
         let ours = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY)?;
         fcntl_setfd(&ours, FdFlags::CLOEXEC)?;
         grantpt(&ours)?;
@@ -99,7 +131,8 @@ impl Input {
         let flags = OFlags::RDWR | OFlags::NOCTTY | OFlags::CLOEXEC;
         let theirs = open(ptsname(&ours, Vec::new())?, flags, Mode::empty())?;
         // ssh tells the VM about both.
-        tcsetattr(&theirs, OptionalActions::Now, &tcgetattr(stdin())?)?;
+        let original = tcgetattr(stdin())?;
+        tcsetattr(&theirs, OptionalActions::Now, &original)?;
         tcsetwinsize(&theirs, tcgetwinsize(stdin())?)?;
         // If ssh does not read, that must not block the end.
         fcntl_setfl(&ours, OFlags::NONBLOCK)?;
@@ -121,9 +154,10 @@ impl Input {
                 resized,
                 ssh,
                 can_ask,
+                original,
             };
             // It only fails if one of the terminals is gone, which ends the session anyway.
-            let _ = pump.run(shortcut);
+            let _ = pump.run(setup);
         };
         let resized = low_level::pipe::register(SIGWINCH, OwnedFd::from(resize))?;
         let mut input = Self {

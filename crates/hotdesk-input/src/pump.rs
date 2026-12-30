@@ -4,28 +4,31 @@ use std::{
     collections::VecDeque,
     io::{PipeReader, stdin},
     os::fd::{AsFd, BorrowedFd, OwnedFd},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
     time::{Duration, Instant},
 };
 
 use anyhow::Result;
-use hotdesk_dialog::{Dialog, Program, Reply};
+use hotdesk_dialog::{Dialog, Program, Reply, Work};
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     io::{Errno, read, write},
     process::{Pid, Signal, kill_process},
-    termios::{LocalModes, OptionalActions, tcgetattr, tcgetwinsize, tcsetattr, tcsetwinsize},
+    termios::{
+        LocalModes, OptionalActions, Termios, tcgetattr, tcgetwinsize, tcsetattr, tcsetwinsize,
+    },
 };
 
 use crate::{
-    Reaction, Shortcut, User, Wait, Waiter,
+    Reaction, Requests, Screen, Setup, Shortcut, User, Wait, Waiter,
     keys::{CTRL_C, Keys, Part},
 };
 
 /// How often to look whether ssh is connected
 const CONNECT_INTERVAL: Duration = Duration::from_millis(2);
-
-/// A terminal sends a sequence at once, so its rest comes much earlier.
-const SEQUENCE_TIMEOUT: Duration = Duration::from_millis(50);
 
 enum Event {
     /// The position of the file
@@ -39,6 +42,8 @@ struct Typed {
     keys: Keys,
     parts: VecDeque<Part>,
     buffer: Vec<u8>,
+    /// See [`Requests::key`].
+    reason: Option<char>,
 }
 
 impl Typed {
@@ -57,12 +62,27 @@ impl Typed {
     /// has begun to arrive.
     fn take(&mut self) -> Vec<u8> {
         let parts = self.parts.drain(..).flat_map(|part| match part {
-            Part::Keys(bytes) | Part::Key { bytes, .. } => bytes,
+            Part::Other { bytes, .. } | Part::Key { bytes, .. } => bytes,
         });
         let mut bytes: Vec<u8> = parts.collect();
-        bytes.extend(self.keys.release());
+        if let Part::Other { bytes: held, .. } = self.keys.release() {
+            bytes.extend(held);
+        }
         self.keys.restart();
         bytes
+    }
+
+    /// What was left over by whoever has used the terminal. It can be old, so none of it is the reason for a request.
+    fn put_back(&mut self, bytes: &[u8]) {
+        let parts = self.keys.feed(bytes, Duration::ZERO).into_iter();
+        let reason = self.reason;
+        self.parts.extend(parts.map(|part| match part {
+            Part::Key { key, bytes, .. } if Some(key) == reason => Part::Other {
+                bytes,
+                is_typed: true,
+            },
+            part => part,
+        }));
     }
 
     fn has_ctrl_c(&self) -> bool {
@@ -90,6 +110,35 @@ impl User for Keyboard<'_> {
     }
 
     fn ask(&mut self, dialog: &Dialog) -> Reply {
+        self.use_screen(|program, rest| hotdesk_dialog::ask(program, dialog, rest))
+    }
+}
+
+impl Screen for Keyboard<'_> {
+    fn lend(&mut self, dialog: Option<&Dialog>, agreed: char, run: &mut dyn FnMut()) -> Reply {
+        // Otherwise, the user could only decline again and again.
+        let fits = dialog.is_none_or(hotdesk_dialog::fits);
+        if !self.can_be_asked() || !fits {
+            return Reply::Impossible;
+        }
+        let original = &self.pump.original;
+        let mut run = || {
+            let current = tcgetattr(stdin());
+            let _ = tcsetattr(stdin(), OptionalActions::Drain, original);
+            run();
+            if let Ok(current) = current {
+                let _ = tcsetattr(stdin(), OptionalActions::Drain, &current);
+            }
+        };
+        self.use_screen(|program, rest| {
+            let run = &mut run;
+            hotdesk_dialog::lend(program, dialog, Work { agreed, run }, rest)
+        })
+    }
+}
+
+impl Keyboard<'_> {
+    fn use_screen(&mut self, using: impl FnOnce(&Program, &mut Vec<u8>) -> Reply) -> Reply {
         let Pump {
             ours,
             theirs,
@@ -97,6 +146,7 @@ impl User for Keyboard<'_> {
             resized,
             ssh,
             can_ask: _,
+            original: _,
         } = self.pump;
         let program = Program {
             id: *ssh,
@@ -106,9 +156,8 @@ impl User for Keyboard<'_> {
             stopped,
         };
         let mut rest = self.typed.take();
-        let reply = hotdesk_dialog::ask(&program, dialog, &mut rest);
-        let parts = self.typed.keys.feed(&rest, Duration::ZERO);
-        self.typed.parts.extend(parts);
+        let reply = using(&program, &mut rest);
+        self.typed.put_back(&rest);
         reply
     }
 }
@@ -123,43 +172,90 @@ pub struct Pump {
     pub ssh: Pid,
     /// Whether ssh can be stopped, because its output is a terminal of its own that never blocks
     pub can_ask: bool,
+    /// The settings of the user's terminal before ssh has changed them
+    pub original: Termios,
 }
 
 impl Pump {
-    pub fn run(&self, mut shortcut: Shortcut) -> Result<()> {
+    pub fn run(&self, setup: Setup) -> Result<()> {
+        let Setup {
+            mut shortcut,
+            mut requests,
+        } = setup;
         // It could have changed before anybody listened to the signal.
         self.resize()?;
         if !self.wait_for_ssh()? {
             return Ok(());
         }
+        let reason = requests.as_ref().and_then(|requests| requests.key);
+        let wanted = [
+            Some(CTRL_C),
+            shortcut.as_ref().map(|shortcut| shortcut.key),
+            reason,
+        ];
+        let wanted = wanted.into_iter().flatten().collect();
         let mut typed = Typed {
-            keys: Keys::new(vec![CTRL_C, shortcut.key]),
+            keys: Keys::new(wanted),
             parts: VecDeque::new(),
             buffer: vec![0; 64 << 10],
+            reason,
         };
+        // When the user has pressed that key, if nothing was typed after it and nobody has used it yet
+        let mut pressed: Option<Instant> = None;
         loop {
             while let Some(part) = typed.parts.pop_front() {
-                let is_done = match part {
-                    Part::Key {
-                        key,
-                        bytes,
-                        is_whole,
-                    } if key == shortcut.key => {
-                        self.react(&mut shortcut, &mut typed, &bytes, is_whole)?
+                match &part {
+                    Part::Key { key, .. } => {
+                        pressed = (Some(*key) == reason).then(Instant::now);
                     }
-                    Part::Keys(bytes) | Part::Key { bytes, .. } => self.pass_on(&bytes)?,
+                    Part::Other { is_typed: true, .. } => pressed = None,
+                    Part::Other { .. } => {}
+                }
+                let goes_on = match (part, &mut shortcut) {
+                    (
+                        Part::Key {
+                            key,
+                            bytes,
+                            is_whole,
+                        },
+                        Some(shortcut),
+                    ) if key == shortcut.key => {
+                        let _used = requests.as_ref().map(InUse::new);
+                        self.react(shortcut, &mut typed, &bytes, is_whole)?
+                    }
+                    (Part::Other { bytes, .. } | Part::Key { bytes, .. }, _) => {
+                        self.pass_on(&bytes)?
+                    }
                 };
-                if !is_done {
+                if !goes_on {
                     return Ok(());
                 }
             }
             let start = Instant::now();
-            let deadline = typed.keys.is_waiting().then(|| start + SEQUENCE_TIMEOUT);
-            match self.wait(&[(stdin().as_fd(), PollFlags::IN)], deadline)? {
+            let deadline = typed.keys.patience().map(|patience| start + patience);
+            let stdin = stdin();
+            // The keyboard comes first, so that a key that was pressed before a request counts.
+            let mut files = vec![(stdin.as_fd(), PollFlags::IN)];
+            // In the middle of something, a request has to wait. Its rest would look like keys.
+            let waiting = requests.iter().filter(|_| !typed.keys.is_inside());
+            files.extend(waiting.map(|it| (it.arrived.as_fd(), PollFlags::IN)));
+            match self.wait(&files, deadline)? {
                 Event::Stop => return Ok(()),
-                Event::Late => {
-                    let keys = typed.keys.release();
-                    typed.parts.push_back(Part::Keys(keys));
+                Event::Late => typed.parts.extend(typed.keys.give_up()),
+                Event::Ready(1) => {
+                    let Some(now) = &mut requests else { continue };
+                    read(&now.arrived, &mut [0])?;
+                    let _used = InUse::new(now);
+                    let keyboard = &mut Keyboard {
+                        pump: self,
+                        typed: &mut typed,
+                    };
+                    let is_stop = (now.react)(keyboard, pressed.take()) == Reply::Stopped;
+                    if is_stop {
+                        return Ok(());
+                    }
+                    // Signals about that went to the program that has used the terminal.
+                    self.resize()?;
                 }
                 Event::Ready(_) => {
                     if !typed.read(start.elapsed())? {
@@ -291,5 +387,21 @@ impl Pump {
         tcsetwinsize(&self.theirs, tcgetwinsize(stdin())?)?;
         let _ = kill_process(self.ssh, Signal::WINCH);
         Ok(())
+    }
+}
+
+/// Says that the terminal is in use until it is dropped.
+struct InUse(Arc<AtomicBool>);
+
+impl InUse {
+    fn new(requests: &Requests) -> Self {
+        requests.in_use.store(true, Relaxed);
+        Self(Arc::clone(&requests.in_use))
+    }
+}
+
+impl Drop for InUse {
+    fn drop(&mut self) {
+        self.0.store(false, Relaxed);
     }
 }
