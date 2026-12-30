@@ -14,6 +14,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
+use hotdesk_disk_mount::READ_ONLY;
 use hotdesk_prepared::{Entry, Keep, Prepared};
 use hotdesk_rules::Rule;
 
@@ -24,8 +25,6 @@ pub const SERIAL: &str = "hotdesk-agent";
 
 /// Where the disk is in the VM
 pub const FOLDER: &str = "/opt/hotdesk/agent";
-
-const MOUNT: &str = include_str!("mount-agent.sh");
 
 /// The version that a channel names now always stays as well, see [`clean`]. The last one that somebody has chosen stays
 /// too, because there may be no internet when it is needed again.
@@ -148,8 +147,9 @@ pub fn clean(all: &Path) -> Result<()> {
 pub fn rule((name, place): (&str, &Path), script: &str) -> Rule {
     let place = place.display();
     // The place never contains special characters, because hotdesk has checked where it comes from.
+    let mount = hotdesk_disk_mount::script(SERIAL, FOLDER, READ_ONLY);
     Rule::Script(format!(
-        "{MOUNT}mount_agent {FOLDER}\n{script}ln -sfn -- '{place}' '/usr/local/bin/{name}'\n"
+        "{mount}{script}ln -sfn -- '{place}' '/usr/local/bin/{name}'\n"
     ))
 }
 

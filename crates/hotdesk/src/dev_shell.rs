@@ -184,7 +184,7 @@ fn preparing<'a>(session: &Setup<'a>, command: Vec<OsString>, plan: &'a Plan) ->
         command,
         current: PathBuf::new(),
         plan,
-        programs: None,
+        programs: Vec::new(),
         question: None,
         ports: Vec::new(),
         // The project's code runs before the session, and nobody would notice what it does there.
@@ -318,10 +318,10 @@ mod tests {
             current: "/project".into(),
             plan: &session,
             shared_variables: Vec::new(),
-            programs: Some(hotdesk_session::Programs {
+            programs: vec![hotdesk_session::Programs {
                 serial: "agent",
                 disk: "/agent".into(),
-            }),
+            }],
             question: None,
             allowed: Vec::new(),
             delay: std::time::Duration::ZERO,
@@ -335,7 +335,7 @@ mod tests {
         let setup = preparing(&session, vec!["prepare".into()], &plan);
         assert!(setup.newcomer.is_none());
         assert!(setup.caches.is_none());
-        assert_eq!(setup.programs, None);
+        assert_eq!(setup.programs, []);
         assert_eq!(setup.ports, [] as [u16; 0]);
         assert_eq!(setup.plan.caches, []);
         assert_eq!(setup.prepared, None);

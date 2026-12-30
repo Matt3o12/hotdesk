@@ -199,7 +199,7 @@ fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
             &Setup {
                 newcomer: Some(newcomer.clone()),
                 prepared: disk,
-                programs: agent.programs,
+                programs: agent.programs.into_iter().collect(),
                 nested,
                 translator,
                 command,
@@ -403,7 +403,7 @@ fn setup<'a>(
         delay: config.dialogs.delay.value.duration(),
         // Only the session needs these.
         newcomer: None,
-        programs: None,
+        programs: Vec::new(),
         nested: false,
         translator: None,
         command: Vec::new(),

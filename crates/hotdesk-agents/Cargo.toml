@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+hotdesk-disk-mount.workspace = true
 hotdesk-prepared.workspace = true
 hotdesk-rules.workspace = true
 

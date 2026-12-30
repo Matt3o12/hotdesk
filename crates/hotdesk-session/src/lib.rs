@@ -116,8 +116,8 @@ pub struct Setup<'a> {
     pub plan: &'a Plan,
     /// Those of [`Plan::variables`] that other programs get, which the user starts later in the same VM.
     pub shared_variables: Vec<(String, OsString)>,
-    /// A disk with programs for the session. The VM gets a clone, like with [`Setup::prepared`].
-    pub programs: Option<Programs>,
+    /// Disks with programs. The VM gets a clone of each, like with [`Setup::prepared`].
+    pub programs: Vec<Programs>,
     /// Something to find out at the end.
     pub question: Option<Question<'a>>,
     /// The ports of the VM that are available on the host from the start, each of them once. A VM that only prepares its
@@ -644,9 +644,9 @@ fn extra_disks<'a>(
             });
         }
     }
-    if let Some(Programs { serial, disk }) = &setup.programs {
+    for (position, Programs { serial, disk }) in setup.programs.iter().enumerate() {
         extra.push(Extra {
-            file: "programs.img".to_owned(),
+            file: format!("programs-{position}.img"),
             serial: Some((*serial).to_owned()),
             create: Box::new(move |target| clone_prepared(disk, target)),
         });

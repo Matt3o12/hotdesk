@@ -1,0 +1,11 @@
+[package]
+name = "hotdesk-disk-mount"
+description = "Mounts a disk of the host in a VM"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
