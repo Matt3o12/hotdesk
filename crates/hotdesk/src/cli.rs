@@ -45,7 +45,7 @@ fn is_shell(name: &OsStr) -> bool {
     override_usage = "hotdesk [OPTIONS] PROFILE [AGENT ARGUMENTS...]\n       hotdesk [OPTIONS] COMMAND",
     after_help = "Profiles:\n  claude       Claude Code\n  antigravity  Antigravity from Google\n\n\
                   The global file can change or disable them, and add others\n\n\
-                  Commands:\n  shell     Open a shell instead of an agent. Its arguments go to Bash. Also called 'bash'\n  \
+                  Commands:\n  shell     Open a shell instead of an agent, or run a command. Options such as -c go to Bash. Also called 'bash'\n  \
                   exec      Run a command, or open another shell, in a running session\n  \
                   list      Show the running sessions, and how much CPU and memory they use\n  \
                   forward   Make a port of a running session available on this computer\n  \
@@ -399,6 +399,16 @@ pub fn shell() -> Vec<OsString> {
     ["bash", "--login"].map(OsString::from).into()
 }
 
+/// What a new VM runs instead of an agent: a command as in `exec`, or a shell with these options.
+fn in_shell(arguments: &[OsString]) -> Vec<OsString> {
+    match arguments.first() {
+        Some(first) if !first.as_bytes().starts_with(b"-") => {
+            hotdesk_dev_shell::inside(arguments.to_vec())
+        }
+        _ => [&shell(), arguments].concat(),
+    }
+}
+
 /// Runs in a VM.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Program {
@@ -513,7 +523,7 @@ impl Cli {
             .split_first()
             .unwrap_or((const { &OsString::new() }, &[]));
         Ok(Task::Run(if is_shell(name) {
-            Program::Shell([&shell(), arguments].concat())
+            Program::Shell(in_shell(arguments))
         } else {
             self.refuse_profile(&name.to_string_lossy())?;
             // Only the configuration knows which agent the profile starts.
@@ -949,6 +959,36 @@ mod tests {
         let cli = parse(&["--profile", "work", "bash"]).unwrap();
         assert_eq!(cli.profile(), Some(("work".into(), false)));
         assert!(cli.task().is_ok());
+    }
+
+    #[test]
+    fn a_shell_runs_commands_and_leaves_options_to_bash() {
+        let command = |args: &[&str]| match parse(args).unwrap().task().unwrap() {
+            Task::Run(Program::Shell(command)) => command,
+            _ => panic!("no shell"),
+        };
+        for name in ["shell", "bash"] {
+            for options in [
+                &[] as &[&str],
+                &["-c", "git diff", "sh", "a b"],
+                &["--norc"],
+                &["--", "script.sh"],
+                &["-"],
+            ] {
+                let expected = [&["bash", "--login"], options].concat();
+                assert_eq!(command(&[&[name], options].concat()), expected);
+            }
+            for words in [
+                &["git", "diff"] as &[&str],
+                &["printf", "%s", " a  b ", "", "--", "--help"],
+                &["bash", "-c", "true"],
+                &[""],
+            ] {
+                let expected = words.iter().map(OsString::from).collect();
+                let expected = hotdesk_dev_shell::inside(expected);
+                assert_eq!(command(&[&[name], words].concat()), expected);
+            }
+        }
     }
 
     #[test]

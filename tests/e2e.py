@@ -7705,6 +7705,33 @@ class DevShells(DevShellTest):
         process.communicate(b"\n", timeout=TIMEOUT)
         self.assertEqual(process.returncode, 0)
 
+    def test_a_new_vm_runs_a_single_command(self):
+        """Like `hotdesk exec` in a running one. Only what starts with a dash is for Bash."""
+        env = self.environment()
+        # The dev shell does not depend on it.
+        (self.project / "file").write_text("changed")
+        arguments = [
+            "",
+            " a  b ",
+            "it's",
+            '"$HOME" `id`',
+            "two\nlines",
+            "*",
+            "-c",
+            "--",
+        ]
+        code = "tool; echo $NAME $HOOK; exit 3"
+        for words, status, expected in (
+            (("printf", "%s\\0", *arguments), 0, "\0".join(arguments) + "\0"),
+            (("sh", "-c", code), 3, "version 1\ndefault done\n"),
+            (("-c", code), 3, "version 1\ndefault done\n"),
+            (("git", "diff", "--name-only"), 0, "file\n"),
+        ):
+            with self.subTest(words):
+                result = run("shell", *words, cwd=self.project, env=env)
+                self.assertEqual(result.returncode, status, result.stderr)
+                self.assertEqual(result.stdout.decode(), expected)
+
     def test_only_changes_that_matter_prepare_it_again(self):
         self.use("true")
         script = 'tool; echo "$FOUND"'

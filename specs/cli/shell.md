@@ -5,13 +5,17 @@ shell tools, and caches. It is useful for debugging, trying commands interactive
 command:
 
 ```sh
-hotdesk shell
-hotdesk shell -c 'make test'
+hotdesk shell                        # open a shell
+hotdesk shell git diff               # run a single command
+hotdesk shell -c 'make && ./test'    # let Bash run a line of code
 ```
 
-Everything after `shell` is passed to the shell unchanged. `hotdesk bash` is another name for the same command.
+If the first word after `shell` starts with `-`, everything is passed to Bash unchanged. Otherwise, it is a command
+with its arguments, which also arrive unchanged. The command has the same environment as the shell, and hotdesk
+passes on its exit status. As in a shell, a script in the current folder needs its path: `hotdesk shell ./script.sh`.
+`hotdesk bash` is another name for `hotdesk shell`.
 
-[`hotdesk exec`](exec.md) opens a shell in a session that already runs.
+[`hotdesk exec`](exec.md) does the same in a session that already runs.
 
 By default, a plain shell receives no agent login, state, or environment variables, preventing accidental use
 of the wrong account. If the configuration sets an agent variable, hotdesk warns that it is omitted. You can

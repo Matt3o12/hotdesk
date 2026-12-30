@@ -29,7 +29,7 @@ not count as a project.
 
 | Command    | Purpose                                                                                                           |
 | ---------- | ----------------------------------------------------------------------------------------------------------------- |
-| `shell`    | Open an interactive [shell](shell.md) instead of an agent                                                         |
+| `shell`    | Open a [shell](shell.md) instead of an agent, or run a command                                                    |
 | `exec`     | Run a command or a shell [in a running session](exec.md)                                                          |
 | `list`     | Show running [sessions](sessions.md) and what they use                                                            |
 | `forward`  | Forward a [port](../networking/forwarding/overview.md) from a running session to the host                         |

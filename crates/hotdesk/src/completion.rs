@@ -116,7 +116,7 @@ fn command(global: &Global, existing: &Existing, words: &[OsString]) -> Command 
         .subcommand(
             with_arguments(SHELL.to_owned())
                 .alias(BASH)
-                .about("Open a shell instead of an agent"),
+                .about("Open a shell instead of an agent, or run a command"),
         );
     if has_profile {
         // It is only for these.
