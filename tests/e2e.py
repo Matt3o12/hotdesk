@@ -10746,7 +10746,7 @@ class Editing(ConfigurationTest):
         """The user sees it after the editor, which has the whole screen."""
         hint = "hotdesk: without a file, this is the editor of the VM. To use your own one, name a file: "
         script = """
-            vim; echo first; $EDITOR; echo second
+            vim; echo first; read -r _; $EDITOR; echo second
             for name in vi vim; do ln -s /bin/true /tmp/$name; done
             PATH=$(dirname "$(command -v vim)"):/tmp:$PATH; mkdir folder
             vim -R; vim a b; vim folder; vim 2> /dev/null; echo third
@@ -10757,6 +10757,9 @@ class Editing(ConfigurationTest):
             self.assertNotIn(hint, terminal.text())
             terminal.send(":q\r")
             terminal.expect(f"{hint}{name} FILE\n{end}")
+            # Otherwise, the next editor could cover this before the test sees it.
+            if end == "first":
+                terminal.send("\r")
         terminal.expect("second\nthird")
         terminal.expect_end(0)
 
