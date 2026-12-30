@@ -684,6 +684,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "hotdesk-input"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "hotdesk-dialog",
+ "rustix",
+ "signal-hook",
+]
+
+[[package]]
 name = "hotdesk-kvm"
 version = "0.1.0"
 dependencies = [
@@ -741,9 +751,9 @@ dependencies = [
  "anyhow",
  "hotdesk-clipboard",
  "hotdesk-dialog",
+ "hotdesk-input",
  "rustix",
  "serde_json",
- "signal-hook",
  "tempfile",
  "unicode-normalization",
 ]
@@ -860,6 +870,7 @@ dependencies = [
  "anyhow",
  "hotdesk-control",
  "hotdesk-disk",
+ "hotdesk-input",
  "hotdesk-notice",
  "hotdesk-paste",
  "hotdesk-ports",

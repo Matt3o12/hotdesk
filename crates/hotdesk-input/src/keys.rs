@@ -1,4 +1,4 @@
-//! Finds Ctrl+V and Ctrl+C in what a terminal sends.
+//! Finds keys with Ctrl, such as Ctrl+V, in what a terminal sends.
 //!
 //! Programs in the VM can ask the terminal something, and the answer arrives like typed keys. An answer whose text the
 //! VM may have chosen, such as the title of the window, is always enclosed, and nothing inside counts. Neither does
@@ -16,18 +16,16 @@ const MAX_SEQUENCE: usize = 64;
 const PASTE_START: &[u8] = b"200";
 const PASTE_END: &[u8] = b"\x1b[201~";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Key {
-    CtrlC,
-    CtrlV,
-}
+/// The letter of Ctrl+C
+pub const CTRL_C: char = 'c';
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Part {
     /// To pass on unchanged
     Keys(Vec<u8>),
     Key {
-        key: Key,
+        /// Its letter
+        key: char,
         /// What the terminal has sent for it
         bytes: Vec<u8>,
         /// Otherwise, its beginning was already passed on.
@@ -51,14 +49,17 @@ enum State {
 
 #[derive(Debug)]
 pub struct Keys {
+    /// The letters of the keys to look for, together with Ctrl
+    wanted: Vec<char>,
     state: State,
     /// The beginning of what may become one of the keys
     held: Vec<u8>,
 }
 
 impl Keys {
-    pub fn new() -> Self {
+    pub fn new(wanted: Vec<char>) -> Self {
         Self {
+            wanted,
             state: State::Ground,
             held: Vec::new(),
         }
@@ -72,6 +73,12 @@ impl Keys {
     /// What was held back. It is none of the keys.
     pub fn release(&mut self) -> Vec<u8> {
         std::mem::take(&mut self.held)
+    }
+
+    /// Forgets what has begun. Whoever has got that gets the rest, too.
+    pub fn restart(&mut self) {
+        self.state = State::Ground;
+        self.held.clear();
     }
 
     /// The parts together are exactly these bytes, after what was held back.
@@ -118,11 +125,15 @@ impl Keys {
     }
 
     /// The key that this byte completes
-    fn step(&mut self, byte: u8) -> Option<Key> {
+    fn step(&mut self, byte: u8) -> Option<char> {
+        self.next(byte).filter(|key| self.wanted.contains(key))
+    }
+
+    /// The same for all keys with Ctrl
+    fn next(&mut self, byte: u8) -> Option<char> {
         let state = std::mem::replace(&mut self.state, State::Ground);
         self.state = match (state, byte) {
-            (State::Ground, 0x03) => return Some(Key::CtrlC),
-            (State::Ground, 0x16) => return Some(Key::CtrlV),
+            (State::Ground, 0x01..=0x1a) => return Some(char::from(byte | 0x60)),
             (State::Ground | State::Escape | State::Sequence(_), 0x1b) => State::Escape,
             (State::Escape, b'[') => State::Sequence(Vec::new()),
             (State::Escape, b']' | b'P' | b'_' | b'^' | b'X') => State::Answer(false),
@@ -157,7 +168,7 @@ impl Keys {
 
 /// Terminals send a sequence instead of 0x16 if a program asks for it. The protocol of kitty:
 /// `ESC [ key:shifted:usual ; modifiers:event u`. The one of xterm: `ESC [ 27 ; modifiers ; key ~`.
-fn key(content: &[u8], end: u8) -> Option<Key> {
+fn key(content: &[u8], end: u8) -> Option<char> {
     const CTRL: u32 = 4;
     const CAPS_LOCK: u32 = 64;
     const NUM_LOCK: u32 = 128;
@@ -182,16 +193,16 @@ fn key(content: &[u8], end: u8) -> Option<Key> {
     if modifiers != CTRL || at(&second, 1) == RELEASE {
         return None;
     }
-    match char::from_u32(letter)? {
-        'c' => Some(Key::CtrlC),
-        'v' => Some(Key::CtrlV),
-        _ => None,
-    }
+    char::from_u32(letter).filter(char::is_ascii_lowercase)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn new_keys() -> Keys {
+        Keys::new(vec![CTRL_C, 'v'])
+    }
 
     fn all(parts: &[Part]) -> Vec<u8> {
         let bytes = parts.iter().flat_map(|part| match part {
@@ -203,34 +214,26 @@ mod tests {
     fn count(parts: &[Part]) -> usize {
         let found = parts.iter();
         found
-            .filter(|part| {
-                matches!(
-                    part,
-                    Part::Key {
-                        key: Key::CtrlV,
-                        ..
-                    }
-                )
-            })
+            .filter(|part| matches!(part, Part::Key { key: 'v', .. }))
             .count()
     }
 
     /// How often Ctrl+V is found. It must not matter how the bytes are split, and none may be lost.
     fn found(bytes: &[u8]) -> usize {
-        let mut keys = Keys::new();
+        let mut keys = new_keys();
         let mut whole = keys.feed(bytes, Duration::ZERO);
         whole.push(Part::Keys(keys.release()));
         assert_eq!(all(&whole), bytes);
         for place in 0..=bytes.len() {
             let (one, two) = bytes.split_at(place);
-            let mut keys = Keys::new();
+            let mut keys = new_keys();
             let mut parts = keys.feed(one, Duration::ZERO);
             parts.extend(keys.feed(two, Duration::ZERO));
             parts.push(Part::Keys(keys.release()));
             assert_eq!(all(&parts), bytes);
             assert_eq!(count(&parts), count(&whole), "{bytes:?} at {place}");
         }
-        let mut keys = Keys::new();
+        let mut keys = new_keys();
         let single: Vec<_> = bytes
             .iter()
             .flat_map(|b| keys.feed(&[*b], Duration::ZERO))
@@ -303,24 +306,18 @@ mod tests {
             (b"\x1b[M \x03\x03", false),
             (b"\x1b[200~\x03\x1b[201~", false),
         ] {
-            let mut keys = Keys::new();
+            let mut keys = new_keys();
             let parts = keys.feed(bytes, Duration::ZERO);
-            let found = parts.iter().any(|part| {
-                matches!(
-                    part,
-                    Part::Key {
-                        key: Key::CtrlC,
-                        ..
-                    }
-                )
-            });
+            let found = parts
+                .iter()
+                .any(|part| matches!(part, Part::Key { key: CTRL_C, .. }));
             assert_eq!(found, expected, "{bytes:?}");
         }
     }
 
     #[test]
     fn other_keys_do_not_wait() {
-        let mut keys = Keys::new();
+        let mut keys = new_keys();
         for bytes in [&b"a"[..], b"\x1b", b"\x1b[A", b"\x1b[?1u", b"\x1b[200~text"] {
             assert_eq!(
                 keys.feed(bytes, Duration::ZERO),
@@ -334,14 +331,14 @@ mod tests {
     fn ctrl_v_is_whole_unless_its_start_was_passed_on() {
         let ctrl_v = |bytes: &[u8], is_whole| {
             let bytes = bytes.to_vec();
-            let key = Key::CtrlV;
+            let key = 'v';
             Part::Key {
                 key,
                 bytes,
                 is_whole,
             }
         };
-        let mut keys = Keys::new();
+        let mut keys = new_keys();
         assert_eq!(keys.feed(b"\x1b[11", Duration::ZERO), []);
         assert_eq!(
             keys.feed(b"8;5uab", Duration::ZERO),
@@ -354,7 +351,7 @@ mod tests {
 
     #[test]
     fn pauses() {
-        let mut keys = Keys::new();
+        let mut keys = new_keys();
         // Alt+] looks like the start of an answer.
         assert_eq!(count(&keys.feed(b"\x1b]", Duration::ZERO)), 0);
         assert_eq!(count(&keys.feed(b"\x16", Duration::ZERO)), 0);

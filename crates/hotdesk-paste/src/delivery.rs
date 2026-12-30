@@ -5,19 +5,18 @@ use std::{
     fmt::Write,
     fs::{self, File},
     path::{Path, PathBuf},
-    process::ChildStdout,
     time::{Duration, Instant},
 };
 
 use anyhow::Result;
 use hotdesk_clipboard::{CONTENT, COPY, Copied, Message, OpenFile, Outcome};
 use hotdesk_dialog::{Choice, Dialog, Reply, Subject};
+use hotdesk_input::{Reaction, User, Waiter};
 
 use crate::{
     IsFree, Setup,
     name::{quoted, safe},
     process::Processes,
-    pump::Wait,
 };
 
 /// The keyboard waits for these, so they are short. Usually, both take a fraction of a second.
@@ -35,29 +34,6 @@ const OFFER: u32 = 5;
 
 const CANNOT_ASK: &str = "this terminal cannot show a dialog, so only files from folders that the VM can read, or \
                           that the configuration allows, can be pasted";
-
-#[derive(Debug, PartialEq, Eq)]
-pub enum Reaction {
-    /// The key goes on as if nobody had seen it.
-    PassOn,
-    /// This text is pasted instead.
-    Paste(String),
-    /// The user does not want it any more.
-    Cancel,
-    /// The session ends.
-    Stop,
-}
-
-/// Waits for the output of a program, and notices what the user does in the meantime.
-pub trait Waiter {
-    fn wait(&mut self, output: &ChildStdout, deadline: Instant) -> Wait;
-}
-
-pub trait User: Waiter {
-    /// False if it is already clear that this is not possible. Otherwise, [`User::ask`] finds out.
-    fn can_be_asked(&self) -> bool;
-    fn ask(&mut self, dialog: &Dialog) -> Reply;
-}
 
 /// What a paste needs from the host and the VM
 pub trait Programs {
@@ -376,7 +352,8 @@ fn store(number: usize, files: &[Copied]) -> (OsString, String) {
 mod tests {
     use super::*;
     use hotdesk_clipboard::Kind;
-    use std::{cell::RefCell, collections::VecDeque, rc::Rc};
+    use hotdesk_input::Wait;
+    use std::{cell::RefCell, collections::VecDeque, os::fd::BorrowedFd, rc::Rc};
     use tempfile::TempDir;
 
     /// What has happened, in this order
@@ -488,7 +465,7 @@ mod tests {
     }
 
     impl Waiter for Asked {
-        fn wait(&mut self, _: &ChildStdout, _: Instant) -> Wait {
+        fn wait(&mut self, _: BorrowedFd, _: Instant) -> Wait {
             unreachable!("there is no real program")
         }
     }

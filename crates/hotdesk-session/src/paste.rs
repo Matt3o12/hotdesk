@@ -6,8 +6,9 @@ use std::{
 };
 
 use anyhow::Result;
+use hotdesk_input::{Input, Shortcut};
 use hotdesk_notice::notice;
-use hotdesk_paste::Input;
+use hotdesk_paste::Delivery;
 use hotdesk_rules::is_inside;
 use hotdesk_ssh::Connection;
 
@@ -26,7 +27,7 @@ pub fn watch(
         let connection = connection.clone();
         let plan = setup.plan.clone();
         let allowed = setup.allowed.clone();
-        let mut input = Input::new(hotdesk_paste::Setup {
+        let mut delivery = Delivery::new(hotdesk_paste::Setup {
             clipboard: clipboard.to_owned(),
             folder,
             is_free: Box::new(move |file| {
@@ -34,6 +35,10 @@ pub fn watch(
             }),
             delay: setup.delay,
             run: Box::new(move |script| connection.script(script)),
+        });
+        let mut input = Input::new(Shortcut {
+            key: hotdesk_paste::KEY,
+            react: Box::new(move |keyboard| delivery.react(keyboard)),
         })?;
         let for_ssh = input.for_ssh()?;
         Ok((input, for_ssh))

@@ -4,7 +4,6 @@ use std::{
     collections::VecDeque,
     io::{PipeReader, stdin},
     os::fd::{AsFd, BorrowedFd, OwnedFd},
-    process::ChildStdout,
     time::{Duration, Instant},
 };
 
@@ -18,8 +17,8 @@ use rustix::{
 };
 
 use crate::{
-    delivery::{Delivery, Reaction, User, Waiter},
-    keys::{Key, Keys, Part},
+    Reaction, Shortcut, User, Wait, Waiter,
+    keys::{CTRL_C, Keys, Part},
 };
 
 /// How often to look whether ssh is connected
@@ -27,17 +26,6 @@ const CONNECT_INTERVAL: Duration = Duration::from_millis(2);
 
 /// A terminal sends a sequence at once, so its rest comes much earlier.
 const SEQUENCE_TIMEOUT: Duration = Duration::from_millis(50);
-
-/// How the wait for a program has ended that is part of a paste
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Wait {
-    Ready,
-    Late,
-    /// The user has pressed Ctrl+C.
-    Cancel,
-    /// The session ends.
-    Stop,
-}
 
 enum Event {
     /// The position of the file
@@ -73,25 +61,25 @@ impl Typed {
         });
         let mut bytes: Vec<u8> = parts.collect();
         bytes.extend(self.keys.release());
-        self.keys = Keys::new();
+        self.keys.restart();
         bytes
     }
 
     fn has_ctrl_c(&self) -> bool {
-        let is_ctrl_c = |part: &Part| matches!(part, Part::Key { key, .. } if *key == Key::CtrlC);
+        let is_ctrl_c = |part: &Part| matches!(part, Part::Key { key, .. } if *key == CTRL_C);
         self.parts.iter().any(is_ctrl_c)
     }
 }
 
-/// The user during a paste
-struct Keyboard<'a> {
+/// The user while hotdesk reacts to something
+pub struct Keyboard<'a> {
     pump: &'a Pump,
     typed: &'a mut Typed,
 }
 
 impl Waiter for Keyboard<'_> {
-    fn wait(&mut self, output: &ChildStdout, deadline: Instant) -> Wait {
-        let wait = self.pump.wait_for_copy(output, deadline, self.typed);
+    fn wait(&mut self, output: BorrowedFd, deadline: Instant) -> Wait {
+        let wait = self.pump.wait_for_program(output, deadline, self.typed);
         wait.unwrap_or(Wait::Stop)
     }
 }
@@ -138,14 +126,14 @@ pub struct Pump {
 }
 
 impl Pump {
-    pub fn run(&self, mut delivery: Delivery) -> Result<()> {
+    pub fn run(&self, mut shortcut: Shortcut) -> Result<()> {
         // It could have changed before anybody listened to the signal.
         self.resize()?;
         if !self.wait_for_ssh()? {
             return Ok(());
         }
         let mut typed = Typed {
-            keys: Keys::new(),
+            keys: Keys::new(vec![CTRL_C, shortcut.key]),
             parts: VecDeque::new(),
             buffer: vec![0; 64 << 10],
         };
@@ -153,10 +141,12 @@ impl Pump {
             while let Some(part) = typed.parts.pop_front() {
                 let is_done = match part {
                     Part::Key {
-                        key: Key::CtrlV,
+                        key,
                         bytes,
                         is_whole,
-                    } => self.paste(&mut delivery, &mut typed, &bytes, is_whole)?,
+                    } if key == shortcut.key => {
+                        self.react(&mut shortcut, &mut typed, &bytes, is_whole)?
+                    }
                     Part::Keys(bytes) | Part::Key { bytes, .. } => self.pass_on(&bytes)?,
                 };
                 if !is_done {
@@ -181,18 +171,18 @@ impl Pump {
     }
 
     /// What is typed in the meantime is kept, and comes afterwards. Returns false at the end of the session.
-    fn paste(
+    fn react(
         &self,
-        delivery: &mut Delivery,
+        shortcut: &mut Shortcut,
         typed: &mut Typed,
         key: &[u8],
         is_whole: bool,
     ) -> Result<bool> {
-        let reaction = delivery.react(&mut Keyboard { pump: self, typed });
+        let reaction = (shortcut.react)(&mut Keyboard { pump: self, typed });
         let text = match reaction {
             Reaction::PassOn => return self.pass_on(key),
             Reaction::Stop => return Ok(false),
-            // A shell would only quote Ctrl+C after this key.
+            // A shell would only quote Ctrl+C after Ctrl+V.
             Reaction::Cancel => None,
             Reaction::Paste(text) => Some(text),
         };
@@ -205,9 +195,9 @@ impl Pump {
         self.pass_on(format!("\x1b[200~{text}\x1b[201~").as_bytes())
     }
 
-    fn wait_for_copy(
+    fn wait_for_program(
         &self,
-        output: &ChildStdout,
+        output: BorrowedFd,
         deadline: Instant,
         typed: &mut Typed,
     ) -> Result<Wait> {
@@ -217,7 +207,7 @@ impl Pump {
             }
             let stdin = stdin();
             // The keyboard comes first. There may always be something to read from the program.
-            let files = [stdin.as_fd(), output.as_fd()].map(|file| (file, PollFlags::IN));
+            let files = [stdin.as_fd(), output].map(|file| (file, PollFlags::IN));
             let start = Instant::now();
             match self.wait(&files, Some(deadline))? {
                 Event::Ready(0) if typed.read(start.elapsed())? => {}

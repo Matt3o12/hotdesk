@@ -3,19 +3,20 @@
 
 use std::{
     fs::{self, File},
+    os::fd::BorrowedFd,
     path::Path,
-    process::{ChildStdout, Command},
+    process::Command,
     thread::sleep,
     time::{Duration, Instant},
 };
 
+use hotdesk_input::{Wait, Waiter};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use tempfile::TempDir;
 
 use crate::{
-    delivery::{Job, Line, Programs, Waiter},
+    delivery::{Job, Line, Programs},
     process::{Process, Processes},
-    pump::Wait,
 };
 
 /// Much more than anything here needs
@@ -25,10 +26,10 @@ const LONG: Duration = Duration::from_secs(20);
 struct Patient;
 
 impl Waiter for Patient {
-    fn wait(&mut self, output: &ChildStdout, deadline: Instant) -> Wait {
+    fn wait(&mut self, output: BorrowedFd, deadline: Instant) -> Wait {
         let left = deadline.saturating_duration_since(Instant::now());
         let left = Timespec::try_from(left).unwrap();
-        match poll(&mut [PollFd::new(output, PollFlags::IN)], Some(&left)) {
+        match poll(&mut [PollFd::new(&output, PollFlags::IN)], Some(&left)) {
             Ok(0) => Wait::Late,
             _ => Wait::Ready,
         }
@@ -39,7 +40,7 @@ impl Waiter for Patient {
 struct Always(Wait);
 
 impl Waiter for Always {
-    fn wait(&mut self, _: &ChildStdout, _: Instant) -> Wait {
+    fn wait(&mut self, _: BorrowedFd, _: Instant) -> Wait {
         self.0
     }
 }

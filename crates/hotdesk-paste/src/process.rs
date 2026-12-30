@@ -4,7 +4,7 @@ use std::{
     ffi::OsStr,
     fs::{self, File},
     io::{self, Read, Write},
-    os::unix::process::CommandExt,
+    os::{fd::AsFd, unix::process::CommandExt},
     path::PathBuf,
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     sync::mpsc::{Sender, channel},
@@ -13,11 +13,11 @@ use std::{
 };
 
 use anyhow::{Context, Result};
+use hotdesk_input::{Wait, Waiter};
 
 use crate::{
     Run,
-    delivery::{Job, Line, Programs, Waiter},
-    pump::Wait,
+    delivery::{Job, Line, Programs},
 };
 
 /// More than a program sends as an answer
@@ -129,7 +129,7 @@ impl Job for Process {
             let Some(output) = &mut self.output else {
                 return Line::End;
             };
-            match waiter.wait(output, deadline) {
+            match waiter.wait(output.as_fd(), deadline) {
                 Wait::Ready => {}
                 Wait::Late => return Line::Late,
                 Wait::Cancel => return Line::Cancel,

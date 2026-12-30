@@ -29,8 +29,8 @@ use std::{
 
 use anyhow::{Context, Error, Result, anyhow, ensure};
 use hotdesk_disk::{Progress, Template};
+use hotdesk_input::Input;
 use hotdesk_notice::notice;
-use hotdesk_paste::Input;
 use hotdesk_ports::Tunnels;
 use hotdesk_rules::{Access, Kept, Mount, Plan, USER, key_title};
 use hotdesk_run::{Run, State as RunState, find, remove_dead};

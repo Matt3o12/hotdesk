@@ -1,0 +1,17 @@
+[package]
+name = "hotdesk-input"
+description = "Passes on what the user types to a program in the VM, and lets hotdesk use the terminal in between"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+hotdesk-dialog.workspace = true
+rustix = { workspace = true, features = ["pty"] }
+signal-hook.workspace = true
+
+[lints]
+workspace = true
