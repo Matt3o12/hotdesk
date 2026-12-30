@@ -59,7 +59,7 @@ pub use crate::{
     door::Entrance,
     editor::{Desk, Editing, Lost},
     input::watch,
-    ports::{Contact, owner, ports, url},
+    ports::{Contact, owner, ports, url, usage},
     signals::Signals,
     vm::LOST_TIMEOUT,
 };
@@ -94,6 +94,9 @@ const MIN_MEMORY_MIB: u64 = 128;
 /// From the start of the VM's process until the login has succeeded. Usually this takes less than a second, also on a busy
 /// computer, so something is wrong if it does not. Whatever can take longer has to happen before or after that.
 const START_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// The VM's disk with its system, in the folder of the image and in that of each run
+const DISK: &str = "root.img";
 
 /// Size of the VM's disk. More than the host has is fine, because it only uses space for what
 /// is written.
@@ -267,7 +270,7 @@ impl Setup<'_> {
 pub fn template<'a>(cache: &Path, image: &Path, resize2fs: &'a Path) -> Template<'a> {
     Template {
         folder: cache.join("templates"),
-        image: image.join("root.img"),
+        image: image.join(DISK),
         size: DISK_SIZE,
         resize2fs,
     }
@@ -525,7 +528,7 @@ impl Prestart {
         let folder = run.path();
 
         let mut disks = vec![Disk {
-            path: folder.join("root.img"),
+            path: folder.join(DISK),
             serial: None,
         }];
         disks.extend(extra.iter().map(|extra| Disk {
@@ -600,7 +603,7 @@ impl Prestart {
         deadline: &mut Instant,
     ) -> Result<Vm<'a>, End> {
         let folder = self.run.path().to_owned();
-        let disk = folder.join("root.img");
+        let disk = folder.join(DISK);
         match &setup.system {
             Some(system) => clone_prepared(system, &disk)?,
             None => setup.clone_image(&disk, signals)?,

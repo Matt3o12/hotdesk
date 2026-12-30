@@ -316,7 +316,7 @@ impl VmProcess {
         let exists =
             |pid: &Pid| is_held(&self.0).map(|held| held || test_kill_process(*pid).is_ok());
         match pid.filter(|_| is_stuck) {
-            Some(pid) if exists(&pid)? => Ok(Some(pid.as_raw_nonzero().get().unsigned_abs())),
+            Some(pid) if exists(&pid)? => Ok(Some(id(pid))),
             _ => Ok(None),
         }
     }
@@ -337,8 +337,7 @@ impl VmProcess {
             }
             if is_stuck || start.elapsed() > KILL_TIMEOUT {
                 self.mark(STUCK)?;
-                let pid = pid.map(|pid| pid.as_raw_nonzero().get().unsigned_abs());
-                return Err(cannot_end(pid));
+                return Err(cannot_end(pid.map(id)));
             }
             ensure!(!stopped(), "its VM has not ended yet");
             sleep(Duration::from_millis(5));
@@ -403,6 +402,18 @@ pub fn descriptions(runs: &Path) -> Seen<Vec<u8>> {
         runs: alive.filter_map(|run| run.description).collect(),
         errors,
     }
+}
+
+/// The ID of the process that hotdesk has started for the VM of this run, as long as that runs
+pub fn vm_id(run: &Path) -> Option<u32> {
+    let vm = VmProcess::open(run).ok()?;
+    let pid = vm.read().ok()?.pid?;
+    // In this order, the ID was still that of the VM when it was read.
+    is_held(&vm.0).ok()?.then(|| id(pid))
+}
+
+fn id(pid: Pid) -> u32 {
+    pid.as_raw_nonzero().get().unsigned_abs()
 }
 
 /// All runs, also those that are dead. Changes nothing, and nobody has to wait for it.
@@ -756,6 +767,18 @@ mod tests {
         assert_eq!(output, "a  'b'\nerror\n");
         wait_for_end(run.vm.as_mut().unwrap());
         assert_eq!(run.vm_exit().unwrap().unwrap().code(), Some(3));
+    }
+
+    #[test]
+    fn the_id_of_the_vm_is_known_while_it_runs() {
+        let runs = tempfile::tempdir().unwrap();
+        let mut run = Run::create(runs.path(), &never, &count).unwrap();
+        assert_eq!(vm_id(run.path()), None);
+        let mut output = run.start_vm(&ready()).unwrap();
+        output.read_exact(&mut [0; 5]).unwrap();
+        assert_eq!(vm_id(run.path()), Some(run.vm.as_ref().unwrap().id()));
+        run.stop_vm().unwrap();
+        assert_eq!(vm_id(run.path()), None);
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! The ports of a running session, and the commands that reach it.
+//! The ports of a running session, the commands that reach it, and what its VM uses.
 
 use std::{
     io,
@@ -14,9 +14,13 @@ use hotdesk_control::{Answer, Answered, Failure, Request, ask, serve};
 use hotdesk_notice::notice;
 use hotdesk_ports::{Port, Ports, Tunnels};
 use hotdesk_running::Session;
+use hotdesk_usage::Usage;
 use hotdesk_vm::greet;
 
-use crate::door::{Door, Place};
+use crate::{
+    DISK,
+    door::{Door, Place},
+};
 
 /// Next to the sockets that lead to the VM. Not longer than them, because the path must be short.
 pub const SOCKET: &str = "ctl.sock";
@@ -89,6 +93,19 @@ pub fn ports(sessions: &[Contact]) -> Vec<Result<Vec<hotdesk_control::Port>, Fai
             .map(|ports| ports.unwrap_or(Err(Failure::Silent)))
             .collect()
     })
+}
+
+/// How much of the host the VM of each of these sessions uses. No session is asked, so this also works for one that does not
+/// answer, and for those of older versions. Takes a moment.
+pub fn usage(sessions: &[Contact]) -> Vec<Usage> {
+    let vms: Vec<_> = sessions
+        .iter()
+        .map(|Contact { folder, .. }| hotdesk_usage::Vm {
+            process: hotdesk_run::vm_id(folder),
+            disk: folder.join(DISK),
+        })
+        .collect();
+    hotdesk_usage::measure(&vms)
 }
 
 /// The ports that are available from the start. When this is dropped, all connections end, also those of other ports.

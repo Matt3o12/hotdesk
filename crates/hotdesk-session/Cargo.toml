@@ -25,6 +25,7 @@ hotdesk-running.workspace = true
 hotdesk-setup.workspace = true
 hotdesk-ssh.workspace = true
 hotdesk-terminal.workspace = true
+hotdesk-usage.workspace = true
 hotdesk-vm.workspace = true
 libc.workspace = true
 rustix.workspace = true

@@ -938,6 +938,7 @@ dependencies = [
  "hotdesk-setup",
  "hotdesk-ssh",
  "hotdesk-terminal",
+ "hotdesk-usage",
  "hotdesk-vm",
  "libc",
  "rustix",
@@ -1090,6 +1091,14 @@ dependencies = [
  "hotdesk-rules",
  "hotdesk-session",
  "hotdesk-system",
+ "tempfile",
+]
+
+[[package]]
+name = "hotdesk-usage"
+version = "0.1.0"
+dependencies = [
+ "libc",
  "tempfile",
 ]
 
