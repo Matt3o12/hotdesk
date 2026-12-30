@@ -7717,7 +7717,8 @@ class DevShellCache(DevShellTest):
     def test_several_at_once(self):
         started = [self.start() for _ in range(3)]
         results = [process.communicate(timeout=2 * TIMEOUT) for process in started]
-        self.assertEqual([stdout for stdout, _ in results], [b"version 1\n"] * 3)
+        outputs = [stdout for stdout, _ in results]
+        self.assertEqual(outputs, [b"version 1\n"] * 3, results)
         count = sum(self.PREPARING in stderr.decode() for _, stderr in results)
         self.assertEqual(count, 1)
         self.assertEqual(len(self.kept()), 1)
