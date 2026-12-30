@@ -59,6 +59,16 @@ A repository can define its own Git identity, but only directly inside its own c
 it includes is ignored (with a warning), because an agent could otherwise expose a name or email from another
 host file to the next VM. Conditional includes in the user's own Git config work as usual.
 
-One known gap remains: if the user's own Git config lives inside a folder writable by an agent (such as a
+Git on the host has no such protection when you run it yourself. The VM can write to the project's `.git`, and Git runs
+programs that a repository names in its hooks and its configuration. An agent can therefore make Git run a program on
+your computer the next time you use it in that project, and `git status` is enough. hotdesk cannot prevent this as long
+as the VM shares the repository with the host: an agent can become root in the VM and undo a read-only mount there. If
+you do not trust what an agent has done, look at `.git/config` and `.git/hooks` before you use Git on the host.
+
+Another known gap: if the user's own Git config lives inside a folder writable by an agent (such as a
 dotfiles repository opened as a project), the agent can control the name and email used in the next VM, or pull
 them from any Git-formatted file on the host. Keep your personal Git config outside agent-writable folders.
+
+## Later
+
+- A repository of its own for the VM, so that only commits get back to the host, and no hooks or settings
