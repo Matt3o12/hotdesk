@@ -1007,6 +1007,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "hotdesk-system"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "hotdesk-prepared",
+ "hotdesk-stored",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "hotdesk-terminal"
 version = "0.1.0"
 dependencies = [

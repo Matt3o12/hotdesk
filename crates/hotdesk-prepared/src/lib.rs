@@ -110,6 +110,11 @@ impl Prepared {
         })
     }
 
+    /// The caller can keep other files in there, whose names are not those above.
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
     /// All results, and those that were used last first.
     pub fn entries(&self) -> Result<Vec<Entry>> {
         self.store
@@ -141,6 +146,12 @@ impl Prepared {
 }
 
 impl Entry {
+    /// Tells it apart from others of the same project. A newer one has a name that comes later.
+    pub fn name(&self) -> &str {
+        let name = self.folder.file_name().and_then(|name| name.to_str());
+        name.unwrap_or_default()
+    }
+
     /// The disk, which must only be read. There is none if there was nothing to prepare.
     pub fn disk(&self) -> Option<PathBuf> {
         Some(self.disk_file.clone()).filter(|disk| disk.exists())
