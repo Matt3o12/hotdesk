@@ -6,7 +6,7 @@ use std::{
     ffi::{OsStr, OsString},
     fmt::Display,
     fs::{self, File},
-    io::{Error, ErrorKind, IsTerminal, Read, Write, stdin},
+    io::{Error, ErrorKind, IsTerminal, Read, Write, stderr, stdin},
     os::unix::{ffi::OsStrExt, fs::PermissionsExt, net::UnixStream, process::CommandExt},
     path::{Path, PathBuf, absolute},
     process::{Command, ExitCode},
@@ -60,11 +60,25 @@ fn main() -> ExitCode {
         Outcome::Done => ExitCode::SUCCESS,
         Outcome::UseOwn(reason) => {
             log(format!("not in the editor of the host: {reason}"));
+            if arguments.is_empty() && stderr().is_terminal() {
+                notice(hint(&started));
+            }
             let error = start(&started, &arguments);
             fail(format!("cannot start an editor in the VM: {error}"))
         }
         Outcome::Failed(message) => fail(message),
     }
+}
+
+/// Somebody has started it by hand, and may expect their own editor.
+fn hint(started: &OsStr) -> String {
+    let name = match name(started).to_string_lossy() {
+        name if name == NAME => "$EDITOR".into(),
+        name => name,
+    };
+    format!(
+        "without a file, this is the editor of the VM. To use your own one, name a file: {name} FILE"
+    )
 }
 
 /// Without the folder
@@ -216,6 +230,12 @@ fn ask(host: &mut UnixStream, path: PathBuf, content: Option<&[u8]>) -> std::io:
 mod tests {
     use super::*;
     use std::{fs::create_dir, os::unix::fs::symlink, process};
+
+    #[test]
+    fn the_hint_has_the_name_that_was_typed() {
+        assert!(hint("vim".as_ref()).ends_with(": vim FILE"));
+        assert!(hint("/usr/lib/hotdesk/hotdesk-editor".as_ref()).ends_with(": $EDITOR FILE"));
+    }
 
     #[test]
     fn it_never_finds_itself() {

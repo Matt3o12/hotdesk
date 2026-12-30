@@ -41,6 +41,7 @@ replace = ["vi", "vim", "nano"]   # the default; [] turns it off
 
 Like `$EDITOR test.c`, `vim test.c` asks first, and the file does not have to exist yet. Without a file, or with
 anything else that [your editor cannot open](#the-editor-in-the-vm), the real program of that name starts in the VM.
+If you type only `vim`, hotdesk prints a line that explains this, which you see once you have left the editor.
 
 Your editor only gets a copy of that one file. If you want to look around in the whole project, run `/usr/bin/vim`. A
 full path always starts the program in the VM, and so does `sudo vim`. If your dev shell brings an editor of its own,
@@ -163,8 +164,9 @@ arguments. That is `vi`, or the program whose name you typed if the VM has it. `
 - The session has no terminal, or one that [cannot show dialogs](../cli/dialogs.md#when-a-dialog-is-not-possible).
   [`hotdesk doctor`](../cli/doctor.md) tells you if yours is one of them.
 
-hotdesk does not say so by itself, because a message could disturb the program that wanted the editor. To find out why
-a file did not open in your own editor, run the command again with the log turned on:
+Except for the line about a missing file, hotdesk does not say so by itself, because a message could disturb the
+program that wanted the editor. To find out why a file did not open in your own editor, run the command again with the
+log turned on:
 
 ```sh
 HOTDESK_EDITOR_LOG=debug git commit

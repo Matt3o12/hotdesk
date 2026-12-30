@@ -10602,7 +10602,8 @@ class Editing(ConfigurationTest):
             "/dev/null",
         ]
         expected = [f"vi: {line}".rstrip() for line in [*expected, "a"]]
-        expected = "\n".join(expected)
+        hint = "hotdesk: without a file, this is the editor of the VM. To use your own one, name a file: "
+        expected = "\n".join([expected[0], f"{hint}$EDITOR FILE", *expected[1:]])
         terminal = self.run_script(script)
         terminal.expect(expected)
         # Only the last one, although its input is no terminal
@@ -10722,6 +10723,7 @@ class Editing(ConfigurationTest):
         self.assertEqual(
             lines[: lines.index("")],
             [
+                "hotdesk: without a file, this is the editor of the VM. To use your own one, name a file: vim FILE",
                 *("vim:", "vim: -R a", "vim: a b", "vim: folder", "vi: +10 a"),
                 *("vi: a b", "vim: a"),
                 f"vi: {self.main}/.git/COMMIT_EDITMSG",
@@ -10739,6 +10741,24 @@ class Editing(ConfigurationTest):
             ],
         )
         self.assertEqual(self.count(), 0)
+
+    def test_the_hint_without_a_file(self):
+        """The user sees it after the editor, which has the whole screen."""
+        hint = "hotdesk: without a file, this is the editor of the VM. To use your own one, name a file: "
+        script = """
+            vim; echo first; $EDITOR; echo second
+            for name in vi vim; do ln -s /bin/true /tmp/$name; done
+            PATH=$(dirname "$(command -v vim)"):/tmp:$PATH; mkdir folder
+            vim -R; vim a b; vim folder; vim 2> /dev/null; echo third
+        """
+        terminal = self.run_script(script)
+        for name, end in ("vim", "first"), ("$EDITOR", "second"):
+            terminal.expect("for version info")
+            self.assertNotIn(hint, terminal.text())
+            terminal.send(":q\r")
+            terminal.expect(f"{hint}{name} FILE\n{end}")
+        terminal.expect("second\nthird")
+        terminal.expect_end(0)
 
     def test_sudo_uses_the_editor_in_the_vm(self):
         """It does not pass on how to reach the host."""
