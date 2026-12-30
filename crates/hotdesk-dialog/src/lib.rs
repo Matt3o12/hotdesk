@@ -68,6 +68,7 @@ pub struct Dialog {
 pub struct Subject {
     /// Can come from anybody. It is shown completely, and what would hide or move something is made visible.
     pub name: String,
+    /// Can be empty.
     pub details: String,
 }
 

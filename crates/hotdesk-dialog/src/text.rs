@@ -72,7 +72,9 @@ fn lines(dialog: &Dialog, width: usize, is_airy: bool, is_unicode: bool) -> Vec<
     let mut parts = vec![(Style::Title, words(&dialog.title, width))];
     for subject in &dialog.subjects {
         let mut lines = pieces(&visible(&subject.name, is_unicode), width);
-        lines.extend(words(&subject.details, width));
+        if !subject.details.is_empty() {
+            lines.extend(words(&subject.details, width));
+        }
         parts.push((Style::Subject, lines));
     }
     parts.push((Style::Plain, words(&dialog.text, width)));

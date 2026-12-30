@@ -640,6 +640,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "hotdesk-editor"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "hotdesk-dialog",
+ "hotdesk-editor-request",
+ "hotdesk-input",
+ "hotdesk-notice",
+ "hotdesk-safe-name",
+ "libc",
+ "rustix",
+ "tempfile",
+]
+
+[[package]]
 name = "hotdesk-editor-request"
 version = "0.1.0"
 

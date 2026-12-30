@@ -1,0 +1,22 @@
+[package]
+name = "hotdesk-editor"
+description = "Opens files of the VM in the user's editor on the host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+hotdesk-dialog.workspace = true
+hotdesk-editor-request.workspace = true
+hotdesk-input.workspace = true
+hotdesk-notice.workspace = true
+hotdesk-safe-name.workspace = true
+libc.workspace = true
+rustix.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true
