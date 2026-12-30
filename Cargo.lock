@@ -354,9 +354,11 @@ dependencies = [
  "hotdesk-files",
  "hotdesk-folders",
  "hotdesk-git",
+ "hotdesk-journal",
  "hotdesk-kvm",
  "hotdesk-log",
  "hotdesk-log-files",
+ "hotdesk-log-view",
  "hotdesk-nix",
  "hotdesk-nix-package",
  "hotdesk-notice",
@@ -772,6 +774,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "hotdesk-journal"
+version = "0.1.0"
+dependencies = [
+ "hotdesk-log-view",
+ "hotdesk-notice",
+ "humantime",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "hotdesk-kvm"
 version = "0.1.0"
 dependencies = [
@@ -799,6 +812,15 @@ dependencies = [
  "anyhow",
  "hotdesk-notice",
  "humantime",
+ "tempfile",
+]
+
+[[package]]
+name = "hotdesk-log-view"
+version = "0.1.0"
+dependencies = [
+ "hotdesk-log-files",
+ "hotdesk-notice",
  "tempfile",
 ]
 

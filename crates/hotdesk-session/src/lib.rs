@@ -59,6 +59,7 @@ pub use hotdesk_proxy::Reach;
 pub use crate::{
     door::Entrance,
     editor::{Desk, Editing, Lost},
+    files::raise_limit,
     input::watch,
     ports::{Contact, owner, ports, url, usage},
     signals::Signals,

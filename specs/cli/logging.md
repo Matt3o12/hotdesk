@@ -5,21 +5,73 @@ This matters most for background tasks—such as updating an agent—that have n
 
 Normal user-facing messages, such as why a session could not start, do not depend on logging; you always see them.
 
+## Reading logs
+
+```sh
+hotdesk log                    # the current project's session
+hotdesk log --vm review        # choose a session by name
+hotdesk log --background       # work outside a session (such as background updates)
+hotdesk log --all              # all retained host logs (sessions and background work)
+hotdesk log -f                 # keep showing new messages (--follow)
+hotdesk log -n 50              # show only the last 50 lines (--lines)
+hotdesk log list               # list running sessions and their log files
+hotdesk log list --all         # also include ended sessions and background logs
+```
+
+Without `--vm`, `--background`, or `--all`, hotdesk selects the running session of the current project, prompting you
+to choose if several are running. If none is running, it shows the most recently ended session for the project. If the
+project has no logs, hotdesk reports an error and points you to `hotdesk log list --all`.
+
+With `--vm`, hotdesk prefers a running session with that name and otherwise shows the most recently ended one. `--vm`,
+`--background`, and `--all` are mutually exclusive.
+
+`hotdesk log list` shows running sessions and the paths to their log files. Passing `--all` also includes ended
+sessions and background logs, so you can open older files directly or attach one to a bug report.
+
+In a terminal, the log opens in your pager (`PAGER`, falling back to `less`). When output is redirected to a file or
+another program, or when using `-f`/`--follow`, hotdesk prints directly. Combining `-f` with `-n`/`--lines` limits how
+many existing lines are shown before streaming new ones (`-n 0` shows only new messages). For a single session, `-f`
+stops when the session ends. A session counts as running once its VM starts; while hotdesk is still preparing it, its
+log is shown like that of an ended session, so `-f` does not wait.
+
+### Messages from the VM
+
+The VM has its own system log, the systemd journal—which shows, for example, why Docker failed to start. Because a
+problem often spans both sides, `hotdesk log` interleaves hotdesk's messages and the VM's journal chronologically for a
+running session, with each line tagged by source. To view only one side:
+
+```sh
+hotdesk log --host      # only hotdesk's log on the host
+hotdesk log --journal   # only the VM's systemd journal
+```
+
+`--host` and `--journal` are mutually exclusive. `--journal` fails if the session has ended.
+
+The journal is discarded with the VM, so an ended session only has hotdesk's host log. hotdesk never stores the journal
+on your computer because it can contain secrets—for example, `sudo` logs every command along with all of its arguments.
+
+If the VM does not answer within a few seconds, for example because it hangs or is still booting, hotdesk says so and
+shows only its own log. It also says so if the journal ends early during `-f`.
+
+`--all` omits VM journals so messages from multiple VMs do not drown out hotdesk's own log. Each line starts with the
+name of its session instead, or with `background`.
+
 ## Where logs are stored
 
 Logs are stored under `~/.local/state/hotdesk/log/`, or in the [other folder](../storage/overview.md#other-folders) that
 you have chosen for this:
 
 - **One file per session**, named with its start time and session name, such as `2026-12-30T14-05-12-review.log`.
-  Commands targeting that session, such as `hotdesk exec` and `hotdesk forward`, write to the same file. It also contains
-  what happens before the VM starts, such as preparing a dev shell, so a session that fails to start has a file as well.
+  Commands targeting that session, such as `hotdesk exec` and `hotdesk forward`, write to the same file. It also
+  contains what happens before the VM starts, such as preparing a dev shell, so a session that fails to start has a file
+  as well.
 - **`background-2026-12-30.log`**, one file per day, for everything outside a session—such as background updates or
   short commands like `hotdesk doctor`—where a file per run would only create clutter.
 
 Multiple processes can write to the same file. Each message is written as a single line in one write so entries do not
-interleave, starting with the timestamp, level, and process ID. All times are in UTC, also those in file names. The first
-line of a session names its project, whatever the level. Messages longer than 16 KB are truncated with a note,
-since longer entries are hard to read and waste disk space.
+interleave, starting with the timestamp, level, and process ID. All times are in UTC, also those in file names. The
+first line of a session names its project, whatever the level, so that `hotdesk log` can find it again. Messages longer
+than 16 KB are truncated with a note, since longer entries are hard to read and waste disk space.
 
 hotdesk deletes log files 7 days after their last entry, except for sessions that are still running. It looks for them
 whenever a session starts.
@@ -67,7 +119,7 @@ In a [shell](shell.md), printing directly to the terminal is a simple way to wat
 HOTDESK_STDERR_LOG=debug hotdesk shell
 ```
 
-During an agent session, it is easier to raise `HOTDESK_LOG` and read the file in a second terminal.
+During an agent session, it is easier to raise `HOTDESK_LOG` and run `hotdesk log -f` in a second terminal.
 
 ## What is never logged
 
@@ -87,7 +139,9 @@ before sharing.
 ## Protection from the VM
 
 Only your host user can read host logs, and no VM can access them. Some entries contain VM-controlled text, such as file
-names; hotdesk escapes this text so it cannot inject terminal control sequences or forge separate log lines.
+names; hotdesk escapes this text so it cannot inject terminal control sequences or forge separate log lines. The same
+escaping applies when hotdesk displays a VM's journal, though an agent inside the VM can still write arbitrary entries
+to or delete its own journal.
 
 To keep an agent from filling your disk by triggering excessive logging, each hotdesk process writes at most 10 MB per
 file, ending with a line noting that further output was dropped.
@@ -97,5 +151,7 @@ file, ending with a line noting that further output was dropped.
 - An agent can use up the size limit of its session on purpose. What hotdesk logs after that is missing.
 - If hotdesk cannot write to the log (for example, because the disk is full), it warns you once and continues without
   logging.
+- What the VM logs in the last half second before its session ends may be missing with `-f`, because the journal passes on
+  new messages with a short delay, and does not get more time at the end.
 - If a VM crashes, its journal is lost, though hotdesk still prints the VM's [last diagnostic output](../vm/overview.md)
   when the session ends.

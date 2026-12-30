@@ -32,7 +32,7 @@ pub struct Files {
 impl Files {
     /// Raises the limit of this process, if necessary and possible.
     pub fn new() -> Self {
-        Self::share(limit())
+        Self::share(raise_limit(WANTED))
     }
 
     /// If there are too few for all, each part gets less, and none takes them away from the others.
@@ -49,8 +49,9 @@ impl Files {
     }
 }
 
-fn limit() -> usize {
-    let wanted = WANTED as u64;
+/// Lets this process have so many open files, if it is possible. Returns how many it can have.
+pub fn raise_limit(wanted: usize) -> usize {
+    let wanted = wanted as u64;
     let limit = getrlimit(Resource::Nofile);
     // Without a value, there is no limit.
     let mut files = limit.current.unwrap_or(wanted);

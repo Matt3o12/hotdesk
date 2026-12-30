@@ -25,7 +25,7 @@ pub const BASH: &str = "bash";
 /// All commands. A profile cannot have the same name.
 pub const COMMANDS: &[&str] = &[
     SHELL, BASH, "exec", "list", "forward", "config", "storage", "state", "projects", "update",
-    "doctor",
+    "log", "doctor",
 ];
 
 /// Whether a profile could not be started, because the name means something else.
@@ -54,6 +54,7 @@ fn is_shell(name: &OsStr) -> bool {
                   state     Show the states of agents that only VMs use, or delete some of them\n  \
                   projects  Show or change which project group a project belongs to\n  \
                   update    Install updates of the system for VMs and of the installed agents now\n  \
+                  log       Show what hotdesk did in a session or in the background, and the log of the VM\n  \
                   doctor    Check this computer and the configuration without starting a VM",
     disable_help_subcommand = true
 )]
@@ -176,6 +177,15 @@ enum Start {
         #[arg(long)]
         rollback: bool,
     },
+    /// Show what hotdesk did in the session of the current project, together with the system log of its VM. If none runs,
+    /// this is about the last one
+    #[command(hide = true, args_conflicts_with_subcommands = true)]
+    Log {
+        #[command(subcommand)]
+        action: Option<LogAction>,
+        #[command(flatten)]
+        view: LogView,
+    },
     /// Check this computer, the configuration and what it names, without starting a VM
     #[command(hide = true)]
     Doctor {
@@ -185,6 +195,43 @@ enum Start {
     },
     #[command(external_subcommand)]
     Name(Vec<OsString>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, clap::Subcommand)]
+pub enum LogAction {
+    /// Show the running sessions and where their logs are
+    List {
+        /// Also show ended sessions, and the logs of everything outside of sessions
+        #[arg(long)]
+        all: bool,
+    },
+}
+
+/// Which messages to show
+#[derive(Debug, Clone, Default, PartialEq, Eq, clap::Args)]
+#[expect(clippy::struct_excessive_bools, reason = "each one is an option")]
+pub struct LogView {
+    /// Name of the session. If none with it runs, this is about the last one that had it
+    #[arg(long, value_name = "NAME", conflicts_with_all = ["background", "all"], value_hint = ValueHint::Other)]
+    pub vm: Option<String>,
+    /// Show what happened outside of sessions, such as updates in the background
+    #[arg(long, conflicts_with = "all")]
+    pub background: bool,
+    /// Show everything that hotdesk did, in all sessions and outside of them
+    #[arg(long)]
+    pub all: bool,
+    /// Keep showing new messages, until the session ends
+    #[arg(short, long)]
+    pub follow: bool,
+    /// Only show this many of the last lines
+    #[arg(short = 'n', long, value_name = "NUMBER", value_hint = ValueHint::Other)]
+    pub lines: Option<usize>,
+    /// Only show what hotdesk did, and not the system log of the VM
+    #[arg(long, conflicts_with = "journal")]
+    pub host: bool,
+    /// Only show the system log of the VM, which is gone when the session ends
+    #[arg(long, conflicts_with_all = ["background", "all"])]
+    pub journal: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, clap::Subcommand)]
@@ -439,6 +486,8 @@ pub enum Task<'a> {
     Projects(Option<&'a ProjectsAction>),
     /// Update everything, or go back to an older system.
     Update(bool),
+    /// Show the log, or where it is.
+    Log(Option<&'a LogAction>, &'a LogView),
     /// Check everything, or only the contents of a file.
     Doctor(Option<&'a Path>),
 }
@@ -512,6 +561,10 @@ impl Cli {
             Start::Update { rollback } => {
                 self.refuse_profile("update")?;
                 return Ok(Task::Update(*rollback));
+            }
+            Start::Log { action, view } => {
+                self.refuse_profile("log")?;
+                return Ok(Task::Log(action.as_ref(), view));
             }
             Start::Doctor { config } => {
                 self.refuse_profile("doctor")?;
@@ -822,13 +875,59 @@ mod tests {
         }
         assert!(parse(&["--name", "A", "shell"]).is_err());
         for command in [
-            "exec", "list", "config", "storage", "state", "projects", "update", "doctor",
+            "exec", "list", "config", "storage", "state", "projects", "update", "log", "doctor",
         ] {
             let cli = parse(&["--name", "a", command]).unwrap();
             assert!(cli.task().is_err(), "{command}");
         }
         let cli = parse(&["--name", "a", "forward", "1"]).unwrap();
         assert!(cli.task().is_err());
+    }
+
+    #[test]
+    fn parts_of_the_log_can_be_chosen() {
+        let view = |args: &[&str]| {
+            let cli = parse(&[&["log"], args].concat()).unwrap();
+            match cli.task().unwrap() {
+                Task::Log(None, view) => view.clone(),
+                _ => panic!("not the log"),
+            }
+        };
+        assert_eq!(view(&[]), LogView::default());
+        let expected = LogView {
+            vm: Some("a".to_owned()),
+            follow: true,
+            lines: Some(0),
+            journal: true,
+            ..LogView::default()
+        };
+        assert_eq!(view(&["--vm", "a", "-f", "-n", "0", "--journal"]), expected);
+        assert_eq!(
+            view(&["--vm=a", "--follow", "--lines=0", "--journal"]),
+            expected
+        );
+        assert!(view(&["--all", "--host"]).all && view(&["--background"]).background);
+        for all in [false, true] {
+            let args = [&["log", "list"], &["--all"][..usize::from(all)]].concat();
+            let cli = parse(&args).unwrap();
+            let task = cli.task().unwrap();
+            assert!(
+                matches!(task, Task::Log(Some(LogAction::List { all: found }), _) if *found == all)
+            );
+        }
+        for wrong in [
+            &["--vm", "a", "--all"] as &[&str],
+            &["--vm", "a", "--background"],
+            &["--all", "--background"],
+            &["--host", "--journal"],
+            &["--all", "--journal"],
+            &["--background", "--journal"],
+            &["-f", "list"],
+            &["-n", "-1"],
+            &["a"],
+        ] {
+            assert!(parse(&[&["log"], wrong].concat()).is_err(), "{wrong:?}");
+        }
     }
 
     #[test]
@@ -937,7 +1036,8 @@ mod tests {
             assert!(parse(&args).unwrap().task().is_ok());
         }
         for command in [
-            "exec", "list", "storage", "state", "projects", "update", "doctor", "claude", "work",
+            "exec", "list", "storage", "state", "projects", "update", "log", "doctor", "claude",
+            "work",
         ] {
             let cli = parse(&["--profile", "work", command]).unwrap();
             let error = cli.task().err().unwrap().to_string();

@@ -1,7 +1,7 @@
 //! Completes the command line for bash, fish and zsh. The shell runs hotdesk for this each time, because only the
 //! configuration says which profiles there are.
 
-use std::{env, ffi::OsString};
+use std::{collections::BTreeSet, env, ffi::OsString};
 
 use clap::{Arg, Command, CommandFactory, ValueHint, builder::PossibleValuesParser};
 use clap_complete::{
@@ -14,7 +14,7 @@ use crate::{
     caches,
     cli::{BASH, Cli, SHELL, is_command},
     configuration::read_global,
-    settings, states,
+    log, settings, states,
 };
 
 /// Contains the name of the shell that wants to complete something, or to know how that works.
@@ -32,11 +32,15 @@ pub fn answer() -> clap::error::Result<bool> {
         let cache = hotdesk_places::cache(&settings::home().ok()?).ok()?;
         let sessions = hotdesk_session::running(&cache).sessions.into_iter();
         let state = hotdesk_places::state(&settings::home().ok()?).ok()?;
+        let sessions: Vec<_> = sessions.map(|contact| contact.session.name).collect();
+        // Those that run may have none.
+        let logs = [log::names(&settings::log(&state)), sessions.clone()].concat();
         Some(Existing {
+            logs: BTreeSet::from_iter(logs).into_iter().collect(),
             states: states::existing(&settings::states(&state)).unwrap_or_default(),
             keys: caches::shared_keys(&cache).unwrap_or_default(),
             profiles: caches::profiles(&cache).unwrap_or_default(),
-            sessions: sessions.map(|contact| contact.session.name).collect(),
+            sessions,
         })
     };
     CompleteEnv::with_factory(|| {
@@ -64,6 +68,8 @@ struct Existing {
     states: states::Existing,
     /// The names of those that run
     sessions: Vec<String>,
+    /// The names of all with a log
+    logs: Vec<String>,
 }
 
 /// The command line with everything that is possible for this user.
@@ -97,6 +103,7 @@ fn command(global: &Global, existing: &Existing, words: &[OsString]) -> Command 
         .mut_subcommand("forward", |forward| {
             forward.mut_args(one_of("vm", sessions))
         })
+        .mut_subcommand("log", |log| log.mut_args(one_of("vm", &existing.logs)))
         .mut_subcommand("storage", |storage| {
             storage.mut_subcommand("delete", |delete| {
                 delete
@@ -128,6 +135,7 @@ fn command(global: &Global, existing: &Existing, words: &[OsString]) -> Command 
             .mut_subcommand("state", |state| state.hide(true))
             .mut_subcommand("projects", |projects| projects.hide(true))
             .mut_subcommand("update", |update| update.hide(true))
+            .mut_subcommand("log", |log| log.hide(true))
             .mut_subcommand("doctor", |doctor| doctor.hide(true));
     } else {
         let profiles = profiles.into_iter().map(|name| {
@@ -183,6 +191,7 @@ mod tests {
                 profiles: names(["private", "work"]),
             },
             sessions: names(["api", "main"]),
+            logs: names(["main", "old"]),
         };
         let mut command = command(&global, &existing, &words);
         let last = words.len() - 1;
@@ -212,6 +221,7 @@ mod tests {
             "exec",
             "forward",
             "list",
+            "log",
             "private",
             "projects",
             "shell",
@@ -254,6 +264,8 @@ mod tests {
         for command in ["exec", "forward"] {
             assert_eq!(completed(&[command, "--vm", ""]), ["api", "main"]);
         }
+        assert_eq!(completed(&["log", "--vm", ""]), ["main", "old"]);
+        assert_eq!(completed(&["log", "l"]), ["list"]);
         assert_eq!(completed(&["exec", "cat", "a"]), ["a-file", "a-folder/"]);
         assert_eq!(
             completed(&["storage", "cleanup", "--only", ""]),

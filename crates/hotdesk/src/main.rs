@@ -15,6 +15,7 @@ mod forward;
 mod inherited;
 mod inputs;
 mod list;
+mod log;
 mod owners;
 mod project_files;
 mod projects;
@@ -131,6 +132,7 @@ fn start(cli: &Cli) -> Result<Outcome> {
             let home = settings::home()?;
             forward::command(port, session, &hotdesk_places::cache(&home)?, &home)?;
         }
+        Task::Log(action, view) => return log::command(action, view),
         Task::Doctor(file) => {
             let is_healthy = match file {
                 Some(file) => doctor::contents(cli, file)?,

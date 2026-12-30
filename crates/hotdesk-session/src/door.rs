@@ -185,7 +185,8 @@ impl Contact {
         }
     }
 
-    fn is_running(&self, cache: &Path) -> bool {
+    /// `cache` is the folder for everything that hotdesk stores.
+    pub fn is_running(&self, cache: &Path) -> bool {
         let sessions = running(cache).sessions;
         sessions.iter().any(|one| one.session.id == self.session.id)
     }

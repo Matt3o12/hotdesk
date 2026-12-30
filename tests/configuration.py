@@ -177,7 +177,7 @@ class ConfigurationLimits(WithoutVm):
             message += ". Available are: antigravity, own, work"
             with self.subTest(name):
                 refuse(
-                    f"{message}. Commands are: shell, bash, exec, list, forward, config, storage, state, projects, update, doctor",
+                    f"{message}. Commands are: shell, bash, exec, list, forward, config, storage, state, projects, update, log, doctor",
                     name,
                 )
                 refuse(message, "--profile", name, "shell")

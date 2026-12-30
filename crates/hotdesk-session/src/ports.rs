@@ -47,7 +47,7 @@ impl Way {
 }
 
 /// A session that runs, and that commands can ask for something
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Contact {
     pub session: Session,
     pub(crate) folder: PathBuf,
