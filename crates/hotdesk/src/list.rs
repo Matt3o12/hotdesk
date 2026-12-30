@@ -2,15 +2,22 @@
 
 use std::{
     io::{Write, stdout},
+    iter::{self, repeat},
+    ops::Range,
     path::Path,
+    thread,
     time::Duration,
 };
 
 use anyhow::Result;
 use hotdesk_control::{Failure, Port};
 use hotdesk_folders::real;
-use hotdesk_notice::{notice, printable};
-use hotdesk_session::{Contact, Running, ports, url};
+use hotdesk_notice::{memory_size, notice, printable};
+use hotdesk_running::Session;
+use hotdesk_session::{Contact, Running, ports, url, usage};
+use hotdesk_usage::Usage;
+
+const MIB: u64 = 1 << 20;
 
 pub fn command(cache: &Path, home: &Path) -> Result<()> {
     let Running { sessions, errors } = hotdesk_session::running(cache);
@@ -21,45 +28,130 @@ pub fn command(cache: &Path, home: &Path) -> Result<()> {
         notice("there are no running sessions");
         return Ok(());
     }
+    let entries = look_at(&sessions);
     // The paths of projects contain no links.
-    let home = real(home);
-    let mut rows =
-        vec![["NAME", "PROJECT", "RUNS", "SINCE", "PORTS", "BROWSER"].map(ToOwned::to_owned)];
-    let ports = ports(&sessions).into_iter().map(|ports| match ports {
+    let rows = rows(&entries, &real(home));
+    stdout().write_all(table(&rows, NUMBERS).as_bytes())?;
+    if let [_, _, ..] = &entries[..] {
+        notice(total(&entries));
+    }
+    Ok(())
+}
+
+/// What is shown of a session
+struct Entry<'a> {
+    session: &'a Session,
+    /// For how long it runs
+    age: Duration,
+    usage: Usage,
+    /// Missing if the session does not say which ones it has
+    ports: Option<Vec<Port>>,
+}
+
+/// Measuring and asking the sessions both take a moment, so they happen at the same time.
+fn look_at(sessions: &[Contact]) -> Vec<Entry<'_>> {
+    let (usage, ports) = thread::scope(|scope| {
+        let ports = scope.spawn(|| ports(sessions));
+        (usage(sessions), ports.join())
+    });
+    let ports = ports.unwrap_or_default().into_iter();
+    let ports = ports.map(|ports| match ports {
         Ok(ports) => Some(ports),
         Err(Failure::Silent | Failure::OtherVersion) => None,
         // It has none yet, or no longer. An older hotdesk never has any.
         Err(Failure::Missing | Failure::Ended) => Some(Vec::new()),
     });
-    rows.extend(
-        sessions
-            .iter()
-            .zip(ports)
-            .map(|(Contact { session, .. }, ports)| {
-                [
-                    printable(&session.name),
-                    printable(&short(&session.project, &home)),
-                    printable(&session.runs),
-                    duration(session.age()),
-                    show(ports.as_deref(), in_command),
-                    show(ports.as_deref(), |port| url(&session.name, port.host)),
-                ]
-            }),
-    );
-    stdout().write_all(table(&rows, 0).as_bytes())?;
-    Ok(())
+    let sessions = sessions.iter().zip(usage);
+    // If nobody could ask, this is nothing for all of them.
+    let entries = sessions.zip(ports.chain(repeat(None)));
+    entries
+        .map(|((Contact { session, .. }, usage), ports)| Entry {
+            session,
+            age: session.age(),
+            usage,
+            ports,
+        })
+        .collect()
 }
 
-/// Something for each of these ports. If the session does not say which ones it has, there is a question mark.
-fn show(ports: Option<&[Port]>, show: impl Fn(Port) -> String) -> String {
-    let Some(ports) = ports else {
-        return "?".to_owned();
-    };
-    let shown: Vec<_> = ports.iter().copied().map(show).collect();
-    if shown.is_empty() {
-        return "-".to_owned();
+const TITLES: [&str; 8] = [
+    "NAME", "PROJECT", "RUNS", "CPU", "MEMORY", "UPTIME", "PORTS", "BROWSER",
+];
+
+/// The columns for CPU and memory
+const NUMBERS: Range<usize> = 3..5;
+
+fn rows(entries: &[Entry], home: &Path) -> Vec<[String; TITLES.len()]> {
+    let titles = iter::once(TITLES.map(ToOwned::to_owned));
+    titles
+        .chain(entries.iter().flat_map(|entry| lines(entry, home)))
+        .collect()
+}
+
+/// Each port has a line of its own, and the first one also says everything else.
+fn lines(entry: &Entry, home: &Path) -> Vec<[String; TITLES.len()]> {
+    let Entry {
+        session,
+        age,
+        usage,
+        ports,
+    } = entry;
+    let mut places = match ports.as_deref() {
+        None => vec![["?".to_owned(), "?".to_owned()]],
+        Some([]) => vec![["-".to_owned(), "-".to_owned()]],
+        Some(ports) => {
+            let place = |port: &Port| [in_command(*port), url(&session.name, port.host)];
+            ports.iter().map(place).collect()
+        }
     }
-    shown.join(", ")
+    .into_iter();
+    let [port, browser] = places.next().unwrap_or_default();
+    let first = [
+        printable(&session.name),
+        printable(&short(&session.project, home)),
+        printable(&session.runs),
+        or_unknown(usage.cpu, percent),
+        format!(
+            "{} / {}",
+            or_unknown(usage.memory, memory_size),
+            or_unknown(limit(session), memory_size)
+        ),
+        duration(*age),
+        port,
+        browser,
+    ];
+    let others = places.map(|[port, browser]| {
+        let mut line = [const { String::new() }; TITLES.len()];
+        let [.., last_but_one, last] = &mut line;
+        (*last_but_one, *last) = (port, browser);
+        line
+    });
+    iter::once(first).chain(others).collect()
+}
+
+/// What all of them use together. If this is not known of one of them, a number would be wrong.
+fn total(entries: &[Entry]) -> String {
+    let cpu = entries.iter().map(|entry| entry.usage.cpu).sum();
+    let memory = entries.iter().map(|entry| entry.usage.memory).sum();
+    format!(
+        "{} sessions use {} CPU and {} of memory",
+        entries.len(),
+        or_unknown(cpu, percent),
+        or_unknown(memory, memory_size)
+    )
+}
+
+fn or_unknown<T>(value: Option<T>, show: impl Fn(T) -> String) -> String {
+    value.map_or_else(|| "?".to_owned(), show)
+}
+
+/// The most memory that its VM can use, in bytes
+fn limit(session: &Session) -> Option<u64> {
+    session.memory_mib?.checked_mul(MIB)
+}
+
+fn percent(value: f64) -> String {
+    format!("{value:.0}%")
 }
 
 /// In the form that 'hotdesk forward' understands
@@ -80,8 +172,8 @@ fn short(path: &str, home: &Path) -> String {
     }
 }
 
-/// The first columns, as many as `right`, end at the same place, so that numbers are easy to compare.
-pub fn table<const COLUMNS: usize>(rows: &[[String; COLUMNS]], right: usize) -> String {
+/// What is in the columns of `right` ends at the same place, so that numbers are easy to compare.
+pub fn table<const COLUMNS: usize>(rows: &[[String; COLUMNS]], right: Range<usize>) -> String {
     let mut widths = [0; COLUMNS];
     for row in rows {
         for (width, cell) in widths.iter_mut().zip(row) {
@@ -94,7 +186,7 @@ pub fn table<const COLUMNS: usize>(rows: &[[String; COLUMNS]], right: usize) -> 
         let cells: Vec<_> = cells
             .enumerate()
             .map(|(column, (cell, width))| {
-                if column < right {
+                if right.contains(&column) {
                     format!("{cell:>width$}")
                 } else {
                     format!("{cell:width$}")
@@ -140,27 +232,92 @@ mod tests {
         }
     }
 
-    #[test]
-    fn ports_look_like_on_the_command_line() {
-        let port = |vm, host| Port {
+    fn session(name: &str, project: &str, memory: Option<u64>) -> Session {
+        let text = format!(
+            r#"{{"name":"{name}","project":"{project}","runs":"claude","since":0,"memory_mib":{}}}"#,
+            memory.map_or("null".to_owned(), |memory| memory.to_string())
+        );
+        Session::read(text.as_bytes()).unwrap()
+    }
+
+    fn port(vm: u16, host: u16) -> Port {
+        Port {
             vm,
             host,
             address: None,
-        };
-        let ports = [port(80, 8080), port(3000, 3001)];
-        let same = [port(3000, 3000)];
-        let shown = |ports| show(ports, in_command);
-        assert_eq!(shown(Some(&same)), "3000");
-        assert_eq!(shown(None), "?");
-        assert_eq!(shown(Some(&[])), "-");
-        assert_eq!(shown(Some(&ports)), "8080:80, 3001:3000");
+        }
+    }
+
+    fn usage(cpu: f64, memory: u64) -> Usage {
+        Usage {
+            cpu: Some(cpu),
+            memory: Some(memory),
+        }
+    }
+
+    #[test]
+    fn each_port_has_a_line_and_numbers_end_at_the_same_place() {
         let open = Port {
             address: Some(Ipv4Addr::UNSPECIFIED),
-            ..port(3000, 3000)
+            ..port(80, 8080)
         };
-        assert_eq!(shown(Some(&[open])), "0.0.0.0:3000:3000");
-        let shown = show(Some(&ports), |port| url("a", port.host));
-        assert_eq!(shown, "http://a.localhost:8080, http://a.localhost:3001");
+        let sessions = [
+            session("review", "/home/me/größer", Some(8192)),
+            session("fix-login", "/work", Some(1536)),
+            session("old", "/work", None),
+        ];
+        let [review, fix_login, old] = &sessions;
+        let entries = [
+            Entry {
+                session: review,
+                age: Duration::from_hours(2),
+                usage: usage(22.4, 1_503_238_554),
+                ports: Some(vec![port(3000, 3000), port(5432, 5433), open]),
+            },
+            Entry {
+                session: fix_login,
+                age: Duration::from_mins(40),
+                usage: usage(310.0, 400 * MIB),
+                ports: Some(Vec::new()),
+            },
+            Entry {
+                session: old,
+                age: Duration::from_secs(1),
+                usage: Usage::default(),
+                ports: None,
+            },
+        ];
+        let expected = "\
+NAME       PROJECT   RUNS     CPU         MEMORY  UPTIME      PORTS            BROWSER
+review     ~/größer  claude   22%    1.4GB / 8GB  2 hours     3000             http://review.localhost:3000
+                                                              5433:5432        http://review.localhost:5433
+                                                              0.0.0.0:8080:80  http://review.localhost:8080
+fix-login  /work     claude  310%  400MB / 1.5GB  40 minutes  -                -
+old        /work     claude     ?          ? / ?  1 second    ?                ?
+";
+        let shown = table(&rows(&entries, Path::new("/home/me")), NUMBERS);
+        assert_eq!(shown, expected, "\n{shown}");
+    }
+
+    #[test]
+    fn the_total_is_only_a_number_if_all_are_known() {
+        let session = session("a", "/a", None);
+        let entry = |usage| Entry {
+            session: &session,
+            age: Duration::ZERO,
+            usage,
+            ports: None,
+        };
+        let mut entries = vec![
+            entry(usage(22.4, (14 << 30) / 10)),
+            entry(usage(310.4, 12 << 30)),
+        ];
+        assert_eq!(
+            total(&entries),
+            "2 sessions use 333% CPU and 13.3GB of memory"
+        );
+        entries.push(entry(Usage::default()));
+        assert_eq!(total(&entries), "3 sessions use ? CPU and ? of memory");
     }
 
     #[test]
@@ -173,7 +330,7 @@ mod tests {
     #[test]
     fn columns_are_as_wide_as_needed() {
         let rows = [["A", "B"], ["größer", "b"]].map(|row| row.map(ToOwned::to_owned));
-        assert_eq!(table(&rows, 0), "A       B\ngrößer  b\n");
-        assert_eq!(table(&rows, 1), "     A  B\ngrößer  b\n");
+        assert_eq!(table(&rows, 0..0), "A       B\ngrößer  b\n");
+        assert_eq!(table(&rows, 0..1), "     A  B\ngrößer  b\n");
     }
 }

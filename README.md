@@ -24,7 +24,7 @@ brings the tools of the project's Nix dev shell.
 - Profiles separate several accounts, and can be limited to some projects.
 - An agent can keep its conversations and what it changes for VMs only, so that the agent on the host never sees them.
 - `hotdesk exec` opens another shell in a running session, for example to look around while an agent works.
-- `hotdesk list` shows the running sessions, and `hotdesk doctor` finds what is wrong with the computer or the configuration.
+- `hotdesk list` shows the running sessions and what they use, and `hotdesk doctor` finds what is wrong with the computer or the configuration.
 - A [module](specs/configuration/home-manager.md) for Home Manager installs and configures hotdesk.
 
 The network is not restricted yet: a VM reaches everything that your computer can reach. See the

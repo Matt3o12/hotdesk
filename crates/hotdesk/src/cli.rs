@@ -47,7 +47,7 @@ fn is_shell(name: &OsStr) -> bool {
                   The global file can change or disable them, and add others\n\n\
                   Commands:\n  shell     Open a shell instead of an agent. Its arguments go to Bash. Also called 'bash'\n  \
                   exec      Run a command, or open another shell, in a running session\n  \
-                  list      Show the running sessions\n  \
+                  list      Show the running sessions, and how much CPU and memory they use\n  \
                   forward   Make a port of a running session available on this computer\n  \
                   config    Print the settings for a session here, and where each one comes from\n  \
                   storage   Show what hotdesk stores on this computer, or delete some of it\n  \
@@ -128,7 +128,7 @@ enum Start {
         #[arg(value_name = "COMMAND", trailing_var_arg = true, value_hint = ValueHint::AnyPath)]
         command: Vec<OsString>,
     },
-    /// Show the running sessions
+    /// Show the running sessions, and how much CPU and memory they use
     #[command(hide = true)]
     List,
     /// Make a port of a running session available on this computer, until Ctrl-C or the end of the session

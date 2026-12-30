@@ -201,7 +201,7 @@ fn list(settings: &Settings) -> Result<()> {
     if let Some([total, ..]) = lines.first_mut() {
         *total = format!("{total:>width$}");
     }
-    let mut text = table(&lines, 6);
+    let mut text = table(&lines, 0..6);
     for (name, space, _) in shared.iter().filter(|(_, _, space)| *space > 0) {
         let _ = writeln!(text, "{space:>width$}  {name}");
     }
@@ -481,7 +481,7 @@ fn cleanup(part: &Part, limit: Duration, is_forced: bool, settings: &Settings) -
     );
     let files = answers.files.iter();
     lines.extend(files.map(|folder| answer(folder, "accepted project files".to_owned())));
-    stdout().write_all(table(&lines, 1).as_bytes())?;
+    stdout().write_all(table(&lines, 0..1).as_bytes())?;
     if is_all {
         mention_states(settings)?;
     }

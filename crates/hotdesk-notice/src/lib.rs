@@ -39,15 +39,27 @@ pub fn printable(text: &str) -> String {
 
 /// A size as the Finder counts it, but without a space, so that tables are narrow. It is never more than the real one.
 pub fn size(bytes: u64) -> String {
-    let (unit, name) = match bytes {
-        1_000_000_000_000.. => (1_000_000_000_000, "TB"),
-        1_000_000_000.. => (1_000_000_000, "GB"),
-        1_000_000.. => (1_000_000, "MB"),
-        1000.. => (1000, "kB"),
-        _ => return format!("{bytes}B"),
-    };
-    let tenths = bytes / (unit / 10);
-    format!("{}.{}{name}", tenths / 10, tenths % 10)
+    in_units(bytes, 1000)
+}
+
+/// The same for memory, in the units of its setting: "8G" there is "8GB" here.
+pub fn memory_size(bytes: u64) -> String {
+    in_units(bytes, 1024).replace(".0", "")
+}
+
+/// Each unit has `step` of the one before.
+fn in_units(bytes: u64, step: u64) -> String {
+    let (mut unit, mut name) = (1, "B");
+    for next in ["kB", "MB", "GB", "TB"] {
+        if bytes / unit < step {
+            break;
+        }
+        (unit, name) = (unit * step, next);
+    }
+    if unit == 1 {
+        return format!("{bytes}{name}");
+    }
+    format!("{}.{}{name}", bytes / unit, bytes % unit * 10 / unit)
 }
 
 /// Not for characters that control the terminal, change the direction of text or are invisible.
@@ -96,6 +108,24 @@ mod tests {
             (2_000_000_000_000, "2.0TB"),
         ] {
             assert_eq!(size(bytes), expected);
+        }
+    }
+
+    #[test]
+    fn sizes_of_memory_are_like_the_setting() {
+        const GIB: u64 = 1 << 30;
+        for (bytes, expected) in [
+            (0, "0B"),
+            (512 << 20, "512MB"),
+            (GIB - 1, "1023.9MB"),
+            (GIB, "1GB"),
+            (3 * GIB / 2, "1.5GB"),
+            (8 * GIB - 1, "7.9GB"),
+            (8 * GIB, "8GB"),
+            (20 * GIB, "20GB"),
+            (u64::MAX, "16777215.9TB"),
+        ] {
+            assert_eq!(memory_size(bytes), expected);
         }
     }
 

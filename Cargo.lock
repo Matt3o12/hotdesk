@@ -370,6 +370,7 @@ dependencies = [
  "hotdesk-toolchains",
  "hotdesk-trust",
  "hotdesk-update-system",
+ "hotdesk-usage",
  "hotdesk-variables",
  "hotdesk-vm",
  "rustix",

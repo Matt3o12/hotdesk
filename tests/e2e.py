@@ -9150,6 +9150,9 @@ class Updates(WithUpdates, ConfigurationTest):
         # Nobody waits for it, and it goes on after the session.
         self.assert_original()
         self.assertTrue(self.is_updating())
+        # Its VM is no session.
+        wait_until(lambda: runs(CACHE), "no VM")
+        self.assertIn("there are no running sessions", self.hotdesk("list"))
         self.assert_original()
         self.assertEqual(self.stored_after_update(), 1)
         self.assertEqual(self.downloads(), ["zip_99_all.deb"])
@@ -12074,21 +12077,32 @@ class SessionTest(ConfigurationTest):
         self.assertEqual(process.returncode, 0)
 
     def list(self):
-        """The columns of each session, without the times and the ports."""
+        """The name, the project and the command of each session. None of them has a port."""
         rows = self.list_with_ports()
         self.assertEqual({row.pop() for row in rows}, {"-"})
         return rows
 
     def list_with_ports(self):
         result = run("list", cwd=ROOT, env=self.variables())
-        self.assertEqual((result.returncode, result.stderr), (0, b""))
-        title, *rows = result.stdout.decode().splitlines()
-        titles = ["NAME", "PROJECT", "RUNS", "SINCE", "PORTS", "BROWSER"]
-        self.assertEqual(title.split(), titles)
-        rows = [re.split("  +", row) for row in rows]
-        for row in rows:
-            self.assertRegex(row.pop(3), r"^\d+ (second|minute)s?$")
-            self.addresses[row[0]] = row.pop()
+        self.assertEqual(result.returncode, 0)
+        title, *lines = result.stdout.decode().splitlines()
+        titles = ["NAME", "PROJECT", "RUNS", "CPU", "MEMORY", "UPTIME", "PORTS"]
+        self.assertEqual(title.split(), [*titles, "BROWSER"])
+        rows = []
+        for line in lines:
+            *row, port, address = re.split("  +", line.strip())
+            if row:
+                *row, cpu, memory, uptime = row
+                self.assertRegex(cpu, r"^\d+%$")
+                self.assertRegex(memory, r"^[\d.]+[MG]B / [\d.]+[MG]B$")
+                self.assertRegex(uptime, r"^\d+ (second|minute)s?$")
+                self.addresses[row[0]] = address
+                rows.append([*row, port])
+            else:
+                # Another port of the session before
+                rows[-1][-1] += f", {port}"
+        total = f"^hotdesk: {len(rows)} sessions use \\d+% CPU and [\\d.]+[MG]B of memory\n$"
+        self.assertRegex(result.stderr.decode(), total if len(rows) > 1 else "^$")
         return rows
 
     def assert_no_session(self):
