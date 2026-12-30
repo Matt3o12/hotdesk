@@ -255,6 +255,7 @@ fn prepare_shell(
             serial: NEW_SERIAL,
             create: &|disk| hotdesk_shell_disk::create(disk, mke2fs),
             result: RESULT,
+            log: None,
             finish: FINISH,
             keep: &|disk, result| {
                 let (info, shell) = flake.describe(&copy, result, &stopped)?;
@@ -325,6 +326,8 @@ mod tests {
             cache: "/cache".into(),
             kernel: "/kernel".into(),
             image: "/image".into(),
+            system: None,
+            reach: hotdesk_session::Reach::Everything,
             cpus: 1,
             nested: false,
             translator: None,

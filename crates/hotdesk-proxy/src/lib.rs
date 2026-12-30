@@ -1,8 +1,9 @@
 //! Gives a VM TCP connections to everything that the host can reach.
 //!
 //! The VM asks for them in the form of HTTP CONNECT or SOCKS5, on one Unix socket. Everything there is in
-//! chunks, see [`hotdesk_chunks`]. Nothing is filtered, but there is also nothing else than
-//! connections: no files, no Unix sockets, and no plain HTTP requests on behalf of the VM.
+//! chunks, see [`hotdesk_chunks`]. There is nothing else than connections: no files, no Unix sockets, and no plain
+//! HTTP requests on behalf of the VM. Nothing is filtered, unless the VM has a task for which it only needs a few
+//! servers, see [`Reach`].
 //!
 //! What arrives is not trusted. Every connection has threads of its own, so one that is slow, broken
 //! or even panics does not affect the others. There is a limit for their number, and further ones
@@ -16,11 +17,11 @@ mod connect;
 mod request;
 
 use std::{
-    io::{self, BufRead, Write},
+    io::{self, BufRead, ErrorKind, Write},
     net::TcpStream,
     os::unix::net::{UnixListener, UnixStream},
     path::Path,
-    sync::mpsc::channel,
+    sync::{Arc, mpsc::channel},
     thread::{Builder, sleep},
     time::Duration,
 };
@@ -45,29 +46,51 @@ const STACK: usize = 256 << 10;
 /// How long a client may take to say what it wants.
 const TIMEOUT: Duration = Duration::from_secs(60);
 
+/// Where a VM can connect to
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reach {
+    /// Everything that the host can reach
+    Everything,
+    /// Only these names or addresses, each with a port. The VM has to ask for exactly the same.
+    Only(Vec<(String, u16)>),
+}
+
+impl Reach {
+    fn contains(&self, host: &str, port: u16) -> bool {
+        match self {
+            Self::Everything => true,
+            Self::Only(servers) => servers
+                .iter()
+                .any(|(name, only)| name == host && *only == port),
+        }
+    }
+}
+
 /// Accepts connections on a new Unix socket, in threads of its own, until this process ends. Whoever
 /// can open the socket can use the proxy.
 ///
 /// With fewer `files` than [`FILES`], there can be fewer connections at once.
-pub fn start(socket: &Path, files: usize) -> Result<()> {
+pub fn start(socket: &Path, files: usize, reach: Reach) -> Result<()> {
     let max_connections = (files / FILES_PER_CONNECTION).clamp(1, MAX_CONNECTIONS);
     let listener = UnixListener::bind(socket)
         .with_context(|| format!("cannot create the socket {}", socket.display()))?;
-    serve(listener, max_connections).context("cannot start a thread for the network")
+    serve(listener, max_connections, Arc::new(reach))
+        .context("cannot start a thread for the network")
 }
 
 /// Accepts connections in a thread that does nothing else. macOS refuses further ones as soon as 128 wait,
 /// and it can take a while to start a thread for each when a program opens hundreds at once.
-fn serve(listener: UnixListener, max_connections: usize) -> io::Result<()> {
+fn serve(listener: UnixListener, max_connections: usize, reach: Arc<Reach>) -> io::Result<()> {
     let places = Places::new(max_connections);
     let (accepted, clients) = channel();
     Builder::new().name("proxy".to_owned()).spawn(move || {
         for (place, client) in clients {
+            let reach = Arc::clone(&reach);
             // If there cannot be another thread, this closes the connection.
             let _ = Builder::new().stack_size(STACK).spawn(move || {
                 let _place: Place = place;
                 // The other side already knows, or is gone.
-                let _ = handle(&client);
+                let _ = handle(&client, &reach);
             });
         }
     })?;
@@ -87,10 +110,10 @@ fn serve(listener: UnixListener, max_connections: usize) -> io::Result<()> {
     Ok(())
 }
 
-fn handle(client: &UnixStream) -> io::Result<()> {
+fn handle(client: &UnixStream, reach: &Reach) -> io::Result<()> {
     client.set_read_timeout(Some(TIMEOUT))?;
     let mut input = Reader::of(client);
-    match open(&mut input, &mut Writer::new(client)) {
+    match open(&mut input, &mut Writer::new(client), reach) {
         // Some do not wait for the answer, so the buffer may already have more.
         Ok(server) => pass_on(&server, client, input),
         Err(_) => refuse(client, input),
@@ -98,9 +121,15 @@ fn handle(client: &UnixStream) -> io::Result<()> {
 }
 
 /// Connects to what the client asks for. If this fails, the client knows why.
-fn open(input: &mut impl BufRead, output: &mut impl Write) -> io::Result<TcpStream> {
+fn open(input: &mut impl BufRead, output: &mut impl Write, reach: &Reach) -> io::Result<TcpStream> {
     let request = request::read(input, output)?;
-    match connect::connect(&request.host, request.port) {
+    let server = if reach.contains(&request.host, request.port) {
+        connect::connect(&request.host, request.port)
+    } else {
+        let reason = "this VM may not connect to it";
+        Err(io::Error::new(ErrorKind::PermissionDenied, reason))
+    };
+    match server {
         Ok(server) => {
             request.accept(output)?;
             Ok(server)
@@ -116,7 +145,7 @@ fn open(input: &mut impl BufRead, output: &mut impl Write) -> io::Result<TcpStre
 mod tests {
     use super::*;
     use std::{
-        io::{ErrorKind, Read},
+        io::Read,
         net::{Shutdown, SocketAddr, TcpListener},
         thread,
     };
@@ -131,13 +160,13 @@ mod tests {
 
     impl Network {
         fn new() -> Self {
-            Self::with(FILES)
+            Self::with(FILES, Reach::Everything)
         }
 
-        fn with(files: usize) -> Self {
+        fn with(files: usize, reach: Reach) -> Self {
             let folder = tempfile::tempdir().unwrap();
             let socket = folder.path().join("sock");
-            start(&socket, files).unwrap();
+            start(&socket, files, reach).unwrap();
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let bridge = listener.local_addr().unwrap();
             thread::spawn(move || {
@@ -266,6 +295,26 @@ mod tests {
     }
 
     #[test]
+    fn a_vm_with_a_task_only_reaches_what_it_needs() {
+        let allowed = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = allowed.local_addr().unwrap().port();
+        let network = Network::with(FILES, Reach::Only(vec![("127.0.0.1".to_owned(), port)]));
+        let answer = network.ask(&socks(1, &[127, 0, 0, 1], port), 12).1;
+        assert_eq!(answer.get(3), Some(&0));
+        // Another port, and another name for the same computer
+        let name = [&[9], b"localhost".as_slice()].concat();
+        for request in [
+            socks(1, &[127, 0, 0, 1], network.port()),
+            socks(3, &name, port),
+        ] {
+            assert_eq!(network.refused(&request).get(3), Some(&1));
+        }
+        let request = format!("CONNECT 127.0.0.1:{} HTTP/1.1\r\n\r\n", network.port());
+        let answer = String::from_utf8(network.refused(request.as_bytes())).unwrap();
+        assert!(answer.contains("may not connect"), "{answer}");
+    }
+
+    #[test]
     fn nonsense_does_no_harm() {
         let network = Network::new();
         let long = vec![b'a'; 100_000];
@@ -294,7 +343,7 @@ mod tests {
 
     #[test]
     fn fewer_files_allow_fewer_connections() {
-        let network = Network::with(3 * FILES_PER_CONNECTION);
+        let network = Network::with(3 * FILES_PER_CONNECTION, Reach::Everything);
         let mut open: Vec<_> = (0..3).map(|_| network.connect()).collect();
         let request = format!("CONNECT 127.0.0.1:{} HTTP/1.1\r\n\r\n", network.port());
         let mut waiting = network.ask(request.as_bytes(), 0).0;

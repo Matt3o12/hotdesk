@@ -18,7 +18,8 @@ mod integration;
 use std::{
     cell::RefCell,
     ffi::{OsStr, OsString},
-    fmt, fs,
+    fmt,
+    fs::{self, File},
     io::{IsTerminal, stderr},
     os::fd::AsFd,
     path::{Path, PathBuf},
@@ -52,6 +53,7 @@ use crate::{
     vm::{CacheDisk, End, Vm, store_disk},
 };
 pub use hotdesk_control::Editor;
+pub use hotdesk_proxy::Reach;
 
 pub use crate::{
     door::Entrance,
@@ -109,6 +111,10 @@ pub struct Setup<'a> {
     pub kernel: PathBuf,
     /// Folder with the system disk and the kernel command line that belongs to it.
     pub image: PathBuf,
+    /// The disk of a newer version of the system in the image. The VM gets a clone of it.
+    pub system: Option<PathBuf>,
+    /// Where the VM can connect to
+    pub reach: Reach,
     pub cpus: u32,
     pub memory_mib: u64,
     /// Whether the VM can run VMs of its own.
@@ -178,6 +184,8 @@ pub struct Preparation<'a> {
     pub create: &'a dyn Fn(&Path) -> Result<()>,
     /// The program leaves this file in the VM if it succeeds.
     pub result: &'a str,
+    /// Receives what the program writes to standard output, instead of the user.
+    pub log: Option<&'a File>,
     /// A script for the VM's root, after the program has succeeded. It has to unmount the disk.
     pub finish: &'a str,
     /// Receives the disk once the VM is gone, and the content of the file. The disk is deleted if it is not moved.
@@ -229,10 +237,30 @@ impl State {
 }
 
 impl Setup<'_> {
+    /// Without one, the VM gets the system of the image.
+    #[must_use]
+    pub fn with_system(self, system: Option<PathBuf>) -> Self {
+        Self { system, ..self }
+    }
+
+    /// Creates a disk with the system of the image.
+    pub fn clone_image(&self, target: &Path, signals: &Signals) -> Result<()> {
+        self.template().clone_to(
+            target,
+            &Progress {
+                preparing: &|| notice("preparing the disk for new VMs, once per version"),
+                waiting: &|| {
+                    notice("waiting for another hotdesk, which prepares the disk for new VMs");
+                },
+                stopped: &|| signals.stop().is_some(),
+            },
+        )
+    }
+
     /// How the disk for new VMs is made. It is only made when it is needed.
     fn template(&self) -> Template<'_> {
         Template {
-            folder: self.cache.join("templates"),
+            folder: templates(&self.cache),
             image: self.image.join("root.img"),
             size: DISK_SIZE,
             resize2fs: &self.tools.resize2fs,
@@ -318,6 +346,12 @@ pub fn prepare(setup: &Setup, preparation: &Preparation, signals: &Signals) -> R
     outcome(result, signals)
 }
 
+/// Starts a VM only to find out whether it works. The script for its root has to succeed.
+pub fn try_out(setup: &Setup, script: &str, signals: &Signals) -> Result<Outcome> {
+    let result = try_out_in_vm(setup, script, signals);
+    outcome(result, signals)
+}
+
 fn outcome(result: Result<End>, signals: &Signals) -> Result<Outcome> {
     if let Some(signal) = signals.stop() {
         // Errors are only a consequence.
@@ -328,6 +362,15 @@ fn outcome(result: Result<End>, signals: &Signals) -> Result<Outcome> {
         End::VmLost(error) => Err(error),
         End::Stopped => Err(anyhow!("interrupted")),
     }
+}
+
+fn templates(cache: &Path) -> PathBuf {
+    cache.join("templates")
+}
+
+/// Deletes the disks with images that nobody uses any more. Sessions that run are not affected.
+pub fn clean_templates(cache: &Path) -> Result<()> {
+    hotdesk_disk::clean(&templates(cache))
 }
 
 fn runs(cache: &Path) -> PathBuf {
@@ -562,21 +605,15 @@ impl Prestart {
     ) -> Result<Vm<'a>, End> {
         let folder = self.run.path().to_owned();
         let disk = folder.join("root.img");
-        setup.template().clone_to(
-            &disk,
-            &Progress {
-                preparing: &|| notice("preparing the disk for new VMs, once per version"),
-                waiting: &|| {
-                    notice("waiting for another hotdesk, which prepares the disk for new VMs");
-                },
-                stopped: &|| signals.stop().is_some(),
-            },
-        )?;
+        match &setup.system {
+            Some(system) => clone_prepared(system, &disk)?,
+            None => setup.clone_image(&disk, signals)?,
+        }
         for extra in extra {
             (extra.create)(&folder.join(&extra.file))?;
         }
         let files = Files::new();
-        hotdesk_proxy::start(&folder.join("net.sock"), files.proxy)
+        hotdesk_proxy::start(&folder.join("net.sock"), files.proxy, setup.reach.clone())
             .context("cannot provide a network for the VM")?;
         let tunnels = Tunnels::listen(&folder.join(TUNNELS_SOCKET), files.ports)?;
         let ports = match setup.newcomer {
@@ -823,16 +860,18 @@ fn prepare_in_vm(setup: &Setup, preparation: &Preparation, signals: &Signals) ->
         folder: None,
         environment,
         // Programs show their progress differently then.
-        terminal: stderr().is_terminal(),
+        terminal: preparation.log.is_none() && stderr().is_terminal(),
     };
     let login = prestart.run.path().join("connected");
     let connection = prestart.connection.clone();
     let root = prestart.root.clone();
     let disk = prestart.run.path().join("new.img");
     let mut ssh_command = connection.command(&program, Some(&login))?;
-    ssh_command
-        .stdin(Stdio::null())
-        .stdout(stderr().as_fd().try_clone_to_owned()?);
+    let output = match preparation.log {
+        Some(log) => log.try_clone()?.into(),
+        None => stderr().as_fd().try_clone_to_owned()?,
+    };
+    ssh_command.stdin(Stdio::null()).stdout(output);
 
     let mut deadline = Instant::now();
     let mut vm = match prestart.start(setup, &extra, signals, &mut deadline) {
@@ -873,6 +912,20 @@ fn prepare_in_vm(setup: &Setup, preparation: &Preparation, signals: &Signals) ->
     );
     (preparation.keep)(&disk, &result)?;
     Ok(End::Program(0))
+}
+
+fn try_out_in_vm(setup: &Setup, script: &str, signals: &Signals) -> Result<End> {
+    let extra = extra_disks(setup, None, &[]);
+    let prestart = Prestart::new(setup, &extra, signals)?;
+    let root = prestart.root.clone();
+    let mut deadline = Instant::now();
+    let answer = prestart
+        .start(setup, &extra, signals, &mut deadline)
+        .and_then(|mut vm| {
+            let mut storing = Storing::new("checking the new system takes a moment");
+            vm.ask(&root, script, &mut storing)
+        });
+    Ok(answer.map_or_else(|end| end, |_| End::Program(0)))
 }
 
 fn shares(plan: &Plan) -> Vec<Share> {

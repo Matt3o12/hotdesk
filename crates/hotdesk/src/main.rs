@@ -41,7 +41,7 @@ use hotdesk_folders::{Added, Folders, Request};
 use hotdesk_notice::notice;
 use hotdesk_rules::Plan;
 use hotdesk_running::Newcomer;
-use hotdesk_session::{DiskGone, Outcome, Question, Setup, Signals, Tools};
+use hotdesk_session::{DiskGone, Outcome, Question, Reach, Setup, Signals, Tools};
 use hotdesk_vm::Backend;
 use signal_hook::low_level::emulate_default_handler;
 
@@ -284,6 +284,7 @@ fn tidy(configuration: &Configuration, settings: &Settings) -> JoinHandle<Result
         update
             .and(dev_shell::clean(&cache))
             .and(agent::clean(&cache))
+            .and(hotdesk_session::clean_templates(&cache))
     })
 }
 
@@ -398,6 +399,8 @@ fn setup<'a>(
         cache: settings.cache.clone(),
         kernel: settings.kernel.clone(),
         image: settings.image.clone(),
+        system: None,
+        reach: Reach::Everything,
         cpus: config.cpus.value.get(),
         memory_mib: config.memory.value.mib(),
         ports: ports(config).into_keys().collect(),

@@ -27,11 +27,14 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use rustix::fs::statvfs;
 
-/// Templates of other versions are deleted when nobody used them for this long.
-const KEEP_UNUSED: Duration = Duration::from_hours(7 * 24);
+/// Templates are deleted when nobody used them for this long, usually after an update of hotdesk. Once a day, the update of
+/// the system uses the current one, which would otherwise be prepared again each time.
+const KEEP_UNUSED: Duration = Duration::from_hours(48);
 
 /// The user is told if waiting for somebody else takes longer.
 const NOTICEABLE: Duration = Duration::from_secs(1);
+
+const LOCK: &str = "lock";
 
 /// Change this when templates are prepared differently.
 const FORMAT: u32 = 1;
@@ -103,7 +106,7 @@ impl Template<'_> {
             let _lock = self.lock(File::try_lock, progress)?;
             // Someone else may have prepared it in the meantime.
             if !template.exists() {
-                self.remove_old()?;
+                remove_old(&self.folder)?;
                 (progress.preparing)();
                 self.prepare(enlarge, &template, progress)
                     .context("cannot prepare the VM's disk")?;
@@ -138,7 +141,7 @@ impl Template<'_> {
         try_lock: fn(&File) -> Result<(), TryLockError>,
         progress: &Progress,
     ) -> Result<File> {
-        let path = self.folder.join("lock");
+        let path = self.folder.join(LOCK);
         let file = File::options()
             .create(true)
             .truncate(false)
@@ -210,25 +213,40 @@ impl Template<'_> {
         to.sync_all()?;
         Ok(())
     }
+}
 
-    /// Only for the holder of the exclusive lock.
-    fn remove_old(&self) -> Result<()> {
-        for entry in fs::read_dir(&self.folder)? {
-            let path = entry?.path();
-            let unused =
-                || -> Option<Duration> { path.metadata().ok()?.modified().ok()?.elapsed().ok() };
-            let remove = match path.extension().and_then(|e| e.to_str()) {
-                Some("tmp") => true,
-                Some("img") => unused().is_some_and(|time| time > KEEP_UNUSED),
-                _ => false,
-            };
-            if remove {
-                fs::remove_file(&path)
-                    .with_context(|| format!("cannot delete {}", path.display()))?;
-            }
+/// Deletes the templates in this folder that nobody needs any more, unless somebody uses one at the moment.
+pub fn clean(folder: &Path) -> Result<()> {
+    let path = folder.join(LOCK);
+    let lock = match File::options().write(true).open(&path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        lock => lock.with_context(|| format!("cannot open {}", path.display()))?,
+    };
+    match lock.try_lock() {
+        Ok(()) => remove_old(folder),
+        Err(TryLockError::WouldBlock) => Ok(()),
+        Err(TryLockError::Error(error)) => {
+            Err(error).with_context(|| format!("cannot lock {}", path.display()))
         }
-        Ok(())
     }
+}
+
+/// Only for the holder of the exclusive lock.
+fn remove_old(folder: &Path) -> Result<()> {
+    for entry in fs::read_dir(folder)? {
+        let path = entry?.path();
+        let unused =
+            || -> Option<Duration> { path.metadata().ok()?.modified().ok()?.elapsed().ok() };
+        let remove = match path.extension().and_then(|e| e.to_str()) {
+            Some("tmp") => true,
+            Some("img") => unused().is_some_and(|time| time > KEEP_UNUSED),
+            _ => false,
+        };
+        if remove {
+            fs::remove_file(&path).with_context(|| format!("cannot delete {}", path.display()))?;
+        }
+    }
+    Ok(())
 }
 
 fn enlarge(disk: &Path, resize2fs: &Path) -> Result<()> {
@@ -483,6 +501,13 @@ mod tests {
         file.set_modified(SystemTime::now() - 2 * KEEP_UNUSED)
             .unwrap();
         fs::write(template.folder.join("crashed.tmp"), "").unwrap();
+        {
+            // Somebody may be about to use it.
+            let other = File::create(template.folder.join(LOCK)).unwrap();
+            other.lock_shared().unwrap();
+            clean(&template.folder).unwrap();
+            assert!(old.exists());
+        }
 
         // A new version of the image
         fs::write(&template.image, "new content").unwrap();
@@ -492,5 +517,13 @@ mod tests {
         assert!(recent.exists());
         assert!(!old.exists());
         assert_eq!(setup.files().len(), 3);
+
+        let file = File::open(&recent).unwrap();
+        file.set_modified(SystemTime::now() - 2 * KEEP_UNUSED)
+            .unwrap();
+        clean(&template.folder).unwrap();
+        assert!(!recent.exists());
+        assert_eq!(setup.files().len(), 2);
+        clean(&setup.root.path().join("missing")).unwrap();
     }
 }
