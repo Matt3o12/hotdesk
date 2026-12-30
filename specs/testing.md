@@ -43,7 +43,9 @@ The tests are the same on all platforms, skipping only those for features the ho
 
 The tests require no account and incur no API cost. Claude Code runs for real, but talks to a mock API server
 that returns fixed responses. So does Antigravity, with a mock of the Gemini API. The downloads of agents come
-from a local server too, and those of Claude Code are signed with a key that only the tests use. No real
+from a local server too, and those of Claude Code are signed with a key that only the tests use. Security updates
+come from a small Debian archive on the same computer, signed with another such key, and only the tests about them
+start any. No real
 credentials are used, no VM accesses the internet, and the user's configuration, caches, and login are left
 untouched.
 

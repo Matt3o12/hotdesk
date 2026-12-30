@@ -13,7 +13,7 @@ is stored on the host:
 [Installed agents](../agents/installing.md) are stored as well. They come from the host and never from a VM.
 
 Everything stored here is disposable cache data, never the only copy of user work. Deleting it only makes the
-next startup or build slower. hotdesk deletes old dev shells and agents automatically, and you can
+next startup or build slower. hotdesk deletes old dev shells, agents, and system images automatically, and you can
 [delete](cleanup.md) everything else at any time. Files that must not be lost belong in a
 [mounted folder](../vm/mounts.md) such as the project itself.
 
@@ -31,6 +31,7 @@ Disposable data is stored under `~/.cache/hotdesk` on the host, or in the folder
 | `caches/`     | Caches, Docker images, and Nix builds                                                 |
 | `agents/`     | Installed agents                                                                      |
 | `templates/`  | System images: hotdesk's [VM image](../vm/image.md) expanded to the size of a VM disk |
+| `systems/`    | System images with [security updates](../updates.md#where-it-is-stored)               |
 | `runs/`       | Temporary disks for running sessions                                                  |
 
 hotdesk records when a session last used each entry.

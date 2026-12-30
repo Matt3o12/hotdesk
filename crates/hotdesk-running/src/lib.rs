@@ -58,6 +58,9 @@ pub struct Session {
     pub runs: String,
     /// In seconds since 1970
     since: u64,
+    /// Stands for its kernel and its system. Empty for older versions
+    #[serde(default)]
+    pub system: String,
 }
 
 impl Session {
@@ -103,9 +106,16 @@ pub struct Newcomer {
     pub project: PathBuf,
     /// The profile, or the command
     pub runs: String,
+    /// Stands for its kernel and its system.
+    pub system: String,
 }
 
 impl Newcomer {
+    #[must_use]
+    pub fn with_system(self, system: String) -> Self {
+        Self { system, ..self }
+    }
+
     /// The description for this session with this ID, given those of the others. No other session may start in the meantime.
     pub fn describe(&self, id: &str, others: &[Vec<u8>]) -> Result<Vec<u8>> {
         let session = Session {
@@ -114,6 +124,7 @@ impl Newcomer {
             project: self.project.to_string_lossy().into_owned(),
             runs: self.runs.clone(),
             since: now().as_secs(),
+            system: self.system.clone(),
         };
         Ok(serde_json::to_vec(&session)?)
     }
@@ -181,6 +192,7 @@ mod tests {
             name: name.map(|name| name.parse().unwrap()),
             project: project.into(),
             runs: "shell".to_owned(),
+            system: "kernel image".to_owned(),
         }
     }
 

@@ -75,6 +75,8 @@ pub struct Configuration {
     /// Where the profile starts. Nothing if it starts everywhere
     pub limits: Option<Limits>,
     pub groups: GroupFolders,
+    /// Whether hotdesk updates the system for VMs
+    pub image_updates: Setting<bool>,
     /// What the global file and the profile say, without the project
     general: Config,
     /// The same for the profiles of the built-in agents, apart from the one that counts
@@ -186,6 +188,10 @@ impl Configuration {
             is_own_profile: false,
             limits: None,
             groups: GroupFolders::default(),
+            image_updates: Setting {
+                value: true,
+                source: Source::Default,
+            },
             general: Config::default(),
             others: Vec::new(),
             files,
@@ -254,8 +260,15 @@ impl Configuration {
             layer,
             profiles,
             groups,
+            image_updates,
         } = check_names(Global::read(&path, &folder, home)?, &path)?;
         self.add_layer(layer, &folder, &Source::File(path.clone()), home)?;
+        if let Some(value) = image_updates {
+            self.image_updates = Setting {
+                value,
+                source: Source::File(path.clone()),
+            };
+        }
         self.groups = GroupFolders {
             file: path,
             folders: groups,
@@ -673,6 +686,11 @@ impl Configuration {
             }
             None => "# Version of the agent: latest (default)".to_owned(),
         });
+        let Setting { value, source } = &self.image_updates;
+        let updates = if *value { "daily" } else { "switched off" };
+        lines.push(format!(
+            "# Updates of the VM's system: {updates} ({source})"
+        ));
         if let Some(Limits { allowed_in, ask_in }) = &self.limits {
             for (name, groups) in [("allowed-in", allowed_in), ("ask-in", ask_in)] {
                 if !groups.is_empty() {
@@ -837,6 +855,14 @@ pub fn read_global(home: &Path) -> Result<Global> {
         (file, true) => Global::read(&file, file.parent().unwrap_or(&file), home),
         (_, false) => Ok(Global::default()),
     }
+}
+
+/// Where the global file is, if it exists
+pub fn global_file(home: &Path) -> Option<PathBuf> {
+    find_global(home)
+        .ok()
+        .filter(|(_, exists)| *exists)
+        .map(|(file, _)| file)
 }
 
 /// The global file, and whether it exists.
@@ -1069,7 +1095,7 @@ mod tests {
         let error = |args: &[&str]| load(args).err().unwrap().to_string();
         assert_eq!(
             error(&["claude"]),
-            "the profile 'claude' is disabled. Available are: antigravity, work. Commands are: shell, bash, exec, list, forward, config, cache, state, projects, doctor"
+            "the profile 'claude' is disabled. Available are: antigravity, work. Commands are: shell, bash, exec, list, forward, config, cache, state, projects, update, doctor"
         );
         assert!(error(&["--profile", "a", "shell"]).ends_with("Available are: antigravity, work"));
         fs::write(&global, "[profiles.list]\ninherits = \"claude\"").unwrap();

@@ -95,13 +95,13 @@ nix build .#packages.aarch64-linux.vm-kernel
 nix build .#packages.aarch64-linux.vm-image
 ```
 
-The package sets the first three of these variables unless they are set already. A command built with Cargo needs
-the first two, and finds the programs, including `hotdesk-connect`, through `PATH` if there is no `HOTDESK_TOOLS`.
+The package sets `HOTDESK_KERNEL` and `HOTDESK_TOOLS` unless they are set already, and knows its own image. A
+command built with Cargo needs the first two, and finds the programs, including `hotdesk-connect`, through `PATH` if there is no `HOTDESK_TOOLS`.
 
 | Variable                                              | Meaning                                                                                                          |
 | ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
 | `HOTDESK_KERNEL`                                      | The kernel's file                                                                                                |
-| `HOTDESK_IMAGE`                                       | Folder with the image                                                                                            |
+| `HOTDESK_IMAGE`                                       | Folder with an image of your own, which hotdesk does not [update](specs/updates.md)                              |
 | `HOTDESK_TOOLS`                                       | Folder with the programs that hotdesk runs on the host                                                           |
 | `HOTDESK_MEMORY`, `HOTDESK_CPUS`, `HOTDESK_DEV_SHELL` | Same values as for the options, which win                                                                        |
 | `HOTDESK_CONFIG`                                      | The [global file](specs/configuration/overview.md#global-file). `~/.config/hotdesk/config.toml` if it is not set |
@@ -112,6 +112,8 @@ the first two, and finds the programs, including `hotdesk-connect`, through `PAT
 | `HOTDESK_DOCTOR_SERVER`                               | For tests: what `hotdesk doctor` connects to instead of the usual addresses of the agents' APIs                  |
 | `HOTDESK_CLAUDE_SERVER`                               | For tests: where hotdesk downloads Claude Code instead of the vendor's server                                    |
 | `HOTDESK_CLAUDE_KEY`                                  | For tests: a file with the public key that signs these downloads                                                 |
+| `HOTDESK_DEBIAN_SERVER`                               | For tests: where security updates come from instead of Debian's servers                                          |
+| `HOTDESK_DEBIAN_KEY`                                  | For tests: a file with the public key that signs them                                                            |
 | `HOTDESK_ANTIGRAVITY_SERVER`                          | For tests: where hotdesk downloads Antigravity instead of Google's servers                                       |
 
 ## License

@@ -315,6 +315,7 @@ mod tests {
                 name: None,
                 project: "/project".into(),
                 runs: "claude".to_owned(),
+                system: String::new(),
             }),
             backend: &backend,
             tools: Tools {

@@ -4,6 +4,7 @@ mod caches;
 mod cli;
 mod completion;
 mod configuration;
+mod date;
 mod dev_shell;
 mod doctor;
 mod editor;
@@ -22,7 +23,10 @@ mod sessions;
 mod settings;
 mod state;
 mod states;
+mod system;
 mod trust;
+mod update;
+mod version;
 
 use std::{
     collections::BTreeMap,
@@ -35,7 +39,6 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use clap::Parser;
 use hotdesk_config::{Config, Port};
 use hotdesk_folders::{Added, Folders, Request};
 use hotdesk_notice::notice;
@@ -65,7 +68,7 @@ fn main() -> ExitCode {
         }
     }
     inherited::keep_to_ourselves();
-    let cli = Cli::parse();
+    let cli = Cli::from_command_line();
     match start(&cli) {
         Ok(Outcome::Exited(status)) => ExitCode::from(status),
         Ok(Outcome::Stopped(signal)) => {
@@ -119,6 +122,9 @@ fn start(cli: &Cli) -> Result<Outcome> {
             };
             return Ok(Outcome::Exited(u8::from(!is_healthy)));
         }
+        Task::Update(is_rollback) => {
+            return update::command(is_rollback, &Settings::from_environment()?);
+        }
         Task::Projects(action) => projects::command(action, &Settings::from_environment()?)?,
     }
     Ok(Outcome::Exited(0))
@@ -131,10 +137,7 @@ fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
     let (is_agent, command) = agent::command(configuration.built_in, program);
     let folders = folders(&configuration, &configuration.added, true, settings)?;
     check_unchanged(&configuration.project().folder, &folders.project)?;
-    mention(&folders);
-    for message in configuration.notices(&|name| env::var_os(name)) {
-        notice(message);
-    }
+    mention_first(&configuration, settings, &folders);
     agent::check(&configuration)?;
     // A dev shell can take minutes. Find out before that whether the rest is possible.
     let state = agent_state(&configuration, settings, &folders)?;
@@ -174,6 +177,11 @@ fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
     // Until the end, nobody can delete it.
     let _state = inputs.open_state()?;
     loop {
+        let system = system::disk(&configuration, settings);
+        let newcomer = newcomer
+            .clone()
+            .with_system(system::id(settings, system.as_deref()));
+        let setup = setup.clone().with_system(system);
         let agent = match agent::get(&configuration, settings, &signals, !is_agent)? {
             Ok(agent) => agent,
             Err(signal) => return Ok(Outcome::Stopped(signal)),
@@ -198,7 +206,7 @@ fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
         };
         let result = hotdesk_session::run(
             &Setup {
-                newcomer: Some(newcomer.clone()),
+                newcomer: Some(newcomer),
                 programs: disk.into_iter().chain(agent.programs).collect(),
                 nested,
                 translator,
@@ -224,14 +232,26 @@ fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
         finish_tidying(tidying);
         if !matches!(&result, Err(error) if error.is::<DiskGone>()) {
             shrink(settings, &folders, builds.as_ref(), &signals);
-            // A signal during the last steps counts like one before them.
-            return match (result, signals.stop()) {
-                (Ok(_), Some(signal)) => Ok(Outcome::Stopped(signal)),
-                (result, _) => result,
-            };
+            return unless_stopped(result, &signals);
         }
         // Another hotdesk has cleaned up at the wrong moment.
         wish.refresh = false;
+    }
+}
+
+/// What the user should know, whatever happens next
+fn mention_first(configuration: &Configuration, settings: &Settings, folders: &Folders) {
+    mention(folders);
+    let notices = configuration.notices(&|name| env::var_os(name));
+    notices.iter().for_each(notice);
+    system::warn(configuration, settings);
+}
+
+/// A signal during the last steps counts like one before them.
+fn unless_stopped(result: Result<Outcome>, signals: &Signals) -> Result<Outcome> {
+    match (result, signals.stop()) {
+        (Ok(_), Some(signal)) => Ok(Outcome::Stopped(signal)),
+        (result, _) => result,
     }
 }
 
@@ -276,15 +296,19 @@ fn shrink(
     }
 }
 
-/// Looks for a new version of the agent, and deletes what is no longer needed. The start does not wait for this.
+/// Looks for new versions of the agent and of the VM's system, and deletes what is no longer needed. The start does not
+/// wait for this.
 fn tidy(configuration: &Configuration, settings: &Settings) -> JoinHandle<Result<()>> {
-    let update = agent::update(configuration, settings);
+    let agent = agent::update(configuration, settings);
+    let system = system::update_in_background(configuration, settings);
     let cache = settings.cache.clone();
     thread::spawn(move || {
-        update
+        // One failure does not keep the others from their work.
+        agent
+            .and(system)
             .and(dev_shell::clean(&cache))
             .and(agent::clean(&cache))
-            .and(hotdesk_session::clean_templates(&cache))
+            .and(system::clean(&cache))
     })
 }
 
@@ -292,7 +316,7 @@ fn tidy(configuration: &Configuration, settings: &Settings) -> JoinHandle<Result
 fn finish_tidying(tidying: JoinHandle<Result<()>>) {
     if let Ok(Err(error)) = tidying.join() {
         notice(format!(
-            "cannot update agents or delete old ones and dev shells: {error:#}"
+            "cannot update agents and the VM's system, or delete old ones and dev shells: {error:#}"
         ));
     }
 }
@@ -341,6 +365,7 @@ fn newcomer(cli: &Cli, folders: &Folders, settings: &Settings) -> Result<Newcome
         name: cli.name.clone(),
         project: folders.project.clone(),
         runs,
+        system: String::new(),
     };
     if newcomer.name.is_some() {
         let others = hotdesk_session::running(&settings.cache).sessions;

@@ -1,5 +1,5 @@
-# The command together with what it needs to start VMs. The variables are only defaults, so
-# users can replace each part.
+# The command together with what it needs to start VMs. Users can replace each part with a variable. Their own image has
+# another one, because hotdesk only updates its own.
 {
   lib,
   stdenv,
@@ -17,6 +17,9 @@
   hotdesk,
   vm-image,
   vm-kernel,
+  # When this version was made, as in `lastModifiedDate` of a flake. It is not a part of the command itself, which would
+  # otherwise have to be built again for each commit.
+  date ? null,
 }:
 
 let
@@ -27,6 +30,7 @@ let
       git = lib.getExe gitMinimal;
       hotdesk-connect = lib.getExe' hotdesk "hotdesk-connect";
       hotdesk-update-agent = lib.getExe' hotdesk "hotdesk-update-agent";
+      hotdesk-update-system = lib.getExe' hotdesk "hotdesk-update-system";
       mke2fs = lib.getExe' e2fsprogs "mke2fs";
       resize2fs = lib.getExe' e2fsprogs "resize2fs";
       # Checks signatures, and can do nothing else.
@@ -62,7 +66,8 @@ runCommand hotdesk.name
   ''
     makeWrapper ${lib.getExe hotdesk} $out/bin/hotdesk \
       --set-default HOTDESK_KERNEL ${vm-kernel}/${vm-kernel.target} \
-      --set-default HOTDESK_IMAGE ${vm-image} \
+      --set HOTDESK_SHIPPED_IMAGE ${vm-image} \
+      ${lib.optionalString (date != null) "--set-default HOTDESK_DATE ${date}"} \
       --set-default HOTDESK_TOOLS ${tools}
     ln -s ${hotdesk}/share $out/share
   ''

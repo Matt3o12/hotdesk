@@ -127,6 +127,7 @@ fn command(global: &Global, existing: &Existing, words: &[OsString]) -> Command 
             .mut_subcommand("cache", |cache| cache.hide(true))
             .mut_subcommand("state", |state| state.hide(true))
             .mut_subcommand("projects", |projects| projects.hide(true))
+            .mut_subcommand("update", |update| update.hide(true))
             .mut_subcommand("doctor", |doctor| doctor.hide(true));
     } else {
         let profiles = profiles.into_iter().map(|name| {
@@ -216,6 +217,7 @@ mod tests {
             "projects",
             "shell",
             "state",
+            "update",
             "work",
         ];
         assert_eq!(completed(&[""]), commands);

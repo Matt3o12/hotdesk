@@ -47,6 +47,8 @@
           default = pkgs.callPackage ./nix/with-vm.nix {
             hotdesk = hotdesk pkgs;
             inherit vm-image vm-kernel;
+            # Files that are not committed could be from any time, however old the last commit is.
+            date = if self ? rev then self.lastModifiedDate else null;
           };
           e2e = pkgs.callPackage ./nix/e2e.nix {
             hotdesk = self.packages.${system}.default;

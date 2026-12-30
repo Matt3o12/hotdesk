@@ -27,7 +27,7 @@ pub const DISKS: usize = 1;
 const PACKAGES: &str = "packages";
 
 /// Without a choice of the user
-const NEWEST: &str = "latest";
+pub const NEWEST: &str = "latest";
 
 /// What a session needs for the agent. Nothing if it starts without one.
 #[derive(Default)]
@@ -116,7 +116,7 @@ fn check_with(
 }
 
 /// Not every vendor offers the same versions.
-fn parse(agent: BuiltIn, version: &str) -> Result<Wanted> {
+pub fn parse(agent: BuiltIn, version: &str) -> Result<Wanted> {
     match agent {
         BuiltIn::Claude => hotdesk_claude_release::parse(version),
         BuiltIn::Antigravity => hotdesk_antigravity_release::parse(version),
@@ -161,7 +161,7 @@ fn wanted(configuration: &Configuration) -> Option<Result<Wanted>> {
     Some(parse(configuration.built_in, version))
 }
 
-fn installer(agent: BuiltIn, settings: &Settings) -> Installer<Box<dyn Releases>> {
+pub fn installer(agent: BuiltIn, settings: &Settings) -> Installer<Box<dyn Releases>> {
     Installer {
         agents: all(&settings.cache),
         vendor: match agent {
@@ -234,12 +234,21 @@ fn download(
     settings: &Settings,
     stopped: &dyn Fn() -> bool,
 ) -> Result<PathBuf> {
-    let installer = installer(agent, settings);
-    if let Some(disk) = installer.find(wanted)? {
-        return Ok(disk);
+    match installer(agent, settings).find(wanted)? {
+        Some(disk) => Ok(disk),
+        None => install(agent, wanted, settings, stopped),
     }
+}
+
+/// Installs what the user wants, also if there is an older version. Shows the progress.
+pub fn install(
+    agent: BuiltIn,
+    wanted: &Wanted,
+    settings: &Settings,
+    stopped: &dyn Fn() -> bool,
+) -> Result<PathBuf> {
     let display = Display::default();
-    installer.install(
+    installer(agent, settings).install(
         wanted,
         &Listener {
             waiting: &waiting,

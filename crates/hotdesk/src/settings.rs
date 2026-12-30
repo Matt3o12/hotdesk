@@ -8,6 +8,7 @@ use hotdesk_backend::{Platform, tool};
 use hotdesk_download::Programs;
 use hotdesk_repository::Git;
 use hotdesk_session::Tools;
+use hotdesk_update_system::{Server, Updater};
 
 /// Where to find what hotdesk needs. The Nix package sets defaults for everything except
 /// hotdesk's own folders.
@@ -20,6 +21,8 @@ pub struct Settings {
     pub state: PathBuf,
     pub kernel: PathBuf,
     pub image: PathBuf,
+    /// Whether the user has replaced the image that comes with hotdesk
+    pub has_own_image: bool,
     pub backend: Platform,
     pub git: Git,
     pub mke2fs: PathBuf,
@@ -30,6 +33,12 @@ pub struct Settings {
     pub antigravity: hotdesk_antigravity_release::Vendor,
     /// Updates agents in the background.
     pub update_agent: PathBuf,
+    /// Updates the system for VMs in the background.
+    pub update_system: PathBuf,
+    /// Folder with the programs, if there is one
+    programs: Option<PathBuf>,
+    /// Stands in for the servers of Debian.
+    debian: Option<Server>,
 }
 
 impl Settings {
@@ -39,6 +48,7 @@ impl Settings {
         let state = state(&home)?;
         let folder = path("HOTDESK_TOOLS")?;
         let tool = |name: &str| tool(folder.as_deref(), name);
+        let (image, has_own_image) = image()?;
         let programs = Programs {
             curl: tool("curl"),
             zstd: tool("zstd"),
@@ -48,7 +58,8 @@ impl Settings {
             cache,
             state,
             kernel: required("HOTDESK_KERNEL")?,
-            image: required("HOTDESK_IMAGE")?,
+            image,
+            has_own_image,
             backend: hotdesk_backend::new(tool),
             git: Git::new(tool("git")),
             mke2fs: tool("mke2fs"),
@@ -67,13 +78,33 @@ impl Settings {
                 tools: programs,
             },
             update_agent: tool("hotdesk-update-agent"),
+            update_system: tool("hotdesk-update-system"),
+            debian: variable("HOTDESK_DEBIAN_SERVER")?
+                .map(|url| {
+                    let key = path("HOTDESK_DEBIAN_KEY")?;
+                    let key = key.context("HOTDESK_DEBIAN_SERVER also needs HOTDESK_DEBIAN_KEY")?;
+                    anyhow::Ok(Server { url, key })
+                })
+                .transpose()?,
             tools: Tools {
                 ssh: tool("ssh"),
                 connect: tool("hotdesk-connect"),
                 resize2fs: tool("resize2fs"),
                 clipboard: cfg!(target_os = "macos").then(|| tool("hotdesk-clipboard")),
             },
+            programs: folder,
         })
+    }
+
+    /// What updates the system in the image of hotdesk
+    pub fn updater(&self) -> Updater {
+        Updater {
+            cache: self.cache.clone(),
+            kernel: self.kernel.clone(),
+            image: self.image.clone(),
+            tools: self.programs.clone(),
+            server: self.debian.clone(),
+        }
     }
 
     /// hotdesk's own folders, which no VM may see.
@@ -104,6 +135,16 @@ pub fn cache(home: &Path) -> Result<PathBuf> {
 
 pub fn home() -> Result<PathBuf> {
     env::home_dir().context("the home folder is unknown")
+}
+
+/// The folder with the image, and whether it is one of the user. The package names its own in another variable, so that both
+/// can be told apart.
+pub fn image() -> Result<(PathBuf, bool)> {
+    const OWN: &str = "HOTDESK_IMAGE";
+    match named("HOTDESK_SHIPPED_IMAGE")? {
+        Some(image) if path(OWN)?.is_none() => Ok((image, false)),
+        _ => Ok((required(OWN)?, true)),
+    }
 }
 
 /// An absolute path from a variable. An empty one counts as missing.

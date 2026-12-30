@@ -34,6 +34,8 @@ Some issues do not prevent startup but can make a session unusable or require cl
 - [agents](../agents/installing.md#download) that are not installed yet, and downloads and updates that failed
 - unresponsive sessions and leftover state from crashed ones
 - configured [ports](../networking/forwarding/overview.md#which-port-a-session-gets) that are already in use
+- an [old version](../updates.md#noticing-an-old-version) of hotdesk, running sessions with another system than a new one
+  would get, and failed or paused updates of the system
 - a terminal that cannot show [dialogs](dialogs.md#during-a-session) during a session (this only checks the
   terminal running `doctor`, and only if pasting or the editor is turned on)
 - a Linux host that restricts [mounting many worktrees](../vm/platforms.md#many-worktrees): shown as a warning

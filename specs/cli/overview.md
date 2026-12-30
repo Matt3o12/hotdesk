@@ -37,6 +37,7 @@ not count as a project.
 | `cache`    | Inspect and delete [persistent project data](../storage/cleanup.md)                                               |
 | `state`    | Inspect and delete the [state](../agents/state.md) that agents keep for VMs only                                  |
 | `projects` | Inspect and update what hotdesk [remembers about projects](../configuration/project-groups.md#changing-an-answer) |
+| `update`   | [Update](../updates.md#updating-now) the VM's system and the installed agents now, or roll back the system        |
 | `doctor`   | [Check](doctor.md) the host and configuration without starting a VM                                               |
 
 ## Options

@@ -71,6 +71,30 @@ class ConfigurationLimits(WithoutVm):
         (token,) = [line for line in lines if line.startswith("TOKEN = ")]
         self.assertIn("home/token", token)
 
+    def test_the_version_does_not_depend_on_the_configuration(self):
+        self.global_file.write_text("[mount]")
+        for variables, first in (
+            ({}, r"hotdesk [\d.]+"),
+            (
+                {"HOTDESK_DATE": "20261228101112"},
+                r"hotdesk [\d.]+ \(28 December 2026\)",
+            ),
+        ):
+            result = run("--version", cwd=self.main, env=self.variables(**variables))
+            self.assertEqual((result.returncode, result.stderr), (0, b""))
+            lines = result.stdout.decode().splitlines()
+            self.assertRegex(lines[0], f"^{first}$")
+            self.assertEqual(lines[1:], ["system of the VMs: /dev/null"])
+
+    def test_an_old_hotdesk_is_mentioned(self):
+        for days, in_doctor in (1, False), (45, True):
+            date = time.strftime(
+                "%Y%m%d%H%M%S", time.gmtime(time.time() - days * 86400)
+            )
+            env = self.variables(HOTDESK_DATE=date)
+            result = run("doctor", cwd=self.main, env=env)
+            self.assertEqual(b"this hotdesk is from" in result.stdout, in_doctor)
+
     def test_mistakes_name_the_file_and_the_place(self):
         for file in self.global_file, self.file:
             for text, message in (
@@ -152,7 +176,7 @@ class ConfigurationLimits(WithoutVm):
             message += ". Available are: antigravity, own, work"
             with self.subTest(name):
                 refuse(
-                    f"{message}. Commands are: shell, bash, exec, list, forward, config, cache, state, projects, doctor",
+                    f"{message}. Commands are: shell, bash, exec, list, forward, config, cache, state, projects, update, doctor",
                     name,
                 )
                 refuse(message, "--profile", name, "shell")

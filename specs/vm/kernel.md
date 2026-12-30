@@ -17,7 +17,8 @@ The kernel also makes it harder to attack itself and the programs in the VM. The
 browser that it uses must be able to keep websites inside its own sandbox. Protection that costs too much speed is
 left out.
 
-Kernel sources come from nixpkgs, so security patches arrive with regular flake updates. hotdesk maintains a
+Kernel sources come from nixpkgs, so security patches arrive with
+[new versions of hotdesk](../updates.md#new-versions-of-hotdesk). hotdesk maintains a
 kernel configuration for each processor architecture and one small patch, which works around
 [a limit on Macs](../extensions/kvm.md#limits) and is only used on ARM64. The kernel is built and cached
 [just like the image](image.md#building-it).

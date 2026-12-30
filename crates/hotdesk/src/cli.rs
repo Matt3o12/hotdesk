@@ -9,11 +9,13 @@ use std::{
 };
 
 use anyhow::{Result, ensure};
-use clap::{Parser, ValueHint};
+use clap::{CommandFactory, FromArgMatches, Parser, ValueHint};
 use hotdesk_config::{Key, Memory};
 use hotdesk_dev_shell::Choice;
 use hotdesk_folders::Added;
 use hotdesk_running::Name;
+
+use crate::version;
 
 pub const SHELL: &str = "shell";
 /// Another name for the same command
@@ -21,7 +23,8 @@ pub const BASH: &str = "bash";
 
 /// All commands. A profile cannot have the same name.
 pub const COMMANDS: &[&str] = &[
-    SHELL, BASH, "exec", "list", "forward", "config", "cache", "state", "projects", "doctor",
+    SHELL, BASH, "exec", "list", "forward", "config", "cache", "state", "projects", "update",
+    "doctor",
 ];
 
 /// Whether a profile could not be started, because the name means something else.
@@ -49,6 +52,7 @@ fn is_shell(name: &OsStr) -> bool {
                   cache     Show all caches, or delete some of them\n  \
                   state     Show the states of agents that only VMs use, or delete some of them\n  \
                   projects  Show or change which project group a project belongs to\n  \
+                  update    Install updates of the system for VMs and of the installed agents now\n  \
                   doctor    Check this computer and the configuration without starting a VM",
     disable_help_subcommand = true
 )]
@@ -155,6 +159,15 @@ enum Start {
     Projects {
         #[command(subcommand)]
         action: Option<ProjectsAction>,
+    },
+    /// Install security updates in the system for VMs, and new versions of the installed agents, without waiting for the
+    /// daily check
+    #[command(hide = true)]
+    Update {
+        /// Go back to the system from before the last update instead. It is no longer updated automatically then, until
+        /// you run 'hotdesk update' or hotdesk comes with a newer one
+        #[arg(long)]
+        rollback: bool,
     },
     /// Check this computer, the configuration and what it names, without starting a VM
     #[command(hide = true)]
@@ -361,11 +374,19 @@ pub enum Task<'a> {
     State(Option<&'a StateAction>),
     /// Look after the groups of projects. Without an action, show them.
     Projects(Option<&'a ProjectsAction>),
+    /// Update everything, or go back to an older system.
+    Update(bool),
     /// Check everything, or only the contents of a file.
     Doctor(Option<&'a Path>),
 }
 
 impl Cli {
+    /// Ends the program if there is nothing to do, for example after the help.
+    pub fn from_command_line() -> Self {
+        let matches = Self::command().version(version::text()).get_matches();
+        Self::from_arg_matches(&matches).unwrap_or_else(|error| error.exit())
+    }
+
     pub fn added(&self) -> Vec<Added> {
         let added = |argument: &OsString| {
             let bytes = argument.as_bytes();
@@ -425,6 +446,10 @@ impl Cli {
                 self.refuse_profile("projects")?;
                 return Ok(Task::Projects(action.as_ref()));
             }
+            Start::Update { rollback } => {
+                self.refuse_profile("update")?;
+                return Ok(Task::Update(*rollback));
+            }
             Start::Doctor { config } => {
                 self.refuse_profile("doctor")?;
                 return Ok(Task::Doctor(config.as_deref()));
@@ -456,7 +481,7 @@ impl Cli {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clap::{CommandFactory, error::ErrorKind};
+    use clap::error::ErrorKind;
 
     fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
         Cli::try_parse_from([&["hotdesk"], args].concat())
@@ -713,7 +738,7 @@ mod tests {
         }
         assert!(parse(&["--name", "A", "shell"]).is_err());
         for command in [
-            "exec", "list", "config", "cache", "state", "projects", "doctor",
+            "exec", "list", "config", "cache", "state", "projects", "update", "doctor",
         ] {
             let cli = parse(&["--name", "a", command]).unwrap();
             assert!(cli.task().is_err(), "{command}");
@@ -828,7 +853,7 @@ mod tests {
             assert!(parse(&args).unwrap().task().is_ok());
         }
         for command in [
-            "exec", "list", "cache", "state", "projects", "doctor", "claude", "work",
+            "exec", "list", "cache", "state", "projects", "update", "doctor", "claude", "work",
         ] {
             let cli = parse(&["--profile", "work", command]).unwrap();
             let error = cli.task().err().unwrap().to_string();

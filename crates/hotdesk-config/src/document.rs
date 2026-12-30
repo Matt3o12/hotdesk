@@ -28,6 +28,7 @@ const MAX_PROJECT_SIZE: u64 = 1 << 16;
 table!(Table {
     profiles: Option<BTreeMap<String, ProfileTable>>,
     project_groups: Option<BTreeMap<String, Vec<HostPath>>>,
+    image_updates: Option<bool>,
 });
 
 /// What the global file says.
@@ -37,6 +38,8 @@ pub struct Global {
     pub profiles: Profiles,
     /// The folders of each project group, as the user has written them
     pub groups: BTreeMap<String, Vec<PathBuf>>,
+    /// Whether hotdesk updates the system for VMs, which all projects share
+    pub image_updates: Option<bool>,
 }
 
 impl Global {
@@ -44,7 +47,7 @@ impl Global {
     pub fn read(path: &Path, folder: &Path, home: &Path) -> Result<Self> {
         read(path, MAX_SIZE, |content| {
             let table: Table = toml::from_str(content).map_err(|error| explain(&error))?;
-            let (layer, profiles, groups) = table.split(folder, home);
+            let (layer, profiles, groups, image_updates) = table.split(folder, home);
             let mut resolved = BTreeMap::new();
             for (name, folders) in groups.unwrap_or_default() {
                 check_name("project group", &name)?;
@@ -60,6 +63,7 @@ impl Global {
                 layer,
                 profiles,
                 groups: resolved,
+                image_updates,
             })
         })
     }
@@ -72,10 +76,14 @@ impl Written {
             let folder = path.parent().unwrap_or(path);
             // This finds mistakes and says where they are.
             let table: Table = toml::from_str(content).map_err(|error| explain(&error))?;
-            let (layer, profiles, groups) = table.split(folder, home);
+            let (layer, profiles, groups, image_updates) = table.split(folder, home);
             ensure!(
                 profiles.is_none() && groups.is_none(),
                 "profiles and project groups are only possible in the global file"
+            );
+            ensure!(
+                image_updates.is_none(),
+                "image-updates is only possible in the global file"
             );
             // An agent can change this file, and the command would run on the host.
             ensure!(
@@ -153,6 +161,8 @@ mod tests {
             "[profiles]",
             "[profiles.claude]\nmemory = \"4G\"",
             "[project-groups]",
+            "image-updates = false",
+            "image-updates = true",
             "[editor]\ncommand = \"vim\"",
             "[editor]\nenable = true",
             "[editor]\nreplace = []",
@@ -177,6 +187,16 @@ mod tests {
             let error = format!("{:#}", read(&format!("[\"vi\", \"{name}\"]")).unwrap_err());
             assert!(error.contains("is no plain name of a command"), "{error}");
         }
+    }
+
+    #[test]
+    fn updates_can_be_switched_off_for_everything() {
+        let updates = |content: &str| Ok::<_, Error>(read_global(content)?.image_updates);
+        assert_eq!(updates("").unwrap(), None);
+        assert_eq!(updates("image-updates = false").unwrap(), Some(false));
+        // All profiles use the same system.
+        let error = updates("[profiles.claude]\nimage-updates = false").unwrap_err();
+        assert!(format!("{error:#}").contains("unknown field `image-updates`"));
     }
 
     #[test]

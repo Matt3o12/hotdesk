@@ -86,6 +86,7 @@ These gaps are known:
 | [Storage](storage/overview.md)                       | Persistent data across sessions: caches, Docker images, and Nix builds            |
 | [Networking](networking/overview.md)                 | Network access and forwarding VM ports to the host                                |
 | [Extensions](extensions/overview.md)                 | Built-in extensions: Nix, Docker, KVM, Rosetta, and Cargo                         |
+| [Updates](updates.md)                                | How hotdesk and the system of its VMs stay up to date                             |
 | [Testing](testing.md)                                | How hotdesk is tested                                                             |
 
 ## What is planned

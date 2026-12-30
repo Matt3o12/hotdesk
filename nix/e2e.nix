@@ -6,6 +6,7 @@
   stdenv,
   writeShellApplication,
   gitMinimal,
+  gnupg,
   procps,
   runCommand,
   hotdesk,
@@ -78,6 +79,7 @@ writeShellApplication {
   runtimeInputs = [
     python
     gitMinimal
+    gnupg
   ]
   ++ lib.optional stdenv.hostPlatform.isLinux procps;
   text = ''

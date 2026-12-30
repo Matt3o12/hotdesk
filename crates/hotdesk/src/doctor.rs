@@ -5,6 +5,7 @@
 
 mod ports;
 mod surroundings;
+mod updates;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -197,6 +198,13 @@ pub fn everything(cli: &Cli) -> Result<bool> {
         surroundings::check_space(&settings.cache, &mut report);
     }
     let configurations = configurations(cli, &home, &mut report);
+    updates::check_hotdesk(&mut report);
+    // They are the same for all profiles.
+    let updates = configurations.first();
+    let updates = updates.map(|(configuration, _)| configuration.image_updates.value);
+    if let Some((settings, is_on)) = settings.as_ref().zip(updates) {
+        updates::check_system(is_on, settings, &mut report);
+    }
     let is_wanted = |enable: fn(&Config) -> bool| {
         let mut all = configurations.iter();
         all.any(|(configuration, _)| enable(&configuration.config))
