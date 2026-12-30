@@ -14,14 +14,12 @@ let
       type = lib.types.listOf lib.types.str;
       default = [ ];
     };
-    options.home = {
-      packages = lib.mkOption { type = lib.types.listOf lib.types.package; };
-      file = lib.mkOption {
-        type = lib.types.attrsOf (
-          lib.types.submodule { options.source = lib.mkOption { type = lib.types.path; }; }
-        );
-        default = { };
-      };
+    options.home.packages = lib.mkOption { type = lib.types.listOf lib.types.package; };
+    options.xdg.configFile = lib.mkOption {
+      type = lib.types.attrsOf (
+        lib.types.submodule { options.source = lib.mkOption { type = lib.types.path; }; }
+      );
+      default = { };
     };
     # The real default needs the VM's image.
     config.programs.hotdesk = {
@@ -64,7 +62,7 @@ let
       overlays = [ ];
     };
 
-  fileOf = config: config.home.file.".config/hotdesk/config.toml".source;
+  fileOf = config: config.xdg.configFile."hotdesk/config.toml".source;
   works = value: (builtins.tryEval value).success;
   # Can be built everywhere, and only claims to be for another system
   claiming =
@@ -148,16 +146,16 @@ let
       config.programs.hotdesk.${name}.package.drvPath == package.drvPath;
     # Nothing is written if hotdesk should decide.
     assert (onMac null).package == null;
-    assert (with' "aarch64-darwin" { programs.${program}.package = null; }).home.file == { };
-    assert (setting { package = null; } { }).home.file == { };
-    assert (setting { enable = false; } { }).home.file == { };
+    assert (with' "aarch64-darwin" { programs.${program}.package = null; }).xdg.configFile == { };
+    assert (setting { package = null; } { }).xdg.configFile == { };
+    assert (setting { enable = false; } { }).xdg.configFile == { };
     assert
       (with' "aarch64-darwin" {
         programs.${program} = {
           enable = false;
           package = mac.hello;
         };
-      }).home.file == { };
+      }).xdg.configFile == { };
     # Whoever chooses the package twice may not know which one counts. Nobody has to if it is only the default.
     assert
       !(isWritten { package = forVm; } (profile {
@@ -269,8 +267,8 @@ let
         imports = [ homeModule ];
         programs.hotdesk = { inherit settings; };
       }) settings;
-    }).config.home;
-  file = settings: (home settings).file.".config/hotdesk/config.toml".source;
+    }).config;
+  file = settings: (home settings).xdg.configFile."hotdesk/config.toml".source;
   isRefused = settings: !(builtins.tryEval (file settings).drvPath).success;
 
   base = {
@@ -347,8 +345,8 @@ let
 
   secret = ./check-home-module.nix;
 in
-assert (home [ base ]).packages == [ hotdesk ];
-assert (home [ ]).file == { };
+assert (home [ base ]).home.packages == [ hotdesk ];
+assert (home [ ]).xdg.configFile == { };
 # Two modules that disagree
 assert isRefused [
   base
@@ -373,7 +371,7 @@ assert hasNoLinuxVersion
   (packagesFor "aarch64-darwin" [ (_: old: { ripgrep = old.hello; }) ]).claude-code;
 # This is another agent, so hotdesk downloads the right one.
 assert withOldName.programs.hotdesk.antigravity.package == null;
-assert withOldName.home.file == { };
+assert withOldName.xdg.configFile == { };
 pkgs.runCommandLocal "hotdesk-home-module"
   {
     nativeBuildInputs = [ pkgs.python3 ];

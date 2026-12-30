@@ -20,7 +20,7 @@ use similar::{Algorithm, ChangeTag, capture_diff_slices};
 
 use crate::{
     configuration::Configuration, owners::known_worktrees, project_files::ProjectFiles, projects,
-    question::with_terminal, settings,
+    question::with_terminal,
 };
 
 const OPTION: &str = "--accept-project-files";
@@ -146,7 +146,7 @@ pub struct Described {
 impl Described {
     pub fn new(files: &ProjectFiles, home: &Path) -> Result<Self> {
         let settings = files.written();
-        let state = settings::state(home)?;
+        let state = hotdesk_places::state(home)?;
         check_place(&files.folder, &state, home)?;
         let project = Project::new(&files.folder, &state, home)?;
         let status = project.status(&settings);

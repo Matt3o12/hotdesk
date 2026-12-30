@@ -164,7 +164,10 @@ PRIVATE = (
     *("ANTHROPIC", "CLAUDE", "HOTDESK"),
     *("AGY_", "ANTIGRAVITY", "GEMINI", "GOOGLE"),
 )
-OTHERS = ("AI_AGENT", "EDITOR", "PWD", "TZ", "VISUAL")
+OTHERS = (
+    *("AI_AGENT", "EDITOR", "PWD", "TZ", "VISUAL"),
+    *("XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME"),
+)
 # hotdesk mentions that it does not use them.
 PROXIES = ("ALL_PROXY", "HTTPS_PROXY", "HTTP_PROXY")
 
@@ -261,7 +264,7 @@ def accepting(env):
 
 def share_agents(arguments, env):
     """Lets hotdesk find the installed agents, unless a test has its own."""
-    agents = Path(env.get("HOTDESK_CACHE_DIR", CACHE)) / "agents"
+    agents = Path(env.get("HOTDESK_CACHE_DIR") or CACHE) / "agents"
     if (
         env.get("HOTDESK_CLAUDE_SERVER") == NO_SERVER
         and env.get("HOTDESK_ANTIGRAVITY_SERVER") == NO_SERVER
@@ -8701,6 +8704,58 @@ class AcceptedFiles(ProjectTest):
         text = self.start('echo "A is $A"', cwd=tree)
         self.assertIn("using the configuration that you accepted in", text)
         self.assertIn("A is 1\n[exit 0", text)
+
+
+class XdgFolders(ProjectTest):
+    """hotdesk's own folders are where the XDG variables say, and nothing is at the usual places."""
+
+    def setUp(self):
+        super().setUp()
+        self.home = self.folder("home")
+        self.state, self.config = self.folder("state"), self.folder("config")
+        # The name of a socket could become too long in the folder of this test.
+        self.cache = ROOT / "x"
+        (self.cache / "hotdesk").mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, self.cache)
+        self.addCleanup(self.assert_nothing_left, self.cache / "hotdesk")
+        (self.cache / "hotdesk/agents").symlink_to(AGENTS)
+
+    def test_a_session_uses_them(self):
+        main = self.repository()
+        (main / "hotdesk.toml").write_text('[env]\nA = "project"\n')
+        file = self.config / "hotdesk/config.toml"
+        file.parent.mkdir()
+        file.write_text(
+            '[env]\nB = "global"\n[caches]\na = "~/a"\n[profiles.claude]\nstate = ":repo"\n'
+        )
+        variables = {
+            "HOME": self.home,
+            "XDG_CACHE_HOME": self.cache,
+            "XDG_STATE_HOME": self.state,
+            "XDG_CONFIG_HOME": self.config,
+            # Empty ones count as missing.
+            "HOTDESK_CACHE_DIR": "",
+            "HOTDESK_STATE_DIR": "",
+        }
+        script = "echo $A $B; cat ~/a/file ~/.claude/file; echo kept | tee ~/a/file > ~/.claude/file"
+        shell = ("--profile", "claude", "shell", "-c", script)
+        with Terminal(*shell, cwd=main, columns=300, **variables) as terminal:
+            terminal.expect("Use this configuration? [y/N]")
+            terminal.send("y\n")
+            terminal.expect_end(0)
+            self.assertIn("project global", terminal.text())
+        # The answer, the cache and the state are found again.
+        result = run(*shell, cwd=main, env=environment(**variables))
+        expected = b"project global\nkept\nkept\n"
+        self.assertEqual((result.returncode, result.stdout), (0, expected), result)
+
+        def names(folder):
+            return {path.name for path in (folder / "hotdesk").iterdir()}
+
+        self.assertLessEqual({"caches", "runs", "templates"}, names(self.cache))
+        self.assertLessEqual({"accepted", "states"}, names(self.state))
+        self.assertEqual(names(self.config), {"config.toml"})
+        self.assertEqual(list(self.home.iterdir()), [])
 
 
 class ConfigurationTest(ProjectTest):

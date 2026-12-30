@@ -349,6 +349,7 @@ dependencies = [
  "hotdesk-nix",
  "hotdesk-nix-package",
  "hotdesk-notice",
+ "hotdesk-places",
  "hotdesk-ports",
  "hotdesk-prepared",
  "hotdesk-projects",
@@ -807,6 +808,13 @@ dependencies = [
  "rustix",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "hotdesk-places"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
 ]
 
 [[package]]

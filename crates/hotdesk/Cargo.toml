@@ -40,6 +40,7 @@ hotdesk-kvm.workspace = true
 hotdesk-nix.workspace = true
 hotdesk-nix-package.workspace = true
 hotdesk-notice.workspace = true
+hotdesk-places.workspace = true
 hotdesk-ports.workspace = true
 hotdesk-prepared.workspace = true
 hotdesk-projects.workspace = true

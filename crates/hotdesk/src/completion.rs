@@ -29,9 +29,9 @@ pub fn answer() -> clap::error::Result<bool> {
         read_global(&home).ok()
     };
     let existing = || {
-        let cache = settings::cache(&settings::home().ok()?).ok()?;
+        let cache = hotdesk_places::cache(&settings::home().ok()?).ok()?;
         let sessions = hotdesk_session::running(&cache).sessions.into_iter();
-        let state = settings::state(&settings::home().ok()?).ok()?;
+        let state = hotdesk_places::state(&settings::home().ok()?).ok()?;
         Some(Existing {
             states: states::existing(&settings::states(&state)).unwrap_or_default(),
             keys: caches::shared_keys(&cache).unwrap_or_default(),

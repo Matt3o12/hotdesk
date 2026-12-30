@@ -103,7 +103,8 @@ fn start(cli: &Cli) -> Result<Outcome> {
                 },
                 |described| described.text,
             );
-            let origin = dev_shell::origin(&configuration.dev_shell, &settings::cache(&home)?);
+            let origin =
+                dev_shell::origin(&configuration.dev_shell, &hotdesk_places::cache(&home)?);
             let origin = origin.unwrap_or_else(|error| {
                 notice(format!("{error:#}"));
                 None
@@ -116,11 +117,11 @@ fn start(cli: &Cli) -> Result<Outcome> {
         Task::State(action) => states::command(action, &Settings::from_environment()?)?,
         Task::List { json } => {
             let home = settings::home()?;
-            list::command(json, &settings::cache(&home)?, &home)?;
+            list::command(json, &hotdesk_places::cache(&home)?, &home)?;
         }
         Task::Forward(port, session) => {
             let home = settings::home()?;
-            forward::command(port, session, &settings::cache(&home)?, &home)?;
+            forward::command(port, session, &hotdesk_places::cache(&home)?, &home)?;
         }
         Task::Doctor(file) => {
             let is_healthy = match file {

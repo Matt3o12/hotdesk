@@ -204,7 +204,7 @@ in
         };
       };
       description = ''
-        What to write into `~/.config/hotdesk/config.toml`, with the same structure. Mistakes show when the
+        What to write into `hotdesk/config.toml` in `xdg.configHome`, usually `~/.config`, with the same structure. Mistakes show when the
         configuration is built. Without any settings and without a package for an agent, there is no file.
       '';
     };
@@ -214,7 +214,6 @@ in
   config = lib.mkIf cfg.enable {
     warnings = lib.concatLists (lib.mapAttrsToList (_: agent: agent.warnings) agents);
     home.packages = [ cfg.package ];
-    # hotdesk does not follow XDG_CONFIG_HOME.
-    home.file.".config/hotdesk/config.toml" = lib.mkIf (settings != { }) { source = checked; };
+    xdg.configFile."hotdesk/config.toml" = lib.mkIf (settings != { }) { source = checked; };
   };
 }

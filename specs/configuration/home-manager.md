@@ -27,6 +27,10 @@ module does not [choose a package](#claude-code) for an agent, it does not write
 manually managed file untouched. Configuration errors fail the build with the same diagnostics as `hotdesk
 doctor --config`, before anything is activated.
 
+The module writes the file into `hotdesk/` in `xdg.configHome`, which is `~/.config` by default. If you set another
+folder there, also set `xdg.enable = true`. Otherwise Home Manager does not set `XDG_CONFIG_HOME`, and hotdesk
+[looks for the file](overview.md#global-file) in `~/.config` without telling you that there is another one.
+
 macOS cannot build the Linux VM image natively and requires a [prebuilt image](../vm/image.md#building-it).
 Nix only fetches it from a binary cache if the builder used the exact same versions of hotdesk and its inputs.
 

@@ -6,6 +6,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use hotdesk_backend::{Platform, tool};
 use hotdesk_download::Programs;
+use hotdesk_places::path;
 use hotdesk_repository::Git;
 use hotdesk_session::Tools;
 use hotdesk_update_system::{Server, Updater};
@@ -44,8 +45,8 @@ pub struct Settings {
 impl Settings {
     pub fn from_environment() -> Result<Self> {
         let home = home()?;
-        let cache = cache(&home)?;
-        let state = state(&home)?;
+        let cache = hotdesk_places::cache(&home)?;
+        let state = hotdesk_places::state(&home)?;
         let folder = path("HOTDESK_TOOLS")?;
         let tool = |name: &str| tool(folder.as_deref(), name);
         let (image, has_own_image) = image()?;
@@ -123,16 +124,6 @@ pub fn states(state: &Path) -> PathBuf {
     state.join("states")
 }
 
-/// The folder with everything that nobody can create again.
-pub fn state(home: &Path) -> Result<PathBuf> {
-    Ok(path("HOTDESK_STATE_DIR")?.unwrap_or_else(|| home.join(".local/state/hotdesk")))
-}
-
-/// The folder with everything that can be deleted at any time.
-pub fn cache(home: &Path) -> Result<PathBuf> {
-    Ok(path("HOTDESK_CACHE_DIR")?.unwrap_or_else(|| home.join(".cache/hotdesk")))
-}
-
 pub fn home() -> Result<PathBuf> {
     env::home_dir().context("the home folder is unknown")
 }
@@ -144,16 +135,6 @@ pub fn image() -> Result<(PathBuf, bool)> {
     match named("HOTDESK_SHIPPED_IMAGE")? {
         Some(image) if path(OWN)?.is_none() => Ok((image, false)),
         _ => Ok((required(OWN)?, true)),
-    }
-}
-
-/// An absolute path from a variable. An empty one counts as missing.
-pub fn path(variable: &str) -> Result<Option<PathBuf>> {
-    match env::var_os(variable).filter(|value| !value.is_empty()) {
-        Some(value) => std::path::absolute(value)
-            .map(Some)
-            .with_context(|| format!("{variable} is not a usable path")),
-        None => Ok(None),
     }
 }
 

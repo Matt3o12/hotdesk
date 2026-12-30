@@ -286,6 +286,68 @@ class ConfigurationLimits(WithoutVm):
             result = run("shell", "-c", "true", cwd=folder, env=env)
             self.assertIn("hotdesk keeps its own data in", result.stderr.decode())
 
+    def test_no_vm_sees_the_folders_that_the_xdg_variables_name(self):
+        shared, other = self.root / "shared", self.root / "other"
+        own = shared / "hotdesk"
+        mount = f'[mounts]\na = "{quoted(shared)}"'
+        file = f'[files]\na = {{ source = "{quoted(own)}/file", target = "~/a" }}'
+        shell = ("shell", "-c", "true")
+        for name in "CACHE", "STATE":
+            env = self.variables(**{f"XDG_{name}_HOME": shared})
+            del env[f"HOTDESK_{name}_DIR"]
+            shutil.rmtree(shared, ignore_errors=True)
+            shared.mkdir()
+            message = f"hotdesk keeps its own data in {own}"
+            # Also before there is anything
+            self.global_file.write_text(mount)
+            self.assert_refused(message, cwd=self.main, env=env)
+            (own / "a").mkdir(parents=True)
+            (own / "file").write_text("own")
+            for text in mount, file:
+                with self.subTest(name, text=text):
+                    self.global_file.write_text(text)
+                    self.assert_refused(message, cwd=self.main, env=env)
+            self.global_file.write_text("")
+            for folder in shared, own, own / "a":
+                with self.subTest(name, folder=folder):
+                    self.assert_refused(message, cwd=folder, env=env)
+                    option = ("--add-dir", str(folder), *shell)
+                    result = run(*option, cwd=self.main, env=env)
+                    self.assertEqual((result.returncode, result.stdout), (1, b""))
+                    self.assertIn(message, result.stderr.decode())
+            # hotdesk's own variable wins.
+            other.mkdir(exist_ok=True)
+            env[f"HOTDESK_{name}_DIR"] = str(other)
+            message = f"hotdesk keeps its own data in {other}"
+            self.assert_refused(message, cwd=other, env=env)
+
+    def test_the_global_file_follows_its_xdg_variable(self):
+        def shown(**variables):
+            env = self.variables(**variables)
+            result = run("config", cwd=self.main, env=env)
+            self.assertEqual((result.returncode, result.stderr), (0, b""))
+            return (
+                result.stdout.decode().splitlines()[0].removeprefix("# Global file: ")
+            )
+
+        self.global_file.write_text("")
+        shared = self.folder("shared")
+        file = shared / "hotdesk/config.toml"
+        self.assertEqual(shown(XDG_CONFIG_HOME=shared), f"none, there is no {file}")
+        file.parent.mkdir()
+        file.write_text("")
+        self.assertEqual(shown(XDG_CONFIG_HOME=shared), str(file))
+        for ignored in "", "../shared":
+            self.assertEqual(shown(XDG_CONFIG_HOME=ignored), str(self.global_file))
+        named = {"XDG_CONFIG_HOME": shared, "HOTDESK_CONFIG": self.global_file}
+        self.assertEqual(shown(**named), str(self.global_file))
+
+        inside = self.main / "hotdesk/config.toml"
+        self.refuse("an agent could write one", XDG_CONFIG_HOME=str(self.main))
+        inside.parent.mkdir()
+        inside.write_text("")
+        self.refuse("an agent could change it", XDG_CONFIG_HOME=str(self.main))
+
 
 class ProjectFiles(WithoutVm):
     """What a project brings along only counts after the user has seen it. Nothing here gets as far as starting a VM."""

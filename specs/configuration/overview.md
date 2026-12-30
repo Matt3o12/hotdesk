@@ -36,7 +36,8 @@ All these files accept the same settings, except that profiles, project groups, 
 
 ### Global file
 
-hotdesk reads `~/.config/hotdesk/config.toml`, or the path given by `HOTDESK_CONFIG`. The default file is
+hotdesk reads `~/.config/hotdesk/config.toml`, or `hotdesk/config.toml` in `XDG_CONFIG_HOME` if that is
+[set](../storage/overview.md#other-folders). `HOTDESK_CONFIG` names another file and wins over both. The usual file is
 optional, but a path specified via `HOTDESK_CONFIG` must exist. On Nix systems, the
 [Home Manager module](home-manager.md) can generate this file.
 
@@ -55,6 +56,8 @@ it are checked the same way. [Project files](project-files.md) may be in such a 
 
 This applies even when the global file does not exist yet, because an agent could create it. To work on
 `~/.config` itself, point `HOTDESK_CONFIG` to a file outside it (an empty file is fine).
+An agent can then also create or change `~/.config/hotdesk/config.toml`, so check that file before you start hotdesk
+without the variable again.
 
 hotdesk does not know which other folders sessions of another project can write to—or could write to
 [earlier](../host-configuration/files.md#links). If the global file lives in one of those folders, an agent

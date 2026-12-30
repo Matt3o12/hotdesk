@@ -45,7 +45,7 @@ fn system() -> Option<String> {
         return Some(image.display().to_string());
     }
     let date = image_date(&image)?;
-    let cache = settings::cache(&settings::home().ok()?).ok()?;
+    let cache = hotdesk_places::cache(&settings::home().ok()?).ok()?;
     let checked = Systems::new(&cache, &image).ok()?.state().ok()?.checked;
     Some(match checked {
         Some(checked) => format!("{date}, security updates from {}", Date::of(checked)),

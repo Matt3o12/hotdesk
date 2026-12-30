@@ -32,8 +32,6 @@ use crate::{
 
 const GLOBAL: &str = "HOTDESK_CONFIG";
 
-/// The folder of the global file, relative to the home folder
-const USUAL_FOLDER: &str = ".config/hotdesk";
 /// Stands for the home folder of somebody who is not known. Paths look as the user has written them.
 pub const ANY_HOME: &str = "~";
 
@@ -158,7 +156,7 @@ impl Configuration {
     pub fn from_global(cli: &Cli, profile: Option<&str>, file: &Path) -> Result<Self> {
         let files = Files {
             global: file.to_owned(),
-            folder: Path::new(ANY_HOME).join(USUAL_FOLDER),
+            folder: hotdesk_places::default_configuration(Path::new(ANY_HOME)),
             has_global: true,
             project: ProjectFiles::default(),
         };
@@ -833,7 +831,7 @@ pub fn check_global(home: &Path) -> Result<(String, Global)> {
 
 /// Reads a global file for somebody who is not known, see [`Configuration::from_global`].
 pub fn read_any_global(file: &Path) -> Result<Global> {
-    let folder = Path::new(ANY_HOME).join(USUAL_FOLDER);
+    let folder = hotdesk_places::default_configuration(Path::new(ANY_HOME));
     check_names(Global::read(file, &folder, Path::new(ANY_HOME))?, file)
 }
 
@@ -878,7 +876,7 @@ fn find_global(home: &Path) -> Result<(PathBuf, bool)> {
     if let Some(global) = named(GLOBAL)? {
         return Ok((global, true));
     }
-    let global = home.join(USUAL_FOLDER).join("config.toml");
+    let global = hotdesk_places::configuration(home).join("config.toml");
     // A link that leads nowhere is a mistake, and not a missing file.
     match fs::symlink_metadata(&global) {
         Ok(_) => Ok((global, true)),

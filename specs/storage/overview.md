@@ -23,7 +23,7 @@ saving finishes, unsaved changes are lost while previously saved state remains i
 
 ## Where it is stored
 
-Disposable data is stored under `~/.cache/hotdesk` on the host, or in the folder set by `HOTDESK_CACHE_DIR`:
+Disposable data is stored under `~/.cache/hotdesk` on the host, unless you [choose another folder](#other-folders):
 
 | Folder        | Contents                                                                              |
 | ------------- | ------------------------------------------------------------------------------------- |
@@ -38,6 +38,34 @@ hotdesk records when a session last used each entry.
 
 [Agent states](../agents/state.md#where-it-is-stored) and saved answers live under `~/.local/state/hotdesk`
 instead, because they are not disposable.
+
+### Other folders
+
+hotdesk follows the XDG variables, on macOS as well as on Linux. Its own variables win over them:
+
+| Contents                                                    | Default                         | With an XDG variable                   | hotdesk's own variable |
+| ----------------------------------------------------------- | ------------------------------- | -------------------------------------- | ---------------------- |
+| Disposable data                                             | `~/.cache/hotdesk`              | `$XDG_CACHE_HOME/hotdesk`              | `HOTDESK_CACHE_DIR`    |
+| Agent states and saved answers                              | `~/.local/state/hotdesk`        | `$XDG_STATE_HOME/hotdesk`              | `HOTDESK_STATE_DIR`    |
+| The [global file](../configuration/overview.md#global-file) | `~/.config/hotdesk/config.toml` | `$XDG_CONFIG_HOME/hotdesk/config.toml` | `HOTDESK_CONFIG`       |
+
+An XDG variable only counts if it is an absolute path. An empty or relative one is ignored. All other specs name the
+default folders.
+
+hotdesk moves nothing when one of these variables changes. With another folder for states and answers, everything looks
+new: hotdesk asks about each project again, and agents with a VM-only state start with an empty one, without their login
+and history. With another folder for disposable data, hotdesk downloads and prepares everything again. The old data stays
+where it was, and no command of hotdesk shows or deletes it. To keep it, move the folder yourself while no session is
+running. If you go back to the old folder instead, the answers in it count again, including those that you have changed
+in the meantime.
+
+Use the same variables everywhere. `hotdesk list` and `hotdesk exec` only find sessions that keep their data in the same
+folder, and a program that was not started from your shell may not have its variables.
+
+The protection against agents holds for the folders that hotdesk uses, wherever they are: a VM only gets the parts of
+them that its session needs, and cannot change the global file. hotdesk does not know folders from other values of the
+variables. If you mount one of those, an agent can read and change what is in it, and that counts once hotdesk uses
+the folder again.
 
 ## Who can change what
 
