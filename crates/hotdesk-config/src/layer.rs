@@ -28,6 +28,7 @@ pub struct Layer {
     pub cargo: Cargo,
     pub nix: Nix,
     pub paste: Paste,
+    pub editor: Editor,
     pub dialogs: Dialogs,
 }
 
@@ -83,6 +84,14 @@ pub struct Paste {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+pub struct Editor {
+    pub enable: Option<bool>,
+    #[serde(deserialize_with = "command")]
+    pub command: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct Dialogs {
     pub delay: Option<Delay>,
 }
@@ -109,6 +118,7 @@ macro_rules! table {
             cargo: $crate::layer::Cargo,
             nix: $crate::layer::Nix,
             paste: $crate::layer::Paste,
+            editor: $crate::layer::Editor,
             dialogs: $crate::layer::Dialogs,
             $($field: $type,)*
         }
@@ -132,6 +142,7 @@ macro_rules! table {
                     cargo: self.cargo,
                     nix: self.nix,
                     paste: self.paste,
+                    editor: self.editor,
                     dialogs: self.dialogs,
                 };
                 layer.resolve(folder, home);
@@ -164,6 +175,14 @@ impl Layer {
     pub fn parse(content: &str) -> Result<Self> {
         Ok(toml::from_str(content)?)
     }
+}
+
+fn command<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    let command = String::deserialize(deserializer)?;
+    if command.trim().is_empty() || command.contains('\0') {
+        return Err(D::Error::custom("this is no command"));
+    }
+    Ok(Some(command))
 }
 
 /// These have to name the same folder as for other programs, which follow links before `..`.

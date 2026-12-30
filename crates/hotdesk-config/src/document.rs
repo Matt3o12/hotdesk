@@ -15,7 +15,7 @@ use rustix::fs::OFlags;
 use crate::{
     Layer, Written,
     host_path::HostPath,
-    layer::table,
+    layer::{Editor, table},
     profile::{ProfileTable, Profiles, check_name},
 };
 
@@ -72,10 +72,15 @@ impl Written {
             let folder = path.parent().unwrap_or(path);
             // This finds mistakes and says where they are.
             let table: Table = toml::from_str(content).map_err(|error| explain(&error))?;
-            let (_, profiles, groups) = table.split(folder, home);
+            let (layer, profiles, groups) = table.split(folder, home);
             ensure!(
                 profiles.is_none() && groups.is_none(),
                 "profiles and project groups are only possible in the global file"
+            );
+            // An agent can change this file, and the command would run on the host.
+            ensure!(
+                layer.editor == Editor::default(),
+                "[editor] is only possible in the global file"
             );
             Self::parse(content, folder, home)
         })
@@ -148,6 +153,9 @@ mod tests {
             "[profiles]",
             "[profiles.claude]\nmemory = \"4G\"",
             "[project-groups]",
+            "[editor]\ncommand = \"vim\"",
+            "[editor]\nenable = true",
+            "editor.enable = false",
         ] {
             assert!(read_global(content).is_ok());
             let error = format!("{:#}", read(content).unwrap_err());

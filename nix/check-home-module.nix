@@ -295,6 +295,7 @@ let
     dialogs.delay = 1.5;
     cargo.enable = true;
     paste.allow = [ "~/Downloads" ];
+    editor.command = "code --wait";
     nix.caches.work = {
       url = "https://cache.example.org/main";
       public-keys = [ "main:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" ];
@@ -328,6 +329,7 @@ let
     inherit (base)
       cargo
       dialogs
+      editor
       nix
       paste
       ports

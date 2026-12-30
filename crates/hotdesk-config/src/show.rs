@@ -7,8 +7,8 @@ use std::fmt::{Display, Write};
 use hotdesk_notice::{is_visible, printable};
 
 use crate::{
-    BinaryCache, Cache, Cargo, Config, Entries, File, Kind, Mount, Port, Setting, Source, Switch,
-    Variable,
+    BinaryCache, Cache, Cargo, Config, Editor, Entries, File, Kind, Mount, Port, Setting, Source,
+    Switch, Variable,
 };
 
 impl Config {
@@ -35,6 +35,7 @@ impl Config {
             cargo,
             nix,
             paste,
+            editor,
             dialogs,
         } = self;
         line("memory", &quote(&memory.value.to_string()), &memory.source);
@@ -110,8 +111,21 @@ impl Config {
         };
         let all = [("enable", &enable), ("allow", &allow)];
         settings(&mut text, "paste", &all);
+        show_editor(&mut text, editor);
         settings(&mut text, "dialogs", &[("delay", &dialogs.delay)]);
         text
+    }
+}
+
+fn show_editor(text: &mut String, editor: &Editor) {
+    let Editor { enable, command } = editor;
+    settings(text, "editor", &[("enable", enable)]);
+    match &command.value {
+        Some(value) => {
+            let source = printable(&command.source.to_string());
+            let _ = writeln!(text, "command = {}  # {source}", quote(value));
+        }
+        None => text.push_str("# command: VISUAL or EDITOR of the host, if it has one\n"),
     }
 }
 
@@ -231,6 +245,9 @@ mod tests {
         [paste]
         enable = false
         allow = ["/a \"b\"", "/c"]
+        [editor]
+        enable = false
+        command = "code --wait \"a b\""
         [dialogs]
         delay = 1.5
     "#;
@@ -301,6 +318,10 @@ copy-target = true  # /x.toml
 enable = false  # /x.toml
 allow = ["/a \"b\"", "/c"]  # /x.toml
 
+[editor]
+enable = false  # /x.toml
+command = "code --wait \"a b\""  # /x.toml
+
 [dialogs]
 delay = 1.5  # /x.toml
 "#
@@ -331,6 +352,8 @@ delay = 1.5  # /x.toml
             assert_eq!(second.nix, first.nix);
             assert_eq!(second.paste.enable.value, first.paste.enable.value);
             assert_eq!(second.paste.allow.value, first.paste.allow.value);
+            assert_eq!(second.editor.enable.value, first.editor.enable.value);
+            assert_eq!(second.editor.command.value, first.editor.command.value);
             assert_eq!(second.dialogs.delay.value, first.dialogs.delay.value);
             assert_eq!(second.show().lines().count(), shown.lines().count());
         }

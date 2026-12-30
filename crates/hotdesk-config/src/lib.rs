@@ -151,6 +151,7 @@ pub struct Config {
     pub cargo: Cargo,
     pub nix: Nix,
     pub paste: Paste,
+    pub editor: Editor,
     pub dialogs: Dialogs,
 }
 
@@ -207,6 +208,14 @@ pub struct Paste {
     pub allow: Setting<Vec<PathBuf>>,
 }
 
+/// Whether programs in the VM can open files in the user's editor on the host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Editor {
+    pub enable: Setting<bool>,
+    /// Otherwise that of the host. Never from a file of a project, because the command runs on the host.
+    pub command: Setting<Option<String>>,
+}
+
 /// How hotdesk asks something during a session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Dialogs {
@@ -255,6 +264,10 @@ impl Default for Config {
                 enable: Setting::default(true),
                 allow: Setting::default(Vec::new()),
             },
+            editor: Editor {
+                enable: Setting::default(true),
+                command: Setting::default(None),
+            },
             dialogs: Dialogs {
                 delay: Setting::default(Delay::DEFAULT),
             },
@@ -281,6 +294,7 @@ impl Config {
             cargo,
             nix,
             paste,
+            editor,
             dialogs,
         } = layer;
         self.memory.replace(memory, source);
@@ -306,6 +320,10 @@ impl Config {
         self.nix.caches.replace(nix.caches, source);
         self.paste.enable.replace(paste.enable, source);
         self.paste.allow.replace(paste.allow, source);
+        self.editor.enable.replace(editor.enable, source);
+        self.editor
+            .command
+            .replace(editor.command.map(Some), source);
         self.dialogs.delay.replace(dialogs.delay, source);
     }
 }
