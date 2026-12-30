@@ -15,6 +15,7 @@ let
     "hotdesk-bridge"
     "hotdesk-chunks"
     "hotdesk-editor-request"
+    "hotdesk-notice"
     "hotdesk-wake"
   ];
   isOther = name: lib.hasPrefix "hotdesk-" name && !lib.elem name crates;

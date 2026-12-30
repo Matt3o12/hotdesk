@@ -10605,9 +10605,47 @@ class Editing(ConfigurationTest):
         self.assertEqual(output, "some file\na\n")
         self.assertEqual(self.count(), 1)
 
+    def test_the_log(self):
+        """It says why a file is not in the editor of the host, and only if somebody wants to know."""
+        script = r"""
+            mkdir /tmp/bin folder; ln -s /bin/true /tmp/bin/vi; PATH=/tmp/bin:$PATH; echo content > a
+            $EDITOR -R; $EDITOR folder; HOTDESK_EDITOR_LOG=info $EDITOR -R; echo quiet
+            export HOTDESK_EDITOR_LOG=debug
+            $EDITOR; $EDITOR -R; $EDITOR a b; $EDITOR folder; env -u HOTDESK_EDITOR_SOCKET $EDITOR a
+            $EDITOR $(printf 'x\033[2Jy'); $EDITOR a; echo status $?
+            (cd /tmp; deep=$(printf %200s | tr ' ' d); for i in $(seq 19); do mkdir $deep; cd $deep; done; $EDITOR z)
+            echo end
+        """
+        terminal = self.run_script(script)
+        for _ in range(2):
+            terminal.expect(self.KEYS)
+            terminal.send("n")
+            terminal.wait_for(
+                lambda: self.KEYS not in terminal.text(),
+                "still open",
+            )
+        terminal.expect("end")
+        terminal.expect_end(0)
+        text = terminal.raw.decode()
+        quiet, log = text.split("quiet", 1)
+        self.assertNotIn("hotdesk:", quiet)
+        for reason in (
+            "no file was given",
+            "the argument is an option and no file",
+            "there is more than one argument",
+            "this is no regular file",
+            "HOTDESK_EDITOR_SOCKET is not set",
+            "hotdesk cannot show the dialog",
+        ):
+            self.assertIn(reason, log)
+        self.assertIn("asking the host to open", log)
+        self.assertIn(r"x\u{1b}[2Jy", log)
+        self.assertNotIn("content", log)
+
     def test_a_terminal_without_dialogs(self):
         script = """
             mkdir /tmp/bin; ln -s /bin/echo /tmp/bin/vi; PATH=/tmp/bin:$PATH $EDITOR a; echo status $?
+            HOTDESK_EDITOR_LOG=debug PATH=/tmp/bin:$PATH $EDITOR a
         """
         terminal = self.enterContext(
             Terminal(
@@ -10620,6 +10658,7 @@ class Editing(ConfigurationTest):
             )
         )
         terminal.expect("a\nstatus 0")
+        terminal.expect("hotdesk cannot show the dialog")
         terminal.expect_end(0)
         self.assertEqual(self.count(), 0)
 

@@ -658,6 +658,9 @@ dependencies = [
 [[package]]
 name = "hotdesk-editor-request"
 version = "0.1.0"
+dependencies = [
+ "hotdesk-notice",
+]
 
 [[package]]
 name = "hotdesk-exec"

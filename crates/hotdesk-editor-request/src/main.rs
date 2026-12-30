@@ -5,7 +5,7 @@ use std::{
     ffi::OsString,
     fmt::Display,
     fs::{self, File},
-    io::{ErrorKind, Read, Write, stderr},
+    io::{Error, ErrorKind, Read, Write},
     os::unix::{ffi::OsStrExt, net::UnixStream, process::CommandExt},
     path::{Path, PathBuf, absolute},
     process::{Command, ExitCode},
@@ -14,53 +14,85 @@ use std::{
 };
 
 use hotdesk_editor_request::{Answer, MAX_SIZE, Request, SOCKET, WRITTEN};
+use hotdesk_notice::notice;
 
 /// The socket appears shortly after the first program.
 const SOCKET_LIMIT: Duration = Duration::from_secs(5);
 
+/// With the value `debug`, the program says what it does.
+const LOG: &str = "HOTDESK_EDITOR_LOG";
+
 /// How the program has to go on
 enum Outcome {
     Done,
-    UseVi,
+    /// The editor of the VM has to open the file, for this reason.
+    UseOwn(String),
     Failed(String),
 }
 
 fn main() -> ExitCode {
     let arguments: Vec<OsString> = env::args_os().skip(1).collect();
     let outcome = match (&arguments[..], env::var_os(SOCKET)) {
-        ([file], Some(socket)) if !matches!(file.as_bytes(), [b'-' | b'+', ..] | []) => {
-            edit(Path::new(file), Path::new(&socket))
+        ([], _) => use_own("no file was given"),
+        ([_, _, ..], _) => use_own("there is more than one argument"),
+        ([file], _) if matches!(file.as_bytes(), [b'-' | b'+', ..] | []) => {
+            use_own("the argument is an option and no file")
         }
-        _ => Outcome::UseVi,
+        (_, None) => use_own(format!(
+            "{SOCKET} is not set, for example because the session has no terminal"
+        )),
+        ([file], Some(socket)) => edit(Path::new(file), Path::new(&socket)),
     };
     match outcome {
         Outcome::Done => ExitCode::SUCCESS,
-        Outcome::UseVi => {
-            let error = Command::new("vi").args(arguments).exec();
+        Outcome::UseOwn(reason) => {
+            log(format!("starting vi in the VM: {reason}"));
+            let error = Command::new("vi").args(&arguments).exec();
             fail(format!("cannot start vi: {error}"))
         }
         Outcome::Failed(message) => fail(message),
     }
 }
 
+fn use_own(reason: impl Into<String>) -> Outcome {
+    Outcome::UseOwn(reason.into())
+}
+
 fn fail(message: impl Display) -> ExitCode {
-    let _ = writeln!(stderr(), "hotdesk: {message}");
+    notice(message);
     ExitCode::FAILURE
 }
 
+fn log(message: impl Display) {
+    if env::var_os(LOG).is_some_and(|level| level == "debug") {
+        notice(format!("debug: {message}"));
+    }
+}
+
 fn edit(file: &Path, socket: &Path) -> Outcome {
-    let (Ok(path), Ok(content)) = (absolute(file), read(file)) else {
-        return Outcome::UseVi;
+    let path = match absolute(file) {
+        Ok(path) => path,
+        Err(error) => return use_own(error.to_string()),
     };
-    let Some(mut host) = connect(socket) else {
-        return Outcome::UseVi;
+    let content = match read(file) {
+        Ok(content) => content,
+        Err(reason) => return Outcome::UseOwn(reason),
     };
+    let mut host = match connect(socket) {
+        Ok(host) => host,
+        Err(error) => return use_own(format!("there is no connection to the host: {error}")),
+    };
+    log(format!("asking the host to open {}", path.display()));
     match ask(&mut host, path, content.as_deref()) {
-        Ok(Answer::Unchanged) => Outcome::Done,
+        Ok(Answer::Unchanged) => {
+            log("the user has changed nothing");
+            Outcome::Done
+        }
         Ok(Answer::Changed(content)) => match fs::write(file, content) {
             Ok(()) => {
                 // Otherwise, the user would get to know about a version that nobody needs.
                 let _ = host.write_all(&[WRITTEN]);
+                log("the new version is saved");
                 Outcome::Done
             }
             Err(error) => Outcome::Failed(format!(
@@ -68,7 +100,9 @@ fn edit(file: &Path, socket: &Path) -> Outcome {
                 file.display()
             )),
         },
-        Ok(Answer::UseVi) => Outcome::UseVi,
+        Ok(Answer::UseVi) => use_own(
+            "hotdesk cannot show the dialog, because the terminal does not support it or the window is too small",
+        ),
         Ok(answer) => Outcome::Failed(
             match answer {
                 Answer::Busy => {
@@ -85,34 +119,37 @@ fn edit(file: &Path, socket: &Path) -> Outcome {
     }
 }
 
-/// None if there is no such file yet. It fails for everything that only the editor in the VM can open.
-fn read(file: &Path) -> Result<Option<Vec<u8>>, ()> {
+/// None if there is no such file yet. It fails with a reason for everything that only the editor in the VM can open.
+fn read(file: &Path) -> Result<Option<Vec<u8>>, String> {
+    let cannot_read = |error: Error| format!("the file cannot be read: {error}");
+    let too_large = || format!("the file is larger than {} MB", MAX_SIZE / 1_000_000);
     match fs::metadata(file) {
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-        Ok(metadata) if metadata.is_file() && metadata.len() <= MAX_SIZE => {}
-        _ => return Err(()),
+        Err(error) => return Err(cannot_read(error)),
+        Ok(metadata) if !metadata.is_file() => return Err("this is no regular file".to_owned()),
+        Ok(metadata) if metadata.len() > MAX_SIZE => return Err(too_large()),
+        Ok(_) => {}
     }
     let mut content = Vec::new();
     // It can grow in the meantime.
-    let file = File::open(file).map_err(|_| ())?;
+    let file = File::open(file).map_err(cannot_read)?;
     file.take(MAX_SIZE + 1)
         .read_to_end(&mut content)
-        .map_err(|_| ())?;
+        .map_err(cannot_read)?;
     if content.len() as u64 > MAX_SIZE {
-        return Err(());
+        return Err(too_large());
     }
     Ok(Some(content))
 }
 
-fn connect(socket: &Path) -> Option<UnixStream> {
+fn connect(socket: &Path) -> Result<UnixStream, Error> {
     let end = Instant::now() + SOCKET_LIMIT;
     loop {
         match UnixStream::connect(socket) {
-            Ok(stream) => return Some(stream),
             Err(error) if error.kind() == ErrorKind::NotFound && Instant::now() < end => {
                 sleep(Duration::from_millis(20));
             }
-            Err(_) => return None,
+            result => return result,
         }
     }
 }

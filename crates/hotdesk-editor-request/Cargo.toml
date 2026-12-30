@@ -11,5 +11,8 @@ publish.workspace = true
 name = "hotdesk-editor"
 path = "src/main.rs"
 
+[dependencies]
+hotdesk-notice.workspace = true
+
 [lints]
 workspace = true

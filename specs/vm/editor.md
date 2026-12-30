@@ -129,12 +129,23 @@ terminals. It cannot answer that dialog.
 In some cases, hotdesk cannot open the file in your own editor. It then starts `vi` in the VM instead, with the same
 arguments:
 
+- There is no file, as with `$EDITOR` alone.
 - A program passes options or several files. `less`, for example, runs `$EDITOR +10 file` to open line 10.
 - The file is larger than 100 MB, or it exists but is not a regular file, such as a folder or a device. A symlink to a
   regular file works, and saving changes the file it points to.
 - The dialog does not fit into the window, for example because the path is very long.
 - The session has no terminal, or one that [cannot show dialogs](../cli/dialogs.md#when-a-dialog-is-not-possible).
   [`hotdesk doctor`](../cli/doctor.md) tells you if yours is one of them.
+
+hotdesk does not say so by itself, because a message could disturb the program that wanted the editor. To find out why a
+file did not open in your own editor, run the command again with the log turned on:
+
+```sh
+HOTDESK_EDITOR_LOG=debug git commit
+```
+
+It then prints each step and the reason, such as "no file was given". The log names files, but never
+shows what is in them.
 
 ## Limits
 
