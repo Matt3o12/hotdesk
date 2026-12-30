@@ -4,9 +4,17 @@ use std::{env, ffi::OsString, path::PathBuf};
 
 use hotdesk_config::Config;
 use hotdesk_editor::Shortcut;
+use hotdesk_rules::Rule;
 use hotdesk_session::Editing;
 
 use crate::settings::Settings;
+
+/// This program in the VM asks the host to open a file, see nix/vm-image/default.nix.
+const PROGRAM: &str = "/usr/lib/hotdesk/hotdesk-editor";
+
+/// Gets a link to that program for each command that it replaces. This folder comes before the programs of the VM, and
+/// after those of the dev shell.
+const COMMANDS: &str = "/usr/local/bin";
 
 /// Where the files are that the user edits. Those stay whose changes were not sent back to the VM.
 pub fn copies(settings: &Settings) -> PathBuf {
@@ -25,6 +33,24 @@ pub fn editing(
         shortcut,
         delay: config.dialogs.delay.value.duration(),
     })
+}
+
+/// What programs in the VM need to find the editor of the user. `host` is the environment of the host.
+pub fn rules(config: &Config, host: impl Fn(&str) -> Option<OsString>) -> Vec<Rule> {
+    if command(config, host).is_none() {
+        return Vec::new();
+    }
+    let mut rules = vec![Rule::Variable("EDITOR".to_owned(), PROGRAM.into())];
+    let names = &config.editor.replace.value;
+    if !names.is_empty() {
+        // No name has a character that means something to the shell. What is already there stays, such as wl-paste, and
+        // the agent replaces a link with its name later.
+        let links = names
+            .iter()
+            .map(|name| format!("ln -s {PROGRAM} {COMMANDS}/{name} 2> /dev/null || true\n"));
+        rules.push(Rule::Script(links.collect()));
+    }
+    rules
 }
 
 /// The command for a shell. `host` is the environment of the host.
@@ -68,5 +94,29 @@ mod tests {
         assert_eq!(command(own, &[]).unwrap(), "nano -w");
         let off = format!("{own}\nenable = false");
         assert_eq!(command(&off, &both), None);
+    }
+
+    #[test]
+    fn what_the_vm_gets() {
+        let rules = |content: &str, host: Option<&str>| {
+            let mut config = Config::default();
+            config.apply(Layer::parse(content).unwrap(), &Source::Default);
+            super::rules(&config, |_| host.map(OsString::from))
+        };
+        let links = |rules: &[Rule]| {
+            let scripts = rules.iter().map(|rule| match rule {
+                Rule::Script(script) => script.matches("ln -s").count(),
+                _ => 0,
+            });
+            scripts.sum::<usize>()
+        };
+        let found = rules("", Some("vi"));
+        assert_eq!((found.len(), links(&found)), (2, 3));
+        let found = rules("[editor]\nreplace = ['nvim']", Some("vi"));
+        assert_eq!((found.len(), links(&found)), (2, 1));
+        // Only the variable
+        assert_eq!(rules("[editor]\nreplace = []", Some("vi")).len(), 1);
+        assert_eq!(rules("[editor]\nenable = false", Some("vi")), []);
+        assert_eq!(rules("", None), []);
     }
 }

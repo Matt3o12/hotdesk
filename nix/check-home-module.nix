@@ -295,7 +295,10 @@ let
     dialogs.delay = 1.5;
     cargo.enable = true;
     paste.allow = [ "~/Downloads" ];
-    editor.command = "code --wait";
+    editor = {
+      command = "code --wait";
+      replace = [ "vim" ];
+    };
     nix.caches.work = {
       url = "https://cache.example.org/main";
       public-keys = [ "main:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" ];

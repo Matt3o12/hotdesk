@@ -118,8 +118,22 @@ impl Config {
 }
 
 fn show_editor(text: &mut String, editor: &Editor) {
-    let Editor { enable, command } = editor;
-    settings(text, "editor", &[("enable", enable)]);
+    let Editor {
+        enable,
+        command,
+        replace,
+    } = editor;
+    let names: Vec<_> = replace.value.iter().map(|name| quote(name)).collect();
+    let replace = Setting {
+        value: format!("[{}]", names.join(", ")),
+        source: replace.source.clone(),
+    };
+    let enable = Setting {
+        value: enable.value.to_string(),
+        source: enable.source.clone(),
+    };
+    let all = [("enable", &enable), ("replace", &replace)];
+    settings(text, "editor", &all);
     match &command.value {
         Some(value) => {
             let source = printable(&command.source.to_string());
@@ -248,6 +262,7 @@ mod tests {
         [editor]
         enable = false
         command = "code --wait \"a b\""
+        replace = ["vim", "nvim"]
         [dialogs]
         delay = 1.5
     "#;
@@ -320,6 +335,7 @@ allow = ["/a \"b\"", "/c"]  # /x.toml
 
 [editor]
 enable = false  # /x.toml
+replace = ["vim", "nvim"]  # /x.toml
 command = "code --wait \"a b\""  # /x.toml
 
 [dialogs]
@@ -354,6 +370,7 @@ delay = 1.5  # /x.toml
             assert_eq!(second.paste.allow.value, first.paste.allow.value);
             assert_eq!(second.editor.enable.value, first.editor.enable.value);
             assert_eq!(second.editor.command.value, first.editor.command.value);
+            assert_eq!(second.editor.replace.value, first.editor.replace.value);
             assert_eq!(second.dialogs.delay.value, first.dialogs.delay.value);
             assert_eq!(second.show().lines().count(), shown.lines().count());
         }

@@ -24,7 +24,7 @@
 #     pasted. The program wl-paste prints the newest one, and the host deletes them.
 #   - /usr/lib/hotdesk/hotdesk-editor is an editor that opens the file on the host. For that, the variable
 #     HOTDESK_EDITOR_SOCKET is the path of a Unix socket on which the host answers, see crates/hotdesk-editor-request.
-#     Without it, the editor is vi.
+#     Without it, the editor is vi. Started by another name through a link, it is the program with that name.
 #   - Nix also reads /etc/nix/hotdesk.conf. With /usr/lib/hotdesk/build-done as its post-build-hook, what it builds is
 #     saved in the background in /run/hotdesk/nix-builds, see /usr/lib/hotdesk/save-builds.
 #   - Every folder in /nix/store has a mark that keeps an overlay on top of it from adding files to it. So whoever puts an

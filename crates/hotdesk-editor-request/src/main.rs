@@ -1,12 +1,13 @@
-//! What `EDITOR` is in the VM. It lets the user edit the file on the host, or starts `vi` if that is not possible.
+//! What `EDITOR` is in the VM, and what `vim` and other names lead to. It lets the user edit the file on the host, or
+//! starts the editor of the VM if that is not possible.
 
 use std::{
-    env,
-    ffi::OsString,
+    env::{self, current_exe, split_paths},
+    ffi::{OsStr, OsString},
     fmt::Display,
     fs::{self, File},
-    io::{Error, ErrorKind, Read, Write},
-    os::unix::{ffi::OsStrExt, net::UnixStream, process::CommandExt},
+    io::{Error, ErrorKind, IsTerminal, Read, Write, stdin},
+    os::unix::{ffi::OsStrExt, fs::PermissionsExt, net::UnixStream, process::CommandExt},
     path::{Path, PathBuf, absolute},
     process::{Command, ExitCode},
     thread::sleep,
@@ -22,6 +23,12 @@ const SOCKET_LIMIT: Duration = Duration::from_secs(5);
 /// With the value `debug`, the program says what it does.
 const LOG: &str = "HOTDESK_EDITOR_LOG";
 
+/// What this program is called itself
+const NAME: &str = "hotdesk-editor";
+
+/// Every VM has it.
+const DEFAULT: &str = "vi";
+
 /// How the program has to go on
 enum Outcome {
     Done,
@@ -31,12 +38,18 @@ enum Outcome {
 }
 
 fn main() -> ExitCode {
-    let arguments: Vec<OsString> = env::args_os().skip(1).collect();
+    let mut arguments = env::args_os();
+    let started = arguments.next().unwrap_or_default();
+    let arguments: Vec<OsString> = arguments.collect();
     let outcome = match (&arguments[..], env::var_os(SOCKET)) {
         ([], _) => use_own("no file was given"),
         ([_, _, ..], _) => use_own("there is more than one argument"),
         ([file], _) if matches!(file.as_bytes(), [b'-' | b'+', ..] | []) => {
             use_own("the argument is an option and no file")
+        }
+        // Somebody controls the editor with a script. The one of the user would ignore it, and nobody would notice.
+        _ if name(&started) != NAME && !stdin().is_terminal() => {
+            use_own("the input is no terminal")
         }
         (_, None) => use_own(format!(
             "{SOCKET} is not set, for example because the session has no terminal"
@@ -46,12 +59,17 @@ fn main() -> ExitCode {
     match outcome {
         Outcome::Done => ExitCode::SUCCESS,
         Outcome::UseOwn(reason) => {
-            log(format!("starting vi in the VM: {reason}"));
-            let error = Command::new("vi").args(&arguments).exec();
-            fail(format!("cannot start vi: {error}"))
+            log(format!("not in the editor of the host: {reason}"));
+            let error = start(&started, &arguments);
+            fail(format!("cannot start an editor in the VM: {error}"))
         }
         Outcome::Failed(message) => fail(message),
     }
+}
+
+/// Without the folder
+fn name(started: &OsStr) -> &OsStr {
+    Path::new(started).file_name().unwrap_or_default()
 }
 
 fn use_own(reason: impl Into<String>) -> Outcome {
@@ -67,6 +85,34 @@ fn log(message: impl Display) {
     if env::var_os(LOG).is_some_and(|level| level == "debug") {
         notice(format!("debug: {message}"));
     }
+}
+
+/// Replaces this program with the one that somebody wanted to start, or with [`DEFAULT`]. Only returns if that fails.
+fn start(started: &OsStr, arguments: &[OsString]) -> Error {
+    let own = match current_exe().and_then(fs::canonicalize) {
+        Ok(own) => own,
+        Err(error) => return error,
+    };
+    let folders = env::var_os("PATH").unwrap_or_default();
+    let editor =
+        find(name(started), &folders, &own).or_else(|| find(DEFAULT.as_ref(), &folders, &own));
+    let Some(editor) = editor else {
+        return ErrorKind::NotFound.into();
+    };
+    log(format!("starting {}", editor.display()));
+    Command::new(editor).args(arguments).exec()
+}
+
+/// The first program with this name that is not this one. Otherwise, it would start itself again and again.
+fn find(name: &OsStr, folders: &OsStr, own: &Path) -> Option<PathBuf> {
+    split_paths(folders)
+        .filter(|folder| folder.is_absolute())
+        .map(|folder| folder.join(name))
+        .find(|path| {
+            let is_program = fs::metadata(path)
+                .is_ok_and(|found| found.is_file() && found.permissions().mode() & 0o111 != 0);
+            is_program && fs::canonicalize(path).is_ok_and(|path| path != own)
+        })
 }
 
 fn edit(file: &Path, socket: &Path) -> Outcome {
@@ -163,5 +209,42 @@ fn ask(host: &mut UnixStream, path: PathBuf, content: Option<&[u8]>) -> std::io:
             Answer::read(host)
         }
         answer => Ok(answer),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs::create_dir, os::unix::fs::symlink, process};
+
+    #[test]
+    fn it_never_finds_itself() {
+        let root = env::temp_dir().join(format!("hotdesk-editor-{}", process::id()));
+        create_dir(&root).unwrap();
+        let root = fs::canonicalize(root).unwrap();
+        let folders = ["links", "own", "real"].map(|name| root.join(name));
+        let [links, own, real] = &folders;
+        for folder in &folders {
+            create_dir(folder).unwrap();
+        }
+        let write = |path: &Path, mode| {
+            fs::write(path, "").unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let own = own.join("hotdesk-editor");
+        write(&own, 0o755);
+        for name in ["vi", "vim", "nano"] {
+            symlink(&own, links.join(name)).unwrap();
+        }
+        write(&real.join("vim.tiny"), 0o755);
+        symlink("vim.tiny", real.join("vim")).unwrap();
+        // Not a program
+        write(&real.join("nano"), 0o644);
+
+        let path = env::join_paths([Path::new(""), links, real]).unwrap();
+        let find = |name: &str| super::find(name.as_ref(), &path, &own);
+        let found = [find("vim"), find("nano"), find("vi"), find("")];
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(found, [Some(real.join("vim")), None, None, None]);
     }
 }

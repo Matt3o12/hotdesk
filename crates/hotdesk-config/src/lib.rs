@@ -214,6 +214,8 @@ pub struct Editor {
     pub enable: Setting<bool>,
     /// Otherwise that of the host. Never from a file of a project, because the command runs on the host.
     pub command: Setting<Option<String>>,
+    /// Commands in the VM that open it, too
+    pub replace: Setting<Vec<String>>,
 }
 
 /// How hotdesk asks something during a session.
@@ -267,6 +269,7 @@ impl Default for Config {
             editor: Editor {
                 enable: Setting::default(true),
                 command: Setting::default(None),
+                replace: Setting::default(["vi", "vim", "nano"].map(str::to_owned).into()),
             },
             dialogs: Dialogs {
                 delay: Setting::default(Delay::DEFAULT),
@@ -324,6 +327,7 @@ impl Config {
         self.editor
             .command
             .replace(editor.command.map(Some), source);
+        self.editor.replace.replace(editor.replace, source);
         self.dialogs.delay.replace(dialogs.delay, source);
     }
 }

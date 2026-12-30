@@ -88,6 +88,8 @@ pub struct Editor {
     pub enable: Option<bool>,
     #[serde(deserialize_with = "command")]
     pub command: Option<String>,
+    #[serde(deserialize_with = "command_names")]
+    pub replace: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -183,6 +185,23 @@ fn command<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>,
         return Err(D::Error::custom("this is no command"));
     }
     Ok(Some(command))
+}
+
+/// Each one becomes the name of a file in the VM.
+fn command_names<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Vec<String>>, D::Error> {
+    let names = Vec::<String>::deserialize(deserializer)?;
+    let is_plain = |name: &String| {
+        let is_known = |byte: u8| byte.is_ascii_alphanumeric() || b"._+-".contains(&byte);
+        !name.is_empty() && !matches!(name.as_str(), "." | "..") && name.bytes().all(is_known)
+    };
+    if let Some(name) = names.iter().find(|name| !is_plain(name)) {
+        return Err(D::Error::custom(format!(
+            "'{name}' is no plain name of a command, such as \"vim\""
+        )));
+    }
+    Ok(Some(names))
 }
 
 /// These have to name the same folder as for other programs, which follow links before `..`.

@@ -18,7 +18,7 @@ use std::{
 
 use anyhow::{Context, Error, Result, anyhow};
 use hotdesk_agent_account::{Account, Api};
-use hotdesk_config::{BuiltIn, Config, EntryError, Section, StateChoice};
+use hotdesk_config::{BuiltIn, Config, EntryError, Section, StateChoice, Variable};
 use hotdesk_dev_shell::{Choice, Found, unknown};
 use hotdesk_folders::{Added, AddedError, Folders};
 use hotdesk_notice::printable;
@@ -283,6 +283,16 @@ fn has_editor(config: &Config) -> bool {
     editor::command(config, |name| env::var_os(name)).is_some()
 }
 
+/// Whether the variable names a command that opens the user's editor anyway
+fn is_replaced(config: &Config, name: &str, value: &Variable) -> bool {
+    let value = match value {
+        Variable::Value(value) => Some(value.clone()),
+        Variable::Forward => env::var(name).ok(),
+        Variable::File(_) => None,
+    };
+    value.is_some_and(|value| config.editor.replace.value.contains(&value))
+}
+
 /// Mentions variables that programs in the VM use instead of the user's editor.
 fn check_editor(configurations: &[(Configuration, bool)], report: &mut Report) {
     let mut found = BTreeSet::new();
@@ -292,6 +302,7 @@ fn check_editor(configurations: &[(Configuration, bool)], report: &mut Report) {
         found.extend(
             variables
                 .filter(|(name, _, _)| ["EDITOR", "VISUAL"].contains(name))
+                .filter(|(name, value, _)| !is_replaced(config, name, value))
                 .map(|(name, _, source)| format!("{name} in [env] ({source})")),
         );
     }

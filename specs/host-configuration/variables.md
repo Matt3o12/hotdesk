@@ -22,7 +22,8 @@ These variables are only passed to sessions, never to the VM that prepares a
 [dev shell](../dev-shells/preparing.md).
 
 By default, `EDITOR` opens [your editor on the host](../vm/editor.md). If you set `EDITOR` or `VISUAL` here, programs
-use that editor inside the VM instead.
+use that editor inside the VM instead, unless it is a
+[command that opens yours](../vm/editor.md#commands-that-open-your-editor), such as `vim`.
 
 ## Variables of agents
 

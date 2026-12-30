@@ -7407,6 +7407,20 @@ class DevShells(DevShellTest):
             )
         self.assertFalse((self.project / "flake.lock").exists())
 
+    def test_its_editor_wins_over_the_one_of_the_user(self):
+        (self.project / "build.sh").write_text(
+            f"{self.BUILD}\nln -s tool $out/bin/vim\n"
+        )
+        # Like a usual dev shell, this one does not bring the programs of the VM.
+        flake = self.FLAKE.replace(
+            'PATH = "${tool}/bin:/usr/bin:/bin";', 'PATH = "${tool}/bin";'
+        )
+        self.assertNotEqual(flake, self.FLAKE)
+        (self.project / "flake.nix").write_text(flake)
+        script = "vim; command -v nano; bash --login -c 'vim; command -v nano'"
+        output, _ = self.use(script, VISUAL="false")
+        self.assertEqual(output, "version 1\n/usr/local/bin/nano\n" * 2)
+
     def test_other_programs_in_the_vm_get_the_same_shell(self):
         env = self.environment()
         process = start(
@@ -10587,7 +10601,8 @@ class Editing(ConfigurationTest):
             "pipe",
             "/dev/null",
         ]
-        expected = "\n".join([f"vi: {line}".rstrip() for line in [*expected, "a"]])
+        expected = [f"vi: {line}".rstrip() for line in [*expected, "a"]]
+        expected = "\n".join(expected)
         terminal = self.run_script(script)
         terminal.expect(expected)
         # Only the last one, although its input is no terminal
@@ -10641,6 +10656,159 @@ class Editing(ConfigurationTest):
         self.assertIn("asking the host to open", log)
         self.assertIn(r"x\u{1b}[2Jy", log)
         self.assertNotIn("content", log)
+
+    def test_commands_that_open_the_editor(self):
+        """Including one that the VM does not have, and the one that Git usually starts without EDITOR"""
+        script = """
+            vim new; echo status $?; cat new; echo; vi new; echo status $?; nano new; echo status $?
+            git init -q; unset EDITOR; git config --global core.editor vi
+            git -c user.name=a -c user.email=b commit -q --allow-empty; git log --format=%s
+        """
+        terminal = self.run_script(script)
+
+        def answer(name, key):
+            terminal.expect(self.KEYS)
+            shown = re.sub(r"[│\s]", "", terminal.text())
+            self.assertIn(re.sub(r"\s", "", str(self.main / name)), shown)
+            terminal.send(key)
+            terminal.wait_for(lambda: self.KEYS not in terminal.text(), "still open")
+
+        # The file does not exist yet.
+        answer("new", "y")
+        terminal.expect("status 0\nnew")
+        self.assertEqual(self.seen("seen"), "")
+        answer("new", "n")
+        terminal.expect("hotdesk: the file was not opened\nstatus 1")
+        self.edit("")
+        answer("new", "y")
+        terminal.expect("status 0\n")
+        self.edit('printf message > "$file"')
+        answer(".git/COMMIT_EDITMSG", "y")
+        terminal.expect("message")
+        terminal.expect_end(0)
+        self.assertEqual(self.count(), 3)
+        # A new file that is not saved
+        self.edit("")
+        terminal = self.run_script("vim other; echo status $?; ls")
+        answer("other", "y")
+        terminal.expect("status 0\nnew")
+        terminal.expect_end(0)
+        self.assertFalse((self.main / "other").exists())
+
+    def test_commands_that_stay_in_the_vm(self):
+        """They get the same arguments, and never start themselves again."""
+        script = """
+            mkdir /tmp/bin folder; touch a b; editors=$(dirname "$(command -v vim)")
+            for name in vi vim; do
+                printf '#!/bin/sh\necho "%s: $*"\n' $name > /tmp/bin/$name; chmod +x /tmp/bin/$name
+            done
+            (
+                PATH=$editors:$editors:/tmp/bin:$PATH
+                vim; vim -R a; vim a b; vim folder; vi +10 a; nano a b; env -u HOTDESK_EDITOR_SOCKET vim a
+                git init -q; unset EDITOR; git config --global core.editor vi
+                git config --global advice.waitingForEditor false
+                env -u HOTDESK_EDITOR_SOCKET git -c user.name=a -c user.email=b commit -q --allow-empty
+            )
+            echo; vim --version | head -n 1; /usr/bin/vim --version | head -n 1; nano --version | head -n 1
+            command -v vim; sudo sh -c 'command -v vim'; bash --login -c 'command -v nano'
+            PATH=$editors vim a b
+            echo end
+        """
+        terminal = self.run_script(script)
+        terminal.expect("end")
+        terminal.expect_end(0)
+        lines = [line.rstrip() for line in terminal.raw.decode().splitlines()]
+        editors = "/usr/local/bin"
+        self.assertEqual(
+            lines[: lines.index("")],
+            [
+                *("vim:", "vim: -R a", "vim: a b", "vim: folder", "vi: +10 a"),
+                *("vi: a b", "vim: a"),
+                f"vi: {self.main}/.git/COMMIT_EDITMSG",
+                "Aborting commit due to empty commit message.",
+            ],
+        )
+        rest = lines[lines.index("") + 1 :]
+        for line in rest[:3]:
+            self.assertIn("VIM - Vi IMproved", line)
+        self.assertEqual(
+            rest[3:7],
+            [
+                *(f"{editors}/vim", f"{editors}/vim", f"{editors}/nano"),
+                "hotdesk: cannot start an editor in the VM: entity not found",
+            ],
+        )
+        self.assertEqual(self.count(), 0)
+
+    def test_sudo_uses_the_editor_in_the_vm(self):
+        """It does not pass on how to reach the host."""
+        terminal = self.run_script("sudo vim file; echo status $?")
+        terminal.expect('"file" [New]')
+        terminal.send(":q\r")
+        terminal.expect("status 0")
+        terminal.expect_end(0)
+        self.assertEqual(self.count(), 0)
+
+    def test_a_script_controls_the_editor_in_the_vm(self):
+        """The one of the user would ignore the commands."""
+        script = """
+            echo old > file; printf ':%%s/old/changed/\\n:wq\\n' > commands
+            vi file < commands > /dev/null 2>&1; cat file
+            HOTDESK_EDITOR_LOG=debug vi file < commands 2>&1 > /dev/null | grep -a debug
+            $EDITOR file < /dev/null; cat file
+        """
+        terminal = self.run_script(script)
+        terminal.expect("changed")
+        terminal.expect("the input is no terminal")
+        # The variable is for programs such as Git, whose input can be anything.
+        terminal.expect(self.KEYS)
+        terminal.send("y")
+        terminal.expect("new")
+        terminal.expect_end(0)
+        self.assertEqual(self.count(), 1)
+
+    def test_what_hotdesk_adds_is_never_replaced(self):
+        self.global_file.write_text(
+            '[editor]\nreplace = ["claude", "wl-paste", "fd", "vim", "vim"]'
+        )
+        script = "cd /usr/local/bin; readlink claude wl-paste fd vim; echo end"
+        terminal = self.run_script(script)
+        terminal.expect("end")
+        terminal.expect_end(0)
+        links = terminal.raw.decode().split()
+        editor = "/usr/lib/hotdesk/hotdesk-editor"
+        self.assertRegex(links[0], "^/opt/hotdesk/agent/")
+        self.assertEqual(
+            links[1:4], ["/usr/lib/hotdesk/wl-paste", "/usr/bin/fdfind", editor]
+        )
+
+    def test_other_commands(self):
+        script = "command -v vi vim nano nvim; echo end"
+        for names, expected in (
+            ("[]", ["/usr/bin/vi", "/usr/bin/vim"]),
+            (
+                '["nvim"]',
+                ["/usr/bin/vi", "/usr/bin/vim", "/usr/local/bin/nvim"],
+            ),
+        ):
+            with self.subTest(names):
+                self.global_file.write_text(f"[editor]\nreplace = {names}")
+                terminal = self.run_script(script)
+                terminal.expect("\n".join([*expected, "end"]))
+                terminal.expect_end(0)
+        self.global_file.write_text('[editor]\nreplace = ["/usr/bin/vim"]')
+        self.assert_refused(
+            "'/usr/bin/vim' is no plain name of a command",
+            cwd=self.main,
+            env=self.host(),
+        )
+        self.global_file.unlink()
+        self.file.write_text("[editor]\nreplace = []")
+        self.assert_refused(
+            "[editor] is only possible in the global file",
+            cwd=self.main,
+            env=self.host(),
+        )
 
     def test_a_terminal_without_dialogs(self):
         script = """
@@ -10806,7 +10974,7 @@ print("end")
         self.assertEqual(self.copies(), [])
 
     def test_only_if_the_user_wants_it(self):
-        script = 'echo "editor ${EDITOR-none} ${HOTDESK_EDITOR_SOCKET-none}"; ls -A /tmp | grep -c editor'
+        script = 'echo "editor ${EDITOR-none} ${HOTDESK_EDITOR_SOCKET-none}"; ls -A /tmp | grep -c editor; command -v vim'
         off = "[editor]\nenable = false\n"
         for content, variables in (
             (off, {}),
@@ -10816,7 +10984,7 @@ print("end")
             with self.subTest(content):
                 self.global_file.write_text(content)
                 terminal = self.run_script(script, **variables)
-                terminal.expect("editor none none\n0")
+                terminal.expect("editor none none\n0\n/usr/bin/vim")
         # The command in the configuration wins over the host.
         command = f"{shlex.quote(str(self.editor))} --own"
         self.global_file.write_text(
@@ -10942,7 +11110,7 @@ print("end")
         terminal.expect(self.KEYS)
         terminal.send("d")
         terminal.wait_for(lambda: "─ hotdesk ─" not in terminal.text(), "still open")
-        react.write_text("$EDITOR prompt.md; echo OPENED $?; $EDITOR a; echo OPENED $?")
+        react.write_text("vim prompt.md; echo OPENED $?; vim a; echo OPENED $?")
         self.assertIsNone(press("\x07"))
         terminal.go_on(2)
         self.assertNotIn("─ hotdesk ─", terminal.text())
@@ -10951,14 +11119,22 @@ print("end")
         terminal.wait_for(lambda: "settings same]" in terminal.text(), "no end")
 
     def test_an_own_editor_in_the_vm(self):
-        self.global_file.write_text("[env]\nEDITOR = 'nano'\n")
+        self.global_file.write_text("[env]\nEDITOR = 'emacs'\n")
         terminal = self.run_script("echo editor $EDITOR")
-        terminal.expect("editor nano")
+        terminal.expect("editor emacs")
         terminal.expect_end(0)
         result = run("doctor", cwd=self.main, env=self.host())
         self.assertIn(
             "because of EDITOR in [env]", " ".join(result.stdout.decode().split())
         )
+        # This one opens the editor of the user.
+        self.global_file.write_text("[env]\nEDITOR = 'nano'\n")
+        result = run("doctor", cwd=self.main, env=self.host())
+        self.assertNotIn(b"EDITOR in [env]", result.stdout)
+        terminal = self.run_script("$EDITOR file; cat file")
+        terminal.expect(self.KEYS)
+        terminal.send("y")
+        terminal.expect("new")
 
 
 class SessionTest(ConfigurationTest):
@@ -11458,6 +11634,31 @@ class Exec(SessionTest):
         self.assertEqual((self.main / "a.md").read_text(), "new")
         seen = Path(f"{editor}.seen").read_text().strip()
         self.assertEqual(Path(seen).name, "a.md")
+        # By its name, as a command and in a shell
+        for name, command, before in (
+            ("c.md", ("vim", "c.md"), ""),
+            ("d.md", (), "vim d.md\r"),
+        ):
+            terminal = self.enterContext(
+                Terminal(
+                    *("exec", *command),
+                    cwd=self.main,
+                    answers=True,
+                    columns=200,
+                    **options,
+                )
+            )
+            if before:
+                terminal.expect("$")
+                terminal.send(before)
+            terminal.expect("y  open")
+            terminal.send("y")
+            if before:
+                terminal.wait_for((self.main / name).exists, "not saved")
+                terminal.expect("$")
+                terminal.send("exit\r")
+            terminal.expect_end(0)
+            self.assertEqual((self.main / name).read_text(), "new")
         # Nothing of it is left.
         (folder,) = runs(self.cache)
         sockets = {path.name for path in folder.iterdir() if path.name[0] == "e"}

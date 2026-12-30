@@ -5,8 +5,8 @@ opens the file in your own editor on the host. You get your usual setup and plug
 in the VM.
 
 This works for any program that respects `EDITOR` or `VISUAL`, across all sessions: agent sessions,
-[`hotdesk shell`](../cli/shell.md), and [`hotdesk exec`](../cli/exec.md). You can also open a file yourself by
-running `$EDITOR test.c`. Invoking an editor directly by name, such as `vim test.c`, still runs it inside the VM.
+[`hotdesk shell`](../cli/shell.md), and [`hotdesk exec`](../cli/exec.md). You can also open a file yourself, with
+`vim test.c`, `vi test.c`, `nano test.c`, or `$EDITOR test.c`.
 
 ## Choosing the editor
 
@@ -25,8 +25,31 @@ its editor. If no editor is set on the host, the feature stays off.
 the command runs on the host and an agent can edit project files.
 
 In the VM, hotdesk sets `EDITOR`. If your dev shell or [`[env]`](../host-configuration/variables.md) sets `EDITOR` or
-`VISUAL`, programs use that editor inside the VM instead. [`hotdesk doctor`](../cli/doctor.md) points out such a
+`VISUAL`, programs use that editor inside the VM instead, unless it is one of the
+[commands that open yours](#commands-that-open-your-editor). [`hotdesk doctor`](../cli/doctor.md) points out such a
 variable in `[env]`, in case you did not intend this.
+
+### Commands that open your editor
+
+Most people type `vim` out of habit and do not think of `$EDITOR`. In a session, `vi`, `vim`, and `nano` therefore open
+your editor, too, whichever one that is. You can choose other names in the global configuration:
+
+```toml
+[editor]
+replace = ["vi", "vim", "nano"]   # the default; [] turns it off
+```
+
+Like `$EDITOR test.c`, `vim test.c` asks first, and the file does not have to exist yet. Without a file, or with
+anything else that [your editor cannot open](#the-editor-in-the-vm), the real program of that name starts in the VM.
+
+Your editor only gets a copy of that one file. If you want to look around in the whole project, run `/usr/bin/vim`. A
+full path always starts the program in the VM, and so does `sudo vim`. If your dev shell brings an editor of its own,
+its name starts that one, because you have chosen it for this project.
+
+Commands that hotdesk itself adds to the VM, such as `claude` or `wl-paste`, are never replaced.
+
+A name can contain letters, digits, `.`, `_`, `+`, and `-`, but no `/`. Only list editors: hotdesk does not check that,
+and with `git` in the list, `git status` would ask you to open a file called `status`.
 
 ### Turning it off
 
@@ -35,9 +58,9 @@ variable in `[env]`, in case you did not intend this.
 enable = false   # default: true
 ```
 
-Then nothing of the feature runs. hotdesk does not set `EDITOR` in the VM, accepts no requests for an editor, and
-never starts one on the host. Programs in the VM choose their editor as on any other computer: they use what your
-dev shell or `[env]` sets, or else their own default, such as `vi` for Git.
+Then nothing of the feature runs. hotdesk does not set `EDITOR` in the VM, replaces no commands, accepts no requests
+for an editor, and never starts one on the host. Programs in the VM choose their editor as on any other computer: they
+use what your dev shell or `[env]` sets, or else their own default.
 
 ## When hotdesk asks
 
@@ -126,10 +149,13 @@ terminals. It cannot answer that dialog.
 
 ## The editor in the VM
 
-In some cases, hotdesk cannot open the file in your own editor. It then starts `vi` in the VM instead, with the same
-arguments:
+In some cases, hotdesk cannot open the file in your own editor. It then starts one in the VM instead, with the same
+arguments. That is `vi`, or the program whose name you typed if the VM has it. `nano`, for example, is not installed, so
+`vi` starts there, too. These are the cases:
 
 - There is no file, as with `$EDITOR` alone.
+- You or an agent use a name such as `vim`, and the input is no terminal, as in `vi test.c < commands`. Your editor
+  would ignore these commands, and the change would be lost without an error.
 - A program passes options or several files. `less`, for example, runs `$EDITOR +10 file` to open line 10.
 - The file is larger than 100 MB, or it exists but is not a regular file, such as a folder or a device. A symlink to a
   regular file works, and saving changes the file it points to.
@@ -137,8 +163,8 @@ arguments:
 - The session has no terminal, or one that [cannot show dialogs](../cli/dialogs.md#when-a-dialog-is-not-possible).
   [`hotdesk doctor`](../cli/doctor.md) tells you if yours is one of them.
 
-hotdesk does not say so by itself, because a message could disturb the program that wanted the editor. To find out why a
-file did not open in your own editor, run the command again with the log turned on:
+hotdesk does not say so by itself, because a message could disturb the program that wanted the editor. To find out why
+a file did not open in your own editor, run the command again with the log turned on:
 
 ```sh
 HOTDESK_EDITOR_LOG=debug git commit
@@ -159,7 +185,7 @@ shows what is in them.
 - Some terminals pass on control characters in pasted text. If the program does not ask for marks around pasted text
   either, a pasted BEL character counts as Ctrl+G.
 - If a wildcard in `[env]`, such as `"*"`, forwards `VISUAL` from the host, that counts as set in `[env]`, too, so
-  programs use that editor inside the VM. `hotdesk doctor` does not notice this.
+  programs use that editor inside the VM, unless its name is in `replace`. `hotdesk doctor` does not notice this.
 - If an agent changes the file while you edit it, your version replaces the agent's.
 - If hotdesk itself is killed while the editor is open, the copy stays in `~/.local/state/hotdesk/editor/`.
 - If the program in the VM ends while the dialog or the editor is open, they stay open.

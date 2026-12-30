@@ -155,6 +155,7 @@ mod tests {
             "[project-groups]",
             "[editor]\ncommand = \"vim\"",
             "[editor]\nenable = true",
+            "[editor]\nreplace = []",
             "editor.enable = false",
         ] {
             assert!(read_global(content).is_ok());
@@ -163,6 +164,18 @@ mod tests {
                 error.contains("only possible in the global file"),
                 "{error}"
             );
+        }
+    }
+
+    #[test]
+    fn only_plain_names_of_commands_can_be_replaced() {
+        let read = |names: &str| read_global(&format!("[editor]\nreplace = {names}"));
+        for names in ["[]", r#"["vi", "nvim", "g++", "a.b_c-d"]"#] {
+            assert!(read(names).is_ok(), "{names}");
+        }
+        for name in ["", ".", "..", "/usr/bin/vim", "a b", "$(a)", "ä", "a\\n"] {
+            let error = format!("{:#}", read(&format!("[\"vi\", \"{name}\"]")).unwrap_err());
+            assert!(error.contains("is no plain name of a command"), "{error}");
         }
     }
 
