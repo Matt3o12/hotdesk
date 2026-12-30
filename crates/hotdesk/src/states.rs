@@ -7,13 +7,13 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use hotdesk_config::Key;
-use hotdesk_notice::{notice, printable};
+use hotdesk_notice::{notice, printable, size};
 use hotdesk_states::{Found, States};
 use hotdesk_stored::Owner;
 
 use crate::{
     cli::StateAction,
-    owners::{Lists, describe, folder_or_current, of_folder, size},
+    owners::{Lists, describe, folder_or_current, of_folder},
     question,
     settings::Settings,
     state,

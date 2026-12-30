@@ -204,7 +204,7 @@ mod tests {
     fn dialog(names: &[&str]) -> Dialog {
         let subject = |name: &&str| Subject {
             name: (*name).to_owned(),
-            details: "1.2 MB".to_owned(),
+            details: "1.2MB".to_owned(),
         };
         Dialog {
             title: "Paste this file into the VM?".to_owned(),
@@ -261,7 +261,7 @@ mod tests {
                 "Paste this file into the VM?",
                 "",
                 "/Users/you/Documents/report.pdf",
-                "1.2 MB",
+                "1.2MB",
                 "",
                 "The agent will be able to read it.",
                 "",
@@ -289,7 +289,7 @@ mod tests {
                 assert!(lines.iter().all(|(_, line)| width(line) <= columns));
                 let subjects = lines.iter().filter(|(style, _)| *style == Style::Subject);
                 let shown: String = subjects.map(|(_, line)| line.as_str()).collect();
-                let all = format!("{long}1.2 MB/other/file1.2 MB");
+                let all = format!("{long}1.2MB/other/file1.2MB");
                 assert_eq!(layout.fits, shown == all, "{rows} {columns}");
                 assert_eq!(layout.fits, !shown.is_empty());
                 if let Some(found) = found.get_mut(usize::from(layout.fits)) {

@@ -15,7 +15,7 @@ use std::{
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use hotdesk_disk::free_space;
 use hotdesk_disk_mount::NEW;
-use hotdesk_notice::notice;
+use hotdesk_notice::{notice, size};
 use hotdesk_rules::{Access, File as Copied, Mount, Plan, Rule};
 use hotdesk_session::{Outcome, Preparation, Reach, Setup, Signals, Tools, prepare, try_out};
 use hotdesk_system::{Cause, System, Systems, Updating};
@@ -46,7 +46,7 @@ const CPUS: u32 = 2;
 const TIMEOUT: Duration = Duration::from_mins(60);
 
 /// An update can need two copies of the system. The user needs the rest.
-const NEEDED_SPACE: u64 = 5 << 30;
+const NEEDED_SPACE: u64 = 5_000_000_000;
 
 /// Everything that an update needs from the host
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -157,9 +157,9 @@ impl Updater {
         let space = free_space(&self.cache)?;
         ensure!(
             space >= NEEDED_SPACE,
-            "there is not enough free space for it in {}: it needs {} GB for a while",
+            "there is not enough free space for it in {}: it needs {} for a while",
             self.cache.display(),
-            NEEDED_SPACE >> 30
+            size(NEEDED_SPACE)
         );
         let work = fs::canonicalize(updating.work()?)?;
         let current = current.map_or(&[][..], |system| &system.packages);

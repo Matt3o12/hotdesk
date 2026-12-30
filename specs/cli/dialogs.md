@@ -37,7 +37,7 @@ and shows a centred box:
 │  Paste this file into the VM?                │
 │                                              │
 │  /Users/you/Documents/report.pdf             │
-│  1.2 MB                                      │
+│  1.2MB                                       │
 │                                              │
 │  The agent will be able to read it.          │
 │                                              │

@@ -37,6 +37,19 @@ pub fn printable(text: &str) -> String {
     escape(text, |_| false)
 }
 
+/// A size as the Finder counts it, but without a space, so that tables are narrow. It is never more than the real one.
+pub fn size(bytes: u64) -> String {
+    let (unit, name) = match bytes {
+        1_000_000_000_000.. => (1_000_000_000_000, "TB"),
+        1_000_000_000.. => (1_000_000_000, "GB"),
+        1_000_000.. => (1_000_000, "MB"),
+        1000.. => (1000, "kB"),
+        _ => return format!("{bytes}B"),
+    };
+    let tenths = bytes / (unit / 10);
+    format!("{}.{}{name}", tenths / 10, tenths % 10)
+}
+
 /// Not for characters that control the terminal, change the direction of text or are invisible.
 pub fn is_visible(c: char) -> bool {
     // The standard library only escapes these, and characters that are special in Rust. It also
@@ -70,6 +83,21 @@ fn escape(text: &str, is_kept: impl Fn(char) -> bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sizes_are_short() {
+        for (bytes, expected) in [
+            (0, "0B"),
+            (999, "999B"),
+            (4096, "4.0kB"),
+            (999_999, "999.9kB"),
+            (1_250_000, "1.2MB"),
+            (12_345_678_901, "12.3GB"),
+            (2_000_000_000_000, "2.0TB"),
+        ] {
+            assert_eq!(size(bytes), expected);
+        }
+    }
 
     #[test]
     fn only_visible_characters_are_printed() {

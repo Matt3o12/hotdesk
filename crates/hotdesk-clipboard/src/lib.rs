@@ -27,7 +27,7 @@ use crate::{
 /// For everything that is pasted at once. The keyboard waits for the copy, which takes less than a second then. Agents
 /// refuse larger files anyway.
 pub const MAX_SIZE: u64 = 100 << 20;
-const TOO_LARGE: &str = "cannot be pasted, because the limit is 100 MB";
+const TOO_LARGE: &str = "cannot be pasted, because the limit is 100MB";
 
 /// The name of the file with the copy, in the folder that the program is told
 pub const CONTENT: &str = "content";
@@ -508,7 +508,7 @@ mod tests {
         resize(&limit, MAX_SIZE).unwrap();
         assert!(matches!(copied(&with_icon(&[&limit])).0, Outcome::Files(_)));
         resize(&large, MAX_SIZE + 1).unwrap();
-        refused(&with_icon(&[&large]), "limit is 100 MB");
+        refused(&with_icon(&[&large]), "limit is 100MB");
 
         // An agent could have created them, to get another file.
         let secret = file(&folder, "secret", b"secret");

@@ -6,12 +6,10 @@ use std::{env, path::Path, time::Duration};
 use hotdesk_agent_account::{Account, Address, Api};
 use hotdesk_config::BuiltIn;
 use hotdesk_disk::free_space;
+use hotdesk_notice::size;
 
 use super::{Report, Status};
-use crate::{
-    owners::size,
-    state::{server_variables, usual_address},
-};
+use crate::state::{server_variables, usual_address};
 
 /// The first session of a version copies the system, which is 1.3 GB. A dev shell with two common languages adds 0.6 GB,
 /// larger ones several times that, and what it downloads needs space at the same time. The rest is for the
@@ -156,8 +154,8 @@ mod tests {
     fn little_space_is_a_warning() {
         let check = |free| space(free, Path::new("/cache"));
         let (status, text) = check(ENOUGH_SPACE);
-        assert!(status == Status::Ok && text == "5.0 GB free for /cache");
+        assert!(status == Status::Ok && text == "5.0GB free for /cache");
         let (status, text) = check(ENOUGH_SPACE - 1);
-        assert!(status == Status::Warning && text.starts_with("only 4.9 GB free for /cache."));
+        assert!(status == Status::Warning && text.starts_with("only 4.9GB free for /cache."));
     }
 }

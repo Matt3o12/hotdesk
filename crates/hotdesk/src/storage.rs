@@ -11,7 +11,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use hotdesk_dev_shell::Choice;
 use hotdesk_folders::real;
-use hotdesk_notice::{notice, printable};
+use hotdesk_notice::{notice, printable, size};
 use hotdesk_storage::{Deleted, Item, Kind, Reason, Shared, Storage};
 use hotdesk_stored::{Owner, is_gone};
 
@@ -21,7 +21,7 @@ use crate::{
     caches::caches_in,
     cli::{Only, Part, SHELL, StorageAction},
     list::table,
-    owners::{Lists, folder_or_current, is_worktree, known, of_folder, size},
+    owners::{Lists, folder_or_current, is_worktree, known, of_folder},
     projects::{Leftovers, identity},
     question::with_terminal,
     settings::Settings,

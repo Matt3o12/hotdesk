@@ -12,6 +12,7 @@ anyhow.workspace = true
 hotdesk-clipboard.workspace = true
 hotdesk-dialog.workspace = true
 hotdesk-input.workspace = true
+hotdesk-notice.workspace = true
 serde_json.workspace = true
 hotdesk-safe-name.workspace = true
 

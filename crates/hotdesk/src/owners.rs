@@ -153,32 +153,3 @@ fn is_known(owner: &Owner, folder: &Path, lists: &mut Lists) -> Option<bool> {
         .or_insert_with(|| read().ok());
     list.as_ref().map(|known| known.contains(folder))
 }
-
-/// As the Finder shows it
-pub fn size(bytes: u64) -> String {
-    let (unit, name) = match bytes {
-        1_000_000_000.. => (1_000_000_000, "GB"),
-        1_000_000.. => (1_000_000, "MB"),
-        _ => (1000, "kB"),
-    };
-    let tenths = bytes / (unit / 10);
-    format!("{}.{} {name}", tenths / 10, tenths % 10)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sizes_are_short() {
-        for (bytes, expected) in [
-            (0, "0.0 kB"),
-            (4096, "4.0 kB"),
-            (999_999, "999.9 kB"),
-            (1_250_000, "1.2 MB"),
-            (12_345_678_901, "12.3 GB"),
-        ] {
-            assert_eq!(size(bytes), expected);
-        }
-    }
-}

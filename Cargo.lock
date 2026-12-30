@@ -798,6 +798,7 @@ dependencies = [
  "hotdesk-clipboard",
  "hotdesk-dialog",
  "hotdesk-input",
+ "hotdesk-notice",
  "hotdesk-safe-name",
  "rustix",
  "serde_json",

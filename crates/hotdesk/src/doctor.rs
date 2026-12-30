@@ -22,7 +22,7 @@ use hotdesk_agent_account::{Account, Api};
 use hotdesk_config::{BuiltIn, Config, EntryError, Section, StateChoice, Variable};
 use hotdesk_dev_shell::{Choice, Found, unknown};
 use hotdesk_folders::{Added, AddedError, Folders};
-use hotdesk_notice::printable;
+use hotdesk_notice::{printable, size};
 use hotdesk_projects::Groups;
 use hotdesk_rules::{MAX_APART, Plan, Rule};
 use hotdesk_running::Session as Running;
@@ -43,7 +43,6 @@ use crate::{
     files,
     inputs::{Inputs, Planned, git},
     mentions,
-    owners::size,
     project_files::ProjectFiles,
     projects::{self, Preview},
     settings::{Settings, home},

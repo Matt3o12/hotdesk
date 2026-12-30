@@ -54,7 +54,7 @@ pub fn compare_resources(
     if let Some(available) = host_memory_mib {
         ensure!(
             memory_mib <= available,
-            "a VM with {memory_mib} MB of memory is not possible, {host} has {available} MB"
+            "a VM with {memory_mib}MB of memory is not possible, {host} has {available}MB"
         );
     }
     Ok(())
@@ -256,7 +256,7 @@ mod tests {
         );
         let error = check(1, 200, Some(100)).unwrap_err();
         assert!(
-            error.contains("200 MB of memory is not possible, this computer has 100 MB"),
+            error.contains("200MB of memory is not possible, this computer has 100MB"),
             "{error}"
         );
         assert_eq!(check(1, 100, Some(100)), Ok(()));

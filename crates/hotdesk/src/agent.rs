@@ -254,7 +254,7 @@ pub fn install(
         &Listener {
             waiting: &waiting,
             started: &|version, bytes| {
-                let size = bytes.map(|bytes| format!(" ({} MB)", bytes.div_ceil(MB)));
+                let size = bytes.map(|bytes| format!(" ({}MB)", bytes.div_ceil(MB)));
                 notice(format!(
                     "downloading {agent} {version}{}, once per version",
                     size.unwrap_or_default()
@@ -284,7 +284,7 @@ impl Display {
         let (number, unit) = progress(bytes, self.total.get());
         if self.shown.get() != Some(number) && stderr().is_terminal() {
             self.shown.set(Some(number));
-            let _ = write!(stderr(), "\r{number:3} {unit}");
+            let _ = write!(stderr(), "\r{number:3}{unit}");
         }
     }
 }

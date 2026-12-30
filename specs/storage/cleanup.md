@@ -31,15 +31,15 @@ Both `delete` and `cleanup` accept these options, which can be combined:
 
 ```
 $ hotdesk storage
-   TOTAL  DEV SHELLS    CACHES  DOCKER  NIX BUILDS    STATES  LAST USED
- 23.4 GB      9.3 GB    4.0 GB       -      9.9 GB  210.0 MB  in use        ~/code/shop
-  4.2 GB      3.1 GB    1.1 GB       -           -         -  40 days ago   ~/code/gone  (no longer exists)
-  3.7 GB           -  600.0 MB  3.1 GB           -         -  360 days ago  ~/code/old-shop
-  2.1 GB           -    2.1 GB       -           -         -  1 day ago     key :global
-920.0 MB           -  800.0 MB       -           -  120.0 MB  today         profile claude-work
-  2.6 GB  system images
-700.0 MB  agents
-hotdesk: up to 37.6 GB. 'hotdesk storage cleanup' can free up to 7.9 GB
+  TOTAL  DEV SHELLS   CACHES  DOCKER  NIX BUILDS   STATES  LAST USED
+ 23.4GB       9.3GB    4.0GB       -       9.9GB  210.0MB  in use        ~/code/shop
+  4.2GB       3.1GB    1.1GB       -           -        -  40 days ago   ~/code/gone  (no longer exists)
+  3.7GB           -  600.0MB   3.1GB           -        -  360 days ago  ~/code/old-shop
+  2.1GB           -    2.1GB       -           -        -  1 day ago     key :global
+920.0MB           -  800.0MB       -           -  120.0MB  today         profile claude-work
+  2.6GB  system images
+700.0MB  agents
+hotdesk: up to 37.6GB. 'hotdesk storage cleanup' can free up to 7.9GB
 ```
 
 All worktrees of a repository are grouped into one project row. Dev shells from an
@@ -94,11 +94,11 @@ you confirm:
 
 ```
 $ hotdesk storage cleanup
-  4.2 GB  ~/code/gone      dev shells, caches  the folder no longer exists
-  3.7 GB  ~/code/old-shop  caches, Docker      unused for 360 days
-       -  ~/code/gone      project group work  the folder no longer exists
+4.2GB  ~/code/gone      dev shells, caches  the folder no longer exists
+3.7GB  ~/code/old-shop  caches, Docker      unused for 360 days
+    -  ~/code/gone      project group work  the folder no longer exists
 hotdesk: the states of 1 folder that no longer exists stay. 'hotdesk state' shows them
-Delete this and free up to 7.9 GB? [y/N]
+Delete this and free up to 7.9GB? [y/N]
 ```
 
 It looks for two categories of data:

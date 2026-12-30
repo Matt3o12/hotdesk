@@ -12,6 +12,7 @@ use anyhow::Result;
 use hotdesk_clipboard::{CONTENT, COPY, Copied, Message, OpenFile, Outcome};
 use hotdesk_dialog::{Choice, Dialog, Reply, Subject};
 use hotdesk_input::{Reaction, User, Waiter};
+use hotdesk_notice::size;
 use hotdesk_safe_name::safe;
 
 use crate::{IsFree, Setup, message::quoted, process::Processes};
@@ -212,7 +213,7 @@ impl<P: Programs> Delivery<P> {
         match outcome {
             Outcome::Nothing => Ok(Reaction::PassOn),
             Outcome::Refused { .. } if is_secret => Ok(refusal(
-                "this cannot be pasted. It has to be a readable file of up to 100 MB, and neither a folder nor a link",
+                "this cannot be pasted. It has to be a readable file of up to 100MB, and neither a folder nor a link",
             )),
             Outcome::Refused { name, reason } => Ok(refusal(&match name {
                 Some(name) => format!("{} {reason}", safe(&name)),
@@ -286,25 +287,6 @@ fn dialog(files: &[OpenFile], delay: Duration) -> Dialog {
         otherwise: "cancel",
         delay,
         limit: ANSWER_LIMIT,
-    }
-}
-
-fn size(bytes: u64) -> String {
-    let mut value = bytes;
-    let mut rest = 0;
-    let mut unit = "bytes";
-    for next in ["kB", "MB", "GB", "TB"] {
-        if value < 1000 {
-            break;
-        }
-        rest = value % 1000 / 100;
-        value /= 1000;
-        unit = next;
-    }
-    match (unit, value) {
-        ("bytes", 1) => "1 byte".to_owned(),
-        ("bytes", _) => format!("{value} bytes"),
-        _ => format!("{value}.{rest} {unit}"),
     }
 }
 
@@ -793,7 +775,7 @@ mod tests {
                 let subjects: Vec<_> = subjects
                     .map(|subject| (subject.name.as_str(), subject.details.as_str()))
                     .collect();
-                let expected: Vec<_> = paths.iter().map(|&path| (path, "1.2 MB")).collect();
+                let expected: Vec<_> = paths.iter().map(|&path| (path, "1.2MB")).collect();
                 assert_eq!(subjects, expected);
             }
         }
@@ -828,19 +810,6 @@ mod tests {
         }
         let text = react(&["/shared/a"], folder(), false);
         assert!(text.contains("secret-name is a folder"), "{text}");
-    }
-
-    #[test]
-    fn sizes() {
-        for (bytes, expected) in [
-            (0, "0 bytes"),
-            (1, "1 byte"),
-            (999, "999 bytes"),
-            (1_000, "1.0 kB"),
-            (1_299_999, "1.2 MB"),
-        ] {
-            assert_eq!(size(bytes), expected);
-        }
     }
 
     #[test]

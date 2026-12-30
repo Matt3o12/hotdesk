@@ -962,7 +962,7 @@ class Ending(Test):
     def test_impossible_requests(self):
         for arguments, message in (
             (["--memory", "1M", "shell"], b"needs at least"),
-            (["--memory", "9000G", "shell"], b"9216000 MB of memory is not possible"),
+            (["--memory", "9000G", "shell"], b"9216000MB of memory is not possible"),
             (["--cpus", "500", "shell"], b"500 CPUs is not possible"),
             # Linux allows less for a single one.
             (["shell", "-c", "true", *["a" * 100_000] * 2], b"arguments are too long"),
@@ -3168,7 +3168,7 @@ class Pasting(PastingTest):
         link.symlink_to(large)
         for path, message in (
             (self.project, "project is a folder, and only files can be pasted"),
-            (large, "large cannot be pasted, because the limit is 100 MB"),
+            (large, "large cannot be pasted, because the limit is 100MB"),
             (link, "link is behind a link, and only real files can be pasted"),
         ):
             with self.subTest(path=path.name):
@@ -3476,7 +3476,7 @@ class Dialogs(PastingTest):
         path, text = str(self.secret), "The agent will be able to read it."
         self.assertEqual(
             [line for line in box[1:-1] if line],
-            [self.QUESTION, path, "14 bytes", text, self.KEYS],
+            [self.QUESTION, path, "14B", text, self.KEYS],
         )
         self.assertEqual(
             {len(line) for line in lines if line}, {len(lines[-1] or box[0])}
@@ -5405,7 +5405,7 @@ class States(OwnStates, ClaudeTest):
 
         def listed():
             lines = self.states()[0].splitlines()
-            return [re.sub(r"^.* kB +claude  ", "", line) for line in lines]
+            return [re.sub(r"^.*B +claude  ", "", line) for line in lines]
 
         self.assertEqual(listed(), names)
         # Caches are something else.
@@ -5424,7 +5424,7 @@ class States(OwnStates, ClaudeTest):
         self.assertIn("nothing was deleted", error)
         # The space is only shown there.
         output = run("storage", cwd=main, env=self.environment()).stdout.decode()
-        self.assertRegex(output, rf"kB +- +{re.escape(str(main))}\n")
+        self.assertRegex(output, rf"B +- +{re.escape(str(main))}\n")
         self.assertEqual(listed(), names)
 
         self.delete("--profile", "one")
@@ -5494,7 +5494,7 @@ class States(OwnStates, ClaudeTest):
         # The files that the start creates on its way are only in the state.
         self.assertEqual(sorted(os.listdir(self.state)), ["skills"])
         listed, _ = self.states()
-        self.assertRegex(listed, r"^ *>? *\d+\.\d kB  claude")
+        self.assertRegex(listed, r"^ *>? *[\d.]+k?B  claude")
 
         # Nothing with settings can be in there.
         (content / "config.toml").write_text("")
@@ -5637,7 +5637,7 @@ class AntigravityStates(OwnStates, AntigravityTest):
         self.assertEqual(found, "x\n")
         listed = self.states()[0].splitlines()
         self.assertEqual(
-            [line.split()[2:] for line in listed],
+            [line.split()[1:] for line in listed],
             [["antigravity", ":global"], ["claude", ":global"]],
         )
         self.delete("--key", ":global")
@@ -5775,8 +5775,8 @@ class CacheTest(ProjectTest):
 
 
 def in_bytes(size):
-    number, unit = size.split()
-    return float(number) * {"kB": 1e3, "MB": 1e6, "GB": 1e9}[unit]
+    number, unit = re.fullmatch(r"([\d.]+)(\w+)", size).groups()
+    return float(number) * {"B": 1, "kB": 1e3, "MB": 1e6, "GB": 1e9}[unit]
 
 
 class CacheContent(CacheTest):
@@ -7207,7 +7207,7 @@ class CacheCommand(CacheTest):
         self.assertEqual(len(self.stored()), before - 1)
         output, stderr = self.storage("delete", "--dry-run", cwd=trees[0])
         self.assertRegex(
-            output, rf"^[0-9.]+ [kMG]B  {re.escape(str(self.main))}  caches$"
+            output, rf"^[0-9.]+[kMG]?B  {re.escape(str(self.main))}  caches$"
         )
         self.assertIn("nothing was deleted", stderr)
         _, stderr = self.storage("delete", "--only", "docker", cwd=trees[0], status=1)
@@ -7261,7 +7261,7 @@ class CacheCommand(CacheTest):
         self.assertRegex(gone, r"\[2J +caches +the folder no longer exists")
         status, lines = self.doctor()
         self.assertEqual((status, len(lines)), (0, 1), lines)
-        self.assertRegex(lines[0], "^info +storage +up to [0-9.]+ [kMG]B of folders")
+        self.assertRegex(lines[0], "^info +storage +up to [0-9.]+[kMG]?B of folders")
         # Nobody can answer the question.
         same, stderr = self.storage("cleanup", status=1)
         self.assertEqual(same, output)
@@ -8968,12 +8968,12 @@ class AgentDownload(AgentTest):
         self.server.go_on.clear()
         variables = self.variables()
         with Terminal("claude", cwd=self.project, **variables) as terminal:
-            terminal.expect("downloading Claude Code 1.0.0 (1 MB), once per version")
-            terminal.expect(" %")
+            terminal.expect("downloading Claude Code 1.0.0 (1MB), once per version")
+            terminal.expect("%")
             self.server.go_on.set()
             terminal.expect_end(0)
             self.assertIn("small 1.0.0", terminal.text())
-            self.assertNotIn(" %", terminal.text())
+            self.assertNotIn("%", terminal.text())
 
     def test_versions_that_cannot_be(self):
         for version in ("newest", "../1.0.0", "1.0", ""):
@@ -10076,9 +10076,9 @@ class Doctor(ConfigurationTest):
     def test_limits_of_a_vm(self):
         (self.home / ".claude").mkdir()
         found = self.doctor("--memory", "64M", "doctor", status=1)
-        self.expect(found["problem"], "the VM needs at least 128 MB of memory")
+        self.expect(found["problem"], "the VM needs at least 128MB of memory")
         self.assert_refused(
-            "at least 128 MB of memory", "--memory", "64M", cwd=self.main
+            "at least 128MB of memory", "--memory", "64M", cwd=self.main
         )
         folders = [self.folder(f"added/{number}") for number in range(21)]
         options = [text for folder in folders for text in ("--add-dir", folder)]
@@ -10400,7 +10400,7 @@ class Doctor(ConfigurationTest):
                     check(self.file, status=0)["ok"], [f"file: {self.file}"]
                 )
                 found = check(wrong, status=1)["problem"]
-                self.expect(found, "the mount 'a'", "128 MB", "'PATH'", "'..'")
+                self.expect(found, "the mount 'a'", "128MB", "'PATH'", "'..'")
                 self.expect(check(broken, status=1)["problem"], "at line 2")
                 missing = check(self.root / "missing", status=1)["problem"]
                 self.expect(missing, "No such file")
@@ -11042,7 +11042,7 @@ class DockerImages(CacheTest):
         shutil.rmtree(other)
         status, lines = self.doctor()
         self.assertEqual((status, len(lines)), (0, 1), lines)
-        self.assertRegex(lines[0], r"[1-9][0-9.]* MB")
+        self.assertRegex(lines[0], r"[1-9][0-9.]*MB")
         for how in "--dry-run", "--force":
             (line,) = self.storage("cleanup", how)[0].splitlines()
             gone = f"  {other}  Docker  the folder no longer exists"

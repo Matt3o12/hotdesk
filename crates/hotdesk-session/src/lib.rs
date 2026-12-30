@@ -479,7 +479,7 @@ struct Extra<'a> {
 pub fn check_memory(mib: u64) -> Result<()> {
     ensure!(
         mib >= MIN_MEMORY_MIB,
-        "the VM needs at least {MIN_MEMORY_MIB} MB of memory"
+        "the VM needs at least {MIN_MEMORY_MIB}MB of memory"
     );
     Ok(())
 }
