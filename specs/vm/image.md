@@ -30,7 +30,8 @@ to the same snapshot date as the image so versions stay consistent.
 ## Building it
 
 Nix builds the image as a normal package, pinning all Debian packages to a fixed snapshot date for reproducible
-builds. Security updates arrive when hotdesk advances the snapshot date.
+builds. Security updates arrive when hotdesk advances the snapshot date. Prepared
+[dev shells](../dev-shells/storing.md) remain usable across image updates.
 
 macOS cannot build the Linux image natively, and no public binary cache exists yet. Until one is available,
 macOS users need either a Linux remote builder or a private binary cache populated by their own builds or CI.

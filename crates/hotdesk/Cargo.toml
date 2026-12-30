@@ -46,6 +46,7 @@ hotdesk-rosetta.workspace = true
 hotdesk-rules.workspace = true
 hotdesk-running.workspace = true
 hotdesk-session.workspace = true
+hotdesk-shell-disk.workspace = true
 hotdesk-ssh.workspace = true
 hotdesk-state-files.workspace = true
 hotdesk-states.workspace = true

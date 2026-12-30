@@ -31,8 +31,8 @@ can forge the vendor's server could offer an older version, but never one that t
 Google does not sign Antigravity, so there hotdesk [only checks a
 checksum](antigravity/installing.md#no-signature).
 
-An old version of a channel is deleted soon after a newer one has replaced it. An exact version is deleted only
-once no session has used it for a while. Updating the agent from inside a
+An old channel version is deleted one day after a newer one replaces it. An exact version is deleted once no
+session has used it for 30 days. Updating the agent from inside a
 session is not possible, because the next session would not have the update.
 
 ## Nix package
@@ -52,7 +52,7 @@ is an error, which [`hotdesk doctor`](../cli/doctor.md) also reports. The VM rec
 depends on, but cannot see the rest of the host's Nix store.
 
 The first session with a new package takes a little longer, because hotdesk prepares it for VMs. Later sessions
-reuse the result. Like a download, it is deleted once it has not been used for a while.
+reuse the result. Like a download, it is deleted after 30 days without use.
 
 ## Choosing one
 

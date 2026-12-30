@@ -1,8 +1,8 @@
 # Freeing space
 
 `hotdesk cache` inspects and deletes persistent project data: caches, Docker images, and Nix builds. Prepared
-[dev shells](../dev-shells/preparing.md) and [installed agents](../agents/installing.md) are not included because
-hotdesk prunes old ones automatically.
+[dev shells](../dev-shells/storing.md) and [installed agents](../agents/installing.md) are not included because
+hotdesk [deletes old ones automatically](#automatic-cleanup).
 
 ```sh
 hotdesk cache                       # list stored data and disk usage
@@ -45,3 +45,18 @@ caches within its own repository.
 When an entire project is removed, its stored data remains until you run `hotdesk cache cleanup --force`. That
 command deletes data for every project and worktree whose folder is missing—including those on disconnected
 drives and worktrees still known to Git. Run with `--dry` first to preview what will be removed.
+
+## Automatic cleanup
+
+| Data                                                                                    | Deleted automatically                                                                                      |
+| --------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| [Dev shells](../dev-shells/storing.md#how-long-shells-are-kept), newest version of each | After 90 days without use                                                                                  |
+| Dev shells, older versions                                                              | After 7 days without use, or beyond 4 per project                                                          |
+| System images                                                                           | After 7 days without use (typically 7 days after upgrading hotdesk)                                        |
+| [Agents](../agents/installing.md#download)                                              | 1 day after a newer channel version replaces them; 30 days without use for an exact version or Nix package |
+| [Nix builds](nix.md#size)                                                               | Least recently used entries once a repository exceeds roughly 10 GB                                        |
+| Caches of a deleted worktree                                                            | At the end of a later session in the same repository                                                       |
+| Other caches and Docker images                                                          | Never                                                                                                      |
+
+hotdesk checks dev shells, system images, and agents for expiration whenever any session starts, in any
+project.

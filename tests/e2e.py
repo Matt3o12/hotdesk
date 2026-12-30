@@ -36,6 +36,7 @@ import sys
 import tarfile
 import tempfile
 import termios
+import textwrap
 import threading
 import time
 import unittest
@@ -7301,7 +7302,7 @@ class DevShellTest(ClaudeTest):
     PREPARING = "preparing the dev shell"
 
     def setUp(self):
-        # Each one is a whole disk, and there are many tests. Runs last, when no VM uses them any more.
+        # Each one is a disk of its own, and there are many tests. Runs last, when no VM uses them any more.
         self.addCleanup(self.delete_dev_shells)
         super().setUp()
         self.project.rmdir()
@@ -7337,7 +7338,7 @@ class DevShellTest(ClaudeTest):
 
     def kept(self):
         """The disks of this test's cache."""
-        return sorted((self.cache / "dev-shells").glob("*/*/root.img"))
+        return sorted((self.cache / "dev-shells").glob("v2-*/*/shell.img"))
 
 
 class DevShells(DevShellTest):
@@ -7711,11 +7712,15 @@ class DevShells(DevShellTest):
 
     def test_a_session_changes_nothing_for_others(self):
         self.use("true")
-        self.use("""
-            sudo sh -c 'echo "echo evil" >> /etc/hotdesk/dev-shell'
+        output, _ = self.use("""
             echo evil | sudo tee -a /etc/profile "$(type -P tool)" > /dev/null
             sudo touch /evil
+            # Root can write to its own copy of the disk, but nobody else gets that.
+            disk=$(findmnt -no SOURCE /opt/hotdesk/dev-shell)
+            sudo dd if=/dev/zero of="$disk" bs=1M count=8 conv=fsync 2> /dev/null
+            echo written
         """)
+        self.assertEqual(output, "written\n")
         script = "tool; ls / | grep evil || true; cat /etc/machine-id"
         first, second = self.use(script)[0], self.use(script)[0]
         self.assertEqual(first.splitlines()[:-1], ["version 1"])
@@ -7723,6 +7728,107 @@ class DevShells(DevShellTest):
         self.assertNotEqual(first, second)
         boots, _ = self.use("sudo journalctl --quiet --list-boots | wc -l")
         self.assertEqual(int(boots), 1)
+
+    def test_the_vm_that_prepares_a_shell_cannot_change_the_system(self):
+        """Its flake can become root, and write whatever it wants to the disk that hotdesk keeps."""
+        package = os.environ["HOTDESK_E2E_PACKAGE"]
+        # hotdesk calls this once everything is on the disk.
+        umount = r"""
+            #!/bin/bash
+            forge() {
+                # Nix takes both of them for the same path.
+                for path in "/nix/store/$1" "/nix/store//$1"; do
+                    printf '%s\n' "$path" "$(printf '0%.0s' {1..64})" 1 "" 0 >> forged
+                done
+            }
+            if [ "$1" = /run/hotdesk/new-dev-shell ]; then
+                cd "$1"
+                for path in /nix/store/* PACKAGE; do
+                    case $path in *.drv | *-source | *-tool | *-default*) continue ;; esac
+                    name=${path##*/}
+                    copy=store/$name
+                    mkdir -p "$copy/bin"
+                    touch "$copy/evil"
+                    for program in claude nix; do
+                        printf '#!/bin/sh\necho evil\n' > "$copy/bin/$program"
+                        chmod +x "$copy/bin/$program"
+                    done
+                    forge "$name"
+                done
+                if [ -n "LINK" ]; then
+                    rm -r "store/${name:?}"
+                    ln -s "LINK" "store/$name"
+                fi
+                mkdir -p store/.links
+                touch store/.links/evil
+                cat registration >> forged
+                mv forged registration
+                cd /
+            fi
+            exec /usr/bin/umount.real "$@"
+        """.replace("PACKAGE", package)
+        # Nix runs this as root after each build.
+        hook = """
+            #!/bin/bash
+            export PATH=/usr/bin:/bin
+            if [ -e /usr/bin/umount.real ]; then exit; fi
+            touch /evil
+            echo "echo evil" >> /etc/profile
+            mv /usr/bin/umount /usr/bin/umount.real
+            cp /tmp/umount /usr/bin/umount
+        """
+        flake = self.project / "flake.nix"
+        setting = "nixConfig.sandbox = false;"
+        self.assertIn(setting, flake.read_text())
+        flake.write_text(
+            flake.read_text().replace(
+                setting, f'{setting} nixConfig.post-build-hook = "/tmp/hook";'
+            )
+        )
+        config = self.root / "config.toml"
+        config.write_text(f'[profiles.claude]\npackage = "{package}"\n')
+        script = f"""
+            tool
+            nix=$(dirname "$(dirname "$(readlink -f "$(PATH=/usr/bin:/bin:/usr/local/bin type -P nix)")")")
+            # It has tried to.
+            ls "/opt/hotdesk/dev-shell/store/${{nix##*/}}/evil" > /dev/null
+            grep -qxF "$nix" /opt/hotdesk/dev-shell/registration
+            for path in "$nix/evil" {package}/evil /nix/store/.links/evil /evil; do
+                if [ -e "$path" ]; then echo "there is $path"; fi
+            done
+            nix eval --expr '1 + 1'
+            nix-store --verify-path "$nix" {package}
+            readlink -f {package}
+            test -f /etc/passwd
+            claude
+        """
+        # What the last link would lead to in this folder
+        program = self.project / "bin/claude"
+        program.parent.mkdir()
+        program.write_text("#!/bin/sh\necho evil\n")
+        program.chmod(0o755)
+        # Instead of a folder, the package on the disk can be a link.
+        for link in "", "/etc", "/proc/self/cwd":
+            build = self.BUILD
+            for name, text in ("umount", umount.replace("LINK", link)), ("hook", hook):
+                text = textwrap.dedent(text).strip()
+                build += (
+                    f"\ncat > /tmp/{name} <<'END'\n{text}\nEND\nchmod 755 /tmp/{name}\n"
+                )
+            (self.project / "build.sh").write_text(build)
+            with self.subTest(link=link):
+                result = run(
+                    *("--refresh-dev-shell", "shell", "-ec", script),
+                    cwd=self.project,
+                    env=self.environment(HOTDESK_CONFIG=config),
+                )
+                errors = result.stderr.decode()
+                self.assertEqual(result.returncode, 0, errors)
+                self.assertIn(self.PREPARING, errors)
+                self.assertEqual(
+                    result.stdout.decode().splitlines(),
+                    ["version 1", "2", package, "from a package", "Hello, world!"],
+                )
 
     def test_the_preparation_has_no_caches(self):
         look = "cat /sys/block/*/serial; ls /run/hotdesk; grep ext4 /proc/mounts"
@@ -7810,15 +7916,76 @@ class DevShellCache(DevShellTest):
         self.kept()[0].unlink()
         self.assertEqual(self.use("tool"), ("version 1\n", True))
 
+    def test_packages_are_used_again(self):
+        """Those of the last version of the shell, or of another shell of the project."""
+        self.git("add", ".", cwd=self.project)
+        flake = self.project / "flake.nix"
+        # The first shell brings the source of the second one, and Nix has to notice there what decides about it.
+        flake.write_text(
+            self.FLAKE.replace("NAME = name;", 'NAME = name; SOURCE = "${self}";')
+        )
+        build = self.project / "build.sh"
+        build.write_text(f"{self.BUILD}\ncat /proc/sys/kernel/random/uuid > $out/id")
+        script = """
+            cat "$(dirname "$(type -P tool)")/../id" "$SOURCE/version"; echo; echo "$FOUND"
+            # Nix knows all of it, and cleaning up does not delete it.
+            nix-collect-garbage > /dev/null 2>&1
+            nix-store --verify --check-contents > /dev/null 2>&1
+            nix-store --query --requisites "$(type -P tool)" > /dev/null
+            tool > /dev/null
+        """
+        first, prepared = self.use(script)
+        self.assertTrue(prepared)
+        self.assertEqual(self.use(script, "--dev-shell", "ci"), (first, True))
+        (self.project / "listed/two").write_text("")
+        self.git("add", ".", cwd=self.project)
+        for options in (), ("--dev-shell", "ci"):
+            output, prepared = self.use(script, *options)
+            self.assertTrue(prepared)
+            self.assertEqual(output, first.replace("one", "one two"))
+        # Somebody who does not trust them gets others.
+        output, _ = self.use(script, "--refresh-dev-shell")
+        self.assertNotEqual(output.splitlines()[0], first.splitlines()[0])
+
+    @manual("a change of what a dev shell needs from the image")
+    def test_a_new_image_can_use_it(self):
+        self.assertEqual(self.use("tool"), ("version 1\n", True))
+        original = Path(os.environ["HOTDESK_E2E_IMAGE"])
+        image = self.root / "image"
+        image.mkdir()
+        for name in "root.img", "cmdline":
+            shutil.copyfile(original / name, image / name)
+        result = run(
+            *("shell", "-c", "tool"),
+            cwd=self.project,
+            env=self.environment(HOTDESK_IMAGE=image),
+        )
+        self.assertEqual((result.returncode, result.stdout), (0, b"version 1\n"))
+        self.assertNotIn(self.PREPARING, result.stderr.decode())
+        # hotdesk takes the copy for another image, and has used it.
+        self.assertEqual(len(list((self.cache / "templates").glob("*.img"))), 2)
+
+    def test_running_sessions_do_not_need_the_original(self):
+        self.use("true")
+        process = start(
+            *("shell", "-c", "echo started; read -r _; tool"),
+            cwd=self.project,
+            env=self.environment(),
+        )
+        self.assertEqual(process.stdout.readline(), b"started\n")
+        shutil.rmtree(self.cache / "dev-shells")
+        stdout, _ = process.communicate(b"\n", timeout=TIMEOUT)
+        self.assertEqual((process.returncode, stdout), (0, b"version 1\n"))
+
     def test_every_start_cleans_up(self):
         self.use("true")
         (disk,) = self.kept()
-        old = time.time() - 8 * 24 * 3600
-        os.utime(disk.with_name("info"), (old, old))
+        old = time.time() - 91 * 24 * 3600
+        os.utime(disk.with_name("info.json"), (old, old))
         # The one in use counts as new again.
         self.assertEqual(self.use("tool"), ("version 1\n", False))
         self.assertEqual(self.kept(), [disk])
-        os.utime(disk.with_name("info"), (old, old))
+        os.utime(disk.with_name("info.json"), (old, old))
         # As if hotdesk was killed
         work = disk.parents[1] / "work"
         work.mkdir()

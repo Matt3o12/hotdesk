@@ -1,0 +1,21 @@
+[package]
+name = "hotdesk-shell-disk"
+description = "Stores prepared dev shells on disks of their own, and shows them to VMs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+hotdesk-disk.workspace = true
+hotdesk-disk-mount.workspace = true
+hotdesk-prepared.workspace = true
+hotdesk-rules.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

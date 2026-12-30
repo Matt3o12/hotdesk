@@ -32,7 +32,7 @@ elif [ -n "${BASH_VERSION-}" ]; then
   }
   # The hook must not wait for input, or write into the output of a program.
   # shellcheck disable=SC1091
-  . /etc/hotdesk/dev-shell < /dev/null >&2
+  . /opt/hotdesk/dev-shell/environment < /dev/null >&2
   unset -f exec
   # The hook may have set its own.
   if [ "$(trap -p EXIT)" = "$hotdesk_trap" ]; then trap - EXIT; fi

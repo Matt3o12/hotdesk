@@ -60,7 +60,8 @@ pinned version of nixpkgs, and the tool is discarded when the session ends.
 Languages, build tools, and test runners belong in the dev shell. Tools that require system daemons, such as
 Docker, belong in the [VM image](../vm/image.md) or an [extension](../extensions/overview.md).
 
-Before its first use, a dev shell must be [prepared](preparing.md), which can take a few minutes.
+Before its first use, a dev shell must be [prepared](preparing.md), which can take a few minutes. hotdesk then
+[stores](storing.md) the result for later sessions.
 
 ## Limits
 

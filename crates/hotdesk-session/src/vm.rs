@@ -201,44 +201,12 @@ impl Vm<'_> {
         Ok(answer)
     }
 
-    /// Shuts the VM down, so that its disk can be used again.
-    pub fn shut_down(
-        &mut self,
-        root: &Connection,
-        script: &str,
-        storing: &mut Storing,
-    ) -> Result<(), End> {
-        self.ask(root, script, storing)?;
-        let mut command = root.script("systemctl --no-block poweroff".as_ref());
-        let mut client = Client::start(silent(&mut command))?;
-        loop {
-            // It does not matter how the connection ends, only that the VM does.
-            client.exit()?;
-            if let Some(status) = self.run.vm_exit()? {
-                if status.success() {
-                    // The system could still use the disk.
-                    self.run.stop_vm_within(KILL_TIMEOUT, &mut || {
-                        storing.check();
-                        self.signals.stop().is_some()
-                    })?;
-                    return Ok(());
-                }
-                return Err(self.lost(&format!("the VM has stopped ({status})")));
-            }
-            if storing.rest().is_zero() {
-                return Err(self.lost(TOO_LONG));
-            }
-            let wake = storing.check();
-            if self.signals.wait(self.console.reader(), Some(wake))? {
-                self.console.read();
-            }
-            if self.signals.stop().is_some() {
-                return Err(End::Stopped);
-            }
-            if self.console.is_crashed() || self.console.is_restarted() {
-                return Err(self.lost("the VM has crashed while it was shutting down"));
-            }
-        }
+    /// Ends the VM, so that its disks can be used. Whatever it has not written yet is lost.
+    pub fn stop(&mut self, storing: &mut Storing) -> Result<()> {
+        self.run.stop_vm_within(KILL_TIMEOUT, &mut || {
+            storing.check();
+            self.signals.stop().is_some()
+        })
     }
 
     /// Lets the VM finish writing to folders of the host. Fails if it has not confirmed that. Returns what has something

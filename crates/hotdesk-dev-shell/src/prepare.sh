@@ -1,12 +1,13 @@
-# Runs in a VM without an agent, as the usual user. It builds a dev shell into the VM's own disk,
-# which hotdesk keeps afterwards.
+# Runs in a VM without an agent, as the usual user. It builds a dev shell and writes it to a disk that hotdesk keeps.
+# Nothing else of this VM is left afterwards.
 #
 #   $1  the flake's folder in its source, or empty
 #   $2  the name of the shell, or empty for the usual ones
 #
-# If there is a second disk, it is that of an earlier shell of the same project.
+# If there is an earlier shell of the same project, its packages are already in the store. What it has in common with this
+# one does not have to be downloaded or built again.
 #
-# /etc/hotdesk/dev-shell is the result, and /etc/profile enters it. result.json tells the host:
+# result.json tells the host:
 #
 #   shell     the name of the shell, or null if the flake has none
 #   programs  paths of the programs in it
@@ -38,14 +39,8 @@ sudo find "$stored" -depth -exec touch --no-dereference --time=atime --date=@0 {
 ### The shell
 
 # The flake can have settings for Nix, such as caches with their keys. There is nobody to ask, and they
-# only have an effect on this disk, which no other project uses.
+# only have an effect on this VM.
 options=(--no-write-lock-file --accept-flake-config)
-if [ -b /dev/vdb ]; then
-  # What the earlier shell has in common with this one does not have to be downloaded or built again.
-  sudo mkdir -p /mnt/earlier
-  sudo mount /dev/vdb /mnt/earlier
-  options+=(--extra-substituters "local?root=/mnt/earlier&trusted=true&priority=1")
-fi
 
 names=$(nix eval "${options[@]}" --json "$flake#." --apply "flake:
   if flake ? devShells.$system then builtins.attrNames flake.devShells.$system
@@ -79,10 +74,7 @@ if [ -n "$name" ]; then
     shell+="#.devShells.$system."$(jq --null-input --raw-output --arg name "$name" '"\"\($name)\"" | @uri')
   fi
   nix print-dev-env "${options[@]}" --profile "$work/profile" "$shell" > "$work/shell"
-  sudo install -m 644 "$work/shell" /etc/hotdesk/dev-shell
-  sudo install -m 644 "$input/enter" /etc/profile.d/hotdesk-dev-shell.sh
-  # Keeps it if somebody collects garbage.
-  sudo ln -sfn "$(readlink -f "$work/profile")" /nix/var/nix/gcroots/hotdesk-dev-shell
+  bash /run/hotdesk/write-dev-shell "$work/profile" "$work/shell"
 
   path=$(nix print-dev-env "${options[@]}" --json "$shell" | jq --raw-output '.variables.PATH.value // ""')
   IFS=: read -r -a folders <<< "$path"
@@ -111,12 +103,3 @@ jq --null-input --arg name "$name" \
     links: ($links | items),
     folders: ($folders | items),
   }' > "$input/result.json"
-
-### Leftovers
-
-cd /
-if [ -b /dev/vdb ]; then sudo umount /mnt/earlier; fi
-sudo rm -rf "$work" /mnt/earlier
-# The project does not belong on the disk. Its profile in the folder above has kept the source alive. This
-# fails if the shell itself refers to it, for example to a script in it.
-nix store delete "$stored" &> /dev/null || true

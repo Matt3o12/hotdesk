@@ -60,6 +60,8 @@ interfering with another agent. It is not a security barrier against a malicious
   [trusted](agents/claude/trust.md#an-exception-for-the-agent).
 - Later sessions execute artifacts stored by earlier ones, such as caches and Docker images. This usually
   stays [within one repository](storage/overview.md#who-can-change-what).
+- By changing a flake, the agent can forge packages of its dev shell, which later shells of the same project
+  [can take over](dev-shells/preparing.md#packages-from-earlier-shells) even after the flake is reverted.
 - The [network](networking/overview.md) is unrestricted. A VM can reach everything the host can reach,
   including services running on the host itself.
 

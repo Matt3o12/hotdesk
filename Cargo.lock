@@ -357,6 +357,7 @@ dependencies = [
  "hotdesk-rules",
  "hotdesk-running",
  "hotdesk-session",
+ "hotdesk-shell-disk",
  "hotdesk-ssh",
  "hotdesk-state-files",
  "hotdesk-states",
@@ -593,6 +594,7 @@ dependencies = [
  "hotdesk-config",
  "hotdesk-repository",
  "hotdesk-rules",
+ "hotdesk-shell-disk",
  "rustix",
  "serde",
  "serde_json",
@@ -882,6 +884,18 @@ version = "0.1.0"
 dependencies = [
  "hotdesk-rules",
  "hotdesk-ssh",
+ "tempfile",
+]
+
+[[package]]
+name = "hotdesk-shell-disk"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "hotdesk-disk",
+ "hotdesk-disk-mount",
+ "hotdesk-prepared",
+ "hotdesk-rules",
  "tempfile",
 ]
 

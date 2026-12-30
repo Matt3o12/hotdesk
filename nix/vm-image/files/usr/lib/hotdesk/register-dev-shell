@@ -1,0 +1,19 @@
+#!/bin/sh
+# Tells Nix about the packages on the disk with the dev shell. Their description comes from a VM that has run the
+# project's flake, so whatever it says about a package of this system does not count.
+set -eu
+last=/run/hotdesk/dev-shell-package
+
+# For each package, there is its path, a hash, its size, what has built it, the number of others that it needs, and a
+# line for each of those. Nix would also accept other ways to write a path, which could hide that it is a known one.
+awk -v last="$last" '
+  NR == FNR { known[$0]; next }
+  !left { path = $0; line = 0; left = 5 }
+  { line++; left-- }
+  line == 5 { left = $0 + 0 }
+  !(path in known) && path ~ /^\/nix\/store\/[^\/]+$/
+  END { print path > last }
+' /run/hotdesk/system-packages /opt/hotdesk/dev-shell/registration | nix-store --load-db
+
+# It needs all others. Without this, cleaning up the store would delete them.
+ln -sfn -- "$(cat "$last")" /nix/var/nix/gcroots/hotdesk-dev-shell

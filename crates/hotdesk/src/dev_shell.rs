@@ -4,18 +4,18 @@ use std::{
     ffi::OsString,
     fs, io,
     path::{Path, PathBuf},
-    time::Duration,
 };
 
 use anyhow::{Context, Result, anyhow, bail};
-use hotdesk_dev_shell::{
-    Choice, Copying, FINISH, Flake, Found, RESULT, Shell, find, many_files, unknown,
-};
+use hotdesk_dev_shell::{Choice, Copying, Flake, Found, RESULT, Shell, many_files, unknown};
 use hotdesk_notice::notice;
-use hotdesk_prepared::{Entry, Prepared, Store};
+use hotdesk_prepared::{Entry, Prepared};
 use hotdesk_rules::{Plan, Rule};
-use hotdesk_session::{Outcome, Preparation, Setup, Signals, prepare, system};
+use hotdesk_session::{Outcome, Preparation, Programs, Setup, Signals, prepare};
+use hotdesk_shell_disk::{FINISH, NEW_SERIAL, SERIAL, store};
 use rustix::fs::statvfs;
+
+use crate::settings::Settings;
 
 /// Evaluating a flake alone can need more than a session has.
 const MEMORY_MIB: u64 = 4096;
@@ -23,17 +23,14 @@ const MEMORY_MIB: u64 = 4096;
 /// With less, an error is probably a consequence of that.
 const LOW_SPACE: u64 = 1 << 30;
 
-/// Branches and worktrees can need different ones.
-const MAX_KEPT: usize = 4;
-const UNUSED: Duration = Duration::from_hours(7 * 24);
-
 pub const WITHOUT: &str = "'--dev-shell none' starts without the dev shell";
 
 pub enum DevShell {
     /// Only the system
     Plain,
     Ready {
-        disk: PathBuf,
+        disk: Programs,
+        /// Paths of its programs in the VM
         programs: Vec<String>,
     },
     /// A signal has asked hotdesk to end.
@@ -54,40 +51,43 @@ pub struct Wish<'a> {
 
 /// Deletes what is no longer needed.
 pub fn clean(cache: &Path) -> Result<()> {
-    hotdesk_prepared::clean(&store(cache), &|entries| {
-        let entries = entries.iter().enumerate();
-        entries
-            .filter(|(position, entry)| *position >= MAX_KEPT || entry.unused() > UNUSED)
-            .map(|(_, entry)| entry)
-            .collect()
-    })
+    hotdesk_shell_disk::clean(cache, &hotdesk_dev_shell::wanted)
 }
 
 /// Whether the session probably gets one. Only [`get`] knows for sure, and says what is wrong.
-pub fn is_expected(wish: &Wish, home: &Path, git: &hotdesk_repository::Git) -> bool {
-    let found = find(wish.choice, wish.project, home, git, wish.check);
+pub fn is_expected(wish: &Wish, settings: &Settings) -> bool {
+    let found = find(wish, settings);
     matches!(found, Ok(Found::Flake(_)))
 }
 
-fn store(cache: &Path) -> Store {
-    Store {
-        folder: cache.join("dev-shells"),
-        version: 1,
-        info: "info",
-        disk: "root.img",
+fn find(wish: &Wish, settings: &Settings) -> Result<Found> {
+    let Wish {
+        choice,
+        project,
+        check,
+        ..
+    } = wish;
+    hotdesk_dev_shell::find(choice, project, &settings.home, &settings.git, check)
+}
+
+/// What a session needs for this disk. The rules of the agent have to come after these, because its package covers those of
+/// the dev shell.
+pub fn rules(disk: Option<&Programs>) -> Vec<Rule> {
+    disk.map_or_else(Vec::new, |_| hotdesk_dev_shell::session_rules().into())
+}
+
+/// For a VM that shows it
+fn programs(disk: PathBuf) -> Programs {
+    Programs {
+        serial: SERIAL,
+        disk,
     }
 }
 
 /// `setup` describes the session. The VM that prepares a shell is a similar one, but gets nothing of
 /// what the session gets.
-pub fn get(
-    wish: &Wish,
-    home: &Path,
-    git: &hotdesk_repository::Git,
-    setup: &Setup,
-    signals: &Signals,
-) -> Result<DevShell> {
-    let found = find(wish.choice, wish.project, home, git, wish.check).inspect_err(|_| {
+pub fn get(wish: &Wish, settings: &Settings, setup: &Setup, signals: &Signals) -> Result<DevShell> {
+    let found = find(wish, settings).inspect_err(|_| {
         // Somebody who has asked for a shell knows how to do without.
         if *wish.choice == Choice::Project {
             notice(WITHOUT);
@@ -101,10 +101,9 @@ pub fn get(
         }
         Found::Flake(flake) => flake,
     };
-    let system = system(&setup.cache, &setup.image, &setup.tools)?;
     let prepared = Prepared::open(&store(&setup.cache), &flake.project)?;
 
-    let result = find_or_prepare(wish, &flake, &system, &prepared, setup, signals);
+    let result = find_or_prepare(wish, &flake, &prepared, &settings.mke2fs, setup, signals);
     if let Some(signal) = signals.stop() {
         // Errors are only a consequence.
         return Ok(DevShell::Stopped(signal));
@@ -112,7 +111,7 @@ pub fn get(
     let (entry, shell) = result?;
     match (shell.name, entry.disk()) {
         (Some(_), Some(disk)) => Ok(DevShell::Ready {
-            disk,
+            disk: programs(disk),
             programs: shell.programs,
         }),
         (Some(_), None) => bail!("the prepared dev shell was deleted. Please try again"),
@@ -124,14 +123,14 @@ pub fn get(
 fn find_or_prepare(
     wish: &Wish,
     flake: &Flake,
-    system: &str,
     prepared: &Prepared,
+    mke2fs: &Path,
     setup: &Setup,
     signals: &Signals,
 ) -> Result<(Entry, Shell)> {
     let stopped = || signals.stop().is_some();
     if !wish.refresh
-        && let Some(found) = fitting(prepared, flake, system, &stopped)?
+        && let Some(found) = fitting(prepared, flake, &stopped)?
     {
         return Ok(found);
     }
@@ -139,12 +138,12 @@ fn find_or_prepare(
     let lock = prepared.lock(&waiting, &stopped)?;
     // The other one may have prepared the same.
     if !wish.refresh
-        && let Some(found) = fitting(prepared, flake, system, &stopped)?
+        && let Some(found) = fitting(prepared, flake, &stopped)?
     {
         return Ok(found);
     }
     let earlier = prepared.entries()?;
-    prepare_shell(wish, flake, system, setup, &lock, &earlier, signals).with_context(|| {
+    prepare_shell(wish, flake, mke2fs, setup, &lock, &earlier, signals).with_context(|| {
         if !stopped() {
             if free_space(&setup.cache).is_ok_and(|space| space < LOW_SPACE) {
                 notice(format!(
@@ -168,11 +167,10 @@ pub fn free_space(folder: &Path) -> io::Result<u64> {
 fn fitting(
     prepared: &Prepared,
     flake: &Flake,
-    system: &str,
     stopped: &dyn Fn() -> bool,
 ) -> Result<Option<(Entry, Shell)>> {
     for entry in prepared.entries()? {
-        if let Some(shell) = flake.fits(&entry.info, system, stopped)?
+        if let Some(shell) = flake.fits(&entry.info, stopped)?
             && (shell.name.is_none() || entry.disk().is_some())
             // It may have been deleted at this moment.
             && entry.touch().is_ok()
@@ -183,16 +181,30 @@ fn fitting(
     Ok(None)
 }
 
-/// A VM like that of the session, which gets nothing that belongs to the session.
-fn preparing<'a>(session: &Setup<'a>, command: Vec<OsString>, plan: &'a Plan) -> Setup<'a> {
+/// The disk whose packages can be used again: that of the same shell, or of another one of the project, if possible the
+/// one that was used last.
+fn reusable(flake: &Flake, earlier: &[Entry]) -> Option<PathBuf> {
+    let same = earlier
+        .iter()
+        .filter(|entry| flake.is_same_shell(&entry.info));
+    same.chain(earlier).find_map(Entry::disk)
+}
+
+/// A VM like that of the session, which gets nothing that belongs to the session. `earlier` is the disk of an earlier
+/// shell.
+fn preparing<'a>(
+    session: &Setup<'a>,
+    command: Vec<OsString>,
+    plan: &'a Plan,
+    earlier: Option<PathBuf>,
+) -> Setup<'a> {
     Setup {
         newcomer: None,
-        prepared: None,
         memory_mib: session.memory_mib.max(MEMORY_MIB),
         command,
         current: PathBuf::new(),
         plan,
-        programs: Vec::new(),
+        programs: earlier.map(programs).into_iter().collect(),
         question: None,
         ports: Vec::new(),
         // The project's code runs before the session, and nobody would notice what it does there.
@@ -204,7 +216,7 @@ fn preparing<'a>(session: &Setup<'a>, command: Vec<OsString>, plan: &'a Plan) ->
 fn prepare_shell(
     wish: &Wish,
     flake: &Flake,
-    system: &str,
+    mke2fs: &Path,
     session: &Setup,
     lock: &hotdesk_prepared::Preparing,
     earlier: &[Entry],
@@ -236,21 +248,22 @@ fn prepare_shell(
         ));
     }
 
-    let plan = Plan::new([&flake.rules(copy.clone()), wish.nix].concat())?;
-    let setup = preparing(session, flake.command(), &plan);
+    // Somebody who wants a new one may not trust the old one.
+    let reused = (!wish.refresh).then(|| reusable(flake, earlier)).flatten();
+    let mut rules = [&flake.rules(copy.clone()), wish.nix].concat();
+    rules.extend(reused.as_ref().map(|_| hotdesk_shell_disk::show()));
+    let plan = Plan::new(rules)?;
+    let setup = preparing(session, flake.command(), &plan, reused);
     let saved = std::cell::Cell::new(None);
     let outcome = prepare(
         &setup,
         &Preparation {
-            // Somebody who wants a new one may not trust the old one.
-            other_disk: earlier
-                .iter()
-                .filter(|_| !wish.refresh)
-                .find_map(Entry::disk),
+            serial: NEW_SERIAL,
+            create: &|disk| hotdesk_shell_disk::create(disk, mke2fs),
             result: RESULT,
             finish: FINISH,
             keep: &|disk, result| {
-                let (info, shell) = flake.describe(&copy, result, system, &stopped)?;
+                let (info, shell) = flake.describe(&copy, result, &stopped)?;
                 if let Some(count) = many_files(&info) {
                     notice(format!(
                         "{count} files of the project decide about its dev shell, so that it is \
@@ -277,7 +290,7 @@ fn prepare_shell(
         .context("the VM has not finished preparing it")?;
     // They describe the same, and this one is newer.
     for old in earlier {
-        if flake.fits(&old.info, system, &stopped)?.is_some() {
+        if flake.fits(&old.info, &stopped)?.is_some() {
             old.delete()?;
         }
     }
@@ -317,7 +330,6 @@ mod tests {
             cache: "/cache".into(),
             kernel: "/kernel".into(),
             image: "/image".into(),
-            prepared: Some("/disk".into()),
             cpus: 1,
             nested: false,
             translator: None,
@@ -340,13 +352,14 @@ mod tests {
             }),
         };
         let plan = Plan::default();
-        let setup = preparing(&session, vec!["prepare".into()], &plan);
+        let setup = preparing(&session, vec!["prepare".into()], &plan, None);
         assert!(setup.newcomer.is_none());
         assert!(setup.caches.is_none());
         assert_eq!(setup.programs, []);
         assert_eq!(setup.ports, [] as [u16; 0]);
         assert_eq!(setup.plan.caches, []);
-        assert_eq!(setup.prepared, None);
         assert_eq!(setup.command, ["prepare"]);
+        let setup = preparing(&session, Vec::new(), &plan, Some("/earlier".into()));
+        assert_eq!(setup.programs, [programs("/earlier".into())]);
     }
 }

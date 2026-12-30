@@ -11,7 +11,8 @@ v1-HASH
   symlinks resolved. [Caches](caches/sharing.md) also include the cache key and worktree, and an agent's state
   also includes the agent.
 - **`v1`** versions both the naming scheme and the storage format together. If either changes, the version
-  number increments so hotdesk never misreads older data.
+  number increments so hotdesk never misreads older data. Each kind of data is versioned independently—for
+  example, prepared dev shells use `v2`.
 
 A repository is always identified by the path of its main worktree, so all worktrees share the same data.
 [Accepted project files](../configuration/project-files.md#how-answers-are-stored) are the one exception: each

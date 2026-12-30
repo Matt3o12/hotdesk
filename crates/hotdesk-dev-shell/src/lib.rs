@@ -12,6 +12,7 @@ mod folder;
 mod source;
 
 use std::{
+    env::consts::ARCH,
     ffi::OsString,
     fs,
     path::{Path, PathBuf},
@@ -21,20 +22,19 @@ use anyhow::{Context, Result, bail, ensure};
 use hotdesk_repository::{Commit, Git, Repository, Version, project};
 use hotdesk_rules::{Access, File, Mount, Rule};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 pub use crate::source::Copying;
-use crate::source::{Parts, Source, hex};
+use crate::source::{Parts, Source};
 pub use hotdesk_config::Choice;
 use hotdesk_config::Query;
 
 const FLAKE: &str = "flake.nix";
 
-/// Change this when the same scripts would give another result, or when `Info` changes.
-const FORMAT: u32 = 1;
-
 const PREPARE: &str = include_str!("prepare.sh");
 const ENTER: &str = include_str!("enter.sh");
+
+/// Every login shell reads this.
+const PROFILE: &str = "/etc/profile.d/hotdesk-dev-shell.sh";
 
 /// Tells the script which variables a shell can change.
 const VARIABLES: &str = "/etc/hotdesk/variables";
@@ -47,9 +47,6 @@ const INPUT: &str = "/run/hotdesk/shell";
 
 /// Where the VM leaves what [`Flake::describe`] needs.
 pub const RESULT: &str = "/run/hotdesk/shell/result.json";
-
-/// Makes the disk usable for other VMs. It runs as root once everything else is done.
-pub const FINISH: &str = include_str!("finish.sh");
 
 /// If more files than this decide about a shell, it is probably built from the whole project.
 const MANY_FILES: usize = 200;
@@ -75,12 +72,19 @@ pub struct Flake {
     /// The folder with `flake.nix`
     pub folder: PathBuf,
     source: Source,
-    /// The same folder in the source
-    inside: String,
-    /// What the user has asked for
+    wanted: Wanted,
+}
+
+/// What the user has asked for. It tells the shells of a project apart, and several versions of the same one can be
+/// prepared.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Wanted {
+    /// The one with `flake.nix`, inside the source
+    folder: String,
     name: Option<String>,
-    /// Whether a branch or a tag was named, which can move
-    can_move: bool,
+    #[serde(rename = "ref")]
+    reference: Option<String>,
+    rev: Option<String>,
 }
 
 /// The shell on a prepared disk.
@@ -107,19 +111,21 @@ struct Report {
     folders: Vec<PathBuf>,
 }
 
-/// Everything that is known about a prepared shell.
+/// Everything that is known about a prepared shell. `hotdesk-shell-disk` has a version that has to change with it.
 #[derive(Debug, Serialize, Deserialize)]
 struct Info {
-    /// The system and hotdesk's scripts
+    /// What Nix calls the system of the VM
     system: String,
-    inside: String,
-    name: Option<String>,
+    #[serde(flatten)]
+    wanted: Wanted,
     /// The commit that everything comes from, or nothing if it was the files of the user
     commit: Option<String>,
-    /// What all of this was like
-    state: String,
+    /// Where it was prepared
+    worktree: String,
     #[serde(flatten)]
     report: Report,
+    /// What the files, links and folders were like
+    state: String,
 }
 
 /// Finds the flake that the user has chosen, or that of the project. It is fine if the project has none. The
@@ -212,9 +218,12 @@ pub fn find(
         project,
         folder: place,
         source,
-        inside,
-        name,
-        can_move: query.reference.is_some() && query.rev.is_none(),
+        wanted: Wanted {
+            folder: inside,
+            name,
+            reference: query.reference,
+            rev: query.rev,
+        },
     }))
 }
 
@@ -253,22 +262,22 @@ pub fn unknown(flake: &Path) -> String {
 }
 
 impl Flake {
-    /// The shell that was prepared earlier, if everything that decides about it is still the same.
-    /// `system` stands for the system that it was prepared on. Fails soon after `stopped` returns true.
-    pub fn fits(
-        &self,
-        info: &[u8],
-        system: &str,
-        stopped: &dyn Fn() -> bool,
-    ) -> Result<Option<Shell>> {
+    /// The shell that was prepared earlier, if everything that decides about it is still the same. Fails soon after
+    /// `stopped` returns true.
+    pub fn fits(&self, info: &[u8], stopped: &dyn Fn() -> bool) -> Result<Option<Shell>> {
         let Ok(info) = serde_json::from_slice::<Info>(info) else {
             return Ok(None);
         };
-        let fits = info.system == made_with(system)
-            && info.inside == self.inside
-            && info.name == self.name
+        let fits = info.system == system()
+            && info.wanted.folder == self.wanted.folder
+            && info.wanted.name == self.wanted.name
             && self.is_same_version(&info, stopped)?;
         Ok(fits.then(|| info.report.into()))
+    }
+
+    /// Whether this describes a version of the same shell, which can have much in common with the one that is needed.
+    pub fn is_same_shell(&self, info: &[u8]) -> bool {
+        wanted(info).as_ref() == Some(&self.wanted)
     }
 
     fn is_same_version(&self, info: &Info, stopped: &dyn Fn() -> bool) -> Result<bool> {
@@ -276,10 +285,10 @@ impl Flake {
         if commit.is_some() && commit == info.commit.as_deref() {
             return Ok(true);
         }
-        // A branch can move without a change of its shell, and another one can have the same. Nothing else can stand for a commit that the user has named,
-        // and what comes from a commit does not stand for the user's files.
-        let is_comparable =
-            commit.is_some() == info.commit.is_some() && (commit.is_none() || self.can_move);
+        // A branch can move without a change of its shell, and another one can have the same. Nothing else can stand
+        // for a commit that the user has named, and what comes from a commit does not stand for the user's files.
+        let is_comparable = commit.is_some() == info.commit.is_some()
+            && (commit.is_none() || self.wanted.can_move());
         Ok(
             is_comparable
                 && info.state == self.source.state(info.report.parts(), false, stopped)?,
@@ -298,26 +307,27 @@ impl Flake {
     /// What the VM that prepares the shell receives. `copy` is a folder without links.
     pub fn rules(&self, copy: PathBuf) -> Vec<Rule> {
         let input = Path::new(INPUT);
-        vec![
+        let mut rules = vec![
             Rule::Mount(Mount {
                 source: copy,
                 target: input.join("source"),
                 access: Access::ReadOnly,
             }),
             Rule::File(File::new(input.join("prepare"), PREPARE)),
-            Rule::File(File::new(input.join("enter"), ENTER)),
             Rule::Variable("LANG".to_owned(), "C.UTF-8".into()),
-        ]
+        ];
+        rules.extend(hotdesk_shell_disk::write());
+        rules
     }
 
     /// The command that prepares the shell.
     pub fn command(&self) -> Vec<OsString> {
         let script = Path::new(INPUT).join("prepare");
-        let name = self.name.as_deref().unwrap_or_default();
+        let name = self.wanted.name.as_deref().unwrap_or_default();
         vec![
             "bash".into(),
             script.into(),
-            self.inside.as_str().into(),
+            self.wanted.folder.as_str().into(),
             name.into(),
         ]
     }
@@ -328,7 +338,6 @@ impl Flake {
         &self,
         copy: &Path,
         result: &[u8],
-        system: &str,
         stopped: &dyn Fn() -> bool,
     ) -> Result<(Vec<u8>, Shell)> {
         let report: Report =
@@ -339,10 +348,11 @@ impl Flake {
             "the dev shell depends on too many files"
         );
         let info = Info {
-            system: made_with(system),
-            inside: self.inside.clone(),
-            name: self.name.clone(),
+            system: system(),
+            wanted: self.wanted.clone(),
             commit: self.source.commit().map(str::to_owned),
+            // Only for the user
+            worktree: self.source.root().display().to_string(),
             state: self.source.at(copy).state(report.parts(), true, stopped)?,
             report,
         };
@@ -350,11 +360,32 @@ impl Flake {
     }
 }
 
+impl Wanted {
+    /// Whether a branch or a tag was named, which can move
+    fn can_move(&self) -> bool {
+        self.reference.is_some() && self.rev.is_none()
+    }
+}
+
+/// Which shell this describes. Nothing if it is damaged.
+pub fn wanted(info: &[u8]) -> Option<Wanted> {
+    let info: Info = serde_json::from_slice(info).ok()?;
+    Some(info.wanted)
+}
+
 /// How many files decide about a stored shell, if these are so many that it is prepared again after
 /// almost every change.
 pub fn many_files(info: &[u8]) -> Option<usize> {
     let info: Info = serde_json::from_slice(info).ok()?;
     Some(info.report.files.len()).filter(|count| *count > MANY_FILES)
+}
+
+/// What a session needs to use the shell on its disk with the name [`hotdesk_shell_disk::SERIAL`]
+pub fn session_rules() -> [Rule; 2] {
+    [
+        hotdesk_shell_disk::show(),
+        Rule::File(File::new(PROFILE, ENTER)),
+    ]
 }
 
 /// The command that runs another one in the dev shell. Every login shell enters it.
@@ -403,13 +434,9 @@ impl From<Report> for Shell {
     }
 }
 
-fn made_with(system: &str) -> String {
-    let mut hasher = Sha256::new();
-    for part in [&FORMAT.to_string(), system, PREPARE, ENTER, FINISH] {
-        hasher.update(part);
-        hasher.update([0]);
-    }
-    hex(&hasher.finalize())
+fn system() -> String {
+    // The VM has the same processor as the host.
+    format!("{ARCH}-linux")
 }
 
 #[cfg(test)]
@@ -493,12 +520,12 @@ mod tests {
 
     fn describe(flake: &Flake, copy: &Path) -> (Vec<u8>, Shell) {
         flake
-            .describe(copy, &result("toolchain"), "system", &|| false)
+            .describe(copy, &result("toolchain"), &|| false)
             .unwrap()
     }
 
-    fn fits(flake: &Flake, info: &[u8], system: &str) -> Option<Shell> {
-        flake.fits(info, system, &|| false).unwrap()
+    fn fits(flake: &Flake, info: &[u8]) -> Option<Shell> {
+        flake.fits(info, &|| false).unwrap()
     }
 
     fn copy(flake: &Flake, folder: &Path) {
@@ -535,7 +562,7 @@ mod tests {
             let (info, shell) = describe(&flake, &fixture.project);
             assert_eq!(shell.programs, ["/nix/store/x/bin/tool"]);
             change(&fixture.project).unwrap();
-            let found = fits(&fixture.flake(""), &info, "system");
+            let found = fits(&fixture.flake(""), &info);
             assert_eq!(found, is_same.then_some(shell), "{number}");
         }
     }
@@ -547,10 +574,10 @@ mod tests {
         let copied = fixture.project.parent().unwrap().join("copy");
         copy(&flake, &copied);
         let (info, _) = describe(&flake, &copied);
-        assert!(fits(&flake, &info, "system").is_some());
+        assert!(fits(&flake, &info).is_some());
         fs::write(fixture.project.join("sub/new"), "").unwrap();
         let (info, _) = describe(&flake, &copied);
-        assert_eq!(fits(&flake, &info, "system"), None);
+        assert_eq!(fits(&flake, &info), None);
     }
 
     #[test]
@@ -558,12 +585,14 @@ mod tests {
         let fixture = fixture();
         let flake = fixture.flake("");
         let (info, shell) = describe(&flake, &fixture.project);
-        assert_eq!(fits(&flake, &info, "system"), Some(shell));
-        assert_eq!(fits(&flake, &info, "other"), None);
-        assert_eq!(fits(&fixture.flake("ci"), &info, "system"), None);
+        assert_eq!(fits(&flake, &info), Some(shell));
+        let mut other: serde_json::Value = serde_json::from_slice(&info).unwrap();
+        other["system"] = "other-linux".into();
+        assert_eq!(fits(&flake, other.to_string().as_bytes()), None);
+        assert_eq!(fits(&fixture.flake("ci"), &info), None);
         let sub = fixture.project.join("sub").display().to_string();
-        assert_eq!(fits(&fixture.flake(&sub), &info, "system"), None);
-        assert_eq!(fits(&flake, b"{}", "system"), None);
+        assert_eq!(fits(&fixture.flake(&sub), &info), None);
+        assert_eq!(fits(&flake, b"{}"), None);
     }
 
     #[test]
@@ -573,7 +602,7 @@ mod tests {
         let outside = fixture.project.parent().unwrap().join("key");
         fs::write(&outside, "secret").unwrap();
         for path in ["../key", outside.to_str().unwrap(), "missing", ""] {
-            let result = flake.describe(&fixture.project, &result(path), "system", &|| false);
+            let result = flake.describe(&fixture.project, &result(path), &|| false);
             assert!(result.is_err(), "{path}");
         }
     }
@@ -690,7 +719,7 @@ mod integration {
             "shell": "default", "programs": [], "files": files, "links": ["link"], "folders": ["sub"],
         });
         let result = result.to_string();
-        let described = flake.describe(&copy, result.as_bytes(), "system", &|| false);
+        let described = flake.describe(&copy, result.as_bytes(), &|| false);
         described.unwrap().0
     }
 
@@ -706,7 +735,7 @@ mod integration {
         git(&project, &["tag", "v1"]);
         let fits = |choice: &str, info: &[u8]| {
             let flake = find_in(&project, choice).unwrap();
-            flake.fits(info, "system", &|| false).unwrap().is_some()
+            flake.fits(info, &|| false).unwrap().is_some()
         };
         let prepared = |choice: &str| prepare(&find_in(&project, choice).unwrap(), &["flake.nix"]);
         let rev = format!("?rev={first}");
@@ -866,7 +895,7 @@ mod integration {
         fs::write(path("shell"), shell).unwrap();
         let script = ENTER
             .replace(VARIABLES, &path("variables"))
-            .replace("/etc/hotdesk/dev-shell", &path("shell"));
+            .replace("/opt/hotdesk/dev-shell/environment", &path("shell"));
         // Notices if the script gets another path, which this test would have to replace as well.
         let lines = script.lines().filter(|line| !line.trim().starts_with('#'));
         for word in lines.flat_map(|line| line.split([' ', '"', '\'', '=', ';', '<', '>'])) {

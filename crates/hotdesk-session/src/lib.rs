@@ -1,5 +1,5 @@
 //! One session: start a VM, connect the terminal to a program in it, delete the VM. Or a VM that only
-//! prepares its own disk for later sessions.
+//! prepares a disk for later sessions.
 
 mod console;
 mod door;
@@ -91,7 +91,7 @@ const DISK_SIZE: u64 = 64 << 30;
 /// Everything a session needs to know.
 #[derive(Clone)]
 pub struct Setup<'a> {
-    /// How the session introduces itself to others. Missing for a VM that only prepares its disk.
+    /// How the session introduces itself to others. Missing for a VM that only prepares a disk.
     pub newcomer: Option<Newcomer>,
     pub backend: &'a dyn Backend,
     pub tools: Tools,
@@ -100,8 +100,6 @@ pub struct Setup<'a> {
     pub kernel: PathBuf,
     /// Folder with the system disk and the kernel command line that belongs to it.
     pub image: PathBuf,
-    /// A disk that [`prepare`] has made from the same image. Otherwise, the VM starts with the image.
-    pub prepared: Option<PathBuf>,
     pub cpus: u32,
     pub memory_mib: u64,
     /// Whether the VM can run VMs of its own.
@@ -116,11 +114,12 @@ pub struct Setup<'a> {
     pub plan: &'a Plan,
     /// Those of [`Plan::variables`] that other programs get, which the user starts later in the same VM.
     pub shared_variables: Vec<(String, OsString)>,
-    /// Disks with programs. The VM gets a clone of each, like with [`Setup::prepared`].
+    /// Disks with programs. The VM gets a clone of each, so it can neither change the original nor be disturbed if that
+    /// is deleted.
     pub programs: Vec<Programs>,
     /// Something to find out at the end.
     pub question: Option<Question<'a>>,
-    /// The ports of the VM that are available on the host from the start, each of them once. A VM that only prepares its
+    /// The ports of the VM that are available on the host from the start, each of them once. A VM that only prepares a
     /// disk has none.
     pub ports: Vec<u16>,
     /// The user can paste the files in these folders without a question. Free of links
@@ -160,16 +159,17 @@ pub struct Question<'a> {
     pub answer: &'a dyn Fn(&[u8]),
 }
 
-/// What to do with a VM that prepares its own disk.
+/// What to do with a VM that prepares a disk.
 pub struct Preparation<'a> {
-    /// A second disk for the VM. It gets a clone.
-    pub other_disk: Option<PathBuf>,
+    /// How the VM recognises the new disk, as in [`Programs::serial`]
+    pub serial: &'static str,
+    /// Creates it at this path.
+    pub create: &'a dyn Fn(&Path) -> Result<()>,
     /// The program leaves this file in the VM if it succeeds.
     pub result: &'a str,
-    /// A script for the VM's root, after the program has succeeded.
+    /// A script for the VM's root, after the program has succeeded. It has to unmount the disk.
     pub finish: &'a str,
-    /// Receives the disk after the VM has shut down, and the content of the file. The disk is deleted
-    /// if it is not moved.
+    /// Receives the disk once the VM is gone, and the content of the file. The disk is deleted if it is not moved.
     pub keep: &'a dyn Fn(&Path, &[u8]) -> Result<()>,
 }
 
@@ -220,22 +220,13 @@ impl State {
 impl Setup<'_> {
     /// How the disk for new VMs is made. It is only made when it is needed.
     fn template(&self) -> Template<'_> {
-        template(&self.cache, &self.image, &self.tools)
+        Template {
+            folder: self.cache.join("templates"),
+            image: self.image.join("root.img"),
+            size: DISK_SIZE,
+            resize2fs: &self.tools.resize2fs,
+        }
     }
-}
-
-fn template<'a>(cache: &Path, image: &Path, tools: &'a Tools) -> Template<'a> {
-    Template {
-        folder: cache.join("templates"),
-        image: image.join("root.img"),
-        size: DISK_SIZE,
-        resize2fs: &tools.resize2fs,
-    }
-}
-
-/// Stands for the system that new VMs have. A prepared disk only fits as long as this is the same.
-pub fn system(cache: &Path, image: &Path, tools: &Tools) -> Result<String> {
-    template(cache, image, tools).id()
 }
 
 /// A disk that a [`Setup`] names was deleted before the VM could start. Nothing has happened yet, so
@@ -307,7 +298,7 @@ fn summarize<'a>(lost: &'a [(usize, String)], kept: &[Kept]) -> Vec<(String, &'a
         .collect()
 }
 
-/// Runs a program that changes the VM's own disk, which is kept if this succeeds. What the program
+/// Runs a program that writes to a new disk, which is kept if this succeeds. What the program
 /// writes goes to standard error, and it gets no input.
 pub fn prepare(setup: &Setup, preparation: &Preparation, signals: &Signals) -> Result<Outcome> {
     let terminal = Terminal::save();
@@ -560,20 +551,16 @@ impl Prestart {
     ) -> Result<Vm<'a>, End> {
         let folder = self.run.path().to_owned();
         let disk = folder.join("root.img");
-        if let Some(prepared) = &setup.prepared {
-            clone_prepared(prepared, &disk)?;
-        } else {
-            setup.template().clone_to(
-                &disk,
-                &Progress {
-                    preparing: &|| notice("preparing the disk for new VMs, once per version"),
-                    waiting: &|| {
-                        notice("waiting for another hotdesk, which prepares the disk for new VMs");
-                    },
-                    stopped: &|| signals.stop().is_some(),
+        setup.template().clone_to(
+            &disk,
+            &Progress {
+                preparing: &|| notice("preparing the disk for new VMs, once per version"),
+                waiting: &|| {
+                    notice("waiting for another hotdesk, which prepares the disk for new VMs");
                 },
-            )?;
-        }
+                stopped: &|| signals.stop().is_some(),
+            },
+        )?;
         for extra in extra {
             (extra.create)(&folder.join(&extra.file))?;
         }
@@ -784,17 +771,14 @@ fn start_program(
 fn prepare_in_vm(setup: &Setup, preparation: &Preparation, signals: &Signals) -> Result<End> {
     ensure!(
         setup.plan.kept().is_empty(),
-        "a VM that prepares its disk must not see caches"
+        "a VM that prepares a disk must not see caches"
     );
-    let clone_other = |original: &PathBuf| Extra {
-        file: "other.img".to_owned(),
-        serial: None,
-        create: Box::new({
-            let original = original.clone();
-            move |target| clone_prepared(&original, target)
-        }),
-    };
-    let extra: Vec<_> = preparation.other_disk.iter().map(clone_other).collect();
+    let mut extra = extra_disks(setup, None, &[]);
+    extra.push(Extra {
+        file: "new.img".to_owned(),
+        serial: Some(preparation.serial.to_owned()),
+        create: Box::new(preparation.create),
+    });
     let prestart = Prestart::new(setup, &extra, signals)?;
     let mut environment = setup.plan.variables.clone();
     if let Ok(size) = tcgetwinsize(stderr()) {
@@ -811,7 +795,7 @@ fn prepare_in_vm(setup: &Setup, preparation: &Preparation, signals: &Signals) ->
     let login = prestart.run.path().join("connected");
     let connection = prestart.connection.clone();
     let root = prestart.root.clone();
-    let disk = prestart.run.path().join("root.img");
+    let disk = prestart.run.path().join("new.img");
     let mut ssh_command = connection.command(&program, Some(&login))?;
     ssh_command
         .stdin(Stdio::null())
@@ -833,8 +817,9 @@ fn prepare_in_vm(setup: &Setup, preparation: &Preparation, signals: &Signals) ->
     let result = match vm
         .ask(&root, &format!("cat {}", preparation.result), &mut storing)
         .and_then(|result| {
-            vm.shut_down(&root, preparation.finish, &mut storing)
-                .map(|()| result)
+            vm.ask(&root, preparation.finish, &mut storing)?;
+            vm.stop(&mut storing)?;
+            Ok(result)
         }) {
         Ok(result) => result,
         Err(end) => return Ok(end),
@@ -851,7 +836,7 @@ fn prepare_in_vm(setup: &Setup, preparation: &Preparation, signals: &Signals) ->
     }
     ensure!(
         hotdesk_disk::is_clean(&disk)?,
-        "the VM has left its disk in a bad state"
+        "the VM has left the new disk in a bad state"
     );
     (preparation.keep)(&disk, &result)?;
     Ok(End::Program(0))

@@ -3,6 +3,8 @@ Description=Tell Nix about the package that contains the agent
 # The host starts it if there is one. Programs that need the daemon meanwhile have to wait a moment.
 DefaultDependencies=no
 Before=nix-daemon.service
+# What this one says about a package counts, because it comes from the host.
+After=hotdesk-dev-shell.service
 
 [Service]
 Type=oneshot

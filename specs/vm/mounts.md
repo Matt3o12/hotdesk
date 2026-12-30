@@ -73,8 +73,8 @@ hotdesk refuses to mount folders containing the entire home directory, hotdesk's
 directories (including anything under `/tmp` on Linux). It also rejects filesystems that the platform cannot
 share safely.
 
-There is a limit of roughly 20 mounts per VM. hotdesk reserves a few for internal use, and
-[caches](../storage/caches/overview.md), [Docker storage](../storage/docker.md), and
+There is a limit of roughly 20 mounts per VM. hotdesk reserves a few for internal use, and the
+[dev shell](../dev-shells/storing.md), [caches](../storage/caches/overview.md), [Docker storage](../storage/docker.md), and
 [Nix builds](../storage/nix.md) count toward this limit (caches sharing a key count once). All other worktrees
 of the project together count as a single mount, except on a Linux host that
 [restricts mounting many worktrees](platforms.md#many-worktrees), where each one counts separately.

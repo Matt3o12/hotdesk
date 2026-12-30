@@ -24,6 +24,10 @@
 #     pasted. The program wl-paste prints the newest one, and the host deletes them.
 #   - Nix also reads /etc/nix/hotdesk.conf. With /usr/lib/hotdesk/build-done as its post-build-hook, what it builds is
 #     saved in the background in /run/hotdesk/nix-builds, see /usr/lib/hotdesk/save-builds.
+#   - Every folder in /nix/store has a mark that keeps an overlay on top of it from adding files to it. So whoever puts an
+#     overlay with other packages there cannot change those of the image.
+#   - Starting hotdesk-dev-shell.service registers the paths in the Nix store that /opt/hotdesk/dev-shell/registration
+#     describes, except for those in /run/hotdesk/system-packages. The daemon of Nix waits for it.
 #   - Starting hotdesk-package.service registers the paths in the Nix store that /opt/hotdesk/agent/registration
 #     describes. The daemon of Nix waits for it.
 #   - /etc/hotdesk/git/image has the settings for Git that programs in the image need. It only counts if the system's

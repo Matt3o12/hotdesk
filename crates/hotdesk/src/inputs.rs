@@ -164,7 +164,7 @@ impl<'a> Inputs<'a> {
     }
 
     /// Reads the rest and combines everything. `programs` are those of the dev shell, and `installed` is what
-    /// installs the agent.
+    /// installs it and the agent.
     pub fn plan(&self, programs: &[String], installed: &[Rule]) -> Result<Planned> {
         let host = self.host;
         let variables = self.variables.find(env::vars_os(), &|file, max| {

@@ -111,7 +111,7 @@ impl Template<'_> {
     }
 
     /// Stands for everything that decides about the content.
-    pub fn id(&self) -> Result<String> {
+    fn id(&self) -> Result<String> {
         let image = self
             .image
             .canonicalize()

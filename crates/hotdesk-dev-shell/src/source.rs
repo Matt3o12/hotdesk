@@ -98,6 +98,11 @@ impl Source {
         })
     }
 
+    /// The folder of the project. If there are several worktrees, it is one of them.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
     /// The hash of the commit, if there is one
     pub fn commit(&self) -> Option<&str> {
         self.commit.as_ref().map(|commit| commit.0.id.as_str())

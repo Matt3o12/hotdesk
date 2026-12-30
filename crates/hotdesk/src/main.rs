@@ -168,7 +168,7 @@ fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
         nix: &extensions::nix(config, None),
         check: &|folder| folders.usable(folder, state_folder),
     };
-    if is_agent && !dev_shell::is_expected(&wish, &settings.home, &settings.git) {
+    if is_agent && !dev_shell::is_expected(&wish, settings) {
         inputs.check_login()?;
     }
     // Until the end, nobody can delete it.
@@ -178,13 +178,14 @@ fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
             Ok(agent) => agent,
             Err(signal) => return Ok(Outcome::Stopped(signal)),
         };
-        let shell = dev_shell::get(&wish, &settings.home, &settings.git, &setup, &signals)?;
+        let shell = dev_shell::get(&wish, settings, &setup, &signals)?;
         let (disk, programs) = match shell {
             DevShell::Plain => (None, Vec::new()),
             DevShell::Ready { disk, programs } => (Some(disk), programs),
             DevShell::Stopped(signal) => return Ok(Outcome::Stopped(signal)),
         };
-        let planned = inputs.plan(&programs, &agent.rules)?;
+        let installed = [dev_shell::rules(disk.as_ref()), agent.rules].concat();
+        let planned = inputs.plan(&programs, &installed)?;
         let warnings = planned.uncertain_warnings.iter().chain(&planned.warnings);
         warnings.for_each(notice);
         check_login(&planned.login, is_agent, disk.is_some())?;
@@ -198,8 +199,7 @@ fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
         let result = hotdesk_session::run(
             &Setup {
                 newcomer: Some(newcomer.clone()),
-                prepared: disk,
-                programs: agent.programs.into_iter().collect(),
+                programs: disk.into_iter().chain(agent.programs).collect(),
                 nested,
                 translator,
                 command,
@@ -395,7 +395,6 @@ fn setup<'a>(
         cache: settings.cache.clone(),
         kernel: settings.kernel.clone(),
         image: settings.image.clone(),
-        prepared: None,
         cpus: config.cpus.value.get(),
         memory_mib: config.memory.value.mib(),
         ports: ports(config).into_keys().collect(),

@@ -85,7 +85,8 @@ EOF
 ### Programs from Nix
 
 # The daemon's socket needs its folder to exist.
-mkdir -p nix/store nix/var/nix/{daemon-socket,gcroots}
+# Nix would create .links by itself. See the end for why it has to be there.
+mkdir -p nix/store/.links nix/var/nix/{daemon-socket,gcroots}
 xargs cp -a --target-directory nix/store < "$closure/store-paths"
 NIX_REMOTE="local?root=$PWD" USER=nobody nix-store --load-db < "$closure/registration"
 # The same input should give the same image.
@@ -174,4 +175,17 @@ truncate --size "${size}M" "$out/root.img"
 id=9b1d4c1e-6a0f-4a53-8f0e-3d8a6f2b7c55
 mkfs.ext4 -q -L hotdesk -m 0 -O ^has_journal -U "$id" -E "nodiscard,hash_seed=$id" \
   -d root "$out/root.img"
+
+# A dev shell can bring other packages, which an overlay shows next to those in here. Without this mark, it would also
+# add files to folders that both have, and a dev shell could change the system.
+find root/nix/store -mindepth 1 -maxdepth 1 -type d -printf 'ea_set /nix/store/%f trusted.overlay.opaque y\n' |
+  LC_ALL=C sort > marks
+debugfs -w -f marks "$out/root.img" > debugfs.log 2>&1
+# It succeeds whatever happens.
+marked=$(sed 's/^ea_set \([^ ]*\) .*/ea_list \1/' marks | debugfs -f - "$out/root.img" 2> /dev/null |
+  grep -c '^  trusted.overlay.opaque (1) = "y"')
+if [ "$marked" != "$(wc -l < marks)" ]; then
+  cat debugfs.log >&2
+  exit 1
+fi
 printf '%s\n' "$cmdline" > "$out/cmdline"

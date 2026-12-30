@@ -1,0 +1,10 @@
+[Unit]
+Description=Tell Nix about the packages of the dev shell
+# The host starts it if there is one. Programs that need the daemon meanwhile have to wait a moment.
+DefaultDependencies=no
+Before=nix-daemon.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/hotdesk/register-dev-shell
