@@ -22,15 +22,12 @@ echo 'agent:x:1000:' >> etc/group
 echo 'agent::20000:0:99999:7:::' >> etc/shadow
 # The day of the last change would be that of the build.
 edit etc/shadow 's/^\([^:]*:[^:]*\):[0-9]*:/\1:20000:/'
-rm -f etc/{passwd,group,shadow,gshadow}-
 cp -r etc/skel home/agent
 # Buildx would invent an ID for each VM, and the build cache would get another copy of the same project each time.
 mkdir -p home/agent/.docker/buildx
 printf 0123456789abcdef > home/agent/.docker/buildx/.buildNodeID
 chown -R 1000:1000 home/agent
 chmod 700 home/agent
-# Only the host may use the empty passwords, and its sshd does not use PAM.
-edit etc/pam.d/common-auth 's/ nullok//'
 
 members=
 for i in {1..32}; do
@@ -53,9 +50,6 @@ cp --no-preserve=mode,ownership "$registry" etc/nix/registry.json
 # Debian calls it differently, because of another package.
 ln -s /usr/bin/fdfind usr/local/bin/fd
 
-# Git LFS has written it, in another order each time. See etc/hotdesk/git/image.
-rm etc/gitconfig
-
 # Terminals that Debian only knows by other names.
 for package in $terminfo; do
   cp -rL --no-preserve=mode,ownership "$package/share/terminfo/." etc/terminfo/
@@ -65,7 +59,8 @@ done
 
 # The archive of the same day as the packages in the image, so that others fit. Some of its lists
 # are meant to be replaced within days, and apt would refuse the old ones. Everything is still
-# signed.
+# signed. Only security updates are always the current ones, and apt refuses old lists of those.
+# The update of the system uses the second file alone if it can, see crates/hotdesk-update-system.
 rm -f etc/apt/sources.list
 cat > etc/apt/sources.list.d/debian.sources << EOF
 Types: deb
@@ -74,13 +69,13 @@ Suites: trixie trixie-updates
 Components: main
 Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
 Check-Valid-Until: no
-
+EOF
+cat > etc/apt/sources.list.d/security.sources << EOF
 Types: deb
-URIs: $archive/debian-security/$date
+URIs: https://deb.debian.org/debian-security
 Suites: trixie-security
 Components: main
 Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
-Check-Valid-Until: no
 EOF
 
 ### Programs from Nix
@@ -130,34 +125,10 @@ mask getty@.service
 mask serial-getty@.service
 # /tmp belongs on the disk, not in memory.
 mask tmp.mount
-# The system does not live long enough for maintenance.
-for timer in usr/lib/systemd/system/*.timer; do mask "${timer##*/}"; done
-# Generators look for things that this system does not have, and cost time.
-mkdir -p etc/systemd/system-generators
-for generator in usr/lib/systemd/system-generators/*; do
-  ln -s /dev/null "etc/systemd/system-generators/${generator##*/}"
-done
 
-# Python's package would let the kernel start compiled Python files like programs. Nobody needs that, and the
-# service that registers it would run at every start.
-rm usr/lib/binfmt.d/python3*.conf
+### What the packages have done
 
-### Docker
-
-# Debian would start it with the system. The extension [docker] starts the socket instead.
-rm "$units"/{multi-user.target.wants/{docker,containerd}.service,sockets.target.wants/docker.socket}
-# Only for people who use containerd by themselves, and 33 MB.
-rm usr/bin/{ctr,containerd-shim,containerd-shim-runc-v1}
-
-### Leftovers of the installation
-
-rm -f etc/ssh/ssh_host_* var/lib/dbus/machine-id
-rm -rf var/cache/apt/* var/cache/ldconfig/* var/lib/apt/lists/* var/log/*.log var/log/apt/*
-# An empty file means that every VM gets an ID of its own.
-: > etc/machine-id
-ln -s /etc/machine-id var/lib/dbus/machine-id
-# Without these, systemd repeats the work of a first start in every VM.
-touch etc/.updated var/.updated
+bash usr/lib/hotdesk/tidy
 
 ### Description for the host
 
@@ -190,3 +161,4 @@ if [ "$marked" != "$(wc -l < marks)" ]; then
   exit 1
 fi
 printf '%s\n' "$cmdline" > "$out/cmdline"
+printf '%s\n' "$date" > "$out/date"

@@ -1,0 +1,42 @@
+#!/bin/bash
+# Undoes what Debian's packages do when they are installed, but what a VM must not have. It runs in the folder with the
+# root of a system: when the image is built, and again after hotdesk has installed updates in it.
+set -euo pipefail
+shopt -s nullglob
+
+units=etc/systemd/system
+
+# Git LFS writes it, in another order each time. See etc/hotdesk/git/image.
+rm -f etc/gitconfig
+
+# Only the host may use the empty passwords, and its sshd does not use PAM.
+auth=$(sed 's/ nullok//' etc/pam.d/common-auth)
+printf '%s\n' "$auth" > etc/pam.d/common-auth
+
+# The system does not live long enough for maintenance.
+for timer in usr/lib/systemd/system/*.timer; do
+  ln -sfn /dev/null "$units/${timer##*/}"
+done
+# Generators look for things that this system does not have, and cost time.
+mkdir -p etc/systemd/system-generators
+for generator in usr/lib/systemd/system-generators/*; do
+  ln -sfn /dev/null "etc/systemd/system-generators/${generator##*/}"
+done
+
+# Python's package would let the kernel start compiled Python files like programs. Nobody needs that, and the
+# service that registers it would run at every start.
+rm -f usr/lib/binfmt.d/python3*.conf
+
+# Debian would start Docker with the system. The extension [docker] starts the socket instead.
+rm -f "$units"/multi-user.target.wants/{docker,containerd}.service "$units/sockets.target.wants/docker.socket"
+# Only for people who use containerd by themselves, and 33 MB.
+rm -f usr/bin/{ctr,containerd-shim,containerd-shim-runc-v1}
+
+# Keys that would be the same in all VMs, and other leftovers of the installation
+rm -f etc/ssh/ssh_host_* etc/{passwd,group,shadow,gshadow}-
+rm -rf var/cache/apt/* var/cache/ldconfig/* var/lib/apt/lists/* var/log/*.log var/log/apt/*
+# An empty file means that every VM gets an ID of its own.
+: > etc/machine-id
+ln -sfn /etc/machine-id var/lib/dbus/machine-id
+# Without these, systemd repeats the work of a first start in every VM.
+touch etc/.updated var/.updated

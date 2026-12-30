@@ -6,6 +6,7 @@
 #             and meant to be enlarged with resize2fs.
 #   cmdline   the kernel command line that belongs to it
 #   programs  the paths of all programs that are found through PATH, one per line
+#   date      the day of its packages in Debian's archive, such as 20261225T143819Z
 #
 # What the host can rely on:
 #
@@ -35,6 +36,8 @@
 #     describes. The daemon of Nix waits for it.
 #   - /etc/hotdesk/git/image has the settings for Git that programs in the image need. It only counts if the system's
 #     configuration includes it, which hotdesk writes.
+#   - /usr/lib/hotdesk/tidy has to run in the root folder of a system after packages were installed in it that should
+#     stay for other VMs. The package sources are in /etc/apt/sources.list.d: debian.sources and security.sources.
 #   - Docker does not run. Starting docker.socket is enough: the first program that connects to it starts the
 #     rest. The user agent may use it. All data is in /var/lib/docker.
 #     It can be used in another VM.

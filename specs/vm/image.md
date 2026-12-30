@@ -24,8 +24,9 @@ OS, this choice can be revisited later.
 
 ## More packages
 
-`apt` can install additional Debian packages during a session, lasting until the VM exits. Packages are pinned
-to the same snapshot date as the image so versions stay consistent.
+`apt` can install additional Debian packages during a session, lasting until the VM exits. Most come from the
+same date as the image, so their versions fit those of the system. Security updates come from Debian's normal
+servers and are always current. A browser from `apt` is therefore a recent one, even if hotdesk is not.
 
 ## Building it
 
