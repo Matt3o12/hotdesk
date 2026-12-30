@@ -4,11 +4,10 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
+use hotdesk_backend::{Platform, tool};
 use hotdesk_download::Programs;
 use hotdesk_repository::Git;
 use hotdesk_session::Tools;
-
-use crate::backend::{self, Platform};
 
 /// Where to find what hotdesk needs. The Nix package sets defaults for everything except
 /// hotdesk's own folders.
@@ -38,12 +37,8 @@ impl Settings {
         let home = home()?;
         let cache = cache(&home)?;
         let state = state(&home)?;
-        let tools = path("HOTDESK_TOOLS")?;
-        let tool = |name: &str| match &tools {
-            Some(folder) => folder.join(name),
-            // Found through PATH
-            None => Path::new(name).to_owned(),
-        };
+        let folder = path("HOTDESK_TOOLS")?;
+        let tool = |name: &str| tool(folder.as_deref(), name);
         let programs = Programs {
             curl: tool("curl"),
             zstd: tool("zstd"),
@@ -54,7 +49,7 @@ impl Settings {
             state,
             kernel: required("HOTDESK_KERNEL")?,
             image: required("HOTDESK_IMAGE")?,
-            backend: backend::new(tool),
+            backend: hotdesk_backend::new(tool),
             git: Git::new(tool("git")),
             mke2fs: tool("mke2fs"),
             claude: hotdesk_claude_release::Vendor {

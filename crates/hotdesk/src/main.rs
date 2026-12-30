@@ -1,6 +1,5 @@
 mod accept;
 mod agent;
-mod backend;
 mod caches;
 mod cli;
 mod completion;

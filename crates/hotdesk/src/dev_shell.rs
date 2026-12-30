@@ -2,18 +2,18 @@
 
 use std::{
     ffi::OsString,
-    fs, io,
+    fs,
     path::{Path, PathBuf},
 };
 
 use anyhow::{Context, Result, anyhow, bail};
 use hotdesk_dev_shell::{Choice, Copying, Flake, Found, RESULT, Shell, many_files, unknown};
+use hotdesk_disk::free_space;
 use hotdesk_notice::notice;
 use hotdesk_prepared::{Entry, Prepared};
 use hotdesk_rules::{Plan, Rule};
 use hotdesk_session::{Outcome, Preparation, Programs, Setup, Signals, prepare};
 use hotdesk_shell_disk::{FINISH, NEW_SERIAL, SERIAL, store};
-use rustix::fs::statvfs;
 
 use crate::settings::Settings;
 
@@ -155,12 +155,6 @@ fn find_or_prepare(
         }
         "cannot prepare the dev shell"
     })
-}
-
-/// In bytes, for the user
-pub fn free_space(folder: &Path) -> io::Result<u64> {
-    let stat = statvfs(folder)?;
-    Ok(stat.f_bavail * stat.f_frsize)
 }
 
 /// The result that was used last among those that fit.
@@ -313,7 +307,7 @@ mod tests {
             file: None,
         })])
         .unwrap();
-        let backend = crate::backend::new(|name| name.into());
+        let backend = hotdesk_backend::new(|name| name.into());
         let session = Setup {
             editor: None,
             newcomer: Some(hotdesk_running::Newcomer {

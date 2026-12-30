@@ -5,15 +5,14 @@
 
 use std::{
     ffi::OsString,
-    os::unix::process::CommandExt,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
-    thread,
+    process::Command,
 };
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use hotdesk_agents::Progress as Turn;
 use hotdesk_agents::{Channel as Memory, Installed, Reason};
+use hotdesk_background::run_in_background;
 use hotdesk_download::Progress;
 use hotdesk_release::{Channel, Releases, Version, Wanted};
 
@@ -200,21 +199,6 @@ pub fn from_arguments<V: Releases>(
         vendor: vendor(source.to_str()?, arguments.collect())?,
     };
     Some((installer, channel))
-}
-
-/// Starts a program that has nothing to do with the terminal, and goes on after the session.
-fn run_in_background(mut command: Command) -> Result<()> {
-    let mut child = command
-        .current_dir("/")
-        .process_group(0)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .with_context(|| format!("cannot run {}", command.get_program().display()))?;
-    // Only for a session that takes longer. Nobody waits for this thread.
-    thread::spawn(move || child.wait());
-    Ok(())
 }
 
 fn reason(wanted: &Wanted) -> Reason {

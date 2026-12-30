@@ -1,6 +1,6 @@
 //! What runs the VMs on this platform.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[cfg(target_os = "linux")]
 pub type Platform = hotdesk_cloud_hypervisor::CloudHypervisor;
@@ -10,6 +10,11 @@ pub const NAME: &str = "Cloud Hypervisor";
 pub type Platform = hotdesk_mac::Mac;
 #[cfg(target_os = "macos")]
 pub const NAME: &str = "Apple's Virtualization framework";
+
+/// A program that hotdesk runs on the host. Without the folder for them, it is found through `PATH`.
+pub fn tool(folder: Option<&Path>, name: &str) -> PathBuf {
+    folder.map_or_else(|| name.into(), |folder| folder.join(name))
+}
 
 /// Gets a function that finds a program by its name.
 #[cfg(target_os = "linux")]

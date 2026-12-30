@@ -16,7 +16,7 @@ mod overlay;
 use std::{
     fs::{self, File, FileTimes, TryLockError},
     hash::{DefaultHasher, Hash, Hasher},
-    io::{ErrorKind, Read, Write},
+    io::{self, ErrorKind, Read, Write},
     os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     process::Command,
@@ -25,6 +25,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
+use rustix::fs::statvfs;
 
 /// Templates of other versions are deleted when nobody used them for this long.
 const KEEP_UNUSED: Duration = Duration::from_hours(7 * 24);
@@ -243,6 +244,12 @@ fn enlarge(disk: &Path, resize2fs: &Path) -> Result<()> {
         String::from_utf8_lossy(&output.stderr).trim()
     );
     Ok(())
+}
+
+/// How much more fits on the volume with this folder, in bytes, for the user
+pub fn free_space(folder: &Path) -> io::Result<u64> {
+    let stat = statvfs(folder)?;
+    Ok(stat.f_bavail * stat.f_frsize)
 }
 
 /// Creates an empty disk for data, for a VM. It only uses space for what is written, and cannot grow later.

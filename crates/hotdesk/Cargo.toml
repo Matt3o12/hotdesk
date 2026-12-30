@@ -18,6 +18,7 @@ hotdesk-agent-install.workspace = true
 hotdesk-agents.workspace = true
 hotdesk-antigravity.workspace = true
 hotdesk-antigravity-release.workspace = true
+hotdesk-backend.workspace = true
 hotdesk-builds.workspace = true
 hotdesk-cache.workspace = true
 hotdesk-claude.workspace = true
@@ -26,6 +27,7 @@ hotdesk-config.workspace = true
 hotdesk-control.workspace = true
 hotdesk-dev-shell.workspace = true
 hotdesk-dialog.workspace = true
+hotdesk-disk.workspace = true
 hotdesk-docker.workspace = true
 hotdesk-download.workspace = true
 hotdesk-editor.workspace = true
@@ -61,12 +63,6 @@ rustix.workspace = true
 signal-hook.workspace = true
 similar.workspace = true
 unicode-normalization.workspace = true
-
-[target.'cfg(target_os = "linux")'.dependencies]
-hotdesk-cloud-hypervisor.workspace = true
-
-[target.'cfg(target_os = "macos")'.dependencies]
-hotdesk-mac.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

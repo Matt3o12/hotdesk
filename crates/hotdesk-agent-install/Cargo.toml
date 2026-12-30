@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 anyhow.workspace = true
 hotdesk-agents.workspace = true
+hotdesk-background.workspace = true
 hotdesk-download.workspace = true
 hotdesk-release.workspace = true
 

@@ -33,7 +33,7 @@ use hotdesk_vm::{Backend, check_devices};
 use crate::{
     accept::Described,
     agent::{self, Note},
-    backend, caches,
+    caches,
     cli::Cli,
     configuration::{ANY_HOME, Configuration, check_global, read_any_global},
     dev_shell::WITHOUT,
@@ -414,7 +414,7 @@ fn check_computer(backend: &impl Backend, report: &mut Report) -> Option<Abiliti
         report.problem("hypervisor", &error);
         return None;
     }
-    let works = format!("{} works", backend::NAME);
+    let works = format!("{} works", hotdesk_backend::NAME);
     report.add(Status::Ok, "hypervisor", works);
     let mut check = |topic, result: Result<()>| {
         if result.is_ok() {

@@ -5,10 +5,10 @@ use std::{env, path::Path, time::Duration};
 
 use hotdesk_agent_account::{Account, Address, Api};
 use hotdesk_config::BuiltIn;
+use hotdesk_disk::free_space;
 
 use super::{Report, Status};
 use crate::{
-    dev_shell::free_space,
     owners::size,
     state::{server_variables, usual_address},
 };

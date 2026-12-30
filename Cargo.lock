@@ -327,15 +327,16 @@ dependencies = [
  "hotdesk-agents",
  "hotdesk-antigravity",
  "hotdesk-antigravity-release",
+ "hotdesk-backend",
  "hotdesk-builds",
  "hotdesk-cache",
  "hotdesk-claude",
  "hotdesk-claude-release",
- "hotdesk-cloud-hypervisor",
  "hotdesk-config",
  "hotdesk-control",
  "hotdesk-dev-shell",
  "hotdesk-dialog",
+ "hotdesk-disk",
  "hotdesk-docker",
  "hotdesk-download",
  "hotdesk-editor",
@@ -344,7 +345,6 @@ dependencies = [
  "hotdesk-folders",
  "hotdesk-git",
  "hotdesk-kvm",
- "hotdesk-mac",
  "hotdesk-nix",
  "hotdesk-nix-package",
  "hotdesk-notice",
@@ -406,6 +406,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "hotdesk-agents",
+ "hotdesk-background",
  "hotdesk-download",
  "hotdesk-release",
  "tempfile",
@@ -459,6 +460,21 @@ dependencies = [
  "anyhow",
  "tar",
  "tempfile",
+]
+
+[[package]]
+name = "hotdesk-backend"
+version = "0.1.0"
+dependencies = [
+ "hotdesk-cloud-hypervisor",
+ "hotdesk-mac",
+]
+
+[[package]]
+name = "hotdesk-background"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
 ]
 
 [[package]]

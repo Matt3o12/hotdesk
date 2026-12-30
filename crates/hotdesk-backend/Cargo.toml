@@ -1,0 +1,17 @@
+[package]
+name = "hotdesk-backend"
+description = "Chooses what runs the VMs on this platform"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+hotdesk-cloud-hypervisor.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+hotdesk-mac.workspace = true
+
+[lints]
+workspace = true
