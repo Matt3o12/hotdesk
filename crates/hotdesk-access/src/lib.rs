@@ -284,14 +284,18 @@ fn access(topic: Topic, what: What, level: u64, how: impl Into<String>) -> Acces
 
 /// That of the project is nothing new for the VM.
 fn dev_shell_elsewhere(choice: Option<&str>, project: &Path) -> Option<Access> {
-    let Choice::Named {
-        folder: Some(folder),
-        name: _,
-        query,
-        ambiguous: _,
-    } = choice?.parse().ok()?
-    else {
-        return None;
+    let (folder, query) = match choice?.parse().ok()? {
+        Choice::Named {
+            folder: Some(folder),
+            name: _,
+            query,
+            ambiguous: _,
+        } => (folder, query),
+        Choice::Remote { address, name: _ } => {
+            let how = "the dev shell there is downloaded, built and used";
+            return Some(access(Topic::DevShell, What::Name(address), 0, how));
+        }
+        Choice::None | Choice::Project | Choice::Named { folder: None, .. } => return None,
     };
     // Another version can contain what is not in the folder any more. If there is a commit, only that counts.
     let version = match query {
@@ -818,6 +822,20 @@ mod tests {
             let content = format!("dev-shell = \"{shell}\"");
             assert_eq!(change("", &content), [[""; 0], [""; 0]], "{shell}");
         }
+    }
+
+    #[test]
+    fn a_dev_shell_from_a_server_is_new() {
+        let shell = |choice: &str| format!("dev-shell = \"{choice}\"");
+        let line = |address: &str| {
+            let line = format!("{address}  the dev shell there is downloaded, built and used");
+            vec![line]
+        };
+        let (one, other) = ("github:a/b", "github:a/b?ref=v1");
+        assert_eq!(change("", &shell(one)), [vec![], line(one)]);
+        assert_eq!(change(&shell(one), &shell(other)), [line(one), line(other)]);
+        let same = change(&shell(one), &shell("github:a/b#ci"));
+        assert_eq!(same, [[""; 0], [""; 0]]);
     }
 
     #[test]

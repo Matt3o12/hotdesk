@@ -66,7 +66,7 @@ pub struct Installed(Prepared);
 impl Installed {
     /// `all` is the folder for the agents of all sources.
     pub fn open(all: &Path, source: &str) -> Result<Self> {
-        Prepared::open(&store(all), Path::new(source)).map(Self)
+        Prepared::open(&store(all), &Owner::Project(source.into())).map(Self)
     }
 
     /// Fails if another hotdesk already installs something from this source, which is an update most of the time.
@@ -90,7 +90,8 @@ impl Installed {
 
     /// Whether this agent is installed. Changes nothing, not even how long it stays.
     pub fn has(all: &Path, source: &str, id: &str) -> Result<bool> {
-        let Some(installed) = Prepared::existing(&store(all), Path::new(source)) else {
+        let Some(installed) = Prepared::existing(&store(all), &Owner::Project(source.into()))
+        else {
             return Ok(false);
         };
         let mut entries = installed.entries()?.into_iter();
@@ -135,6 +136,8 @@ fn store(all: &Path) -> Store {
         version: 1,
         info: "info",
         disk: "root.img",
+        // Not used, because the source already says it
+        origin: "origin",
     }
 }
 

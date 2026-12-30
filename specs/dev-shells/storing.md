@@ -38,7 +38,8 @@ Prepared shells live under `~/.cache/hotdesk/dev-shells` on the host, with one f
 ```
 
 The outer folder is named after the storage format version and the SHA3-256 hash of the project's path: the
-main worktree for a repository, or the flake's own repository or folder for an external flake. The inner folder is named after the
+main worktree for a repository, the flake's own repository or folder for an external flake, or the
+[flake address](remote.md#where-the-commit-is-stored) for a remote flake. The inner folder is named after the
 timestamp when the shell was stored, in nanoseconds since 1970.
 
 `shell.img` is an ext4 disk image containing three entries:

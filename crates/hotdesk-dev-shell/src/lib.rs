@@ -7,8 +7,12 @@
 //! a shell without reading a file. Of these, a new file for Nix, a new `flake.lock` and new names in
 //! folders that Nix has listed are noticed too. What remains is a flake that asks whether a certain
 //! other file exists.
+//!
+//! A flake on a server is different: only the VM downloads it. It says which commit that was, and nothing changes until
+//! the user asks for a newer one, see [`Origin`].
 
 mod folder;
+mod origin;
 mod source;
 
 use std::{
@@ -23,10 +27,11 @@ use hotdesk_repository::{Commit, Git, Repository, Version, project};
 use hotdesk_rules::{Access, File, Mount, Rule};
 use serde::{Deserialize, Serialize};
 
-pub use crate::source::Copying;
 use crate::source::{Parts, Source};
+pub use crate::{origin::Origin, source::Copying};
 pub use hotdesk_config::Choice;
 use hotdesk_config::Query;
+use hotdesk_stored::Owner;
 
 const FLAKE: &str = "flake.nix";
 
@@ -59,7 +64,7 @@ pub enum Found {
     Nothing,
     /// There is a flake, but Git does not know it, so Nix would not find it.
     Unknown(PathBuf),
-    Flake(Flake),
+    Flake(Box<Flake>),
 }
 
 /// A flake with a dev shell, or maybe without one.
@@ -67,12 +72,28 @@ pub enum Found {
 pub struct Flake {
     /// Only sessions of the same project can use what was prepared for it. This is the same folder for all
     /// worktrees of a repository. An agent in one of them can already change what happens in the others
-    /// through the Git folder that they share.
-    pub project: PathBuf,
-    /// The folder with `flake.nix`
-    pub folder: PathBuf,
-    source: Source,
+    /// through the Git folder that they share. No session can change a flake on a server, so everybody with the same
+    /// address shares it.
+    pub owner: Owner,
+    /// The folder with `flake.nix`, or the address, for the user
+    pub place: String,
+    source: Place,
     wanted: Wanted,
+}
+
+#[derive(Debug)]
+enum Place {
+    Folder(Source),
+    Address(String),
+}
+
+/// What is known after a shell was prepared
+pub struct Described {
+    /// To store with the disk
+    pub info: Vec<u8>,
+    pub shell: Shell,
+    /// Only for a flake on a server
+    pub origin: Option<Origin>,
 }
 
 /// What the user has asked for. It tells the shells of a project apart, and several versions of the same one can be
@@ -109,6 +130,9 @@ struct Report {
     links: Vec<PathBuf>,
     /// The folders that it has listed
     folders: Vec<PathBuf>,
+    /// Only for a flake on a server
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    origin: Option<Origin>,
 }
 
 /// Everything that is known about a prepared shell. `hotdesk-shell-disk` has a version that has to change with it.
@@ -140,6 +164,19 @@ pub fn find(
     let (folder, name, query) = match choice {
         Choice::None => return Ok(Found::Nothing),
         Choice::Project => (None, None, Query::default()),
+        Choice::Remote { address, name } => {
+            return Ok(Found::Flake(Box::new(Flake {
+                owner: Owner::Address(address.clone()),
+                place: choice.to_string(),
+                source: Place::Address(address.clone()),
+                wanted: Wanted {
+                    folder: String::new(),
+                    name: name.clone(),
+                    reference: None,
+                    rev: None,
+                },
+            })));
+        }
         Choice::Named {
             folder,
             name,
@@ -214,17 +251,17 @@ pub fn find(
         .to_str()
         .with_context(|| format!("Nix cannot use the path {}", folder.display()))?
         .to_owned();
-    Ok(Found::Flake(Flake {
-        project,
-        folder: place,
-        source,
+    Ok(Found::Flake(Box::new(Flake {
+        owner: Owner::Project(project),
+        place: place.display().to_string(),
+        source: Place::Folder(source),
         wanted: Wanted {
             folder: inside,
             name,
             reference: query.reference,
             rev: query.rev,
         },
-    }))
+    })))
 }
 
 /// The files that belong to a flake.
@@ -262,26 +299,35 @@ pub fn unknown(flake: &Path) -> String {
 }
 
 impl Flake {
-    /// The shell that was prepared earlier, if everything that decides about it is still the same. Fails soon after
-    /// `stopped` returns true.
-    pub fn fits(&self, info: &[u8], stopped: &dyn Fn() -> bool) -> Result<Option<Shell>> {
+    /// The shell that was prepared earlier, if everything that decides about it is still the same. `origin` is what is
+    /// stored for a flake on a server. Fails soon after `stopped` returns true.
+    pub fn fits(
+        &self,
+        info: &[u8],
+        origin: Option<&Origin>,
+        stopped: &dyn Fn() -> bool,
+    ) -> Result<Option<Shell>> {
         let Ok(info) = serde_json::from_slice::<Info>(info) else {
             return Ok(None);
         };
         let fits = info.system == system()
             && info.wanted.folder == self.wanted.folder
             && info.wanted.name == self.wanted.name
-            && self.is_same_version(&info, stopped)?;
+            && match &self.source {
+                Place::Folder(source) => self.is_same_version(source, &info, stopped)?,
+                Place::Address(_) => origin.is_some() && info.report.origin.as_ref() == origin,
+            };
         Ok(fits.then(|| info.report.into()))
     }
 
     /// What was prepared from an earlier version of the same shell, for somebody who does without the current one, and
-    /// where that was. Nothing can stand for a commit that the user has named.
+    /// where that was. Nothing can stand for a commit that the user has named, or that is stored for an address.
     pub fn earlier(&self, info: &[u8]) -> Option<(Shell, String)> {
         let info: Info = serde_json::from_slice(info).ok()?;
         let is_usable = info.system == system()
             && info.wanted == self.wanted
             && self.wanted.rev.is_none()
+            && matches!(self.source, Place::Folder(_))
             // Without one, the flake may have a shell by now.
             && info.report.shell.is_some();
         is_usable.then(|| (info.report.into(), info.worktree))
@@ -292,8 +338,13 @@ impl Flake {
         wanted(info).as_ref() == Some(&self.wanted)
     }
 
-    fn is_same_version(&self, info: &Info, stopped: &dyn Fn() -> bool) -> Result<bool> {
-        let commit = self.source.commit();
+    fn is_same_version(
+        &self,
+        source: &Source,
+        info: &Info,
+        stopped: &dyn Fn() -> bool,
+    ) -> Result<bool> {
+        let commit = source.commit();
         if commit.is_some() && commit == info.commit.as_deref() {
             return Ok(true);
         }
@@ -301,39 +352,41 @@ impl Flake {
         // for a commit that the user has named, and what comes from a commit does not stand for the user's files.
         let is_comparable = commit.is_some() == info.commit.is_some()
             && (commit.is_none() || self.wanted.can_move());
-        Ok(
-            is_comparable
-                && info.state == self.source.state(info.report.parts(), false, stopped)?,
-        )
+        Ok(is_comparable && info.state == source.state(info.report.parts(), false, stopped)?)
     }
 
     /// Copies the flake to an empty folder without links on the way, from which a VM can prepare the
     /// shell. It gets nothing else of the host. Returns how many files are not in the copy, because
-    /// another one has almost the same name.
+    /// another one has almost the same name. There is nothing to copy for a flake on a server.
     pub fn copy_to(&self, folder: &Path, copying: &Copying) -> Result<usize> {
-        self.source
+        let Place::Folder(source) = &self.source else {
+            return Ok(0);
+        };
+        source
             .copy_to(folder, copying)
-            .with_context(|| format!("cannot copy the flake in {}", self.folder.display()))
+            .with_context(|| format!("cannot copy the flake in {}", self.place))
     }
 
     /// What the VM that prepares the shell receives. `copy` is a folder without links.
     pub fn rules(&self, copy: PathBuf) -> Vec<Rule> {
         let input = Path::new(INPUT);
         let mut rules = vec![
-            Rule::Mount(Mount {
-                source: copy,
-                target: input.join("source"),
-                access: Access::ReadOnly,
-            }),
             Rule::File(File::new(input.join("prepare"), PREPARE)),
             Rule::Variable("LANG".to_owned(), "C.UTF-8".into()),
         ];
+        if matches!(self.source, Place::Folder(_)) {
+            rules.push(Rule::Mount(Mount {
+                source: copy,
+                target: input.join("source"),
+                access: Access::ReadOnly,
+            }));
+        }
         rules.extend(hotdesk_shell_disk::write());
         rules
     }
 
-    /// The command that prepares the shell.
-    pub fn command(&self) -> Vec<OsString> {
+    /// The command that prepares the shell. Without an origin, a flake on a server is the newest one.
+    pub fn command(&self, origin: Option<&Origin>) -> Vec<OsString> {
         let script = Path::new(INPUT).join("prepare");
         let name = self.wanted.name.as_deref().unwrap_or_default();
         vec![
@@ -341,34 +394,68 @@ impl Flake {
             script.into(),
             self.wanted.folder.as_str().into(),
             name.into(),
+            match &self.source {
+                Place::Folder(_) => OsString::new(),
+                Place::Address(address) => origin.map_or(address.as_str(), Origin::resolved).into(),
+            },
         ]
     }
 
     /// Turns what the VM has left in [`RESULT`] into what has to be stored with the disk. The project
-    /// may have changed in the meantime, so this depends on the copy that the VM has used.
+    /// may have changed in the meantime, so this depends on the copy that the VM has used. `origin` is what
+    /// [`Flake::command`] got.
     pub fn describe(
         &self,
         copy: &Path,
+        origin: Option<&Origin>,
         result: &[u8],
         stopped: &dyn Fn() -> bool,
-    ) -> Result<(Vec<u8>, Shell)> {
-        let report: Report =
+    ) -> Result<Described> {
+        let mut report: Report =
             serde_json::from_slice(result).context("the VM has not described the dev shell")?;
         ensure!(
             report.files.len() + report.links.len() + report.folders.len() <= MAX_PARTS
                 && report.programs.len() <= MAX_PARTS,
             "the dev shell depends on too many files"
         );
+        let (commit, worktree, state) = match &self.source {
+            Place::Folder(source) => {
+                report.origin = None;
+                (
+                    source.commit().map(str::to_owned),
+                    source.root().display().to_string(),
+                    source.at(copy).state(report.parts(), true, stopped)?,
+                )
+            }
+            Place::Address(address) => {
+                let new = report.origin.as_ref();
+                let new = new.context("the VM has not said where the flake comes from")?;
+                new.check()?;
+                if let Some(origin) = origin {
+                    ensure!(
+                        new.is_same_commit(origin),
+                        "the server has sent another commit"
+                    );
+                    // The address of the same commit can be written differently.
+                    report.origin = Some(origin.clone());
+                }
+                (None, address.clone(), String::new())
+            }
+        };
         let info = Info {
             system: system(),
             wanted: self.wanted.clone(),
-            commit: self.source.commit().map(str::to_owned),
+            commit,
             // Only for the user
-            worktree: self.source.root().display().to_string(),
-            state: self.source.at(copy).state(report.parts(), true, stopped)?,
+            worktree,
+            state,
             report,
         };
-        Ok((serde_json::to_vec(&info)?, info.report.into()))
+        Ok(Described {
+            info: serde_json::to_vec(&info)?,
+            origin: info.report.origin.clone(),
+            shell: info.report.into(),
+        })
     }
 }
 
@@ -392,10 +479,11 @@ pub fn many_files(info: &[u8]) -> Option<usize> {
     Some(info.report.files.len()).filter(|count| *count > MANY_FILES)
 }
 
-/// What a session needs to use the shell on its disk with the name [`hotdesk_shell_disk::SERIAL`]
-pub fn session_rules() -> [Rule; 2] {
+/// What a session needs to use the shell on its disk with the name [`hotdesk_shell_disk::SERIAL`]. `deletion` is the
+/// command that deletes the shell.
+pub fn session_rules(deletion: &str) -> [Rule; 2] {
     [
-        hotdesk_shell_disk::show(),
+        hotdesk_shell_disk::show(deletion),
         Rule::File(File::new(PROFILE, ENTER)),
     ]
 }
@@ -511,7 +599,7 @@ mod tests {
 
         fn flake(&self, choice: &str) -> Flake {
             match self.find(choice).unwrap() {
-                Found::Flake(flake) => flake,
+                Found::Flake(flake) => *flake,
                 other => panic!("{other:?}"),
             }
         }
@@ -531,20 +619,22 @@ mod tests {
     }
 
     fn describe(flake: &Flake, copy: &Path) -> (Vec<u8>, Shell) {
-        flake
-            .describe(copy, &result("toolchain"), &|| false)
-            .unwrap()
+        let described = flake
+            .describe(copy, None, &result("toolchain"), &|| false)
+            .unwrap();
+        assert_eq!(described.origin, None);
+        (described.info, described.shell)
     }
 
     fn fits(flake: &Flake, info: &[u8]) -> Option<Shell> {
-        flake.fits(info, &|| false).unwrap()
+        flake.fits(info, None, &|| false).unwrap()
     }
 
     fn copy(flake: &Flake, folder: &Path) {
         fs::create_dir(folder).unwrap();
         let copying = Copying {
             stopped: &|| false,
-            large: &|| {},
+            large: &|_| {},
         };
         assert_eq!(flake.copy_to(folder, &copying).unwrap(), 0);
     }
@@ -614,7 +704,7 @@ mod tests {
         let outside = fixture.project.parent().unwrap().join("key");
         fs::write(&outside, "secret").unwrap();
         for path in ["../key", outside.to_str().unwrap(), "missing", ""] {
-            let result = flake.describe(&fixture.project, &result(path), &|| false);
+            let result = flake.describe(&fixture.project, None, &result(path), &|| false);
             assert!(result.is_err(), "{path}");
         }
     }
@@ -673,10 +763,59 @@ mod tests {
         fs::write(fixture.project.join(".git/HEAD"), "").unwrap();
         fs::write(fixture.project.join("sub/shells/flake.nix"), "").unwrap();
         let flake = fixture.flake("~/shells");
-        assert_eq!(flake.project, fixture.project.join("sub/shells"));
+        let project = fixture.project.join("sub/shells");
+        assert_eq!(flake.owner, Owner::Project(project));
         let copied = fixture.project.join("copy");
         copy(&flake, &copied);
         assert_eq!(fs::read_dir(copied).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_flake_on_a_server_stays_at_its_commit() {
+        let fixture = fixture();
+        let flake = fixture.flake("github:a/b?ref=v2#ci");
+        assert_eq!(flake.owner, Owner::Address("github:a/b?ref=v2".to_owned()));
+        assert_eq!(flake.place, "github:a/b?ref=v2#ci");
+        let local = result;
+        let result = |commit: &str| {
+            let origin = json!({
+                "resolved": format!("github:a/b/{commit}"),
+                "commit": commit,
+                "date": "2026-12-03T09:12:44Z",
+            });
+            let report = json!({
+                "shell": "ci", "programs": [], "files": [], "links": [], "folders": [], "origin": origin,
+            });
+            report.to_string().into_bytes()
+        };
+        let describe = |origin: Option<&Origin>, result: &[u8]| {
+            flake.describe(Path::new("/missing"), origin, result, &|| false)
+        };
+        let fits = |info: &[u8], origin: Option<&Origin>| {
+            let shell = flake.fits(info, origin, &|| false).unwrap();
+            shell.is_some()
+        };
+        let old = describe(None, &result("aa")).unwrap();
+        let new = describe(None, &result("bb")).unwrap();
+        for (one, other) in [(&old, &new), (&new, &old)] {
+            assert!(fits(&one.info, one.origin.as_ref()));
+            assert!(!fits(&one.info, other.origin.as_ref()));
+            assert!(!fits(&one.info, None));
+            assert!(flake.is_same_shell(&one.info));
+            assert_eq!(flake.earlier(&one.info), None);
+        }
+
+        let address = |origin| flake.command(origin).pop().unwrap();
+        assert_eq!(address(None), "github:a/b?ref=v2");
+        assert_eq!(address(old.origin.as_ref()), "github:a/b/aa");
+        let again = describe(old.origin.as_ref(), &result("aa")).unwrap();
+        assert_eq!(again.origin, old.origin);
+        assert!(describe(old.origin.as_ref(), &result("bb")).is_err());
+        assert!(describe(None, &local("a")).is_err());
+
+        // Nothing of the host gets into the VM.
+        let rules = flake.rules("/copy".into());
+        assert!(!rules.iter().any(|rule| matches!(rule, Rule::Mount(_))));
     }
 }
 
@@ -713,7 +852,7 @@ mod integration {
         let git = Git::new("git".into());
         let check = |folder: &Path| Ok(folder.to_owned());
         match find(&choice, project, Path::new("/home"), &git, &check)? {
-            Found::Flake(flake) => Ok(flake),
+            Found::Flake(flake) => Ok(*flake),
             other => bail!("{other:?}"),
         }
     }
@@ -724,15 +863,15 @@ mod integration {
         let copy = fs::canonicalize(folder.path()).unwrap();
         let copying = Copying {
             stopped: &|| false,
-            large: &|| {},
+            large: &|_| {},
         };
         assert_eq!(flake.copy_to(&copy, &copying).unwrap(), 0);
         let result = serde_json::json!({
             "shell": "default", "programs": [], "files": files, "links": ["link"], "folders": ["sub"],
         });
         let result = result.to_string();
-        let described = flake.describe(&copy, result.as_bytes(), &|| false);
-        described.unwrap().0
+        let described = flake.describe(&copy, None, result.as_bytes(), &|| false);
+        described.unwrap().info
     }
 
     #[test]
@@ -747,7 +886,7 @@ mod integration {
         git(&project, &["tag", "v1"]);
         let fits = |choice: &str, info: &[u8]| {
             let flake = find_in(&project, choice).unwrap();
-            flake.fits(info, &|| false).unwrap().is_some()
+            flake.fits(info, None, &|| false).unwrap().is_some()
         };
         let prepared = |choice: &str| prepare(&find_in(&project, choice).unwrap(), &["flake.nix"]);
         let rev = format!("?rev={first}");
@@ -850,7 +989,7 @@ mod integration {
             fs::create_dir(&copy).unwrap();
             let copying = Copying {
                 stopped: &|| false,
-                large: &|| {},
+                large: &|_| {},
             };
             find_in(&project, "?ref=main")
                 .and_then(|flake| flake.copy_to(&copy, &copying))

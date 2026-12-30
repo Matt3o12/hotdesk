@@ -15,6 +15,7 @@ use anyhow::Result;
 use hotdesk_disk_mount::{NEW, READ_ONLY};
 use hotdesk_prepared::{Entry, Store};
 use hotdesk_rules::{File, Rule};
+use hotdesk_ssh::quote;
 
 /// How a VM recognises the disk
 pub const SERIAL: &str = "hotdesk-dev-shell";
@@ -55,6 +56,7 @@ pub fn store(cache: &Path) -> Store {
         version: VERSION,
         info: "info.json",
         disk: "shell.img",
+        origin: "source.json",
     }
 }
 
@@ -84,11 +86,14 @@ pub fn create(target: &Path, mke2fs: &Path) -> Result<()> {
     hotdesk_disk::create(target, SIZE, mke2fs)
 }
 
-/// Shows the disk with [`SERIAL`], so that its packages are in the Nix store of the VM.
-pub fn show() -> Rule {
+/// Shows the disk with [`SERIAL`], so that its packages are in the Nix store of the VM. If it is damaged, the user reads
+/// that `deletion` is the command to get rid of it.
+pub fn show(deletion: &str) -> Rule {
     let mount = hotdesk_disk_mount::script(SERIAL, FOLDER, READ_ONLY);
     let show = include_str!("show-shell.sh");
-    Rule::Script(format!("{mount}{show}show_shell {FOLDER}\n"))
+    let deletion = quote(deletion.as_ref());
+    let deletion = deletion.to_string_lossy();
+    Rule::Script(format!("{mount}{show}show_shell {FOLDER} {deletion}\n"))
 }
 
 /// What a VM needs that has to write the disk with [`NEW_SERIAL`]
@@ -101,15 +106,37 @@ pub fn write() -> [Rule; 2] {
 }
 
 #[cfg(test)]
+mod integration {
+    use super::*;
+    use std::process::Command;
+
+    #[test]
+    fn a_damaged_shell_names_the_way_out() {
+        let Rule::Script(script) = show("delete 'a b' $HOME") else {
+            panic!("not a script")
+        };
+        // Without the mount, the folder is missing.
+        let (_, script) = script.split_once("\nshow_shell()").unwrap();
+        let script = format!("show_shell(){script}");
+        let output = Command::new("sh").args(["-c", &script]).output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        let message = String::from_utf8(output.stderr).unwrap();
+        assert!(message.ends_with(": delete 'a b' $HOME\n"), "{message}");
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use hotdesk_prepared::Prepared;
+    use hotdesk_stored::Owner;
     use std::time::SystemTime;
 
     #[test]
     fn the_newest_version_of_each_shell_stays_longer() {
         let cache = tempfile::tempdir().unwrap();
-        let prepared = Prepared::open(&store(cache.path()), Path::new("/project")).unwrap();
+        let prepared =
+            Prepared::open(&store(cache.path()), &Owner::Project("/project".into())).unwrap();
         let save = |info: &str, days: u64| {
             let lock = prepared.lock(&|| {}, &|| false).unwrap();
             let entry = lock.save(None, info.as_bytes()).unwrap();

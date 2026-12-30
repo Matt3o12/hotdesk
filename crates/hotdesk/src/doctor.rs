@@ -725,6 +725,7 @@ impl Session<'_> {
                     folder: Some(_),
                     ..
                 }
+                | Choice::Remote { .. }
         );
         if !has_project && !is_elsewhere {
             return Ok(DevShell::Unchecked);

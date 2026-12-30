@@ -1,10 +1,10 @@
 # A function for the setup script. The disk comes from a VM that has run the project's flake, so this must not change
 # anything that the system has already.
 
-# $1: the folder with the disk
+# $1: the folder with the disk. $2: the command that deletes the shell
 show_shell() {
   if [ -L "$1/store" ] || [ ! -d "$1/store" ]; then
-    echo "the stored dev shell is damaged. After 'hotdesk storage delete --only dev-shells', it is prepared from scratch" >&2
+    echo "the stored dev shell is damaged. After this command, it is prepared from scratch: $2" >&2
     return 1
   fi
   # Everything in here is from the image. hotdesk-dev-shell.service needs the names.

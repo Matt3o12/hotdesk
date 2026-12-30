@@ -623,8 +623,13 @@ impl Configuration {
     }
 
     /// The settings and their sources, as text for a terminal. Reads nothing that they name. `accepted` is about the files of
-    /// the project.
-    pub fn show(&self, accepted: Option<&str>, home: &Path) -> Result<String> {
+    /// the project, and `origin` about where the dev shell comes from.
+    pub fn show(
+        &self,
+        accepted: Option<&str>,
+        origin: Option<&str>,
+        home: &Path,
+    ) -> Result<String> {
         let Files {
             global,
             has_global,
@@ -691,6 +696,9 @@ impl Configuration {
         lines.push(format!(
             "# Updates of the VM's system: {updates} ({source})"
         ));
+        if let Some(origin) = origin {
+            lines.push(format!("# The dev shell comes from {origin}"));
+        }
         if let Some(Limits { allowed_in, ask_in }) = &self.limits {
             for (name, groups) in [("allowed-in", allowed_in), ("ask-in", ask_in)] {
                 if !groups.is_empty() {
@@ -1054,7 +1062,9 @@ mod tests {
                 origin.contains("profile 'work' ('notes = false'"),
                 "{origin}"
             );
-            let shown = configuration.show(None, Path::new("/home/me")).unwrap();
+            let shown = configuration
+                .show(None, None, Path::new("/home/me"))
+                .unwrap();
             let global = global.display();
             for line in [
                 "# Profile: work".to_owned(),
@@ -1085,7 +1095,7 @@ mod tests {
         assert_eq!(plain.config.env.active().count(), 2);
         assert_eq!(plain.left_out[0].0, "ANTHROPIC_API_KEY");
         assert_eq!(plain.left_out.len(), 1);
-        let shown = plain.show(None, Path::new("/home/me")).unwrap();
+        let shown = plain.show(None, None, Path::new("/home/me")).unwrap();
         assert!(!shown.contains("a key"), "{shown}");
         assert!(
             shown.contains("# Only with a profile: ANTHROPIC_API_KEY\n"),
@@ -1156,7 +1166,7 @@ mod tests {
             let notices = found.notices(&|_| None);
             assert!(notices[0].contains(&format!(" {told}")), "{notices:?}");
             assert!(!notices[0].contains(&format!(", {told}")), "{notices:?}");
-            let shown = found.show(None, home).unwrap();
+            let shown = found.show(None, None, home).unwrap();
             assert!(shown.contains(&left_out.join(", ")), "{shown}");
         }
     }
@@ -1575,7 +1585,7 @@ mod tests {
         fs::create_dir(&root).unwrap();
         let options = ["--memory", "3G", "--add-dir", "/b\x07:ro"];
         let shown = configuration(&root, "cpus = 3\n[mounts]\nnotes = \"/c\"", &options)
-            .show(None, Path::new("/home/me"))
+            .show(None, None, Path::new("/home/me"))
             .unwrap();
         assert!(!shown.contains(['\x1b', '\x07']), "{shown:?}");
         for line in [

@@ -13,6 +13,9 @@ dev-shell-refresh = "manual"
 | `"auto"`            | hotdesk rebuilds it before starting the session            |
 | `"manual"`          | hotdesk warns and starts the session with an earlier shell |
 
+This setting applies only to local flakes on the host. [Remote flakes](remote.md#updates) are never updated
+automatically, regardless of `dev-shell-refresh`.
+
 The default is `"auto"`. You can set it in any [configuration file](../configuration/overview.md).
 
 ## Refreshing manually
@@ -47,8 +50,11 @@ trust the previous shell, for example because an agent
 hotdesk storage delete --only dev-shells
 ```
 
-For the shell of an [external flake](overview.md), add `--project` with the folder of that flake. Running sessions are
-not affected. The next session then builds or downloads everything from scratch.
+For the shell of an [external flake](overview.md), add `--project` with the folder of that flake, and for a
+[remote flake](remote.md#who-shares-a-shell) with its address. If a session is preparing a shell of that flake at
+this moment, its shells stay and hotdesk says so. If nothing else was deleted either, the command fails, so try it
+again afterwards. Running sessions are not affected. The next session then builds or downloads everything from
+scratch.
 
 ## Using an earlier shell
 
@@ -65,7 +71,8 @@ are never mixed by name: asking for `ci` will never fall back to `agent`.
 
 Even with `"manual"`, hotdesk still prepares a shell when no usable version exists—for example, on the first
 run, if the flake had no dev shell before, or when stored shells are
-[incompatible](preparing.md#when-a-shell-is-prepared-again) with the current hotdesk version. A shell pinned to a `rev` never falls back to another version, since a commit cannot change.
+[incompatible](preparing.md#when-a-shell-is-prepared-again) with the current hotdesk version. A shell pinned to
+a `rev` never falls back to another version, since a commit cannot change.
 
 ## Limits
 

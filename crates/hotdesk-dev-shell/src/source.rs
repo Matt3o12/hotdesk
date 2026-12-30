@@ -61,8 +61,8 @@ pub struct Parts<'a> {
 /// How to copy a source.
 pub struct Copying<'a> {
     pub stopped: &'a dyn Fn() -> bool,
-    /// Called once if it is a large folder outside of Git.
-    pub large: &'a dyn Fn(),
+    /// Called once with the folder if it is a large one outside of Git.
+    pub large: &'a dyn Fn(&Path),
 }
 
 impl Source {
@@ -147,7 +147,7 @@ impl Source {
             }
             if self.files.is_none() && !is_large && (size > LARGE || count > MANY) {
                 is_large = true;
-                (copying.large)();
+                (copying.large)(&self.root);
             }
             if !copy.write(path, item).with_context(context)? {
                 left_out += 1;
@@ -503,7 +503,7 @@ mod tests {
             target,
             &Copying {
                 stopped: &|| false,
-                large: &|| {},
+                large: &|_| {},
             },
         )
     }

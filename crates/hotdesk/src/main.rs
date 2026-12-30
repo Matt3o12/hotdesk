@@ -103,7 +103,13 @@ fn start(cli: &Cli) -> Result<Outcome> {
                 },
                 |described| described.text,
             );
-            let shown = configuration.show(accepted.as_deref(), &home)?;
+            let origin = dev_shell::origin(&configuration.dev_shell, &settings::cache(&home)?);
+            let origin = origin.unwrap_or_else(|error| {
+                notice(format!("{error:#}"));
+                None
+            });
+            let origin = origin.map(|origin| origin.to_string());
+            let shown = configuration.show(accepted.as_deref(), origin.as_deref(), &home)?;
             stdout().write_all(shown.as_bytes())?;
         }
         Task::Storage(action) => storage::command(action, &Settings::from_environment()?)?,
@@ -193,7 +199,7 @@ fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
             Err(signal) => return Ok(Outcome::Stopped(signal)),
         };
         let disk = shell.disk;
-        let installed = [dev_shell::rules(disk.as_ref()), agent.rules].concat();
+        let installed = [shell.rules, agent.rules].concat();
         let planned = inputs.plan(&shell.programs, &installed)?;
         let warnings = planned.uncertain_warnings.iter().chain(&planned.warnings);
         warnings.for_each(notice);

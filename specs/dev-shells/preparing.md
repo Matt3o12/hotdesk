@@ -14,7 +14,8 @@ the shell inside a dedicated, isolated VM.
 
 That preparation VM receives only a read-only copy of the flake (Git-tracked files, the files of
 [a commit](versions.md), or the whole folder without Git) and any
-[binary caches](../extensions/nix.md#binary-caches) from the configuration. It does not receive:
+[binary caches](../extensions/nix.md#binary-caches) from the configuration. For a [remote flake](remote.md), it
+receives the address instead of a copy, and downloads the flake itself. It does not receive:
 
 - an agent or any user secrets
 - Git metadata or other project files
@@ -34,8 +35,12 @@ represent all Linux packages.
 ## Who shares a shell
 
 All worktrees of a repository share the prepared shells of its flake. Multiple projects pointing to the same
-external flake also share its shells. Two separate repositories with identical flakes do not share prepared
-shells, preventing one repository's flake from influencing another's.
+external or [remote](remote.md#who-shares-a-shell) flake also share its shells. Two separate repositories with
+identical flakes do not share prepared shells, preventing one repository's flake from influencing another's.
+
+A shell of an external or remote flake is prepared with the [binary caches](../extensions/nix.md#binary-caches) of the
+project that needs it first. Other projects then use the result, even if you never accepted those caches there. If
+you do not trust a project's caches, do not let it share a flake with other projects.
 
 A prepared shell contains nothing from the project beyond the files the shell itself references.
 
@@ -65,7 +70,8 @@ packages from another shell in the same project.
 This also means that a forged package can spread. An agent can change the flake so that it replaces a package
 while the shell is prepared, and Nix cannot tell that from the real one. Every following version of the shell
 takes the forged package over if it still needs that package, even after the flake is back to normal. So can other
-shells of the same project: a forged package from `ci` can end up in `agent`. Other projects are not affected.
+shells of the same project: a forged package from `ci` can end up in `agent`. Other projects are only affected if they
+use the same external or remote flake, because they share its shells.
 
 `--refresh-dev-shell` does not help, because it reuses packages as well. The way out is to restore the flake and
 then [delete the stored shells](refreshing.md#rebuilding-from-scratch), so that everything is built or downloaded

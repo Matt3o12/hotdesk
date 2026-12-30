@@ -58,7 +58,8 @@ A profile must be allowed in every folder the session can access:
 - **Mounted folders** and the dev shell's folder. If one of these belongs to an `ask-in` group, hotdesk allows
   it without prompting, since mounted folders are commonly used as references.
 - **Other worktrees of a mounted folder**, if their group is known (the VM can read their commits, though not
-  their working trees). Other worktrees of a dev shell folder do not count.
+  their working trees). Other worktrees of a dev shell folder do not count, nor do
+  [remote flakes](../dev-shells/remote.md), which have no host folder.
 
 Do not place a group in `ask-in` if the profile must never see its files, because a mounted folder from that
 group will be accepted without a prompt. Mount reference folders read-only so nothing from the current project

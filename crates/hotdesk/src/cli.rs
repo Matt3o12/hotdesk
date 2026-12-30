@@ -81,13 +81,14 @@ pub struct Cli {
     add_dir: Vec<OsString>,
 
     /// Dev shell for the session: NAME, FOLDER or FOLDER#NAME of a flake, or none for the plain system. A name
-    /// with a slash needs the #, as in .#a/b. After a folder, ?ref=BRANCH or ?rev=COMMIT chooses a version
+    /// with a slash needs the #, as in .#a/b. After a folder, ?ref=BRANCH or ?rev=COMMIT chooses a version. The
+    /// flake can also be on a server, as in github:owner/repo#NAME
     /// [default: that of the project, if it has one]
     #[arg(long, value_name = "SHELL", value_hint = ValueHint::DirPath)]
     pub dev_shell: Option<Choice>,
 
-    /// Prepare the dev shell again, for example if it depends on something that hotdesk cannot notice, or with
-    /// 'dev-shell-refresh = "manual"'
+    /// Prepare the dev shell again, for example if it depends on something that hotdesk cannot notice, with
+    /// 'dev-shell-refresh = "manual"', or for the newest commit of a flake on a server
     #[arg(long)]
     pub refresh_dev_shell: bool,
 
@@ -216,7 +217,7 @@ pub enum StorageAction {
 /// Which part of everything that is stored
 #[derive(Debug, Clone, PartialEq, Eq, clap::Args)]
 pub struct Part {
-    /// Only what belongs to the project with this folder, and to its worktrees
+    /// Only what belongs to the project with this folder, and to its worktrees, or to this address of a flake
     #[arg(long, value_name = "FOLDER", value_hint = ValueHint::DirPath)]
     pub project: Option<PathBuf>,
     /// Only this kind

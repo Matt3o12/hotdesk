@@ -8,6 +8,7 @@
   gitMinimal,
   gnupg,
   procps,
+  e2fsprogs,
   runCommand,
   hotdesk,
   # Python with the libraries that the tests need
@@ -80,6 +81,8 @@ writeShellApplication {
     python
     gitMinimal
     gnupg
+    # To change a copy of the image
+    e2fsprogs
   ]
   ++ lib.optional stdenv.hostPlatform.isLinux procps;
   text = ''

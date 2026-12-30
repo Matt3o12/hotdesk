@@ -43,14 +43,15 @@ hotdesk: up to 37.6 GB. 'hotdesk storage cleanup' can free up to 7.9 GB
 ```
 
 All worktrees of a repository are grouped into one project row. Dev shells from an
-[external flake](../dev-shells/overview.md) appear on their own line under that flake's folder. An agent's own host
+[external flake](../dev-shells/overview.md) appear on their own line under that flake's folder (and
+[remote flakes](../dev-shells/remote.md#who-shares-a-shell) under their address). An agent's own host
 folder—such as `~/.claude`—is not managed by hotdesk and is not listed.
 
 Shown sizes are upper bounds. On file systems that can clone files, such as that of macOS, stored files can
 share space, so deleting one may free less than shown. Space held by a running session is only
 freed once that session exits. The exception are very large states: hotdesk stops counting them after a while, so
-they can be larger than shown. [`hotdesk state`](../agents/state.md) marks them with `>`. The temporary disks of running sessions are omitted from the list because they
-are deleted automatically on exit.
+they can be larger than shown. [`hotdesk state`](../agents/state.md) marks them with `>`. The temporary disks of
+running sessions are omitted from the list because they are deleted automatically on exit.
 
 "Last used" is when a session last started with the data, or saved it.
 
@@ -132,8 +133,8 @@ With `--project`, `cleanup` checks only that project; shared caches, system imag
 If the project folder no longer exists, all of its stored data is included; otherwise, data from deleted
 worktrees and anything exceeding the age threshold are included. The exception are the project groups of deleted
 worktrees, because hotdesk does not know any more to which project they belonged. Only `cleanup` without
-`--project` finds them. If the folder does not exist and nothing is stored for it, the command fails, because
-that is probably a typo.
+`--project` finds them. If the folder no longer exists or you name the address of a remote flake, and nothing is
+stored for it, the command fails, because that is probably a typo.
 
 With `--only`, saved answers, system images, and agents are left untouched.
 

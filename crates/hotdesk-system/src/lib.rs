@@ -176,11 +176,15 @@ impl Systems {
 
     /// Creates what is missing for changes.
     pub fn open(&self) -> Result<Opened> {
-        Prepared::open(&self.store(), &self.image).map(Opened)
+        Prepared::open(&self.store(), &self.owner()).map(Opened)
     }
 
     fn existing(&self) -> Option<Prepared> {
-        Prepared::existing(&self.store(), &self.image)
+        Prepared::existing(&self.store(), &self.owner())
+    }
+
+    fn owner(&self) -> Owner {
+        Owner::Project(self.image.clone())
     }
 
     fn store(&self) -> Store {
@@ -377,7 +381,7 @@ pub fn delete(cache: &Path, unused: &[(Owner, Vec<Entry>)]) -> Result<u64> {
 
 /// The name of the system that new sessions use, unless it is that of the image
 fn current(cache: &Path, image: &Owner) -> Option<String> {
-    let prepared = Prepared::existing(&store(cache), image.project()?)?;
+    let prepared = Prepared::existing(&store(cache), image)?;
     read(&prepared).current
 }
 
@@ -398,6 +402,7 @@ fn store(cache: &Path) -> Store {
         version: 1,
         info: "info.json",
         disk: "root.img",
+        origin: "origin",
     }
 }
 

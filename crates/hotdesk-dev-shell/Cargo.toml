@@ -13,6 +13,7 @@ hotdesk-config.workspace = true
 hotdesk-repository.workspace = true
 hotdesk-rules.workspace = true
 hotdesk-shell-disk.workspace = true
+hotdesk-stored.workspace = true
 rustix.workspace = true
 serde.workspace = true
 serde_json.workspace = true

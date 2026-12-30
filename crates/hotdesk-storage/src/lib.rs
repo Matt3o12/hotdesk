@@ -33,6 +33,9 @@ pub enum Kind {
     NixBuilds,
 }
 
+/// A small file, whatever is in it
+const COMMIT_SPACE: u64 = 4096;
+
 /// Something that belongs to a project, a profile or a key. A project can have several of one kind.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Item {
@@ -50,6 +53,8 @@ pub struct Item {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Source {
     Shell(Entry),
+    /// The commit that is left of the dev shells from an address. It only goes if the user deletes it.
+    Commit,
     Cache(Saved),
 }
 
@@ -89,7 +94,7 @@ impl Item {
 
     /// Why it can go, if it can. `limit` is for how long everything stays without being used.
     pub fn reason(&self, limit: Duration) -> Option<Reason> {
-        if self.is_used {
+        if self.is_used || self.source == Source::Commit {
             return None;
         }
         match self.owner.missing() {
@@ -129,6 +134,18 @@ impl Storage<'_> {
     pub fn list(&self) -> Result<Vec<Item>> {
         let mut items = Vec::new();
         for (owner, entries) in hotdesk_prepared::all(&self.shells)? {
+            if entries.is_empty()
+                && let Some(used) = hotdesk_prepared::origin_time(&self.shells, &owner)
+            {
+                items.push(Item {
+                    owner: owner.clone(),
+                    kind: Kind::DevShells,
+                    space: COMMIT_SPACE,
+                    used,
+                    is_used: false,
+                    source: Source::Commit,
+                });
+            }
             items.extend(entries.into_iter().map(|entry| Item {
                 owner: owner.clone(),
                 kind: Kind::DevShells,
@@ -178,8 +195,7 @@ impl Storage<'_> {
     pub fn delete(&self, items: &[Item]) -> Result<Deleted> {
         let mut deleted = Deleted::default();
         for owner in owners(items, Kind::DevShells) {
-            let space = hotdesk_prepared::delete(&self.shells, owner, &|_| true)?;
-            deleted.add_shells(owner, space);
+            deleted.add_shells(owner, hotdesk_prepared::forget(&self.shells, owner)?);
         }
         let is_cached = |owner: &Owner| {
             let mut items = items.iter();
@@ -203,7 +219,7 @@ impl Storage<'_> {
         }
         let saved = items.iter().filter_map(|item| match &item.source {
             Source::Cache(saved) => Some(saved.clone()),
-            Source::Shell(_) => None,
+            Source::Shell(_) | Source::Commit => None,
         });
         deleted.space += space(&self.caches.delete_unused(&saved.collect::<Vec<_>>())?);
         deleted.space += self.images.delete(&shared.images)?;
@@ -247,6 +263,7 @@ mod tests {
         fs::{self, File},
         os::unix::fs::symlink,
         path::Path,
+        thread::sleep,
     };
     use tempfile::TempDir;
 
@@ -273,6 +290,7 @@ mod tests {
                     version: 1,
                     info: "info",
                     disk: "disk",
+                    origin: "origin",
                 },
                 caches: Caches::new(self.path("cache/caches")),
                 images: Template {
@@ -287,7 +305,9 @@ mod tests {
         }
 
         fn shell(&self, project: &Path, days: u32) -> Entry {
-            let prepared = Prepared::open(&self.storage().shells, project).unwrap();
+            let prepared =
+                Prepared::open(&self.storage().shells, &Owner::Project(project.to_owned()))
+                    .unwrap();
             let lock = prepared.lock(&|| {}, &|| false).unwrap();
             let entry = lock.save(None, b"info").unwrap();
             entry.set_used(SystemTime::now() - DAY * days).unwrap();
@@ -326,6 +346,17 @@ mod tests {
             let items = self.storage().list().unwrap().into_iter();
             items.map(|item| (item.kind, item.owner)).collect()
         }
+    }
+
+    /// Other tests start programs, which inherit every lock for a moment.
+    fn eventually(is_done: impl Fn() -> bool) {
+        for _ in 0..500 {
+            if is_done() {
+                return;
+            }
+            sleep(Duration::from_millis(10));
+        }
+        panic!("something still has a lock");
     }
 
     fn service(project: &Path, name: &str) -> Owner {
@@ -466,7 +497,7 @@ mod tests {
         host.shell(&project, 100);
         host.cache(&Owner::Project(project.clone()), 100);
         let storage = host.storage();
-        let prepared = Prepared::open(&storage.shells, &project).unwrap();
+        let prepared = Prepared::open(&storage.shells, &Owner::Project(project.clone())).unwrap();
         let _lock = prepared.lock(&|| {}, &|| false).unwrap();
         let deleted = storage.delete(&storage.list().unwrap()).unwrap();
         let owner = Owner::Project(project);
@@ -525,5 +556,34 @@ mod tests {
         File::create(host.path("cache/images/old.img")).unwrap();
         let shared = storage.unused_shared(Duration::ZERO).unwrap();
         assert_eq!(shared.images.len(), 0);
+    }
+
+    #[test]
+    fn only_the_user_deletes_the_commit_of_an_address() {
+        let host = Host::new();
+        let storage = host.storage();
+        let owner = Owner::Address("github:a/b".to_owned());
+        let prepared = Prepared::open(&storage.shells, &owner).unwrap();
+        let lock = prepared.lock(&|| {}, &|| false).unwrap();
+        lock.set_origin(b"commit").unwrap();
+        let entry = lock.save(None, b"info").unwrap();
+        entry.set_used(SystemTime::now() - DAY * 100).unwrap();
+        drop(lock);
+
+        let stale = host.stale(LIMIT).into_iter().map(|(item, _)| item);
+        let stale: Vec<_> = stale.collect();
+        assert_eq!(stale.len(), 1);
+        eventually(|| {
+            storage.delete_unused(&stale, &Shared::default()).unwrap();
+            host.stale(Duration::ZERO).is_empty()
+        });
+        assert_eq!(host.left(), [(Kind::DevShells, owner)]);
+        assert_eq!(prepared.origin().unwrap().unwrap(), b"commit");
+
+        eventually(|| {
+            storage.delete(&storage.list().unwrap()).unwrap();
+            host.left().is_empty()
+        });
+        assert_eq!(prepared.origin().unwrap(), None);
     }
 }

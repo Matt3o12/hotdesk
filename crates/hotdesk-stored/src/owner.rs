@@ -19,6 +19,7 @@ const WORKTREE: &str = "worktree";
 /// Exists if new worktrees start with a copy
 const COPIED: &str = "copied";
 const SERVICE: &str = "service";
+const ADDRESS: &str = "address";
 
 /// All sessions with the same one share it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -38,13 +39,15 @@ pub enum Owner {
     },
     /// What a service has stored in the VMs of a project, for all of its worktrees
     Service { project: PathBuf, name: String },
+    /// All projects with a dev shell from this address
+    Address(String),
 }
 
 impl Owner {
     /// Nothing if several projects can share it.
     pub fn project(&self) -> Option<&Path> {
         match self {
-            Self::Key(_) | Self::Profile(_) => None,
+            Self::Key(_) | Self::Profile(_) | Self::Address(_) => None,
             Self::Project(project)
             | Self::Worktree { project, .. }
             | Self::Service { project, .. } => Some(project),
@@ -61,9 +64,10 @@ impl Owner {
         name_in(version, &self.text())
     }
 
-    /// Different for each owner. That of a project is its path.
+    /// Different for each owner. That of a project is its path, and that of an address the address.
     pub fn text(&self) -> Vec<u8> {
-        // No path contains a zero, so none of these can be the same as another.
+        // No path contains a zero, and no address starts like the path of a project, so none of these can be the same as
+        // another.
         match self {
             Self::Key(key) => [b"\0key\0", key.as_bytes()].concat(),
             Self::Profile(name) => [b"\0profile\0", name.as_bytes()].concat(),
@@ -90,6 +94,7 @@ impl Owner {
                 name.as_bytes(),
             ]
             .concat(),
+            Self::Address(address) => address.as_bytes().to_vec(),
         }
     }
 
@@ -101,6 +106,7 @@ impl Owner {
             Self::Project(project) => {
                 fs::write(folder.join(PROJECT), project.as_os_str().as_bytes())?;
             }
+            Self::Address(address) => fs::write(folder.join(ADDRESS), address)?,
             Self::Worktree {
                 project,
                 folder: worktree,
@@ -131,6 +137,9 @@ impl Owner {
         }
         if let Some(name) = text(PROFILE)? {
             return Ok(name.ok().map(Self::Profile));
+        }
+        if let Some(address) = text(ADDRESS)? {
+            return Ok(address.ok().map(Self::Address));
         }
         let path = |content| PathBuf::from(OsString::from_vec(content));
         let Some(project) = content(PROJECT)?.map(path) else {
@@ -195,6 +204,7 @@ mod tests {
             worktree("/b", "/a", false),
             service("/a", "/b"),
             service("/a", "b"),
+            Owner::Address("github:a/b".into()),
         ];
         for (position, owner) in owners.iter().enumerate() {
             let folder = tempfile::tempdir().unwrap();
@@ -214,7 +224,7 @@ mod tests {
         Owner::Project("/a".into()).write(folder.path()).unwrap();
         assert_eq!(Owner::read(&path(PROJECT)).unwrap(), None);
         // Fails for every user, also for root
-        for name in [WORKTREE, SERVICE, PROFILE, KEY] {
+        for name in [WORKTREE, SERVICE, PROFILE, KEY, ADDRESS] {
             symlink(name, path(name)).unwrap();
             assert!(Owner::read(folder.path()).is_err(), "{name}");
             fs::remove_file(path(name)).unwrap();

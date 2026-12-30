@@ -9,7 +9,8 @@ v1-HASH
 
 - **`HASH`** is the SHA3-256 hash of what the data belongs to. For a project, that is its full path with
   symlinks resolved. [Caches](caches/sharing.md) also include the cache key and worktree, and an agent's state
-  also includes the agent.
+  also includes the agent. For a [remote flake's](../dev-shells/remote.md#where-the-commit-is-stored) dev
+  shells, it is the flake address.
 - **`v1`** versions both the naming scheme and the storage format together. If either changes, the version
   number increments so hotdesk never misreads older data. Each kind of data is versioned independently—for
   example, prepared dev shells use `v2`.

@@ -8268,6 +8268,121 @@ class DevShellCache(WithUpdates, DevShellTest):
         self.assertIn(self.PREPARING, errors)
         self.assertEqual(self.use("tool", **manual), ("version 2\n", False))
 
+    def serve(self, folder):
+        """Serves a folder on the host. Returns the server, its address, and an image in which Nix can reach it.
+
+        The VM that prepares a shell gets nothing from its user, so only the image can tell it to use the proxy without
+        encryption. The host takes this address for itself, and no program in the VM leaves the proxy out for it.
+        """
+        image = self.root / "image"
+        image.mkdir()
+        original = Path(os.environ["HOTDESK_E2E_IMAGE"])
+        for name in "root.img", "cmdline":
+            shutil.copyfile(original / name, image / name)
+
+        def change(command):
+            subprocess.run(
+                ["debugfs", "-w", "-R", command, image / "root.img"],
+                # It could not read the path of this folder in a command.
+                cwd=self.root,
+                check=True,
+                capture_output=True,
+            )
+
+        path, copy = "/etc/hotdesk/sshd_config", self.root / "sshd_config"
+        change(f"dump {path} {copy.name}")
+        text = copy.read_text()
+        proxy = "SetEnv http_proxy=socks5h://127.0.0.1:1080 "
+        self.assertEqual(text.count("\nSetEnv "), 1)
+        copy.write_text(text.replace("\nSetEnv ", f"\n{proxy}"))
+        change(f"rm {path}")
+        change(f"write {copy.name} {path}")
+        server = VendorServer(folder)
+        self.addCleanup(server.stop)
+        return server, f"http://0.0.0.0:{server.server_port}", image
+
+    def test_a_flake_on_a_server(self):
+        def publish(version):
+            (self.project / "version").write_text(version)
+            self.git("add", ".", cwd=self.project)
+            self.git("commit", "-qm", version, cwd=self.project)
+            self.git("push", "-q", site / "shells.git", "main", cwd=self.project)
+            self.git("update-server-info", cwd=site / "shells.git")
+            return self.git("rev-parse", "HEAD", cwd=self.project)[:12]
+
+        def command(*arguments, status=0):
+            result = run(
+                *arguments, cwd=other, env=self.environment(HOTDESK_IMAGE=image)
+            )
+            errors = " ".join(result.stderr.decode().split())
+            self.assertEqual(result.returncode, status, errors)
+            return result.stdout.decode(), errors
+
+        def use(script, *options):
+            return self.use(script, *options, cwd=third, HOTDESK_IMAGE=image)
+
+        def tool(*options, status=0):
+            return command(*shell, *options, "shell", "-c", "tool", status=status)
+
+        site = self.folder("site")
+        self.git("init", "-q", "--bare", "-b", "main", "shells.git", cwd=site)
+        first = publish("1")
+        server, url, image = self.serve(site)
+        address = f"git+{url}/shells.git"
+        shell = ("--dev-shell", f"{address}#ci")
+        other, third = self.folder("other"), self.folder("third")
+
+        output, errors = tool()
+        self.assertEqual(output, "version 1\n")
+        self.assertIn(f"the dev shell {address}#ci comes from commit {first} (", errors)
+        # Nothing changes until the user wants it. All projects share it.
+        second = publish("2")
+        server.asked.clear()
+        self.assertEqual(tool(), ("version 1\n", ""))
+        self.assertEqual(use("tool", *shell), ("version 1\n", False))
+        self.assertEqual(server.asked, [])
+        self.assertIn(f"from commit {first} (", command(*shell, "config")[0])
+        # Also if it is prepared again, or if it is another shell
+        for disk in self.kept():
+            shutil.rmtree(disk.parent)
+        output, errors = tool()
+        self.assertEqual(output, "version 1\n")
+        self.assertIn(f"still comes from commit {first} (", errors)
+        script = 'echo "$NAME $(tool)"'
+        output = use(script, "--dev-shell", address)
+        self.assertEqual(output, ("default version 1\n", True))
+
+        output, errors = tool("--refresh-dev-shell")
+        self.assertEqual(output, "version 2\n")
+        self.assertIn(f"now comes from commit {second} (", errors)
+        self.assertIn(f"Before, it was commit {first} (", errors)
+        self.assertEqual(tool(), ("version 2\n", ""))
+
+        third_version = publish("3")
+        self.assertIn(f" {address}\n", command("storage")[0])
+        delete = ("storage", "delete", "--project", address)
+        self.assertIn(address, command(*delete, "--dry-run")[0])
+        self.assertEqual(tool(), ("version 2\n", ""))
+        command(*delete)
+        self.assertNotIn(address, command("storage")[0])
+        output, errors = tool()
+        self.assertEqual(output, "version 3\n")
+        self.assertIn(f"comes from commit {third_version} (", errors)
+
+        # What is not in Git has no commit.
+        archive = ("archive", "--prefix=a/", "-o", site / "a.tar.gz", "HEAD")
+        self.git(*archive, cwd=self.project)
+        archive = ("--dev-shell", f"{url}/a.tar.gz")
+        self.assertEqual(use("tool", *archive), ("version 3\n", True))
+        self.assertEqual(use("tool", *archive), ("version 3\n", False))
+        shown = command(*archive, "config")[0]
+        self.assertIn("# The dev shell comes from the content sha256-", shown)
+
+        # An update that fails changes nothing.
+        server.stop()
+        tool("--refresh-dev-shell", status=1)
+        self.assertEqual(tool(), ("version 3\n", ""))
+
     @manual("a change of what a dev shell needs from the image")
     def test_a_new_image_can_use_it(self):
         self.assertEqual(self.use("tool"), ("version 1\n", True))

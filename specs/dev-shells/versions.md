@@ -13,7 +13,8 @@ hotdesk --dev-shell '.?dir=tools#rust' claude      # from the flake in the folde
 dev-shell = "~/shells?ref=v1.2&dir=tools#rust"
 ```
 
-On the command line, such a value needs quotes.
+On the command line, such a value needs quotes. This page is about local flakes; for
+[remote flakes](remote.md), Nix interprets the address directly.
 
 | Parameter | Meaning                                                                                   |
 | --------- | ----------------------------------------------------------------------------------------- |

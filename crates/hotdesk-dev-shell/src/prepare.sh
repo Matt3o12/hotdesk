@@ -3,6 +3,7 @@
 #
 #   $1  the flake's folder in its source, or empty
 #   $2  the name of the shell, or empty for the usual ones
+#   $3  the address of a flake on a server, or empty if there is a source
 #
 # If there is an earlier shell of the same project, its packages are already in the store. What it has in common with this
 # one does not have to be downloaded or built again.
@@ -14,9 +15,10 @@
 #   files     the files of the source that Nix has read
 #   links     the links that it has followed
 #   folders   the folders that it has listed
+#   origin    which commit this was, or null if there is a source
 set -euo pipefail
 
-inside=$1 name=$2
+inside=$1 name=$2 address=$3
 input=/run/hotdesk/shell
 system=$(uname -m)-linux
 work=$(mktemp -d)
@@ -26,21 +28,33 @@ if [ -t 1 ] && [ -n "${COLUMNS-}" ]; then stty cols "$COLUMNS"; fi
 
 ### The source
 
-stored=$(nix store add --name source "$input/source")
-flake=path:$stored
-if [ -n "$inside" ]; then
-  flake+="?dir="$(jq --null-input --raw-output --arg dir "$inside" '$dir | @uri')
-fi
-# Linux changes the time of the last access if it is older than that of the last change, which is one
-# second after 1970 began for everything in the store. That tells what Nix reads from now on. A folder
-# comes after its content, because find reads it as well.
-sudo find "$stored" -depth -exec touch --no-dereference --time=atime --date=@0 {} +
-
-### The shell
-
 # The flake can have settings for Nix, such as caches with their keys. There is nobody to ask, and they
 # only have an effect on this VM.
 options=(--no-write-lock-file --accept-flake-config)
+
+if [ -n "$address" ]; then
+  # Everything after this uses the same commit, also if there is a newer one in the meantime.
+  nix flake metadata "${options[@]}" --json "$address" > "$work/metadata"
+  flake=$(jq --raw-output .url "$work/metadata")
+  jq '{
+    resolved: .url,
+    commit: (.locked.rev // .locked.narHash),
+    date: (.lastModified | if . then todate else null end),
+  }' "$work/metadata" > "$work/origin"
+else
+  stored=$(nix store add --name source "$input/source")
+  flake=path:$stored
+  if [ -n "$inside" ]; then
+    flake+="?dir="$(jq --null-input --raw-output --arg dir "$inside" '$dir | @uri')
+  fi
+  echo null > "$work/origin"
+  # Linux changes the time of the last access if it is older than that of the last change, which is one
+  # second after 1970 began for everything in the store. That tells what Nix reads from now on. A folder
+  # comes after its content, because find reads it as well.
+  sudo find "$stored" -depth -exec touch --no-dereference --time=atime --date=@0 {} +
+fi
+
+### The shell
 
 names=$(nix eval "${options[@]}" --json "$flake#." --apply "flake:
   if flake ? devShells.$system then builtins.attrNames flake.devShells.$system
@@ -87,14 +101,18 @@ fi
 
 ### What the host has to know
 
-read_since() { find "$stored" -type "$1" -newerat @1 -printf "$2"; }
+# Nothing for a flake on a server, because only its commit counts.
+read_since() {
+  if [ -z "$address" ]; then find "$stored" -type "$1" -newerat @1 -printf "$2"; fi
+}
 # Folders first, because everything after that reads them too.
 read_since d '%P\0' > "$work/folders"
 read_since l '%P\0' > "$work/links"
 read_since f '%P\0' > "$work/files"
 jq --null-input --arg name "$name" \
   --rawfile programs "$work/programs" --rawfile folders "$work/folders" \
-  --rawfile links "$work/links" --rawfile files "$work/files" '
+  --rawfile links "$work/links" --rawfile files "$work/files" \
+  --slurpfile origin "$work/origin" '
   def items: split("\u0000")[:-1];
   {
     shell: (if $name == "" then null else $name end),
@@ -102,4 +120,5 @@ jq --null-input --arg name "$name" \
     files: ($files | items),
     links: ($links | items),
     folders: ($folders | items),
+    origin: $origin[0],
   }' > "$input/result.json"

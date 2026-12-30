@@ -113,8 +113,9 @@ pub fn describe(owner: &Owner, lists: &mut Lists) -> String {
         Owner::Worktree {
             project, folder, ..
         } => format!("{}  worktree {}", path(project), path(folder)),
-        // Nothing with a state is a service.
+        // Nothing with a state is a service or an address.
         Owner::Project(project) | Owner::Service { project, .. } => path(project),
+        Owner::Address(address) => printable(address),
     };
     let remark = match owner.missing() {
         None => return name,

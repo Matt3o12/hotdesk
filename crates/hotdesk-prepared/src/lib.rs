@@ -6,8 +6,11 @@
 //! Each project has a folder of its own with the name `v<version>-<hash>`, see [`hotdesk_stored`], and never sees the
 //! disks of another one:
 //!
-//!   <project>/project       the project's path. If it is not the right one, nothing in the folder counts
+//!   <project>/project       the project's path, or `address` for a flake on a server. If it is not the right one,
+//!                           nothing in the folder counts
 //!   <project>/lock          held while a disk is prepared
+//!   <project>/<origin>      where the content comes from, if the caller has fixed that. Stays without any result, and
+//!                           a newer version takes it over
 //!   <project>/work          files for that, only for the holder of the lock
 //!   <project>/new           a result that is not complete, in the same way
 //!   <project>/<number>/     one result, complete from the moment it has this name
@@ -15,7 +18,7 @@
 //!                           the result can hold a shared lock on it
 //!     <disk>                missing if there was nothing to prepare
 //!
-//! The version and the names of the last two are up to the caller, see [`Store`].
+//! The version, and the names of the origin and of the last two files, are up to the caller, see [`Store`].
 
 use std::{
     fs::{self, File, FileTimes, TryLockError},
@@ -27,7 +30,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use hotdesk_stored::{InUse, Owner, create_folder, is_used, lock, open_lock};
+use hotdesk_stored::{InUse, Owner, create_folder, is_used, lock, open_lock, read, write};
 
 /// Where results of one kind are
 #[derive(Debug, Clone)]
@@ -39,6 +42,8 @@ pub struct Store {
     /// The names of the two files
     pub info: &'static str,
     pub disk: &'static str,
+    /// The name of the file with the origin
+    pub origin: &'static str,
 }
 
 /// Chooses the results of a project that nobody needs. Those that were used last come first.
@@ -49,6 +54,9 @@ const SHORT: Duration = Duration::from_millis(500);
 
 /// For a folder that nobody else can use yet
 const CLAIMING: Duration = Duration::from_secs(5);
+
+/// Nothing that describes an origin is longer.
+const MAX_ORIGIN: u64 = 64 << 10;
 
 const LOCK: &str = "lock";
 const WORK: &str = "work";
@@ -79,11 +87,9 @@ pub struct Preparing<'a> {
 }
 
 impl Prepared {
-    /// The project's path tells it apart from others.
-    pub fn open(store: &Store, project: &Path) -> Result<Self> {
-        let owner = Owner::Project(project.to_owned());
-        let folder = store.folder_of(&owner);
-        let is_known = || anyhow::Ok(Owner::read(&folder)?.as_ref() == Some(&owner));
+    pub fn open(store: &Store, owner: &Owner) -> Result<Self> {
+        let folder = store.folder_of(owner);
+        let is_known = || anyhow::Ok(Owner::read(&folder)?.as_ref() == Some(owner));
         if !is_known()? {
             create_folder(&folder)?;
             let _lock = lock(&folder.join(LOCK), CLAIMING)?;
@@ -91,6 +97,11 @@ impl Prepared {
             if !is_known()? {
                 for entry in store.entries(&folder)? {
                     entry.delete()?;
+                }
+                let origin = folder.join(store.origin);
+                match store.earlier_origin(owner)? {
+                    Some(content) => write(&origin, &content)?,
+                    None => remove_file(&origin)?,
                 }
                 owner.write(&folder)?;
             }
@@ -102,10 +113,9 @@ impl Prepared {
     }
 
     /// The same without changing anything. There is nothing if nobody has used the folder yet, or if it cannot be read.
-    pub fn existing(store: &Store, project: &Path) -> Option<Self> {
-        let owner = Owner::Project(project.to_owned());
-        let folder = store.folder_of(&owner);
-        (Owner::read(&folder).ok()?? == owner).then(|| Self {
+    pub fn existing(store: &Store, owner: &Owner) -> Option<Self> {
+        let folder = store.folder_of(owner);
+        (Owner::read(&folder).ok()?? == *owner).then(|| Self {
             store: store.clone(),
             folder,
         })
@@ -121,6 +131,11 @@ impl Prepared {
         self.store
             .entries(&self.folder)
             .with_context(|| format!("cannot read what is stored in {}", self.folder.display()))
+    }
+
+    /// What [`Preparing::set_origin`] has stored
+    pub fn origin(&self) -> Result<Option<Vec<u8>>> {
+        read(&self.folder.join(self.store.origin), MAX_ORIGIN)
     }
 
     /// Waits until nobody else prepares something for this project. Calls `waiting` once if that takes
@@ -235,6 +250,12 @@ impl Preparing<'_> {
         Ok(folder)
     }
 
+    /// Stores where the content comes from from now on.
+    pub fn set_origin(&self, origin: &[u8]) -> Result<()> {
+        let Prepared { store, folder } = self.prepared;
+        write(&folder.join(store.origin), origin)
+    }
+
     /// Moves the disk to the results. It has to be on the same volume, for example in [`Preparing::work`].
     pub fn save(&self, disk: Option<&Path>, info: &[u8]) -> Result<Entry> {
         let store = &self.prepared.store;
@@ -273,6 +294,10 @@ pub fn clean(store: &Store, outdated: &Outdated) -> Result<()> {
             continue;
         };
         if is_old {
+            // The new version takes it over from there.
+            if project.join(store.origin).exists() {
+                Prepared::open(store, &owner)?;
+            }
             remove(&project)?;
             continue;
         }
@@ -302,12 +327,32 @@ pub fn all(store: &Store) -> Result<Vec<(Owner, Vec<Entry>)>> {
     Ok(all)
 }
 
+/// When the origin of the owner's results was stored. It can be there without any result.
+pub fn origin_time(store: &Store, owner: &Owner) -> Option<SystemTime> {
+    let origin = store.folder_of(owner).join(store.origin);
+    origin.symlink_metadata().ok()?.modified().ok()
+}
+
 /// Deletes the results of a project for which `is_wanted` returns true. Returns how much they took, in bytes. Does nothing
 /// and returns nothing if something is being prepared for it.
 pub fn delete(
     store: &Store,
     owner: &Owner,
     is_wanted: &dyn Fn(&Entry) -> bool,
+) -> Result<Option<u64>> {
+    delete_and(store, owner, is_wanted, false)
+}
+
+/// The same for all results and their origin
+pub fn forget(store: &Store, owner: &Owner) -> Result<Option<u64>> {
+    delete_and(store, owner, &|_| true, true)
+}
+
+fn delete_and(
+    store: &Store,
+    owner: &Owner,
+    is_wanted: &dyn Fn(&Entry) -> bool,
+    has_origin: bool,
 ) -> Result<Option<u64>> {
     let project = store.folder_of(owner);
     if Owner::read(&project)?.as_ref() != Some(owner) {
@@ -324,6 +369,9 @@ pub fn delete(
     {
         space += entry.space();
         entry.delete()?;
+    }
+    if has_origin {
+        remove_file(&project.join(store.origin))?;
     }
     Ok(Some(space))
 }
@@ -344,6 +392,19 @@ fn try_lock(project: &Path) -> Result<Option<File>> {
 impl Store {
     fn folder_of(&self, owner: &Owner) -> PathBuf {
         self.folder.join(owner.name_in(self.version))
+    }
+
+    /// From the newest one of the older versions that has it
+    fn earlier_origin(&self, owner: &Owner) -> Result<Option<Vec<u8>>> {
+        for version in (1..self.version).rev() {
+            let folder = self.folder.join(owner.name_in(version));
+            if Owner::read(&folder)?.as_ref() == Some(owner)
+                && let Some(origin) = read(&folder.join(self.origin), MAX_ORIGIN)?
+            {
+                return Ok(Some(origin));
+            }
+        }
+        Ok(None)
     }
 
     /// The folders of all projects, in this format and in older ones
@@ -410,6 +471,15 @@ fn results(project: &Path) -> Result<Vec<PathBuf>> {
     Ok(results)
 }
 
+fn remove_file(file: &Path) -> Result<()> {
+    match fs::remove_file(file) {
+        Err(error) if error.kind() != ErrorKind::NotFound => {
+            Err(error).with_context(|| format!("cannot delete {}", file.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
 fn remove(folder: &Path) -> Result<()> {
     match fs::remove_dir_all(folder) {
         Err(error) if error.kind() != ErrorKind::NotFound => {
@@ -438,11 +508,12 @@ mod tests {
             version: 2,
             info: INFO,
             disk: "disk",
+            origin: "origin",
         }
     }
 
     fn open(all: &TempDir, project: &str) -> Prepared {
-        Prepared::open(&store(all), Path::new(project)).unwrap()
+        Prepared::open(&store(all), &Owner::Project(project.into())).unwrap()
     }
 
     fn clean(all: &TempDir) {
@@ -508,11 +579,11 @@ mod tests {
             let project = open(&all, "/a");
             save(&project, "info", 9);
             fs::write(project.folder.join("project"), stored).unwrap();
-            assert!(Prepared::existing(&store(&all), Path::new("/a")).is_none());
+            assert!(Prepared::existing(&store(&all), &Owner::Project("/a".into())).is_none());
             clean(&all);
             assert_eq!(infos(&project), ["info"]);
             assert_eq!(infos(&open(&all, "/a")), NONE);
-            assert!(Prepared::existing(&store(&all), Path::new("/a")).is_some());
+            assert!(Prepared::existing(&store(&all), &Owner::Project("/a".into())).is_some());
         }
     }
 
@@ -616,7 +687,7 @@ mod tests {
                 version,
                 ..store(&all)
             };
-            let prepared = Prepared::open(&store, Path::new("/a")).unwrap();
+            let prepared = Prepared::open(&store, &Owner::Project("/a".into())).unwrap();
             save(&prepared, "info", 0);
             prepared
         });
@@ -706,5 +777,39 @@ mod tests {
         assert!(!entry.is_held());
         entry.delete().unwrap();
         assert!(entry.hold().is_err());
+    }
+
+    #[test]
+    fn the_origin_stays_until_it_is_deleted() {
+        let all = tempfile::tempdir().unwrap();
+        let owner = Owner::Address("github:a/b".to_owned());
+        let older = Store {
+            version: 1,
+            ..store(&all)
+        };
+        let prepared = Prepared::open(&older, &owner).unwrap();
+        assert_eq!(prepared.origin().unwrap(), None);
+        lock(&prepared).set_origin(b"first").unwrap();
+        save(&prepared, "a", 0);
+
+        // Nobody has used it since the version has changed.
+        clean(&all);
+        assert!(!older.folder_of(&owner).exists());
+        let prepared = Prepared::existing(&store(&all), &owner).unwrap();
+        assert_eq!(infos(&prepared), NONE);
+        assert_eq!(prepared.origin().unwrap().unwrap(), b"first");
+
+        save(&prepared, "b", 0);
+        assert!(delete(&store(&all), &owner, &|_| true).unwrap().is_some());
+        clean(&all);
+        assert_eq!(infos(&prepared), NONE);
+        assert!(origin_time(&store(&all), &owner).is_some());
+        {
+            let _lock = lock(&prepared);
+            assert_eq!(forget(&store(&all), &owner).unwrap(), None);
+        }
+        assert!(forget(&store(&all), &owner).unwrap().is_some());
+        assert_eq!(prepared.origin().unwrap(), None);
+        assert_eq!(origin_time(&store(&all), &owner), None);
     }
 }

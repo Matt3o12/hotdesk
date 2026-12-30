@@ -9,6 +9,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
+use hotdesk_dev_shell::Choice;
 use hotdesk_folders::real;
 use hotdesk_notice::{notice, printable};
 use hotdesk_storage::{Deleted, Item, Kind, Reason, Shared, Storage};
@@ -67,6 +68,8 @@ enum Group {
     Project(PathBuf),
     Key(String),
     Profile(String),
+    /// All projects with a dev shell from this flake
+    Address(String),
 }
 
 impl Group {
@@ -74,6 +77,7 @@ impl Group {
         match owner {
             Owner::Key(key) => Self::Key(key.clone()),
             Owner::Profile(name) => Self::Profile(name.clone()),
+            Owner::Address(address) => Self::Address(address.clone()),
             Owner::Project(project)
             | Owner::Worktree { project, .. }
             | Owner::Service { project, .. } => Self::Project(project.clone()),
@@ -89,6 +93,7 @@ impl Group {
                 format!("profile {name}  (shells without a profile)")
             }
             Self::Profile(name) => format!("profile {}", printable(name)),
+            Self::Address(address) => printable(address),
         }
     }
 }
@@ -235,12 +240,26 @@ fn of_project(items: &[Item], folder: &Path, home: &Path) -> Result<Vec<Item>> {
     )
 }
 
+/// The address of a flake that the user has written instead of a folder, with the same rules as for a dev shell
+fn address(project: Option<&Path>) -> Result<Option<Owner>> {
+    let choice = project.and_then(Path::to_str).map(str::parse);
+    let Some(Ok(Choice::Remote { address, name })) = choice else {
+        return Ok(None);
+    };
+    ensure!(
+        name.is_none(),
+        "all dev shells from {address} belong together. Leave out what comes after '#'"
+    );
+    Ok(Some(Owner::Address(address)))
+}
+
 /// Deletes what is stored for a project, or for an owner that is none.
 fn delete(part: &Part, owner: Option<&Owner>, settings: &Settings) -> Result<()> {
     let storage = storage(settings);
     let mut items = storage.list()?;
     let home = real(&settings.home);
-    let name = if let Some(owner) = owner {
+    let address = address(part.project.as_deref())?;
+    let name = if let Some(owner) = owner.or(address.as_ref()) {
         items.retain(|item| item.owner == *owner);
         Group::of(owner).name(&home)
     } else {
@@ -417,9 +436,13 @@ fn cleanup(part: &Part, limit: Duration, is_forced: bool, settings: &Settings) -
     let home = real(&settings.home);
     let mut items = storage.list()?;
     let mut project = None;
-    // What the user has named, if it does not exist
+    // What the user has named, if it does not exist or nobody can say that
     let mut missing = None;
-    if let Some(folder) = &part.project {
+    let address = address(part.project.as_deref())?;
+    if let Some(address) = &address {
+        items.retain(|item| item.owner == *address);
+        missing = Some(Group::of(address).name(&home));
+    } else if let Some(folder) = &part.project {
         let folder = folder_or_current(Some(folder))?;
         items = of_project(&items, &folder, &settings.home)?;
         project = Some(if folder.exists() {
@@ -431,9 +454,11 @@ fn cleanup(part: &Part, limit: Duration, is_forced: bool, settings: &Settings) -
     }
     let is_stored = items.iter().any(Item::matters);
     items.retain(|item| is_only(part.only, item.kind));
-    let is_all = part.only.is_none();
-    let stale = Stale::find(&storage, items, limit, is_all && project.is_none())?;
-    let answers = if is_all {
+    // Nothing else belongs to an address.
+    let has_answers = part.only.is_none() && address.is_none();
+    let is_all = part.only.is_none() && part.project.is_none();
+    let stale = Stale::find(&storage, items, limit, is_all)?;
+    let answers = if has_answers {
         Leftovers::find(settings, project.as_deref())?
     } else {
         Leftovers::default()
@@ -457,7 +482,7 @@ fn cleanup(part: &Part, limit: Duration, is_forced: bool, settings: &Settings) -
     let files = answers.files.iter();
     lines.extend(files.map(|folder| answer(folder, "accepted project files".to_owned())));
     stdout().write_all(table(&lines, 1).as_bytes())?;
-    if is_all && project.is_none() {
+    if is_all {
         mention_states(settings)?;
     }
     if lines.is_empty() {

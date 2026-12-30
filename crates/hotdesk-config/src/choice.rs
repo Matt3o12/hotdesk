@@ -24,6 +24,13 @@ pub enum Choice {
         /// The text, if it was read as a folder but could also have been meant as a name
         ambiguous: Option<String>,
     },
+    /// From a flake on a server
+    Remote {
+        /// For Nix
+        address: String,
+        /// Otherwise the usual one
+        name: Option<String>,
+    },
 }
 
 impl FromStr for Choice {
@@ -33,9 +40,14 @@ impl FromStr for Choice {
     ///
     /// A folder, or nothing before `#`, can have a [`Query`] after `?`. The last `#` and the last `?` count, so another
     /// one after the name of a folder makes everything before it a part of the name.
+    ///
+    /// The address of a flake on a server has a colon before the first `/`, `?` and `#`. Only Nix understands the rest.
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         if text == "none" {
             return Ok(Self::None);
+        }
+        if is_address(text) {
+            return remote(text);
         }
         let (folder, name) = match text.rsplit_once('#') {
             Some((folder, name)) => (folder, name),
@@ -44,14 +56,6 @@ impl FromStr for Choice {
         };
         let has_empty_query = folder.ends_with('?');
         let (folder, query) = folder.rsplit_once('?').unwrap_or((folder, ""));
-        // Nix would understand more, such as a flake on a server.
-        if is_address(folder) {
-            return Err(
-                "this is the address of a flake, but only a flake in a folder can be used, for example \
-                 ./shells#name"
-                    .to_owned(),
-            );
-        }
         check_name(name)?;
         if !folder.is_empty() && !is_folder(folder) {
             return Err(
@@ -83,13 +87,40 @@ fn is_folder(text: &str) -> bool {
     text.contains('/') || [".", "..", "~"].contains(&text)
 }
 
-/// Whether this starts like `github:` or `git+https:`. A folder with such a name can be written with `./`.
-fn is_address(folder: &str) -> bool {
-    folder.split_once(':').is_some_and(|(scheme, _)| {
-        scheme.starts_with(|c: char| c.is_ascii_alphabetic())
-            && scheme
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
+/// Whether this is like `github:` or `git+https:`. A folder with such a name can be written with `./`.
+fn is_address(text: &str) -> bool {
+    let mut marks = text.matches([':', '/', '?', '#']);
+    marks.next() == Some(":")
+}
+
+fn remote(text: &str) -> Result<Choice, String> {
+    let (address, name) = text.split_once('#').unwrap_or((text, ""));
+    let (scheme, rest) = address.split_once(':').unwrap_or_default();
+    let is_scheme = scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+        && scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c));
+    if !is_scheme || rest.is_empty() || !address.bytes().all(|byte| byte.is_ascii_graphic()) {
+        return Err(
+            "this is not the address of a flake, such as github:owner/repo. A folder with a colon in its name starts \
+             with './', and the name of a shell with '#'"
+                .to_owned(),
+        );
+    }
+    // Nix would look for it in the VM.
+    let transport = scheme.rsplit('+').next().unwrap_or_default();
+    if ["path", "file"]
+        .iter()
+        .any(|local| transport.eq_ignore_ascii_case(local))
+    {
+        return Err(format!(
+            "'{scheme}:' is for files on this computer. Write the path of the folder instead, for example ./shells#name"
+        ));
+    }
+    check_name(name)?;
+    Ok(Choice::Remote {
+        address: address.to_owned(),
+        name: (!name.is_empty()).then(|| name.to_owned()),
     })
 }
 
@@ -185,6 +216,11 @@ impl fmt::Display for Choice {
         match self {
             Self::Project => formatter.write_str("that of the project"),
             Self::None => formatter.write_str("none"),
+            Self::Remote { address, name } => {
+                formatter.write_str(address)?;
+                name.iter()
+                    .try_for_each(|name| write!(formatter, "#{name}"))
+            }
             Self::Named {
                 folder,
                 name,
@@ -205,7 +241,8 @@ impl fmt::Display for Choice {
                     || folder.contains('#')
                     || name == "none"
                     || name.contains('?')
-                    || is_folder(name);
+                    || is_folder(name)
+                    || is_address(name);
                 let mark = if has_mark { "#" } else { "" };
                 write!(formatter, "{mark}{name}")
             }
@@ -297,17 +334,54 @@ mod tests {
     }
 
     #[test]
-    fn a_flake_on_a_server_is_refused() {
-        for text in [
-            "github:a/b",
-            "github:a/b#c",
-            "github:a/b#c.d",
-            "git+https://example.com/a#b",
-            "flake:nixpkgs#a",
-            "path:/a#b",
+    fn a_flake_on_a_server_has_an_address() {
+        for (text, address, name) in [
+            ("github:a/b", "github:a/b", None),
+            ("github:a/b#", "github:a/b", None),
+            (
+                "github:a/b?ref=v2&dir=x#c.d",
+                "github:a/b?ref=v2&dir=x",
+                Some("c.d"),
+            ),
+            (
+                "git+https://a.org:80/a.git#b#c",
+                "git+https://a.org:80/a.git",
+                Some("b#c"),
+            ),
+            ("flake:nixpkgs#a/b", "flake:nixpkgs", Some("a/b")),
+        ] {
+            let choice = text.parse::<Choice>().unwrap();
+            let expected = Choice::Remote {
+                address: address.to_owned(),
+                name: name.map(str::to_owned),
+            };
+            assert_eq!(choice, expected);
+            assert_eq!(choice.to_string().parse(), Ok(choice.clone()));
+            let moved = choice.clone().with_folder(|_| panic!("this is no folder"));
+            assert_eq!(moved.or_name(Path::new("/")), choice);
+        }
+        for (text, reason) in [
+            ("path:/a#b", "files on this computer"),
+            ("path:./a", "files on this computer"),
+            ("git+file:///a", "files on this computer"),
+            ("GIT+FILE:///a", "files on this computer"),
+            ("tarball+file:///a", "files on this computer"),
+            ("file:///a", "files on this computer"),
+            (":a/b", "not the address"),
+            ("a b:c", "not the address"),
+            ("-a:b", "not the address"),
+            ("github:", "not the address"),
+            ("github:a b", "not the address"),
+            ("github:a/b\n", "not the address"),
+            ("github:a/b#\"", "'\"'"),
         ] {
             let error = text.parse::<Choice>().unwrap_err();
-            assert!(error.contains("address of a flake"), "{text}: {error}");
+            assert!(error.contains(reason), "{text}: {error}");
+        }
+        for text in ["./a:b", "a/b:c", "#a:b"] {
+            let choice = text.parse::<Choice>().unwrap();
+            assert!(matches!(choice, Choice::Named { .. }), "{text}");
+            assert_eq!(choice.to_string().parse(), Ok(choice), "{text}");
         }
     }
 

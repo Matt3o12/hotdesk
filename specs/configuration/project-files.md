@@ -83,7 +83,9 @@ line in the summary. The VM that prepares it receives more than just the flake f
 file in the enclosing repository (or every file in the selected commit). Outside a Git repository, it gets the
 entire folder named by the setting, even if `?dir=` points to a subdirectory. Switching to
 [another version](../dev-shells/versions.md) of an external flake appears as a new line, because a different
-commit may contain files not present in the working folder. The project's own flake never appears in the
+commit may contain files not present in the working folder. A [remote flake](../dev-shells/remote.md) appears
+with its address. You accept the address, not a commit: a later `--refresh-dev-shell` brings in a newer commit
+without asking again, unless the address names one. The project's own flake never appears in the
 summary, regardless of version.
 
 **Built-in profiles** are covered automatically because your acceptance applies to every profile. The summary

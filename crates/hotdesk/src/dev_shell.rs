@@ -1,7 +1,7 @@
 //! Gives a session the dev shell of its project. Prepares it first if nothing fits.
 
 use std::{
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fs,
     path::{Path, PathBuf},
     time::SystemTime,
@@ -9,15 +9,18 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, bail};
 use hotdesk_accepted::{ago, now};
-use hotdesk_dev_shell::{Choice, Copying, Flake, Found, RESULT, Shell, many_files, unknown};
+use hotdesk_dev_shell::{
+    Choice, Copying, Described, Flake, Found, Origin, RESULT, Shell, many_files, unknown,
+};
 use hotdesk_disk::free_space;
 use hotdesk_folders::real;
-use hotdesk_notice::notice;
+use hotdesk_notice::{notice, printable};
 use hotdesk_prepared::{Entry, Prepared};
 use hotdesk_rules::{Plan, Rule};
 use hotdesk_session::{Outcome, Preparation, Programs, Setup, Signals, prepare};
 use hotdesk_shell_disk::{FINISH, NEW_SERIAL, SERIAL, store};
-use hotdesk_stored::InUse;
+use hotdesk_ssh::quote;
+use hotdesk_stored::{InUse, Owner};
 
 use crate::{accept::short, settings::Settings};
 
@@ -35,6 +38,9 @@ const DELETED: &str = "the prepared dev shell was deleted. Please try again";
 #[derive(Default)]
 pub struct DevShell {
     pub disk: Option<Programs>,
+    /// What a session needs for the disk. The rules of the agent have to come after these, because its package covers those
+    /// of the dev shell.
+    pub rules: Vec<Rule>,
     /// Paths of its programs in the VM
     pub programs: Vec<String>,
     /// As long as this exists, nobody deletes the shell as unused.
@@ -76,10 +82,33 @@ fn find(wish: &Wish, settings: &Settings) -> Result<Found> {
     hotdesk_dev_shell::find(choice, project, &settings.home, &settings.git, check)
 }
 
-/// What a session needs for this disk. The rules of the agent have to come after these, because its package covers those of
-/// the dev shell.
-pub fn rules(disk: Option<&Programs>) -> Vec<Rule> {
-    disk.map_or_else(Vec::new, |_| hotdesk_dev_shell::session_rules().into())
+/// Where the dev shell comes from, if the user has chosen the address of a flake. Nothing if that is not fixed yet.
+pub fn origin(choice: &Choice, cache: &Path) -> Result<Option<Origin>> {
+    let Choice::Remote { address, .. } = choice else {
+        return Ok(None);
+    };
+    match Prepared::existing(&store(cache), &Owner::Address(address.clone())) {
+        Some(prepared) => stored_origin(&prepared),
+        None => Ok(None),
+    }
+}
+
+fn stored_origin(prepared: &Prepared) -> Result<Option<Origin>> {
+    let origin = prepared.origin()?.map(|origin| Origin::read(&origin));
+    origin
+        .transpose()
+        .context("cannot find out from which commit the dev shell comes. --refresh-dev-shell uses the newest one")
+}
+
+/// The command that deletes all shells of the flake. It works in every folder, because the flake can be outside the project.
+fn deletion(owner: &Owner) -> String {
+    let place = match owner {
+        Owner::Address(address) => OsStr::new(address),
+        owner => owner.project().map_or(OsStr::new("."), Path::as_os_str),
+    };
+    let place = quote(place);
+    let place = printable(&place.to_string_lossy());
+    format!("hotdesk storage delete --only dev-shells --project {place}")
 }
 
 /// For a VM that shows it
@@ -112,7 +141,7 @@ pub fn get(
         }
         Found::Flake(flake) => flake,
     };
-    let prepared = Prepared::open(&store(&setup.cache), &flake.project)?;
+    let prepared = Prepared::open(&store(&setup.cache), &flake.owner)?;
 
     let result = find_or_prepare(wish, &flake, &prepared, settings, setup, signals);
     if let Some(signal) = signals.stop() {
@@ -124,11 +153,12 @@ pub fn get(
         (Some(_), Some(disk)) => Ok(Ok(DevShell {
             _in_use: Some(entry.hold().context(DELETED)?),
             disk: Some(programs(disk)),
+            rules: hotdesk_dev_shell::session_rules(&deletion(&flake.owner)).into(),
             programs: shell.programs,
         })),
         (Some(_), None) => bail!(DELETED),
         (None, _) if *wish.choice == Choice::Project => Ok(Ok(DevShell::default())),
-        (None, _) => bail!("the flake in {} has no dev shell", flake.folder.display()),
+        (None, _) => bail!("there is no dev shell in the flake {}", flake.place),
     }
 }
 
@@ -162,7 +192,13 @@ fn find_or_prepare(
     {
         return Ok(found);
     }
-    let earlier = prepared.entries()?;
+    let earlier = Earlier {
+        entries: prepared.entries()?,
+        origin: match stored_origin(prepared) {
+            Err(_) if wish.refresh => None,
+            origin => origin?,
+        },
+    };
     prepare_shell(
         wish,
         flake,
@@ -174,6 +210,11 @@ fn find_or_prepare(
     )
     .with_context(|| {
         if !stopped() {
+            if let Some(origin) = earlier.origin.as_ref().filter(|_| !wish.refresh) {
+                notice(format!(
+                    "this was {origin}. If the server does not have it any more, --refresh-dev-shell uses the newest one"
+                ));
+            }
             if free_space(&setup.cache).is_ok_and(|space| space < LOW_SPACE) {
                 notice(format!(
                     "there is almost no space left for {}",
@@ -192,8 +233,9 @@ fn fitting(
     flake: &Flake,
     stopped: &dyn Fn() -> bool,
 ) -> Result<Option<(Entry, Shell)>> {
+    let origin = stored_origin(prepared)?;
     for entry in prepared.entries()? {
-        if let Some(shell) = flake.fits(&entry.info, stopped)?
+        if let Some(shell) = flake.fits(&entry.info, origin.as_ref(), stopped)?
             && (shell.name.is_none() || entry.disk().is_some())
             // It may have been deleted at this moment.
             && entry.touch().is_ok()
@@ -263,19 +305,25 @@ fn preparing<'a>(
     }
 }
 
+/// What is stored before a shell is prepared
+struct Earlier {
+    entries: Vec<Entry>,
+    origin: Option<Origin>,
+}
+
 fn prepare_shell(
     wish: &Wish,
     flake: &Flake,
     mke2fs: &Path,
     session: &Setup,
     lock: &hotdesk_prepared::Preparing,
-    earlier: &[Entry],
+    earlier: &Earlier,
     signals: &Signals,
 ) -> Result<(Entry, Shell)> {
     notice(format!(
         "preparing the dev shell of {} in a VM of its own. This can take minutes, but is only \
          repeated when the shell changes",
-        flake.folder.display()
+        printable(&flake.place)
     ));
     let copy = fs::canonicalize(lock.work()?)?;
     let stopped = || signals.stop().is_some();
@@ -283,10 +331,10 @@ fn prepare_shell(
         &copy,
         &Copying {
             stopped: &stopped,
-            large: &|| {
+            large: &|folder| {
                 notice(format!(
                     "{} is not in Git, so all of it belongs to the flake. Copying it can take long",
-                    flake.project.display()
+                    folder.display()
                 ));
             },
         },
@@ -298,11 +346,14 @@ fn prepare_shell(
         ));
     }
 
-    let reused = reusable(flake, earlier);
+    let reused = reusable(flake, &earlier.entries);
+    let wanted = earlier.origin.as_ref().filter(|_| !wish.refresh);
     let mut rules = [&flake.rules(copy.clone()), wish.nix].concat();
-    rules.extend(reused.as_ref().map(|_| hotdesk_shell_disk::show()));
+    if reused.is_some() {
+        rules.push(hotdesk_shell_disk::show(&deletion(&flake.owner)));
+    }
     let plan = Plan::new(rules)?;
-    let setup = preparing(session, flake.command(), &plan, reused);
+    let setup = preparing(session, flake.command(wanted), &plan, reused);
     let saved = std::cell::Cell::new(None);
     let outcome = prepare(
         &setup,
@@ -313,7 +364,11 @@ fn prepare_shell(
             log: None,
             finish: FINISH,
             keep: &|disk, result| {
-                let (info, shell) = flake.describe(&copy, result, &stopped)?;
+                let Described {
+                    info,
+                    shell,
+                    origin,
+                } = flake.describe(&copy, wanted, result, &stopped)?;
                 if let Some(count) = many_files(&info) {
                     notice(format!(
                         "{count} files of the project decide about its dev shell, so that it is \
@@ -321,8 +376,13 @@ fn prepare_shell(
                          that"
                     ));
                 }
+                if let Some(origin) = &origin {
+                    // Until the result is stored too, the next session prepares it again from this commit.
+                    lock.set_origin(&origin.write()?)?;
+                    notice(origin.news(&flake.place, earlier.origin.as_ref()));
+                }
                 let entry = lock.save(shell.name.is_some().then_some(disk), &info)?;
-                saved.set(Some((entry, shell)));
+                saved.set(Some((entry, shell, origin)));
                 Ok(())
             },
         },
@@ -335,12 +395,12 @@ fn prepare_shell(
         }
         Outcome::Stopped(_) => bail!("interrupted"),
     }
-    let (entry, shell) = saved
+    let (entry, shell, origin) = saved
         .take()
         .context("the VM has not finished preparing it")?;
     // They describe the same, and this one is newer.
-    for old in earlier {
-        if flake.fits(&old.info, &stopped)?.is_some() {
+    for old in &earlier.entries {
+        if flake.fits(&old.info, origin.as_ref(), &stopped)?.is_some() {
             old.delete()?;
         }
     }
@@ -351,6 +411,20 @@ fn prepare_shell(
 mod tests {
     use super::*;
     use hotdesk_session::{Caches, Tools};
+
+    #[test]
+    fn the_command_that_deletes_a_shell_names_its_flake() {
+        let command = "hotdesk storage delete --only dev-shells --project";
+        for (owner, place) in [
+            (Owner::Project("/my shells".into()), "'/my shells'"),
+            (
+                Owner::Address("github:a/b?dir=c".into()),
+                "'github:a/b?dir=c'",
+            ),
+        ] {
+            assert_eq!(deletion(&owner), format!("{command} {place}"));
+        }
+    }
 
     #[test]
     fn the_vm_that_prepares_a_shell_has_no_caches() {
