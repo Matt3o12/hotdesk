@@ -11591,7 +11591,8 @@ class Exec(SessionTest):
         self.exec("--vm", "second", "touch", "/tmp/second")
         self.exec("--vm", "main", "test", "-e", "/tmp/second", status=1)
         terminal = self.terminal("ls", "/tmp/second")
-        terminal.expect("Which one?")
+        # The question is there before its last line. The terminal would show the answer in between.
+        terminal.expect("Number:")
         terminal.send("2\r")
         terminal.expect("\n/tmp/second")
         terminal.expect_end(0)
