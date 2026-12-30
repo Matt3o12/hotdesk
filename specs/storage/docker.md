@@ -25,5 +25,5 @@ to.
 Running `docker image prune` or `docker builder prune` inside a session reclaims space once the session exits.
 Docker storage shares the same [size limit](cleanup.md#size) as caches.
 
-If Docker storage becomes corrupted and the daemon refuses to start, run `hotdesk cache delete` to reset it
-(note that this also [deletes](cleanup.md#deleting) the project's caches and Nix builds).
+If Docker storage becomes corrupted and the daemon refuses to start, run
+`hotdesk storage delete --only docker` to [reset it](cleanup.md#deleting).

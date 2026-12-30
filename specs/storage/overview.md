@@ -14,7 +14,7 @@ is stored on the host:
 
 Everything stored here is disposable cache data, never the only copy of user work. Deleting it only makes the
 next startup or build slower. hotdesk deletes old dev shells, agents, and system images automatically, and you can
-[delete](cleanup.md) everything else at any time. Files that must not be lost belong in a
+[inspect and delete](cleanup.md) stored data at any time. Files that must not be lost belong in a
 [mounted folder](../vm/mounts.md) such as the project itself.
 
 Dev shells are prepared before a session starts, and Nix builds are saved continuously while it runs.

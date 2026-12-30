@@ -233,8 +233,9 @@ worktree inherits the answer.
 
 `hotdesk projects forget` deletes the saved answers for all worktrees of the repository so hotdesk prompts
 again. If a worktree's `.git` is damaged, run it in that worktree as well, since hotdesk may not be able to
-tell which repository it belongs to. `hotdesk projects cleanup` also removes answers for folders that no longer
-exist. Only `forget`, `cleanup`, and `hotdesk doctor` read all stored answers.
+tell which repository it belongs to. [`hotdesk storage cleanup`](../storage/cleanup.md#cleaning-up) also
+removes answers for folders that no longer exist. Only these two commands and `hotdesk doctor` read all stored
+answers.
 
 These protections guard against VMs. Any program running directly on the host as your user—including an agent
 running outside hotdesk—can edit saved answers, just like your global configuration file.

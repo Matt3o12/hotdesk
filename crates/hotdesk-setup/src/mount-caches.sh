@@ -14,19 +14,25 @@ fail() {
 # $1: the number of the disk, $2: the key of its caches. What follows is about this disk, until start_caches.
 open_caches() {
   title="the caches with the key '$2'"
-  remedy="'hotdesk cache delete'"
+  remedy="'hotdesk storage delete --only caches'"
   case $2 in
     :repo | :worktree) ;;
     # Nobody has written this one.
     :worktree-copy) title="the caches that new worktrees get a copy of" ;;
-    *) remedy="'hotdesk cache delete --key $2'" ;;
+    :profile) remedy="'hotdesk storage delete --profile NAME'" ;;
+    *) remedy="'hotdesk storage delete --key $2'" ;;
   esac
   open_disk "$1" "$title"
 }
 
-# $1: the number of the disk, $2: what the user calls its content
+# $1: the number of the disk, $2: what the user calls its content, $3: the name of the service
 open_service_data() {
-  remedy="'hotdesk cache delete'"
+  # As the command calls it
+  case $3 in
+    nix) kind=nix-builds ;;
+    *) kind=$3 ;;
+  esac
+  remedy="'hotdesk storage delete --only $kind'"
   open_disk "$1" "$2"
 }
 

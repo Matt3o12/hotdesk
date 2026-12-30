@@ -33,8 +33,7 @@ assign it to a group and remembers the choice, showing which folders the assignm
 terminal is attached, startup is refused.
 
 Saved assignments are keyed by path, so moving a different project to the same path inherits the old
-assignment. VMs cannot read or modify saved assignments, and [cache cleanup](../storage/cleanup.md) does not
-delete them.
+assignment. VMs cannot read or modify saved assignments.
 
 ### Changing an answer
 
@@ -43,11 +42,11 @@ hotdesk projects                          # list groups, their folders, and save
 hotdesk projects set work                 # assign the current project
 hotdesk projects set work ~/other-folder  # assign another folder
 hotdesk projects forget                   # clear the saved assignment and prompt again next time
-hotdesk projects cleanup --dry            # show saved assignments for missing folders
-hotdesk projects cleanup --force          # remove them
+hotdesk projects forget --dry-run         # only show which answers would be cleared
 ```
 
-`forget` and `cleanup` also apply to [accepted project files](project-files.md#how-answers-are-stored).
+`forget` also applies to [accepted project files](project-files.md#how-answers-are-stored). Saved answers for
+missing folders stay until you remove them with [`hotdesk storage cleanup`](../storage/cleanup.md#cleaning-up).
 
 These commands only manage saved answers; they cannot override rules defined in the configuration file.
 

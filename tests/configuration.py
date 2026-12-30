@@ -4,6 +4,7 @@ They need nothing that can run one, so `nix flake check` runs them. HOTDESK is t
 VMs are in e2e.py, and so is what both have in common.
 """
 
+import fcntl
 import hashlib
 import json
 import os
@@ -176,13 +177,13 @@ class ConfigurationLimits(WithoutVm):
             message += ". Available are: antigravity, own, work"
             with self.subTest(name):
                 refuse(
-                    f"{message}. Commands are: shell, bash, exec, list, forward, config, cache, state, projects, update, doctor",
+                    f"{message}. Commands are: shell, bash, exec, list, forward, config, storage, state, projects, update, doctor",
                     name,
                 )
                 refuse(message, "--profile", name, "shell")
                 refuse(message, "--profile", name, "config")
         refuse("'hotdesk NAME' starts a profile", "--profile", "work", "work")
-        refuse("not for 'cache'", "--profile", "work", "cache")
+        refuse("not for 'storage'", "--profile", "work", "storage")
         refuse("not for 'state'", "--profile", "work", "state")
         refuse("not for 'doctor'", "--profile", "work", "doctor")
         # It gets as far as the first thing that is missing.
@@ -208,7 +209,7 @@ class ConfigurationLimits(WithoutVm):
                 "Possible are ':ephemeral', ':worktree'",
             ),
             ('[profiles.a]\ninherits = "b"', "'b', which does not exist"),
-            ('[profiles.cache]\ninherits = "claude"', "because that is a command"),
+            ('[profiles.storage]\ninherits = "claude"', "because that is a command"),
             ("[profiles.a.env]\nA = 1", "line 2"),
         ):
             with self.subTest(text):
@@ -1287,6 +1288,9 @@ It also gets access to more:
         self.accept()
         self.attempt(cwd=tree)
         self.assertEqual(len(self.stored()), 2)
+        _, message = self.command("projects", "forget", "--dry-run", cwd=tree)
+        self.assertIn("would forget which project files you have accepted", message)
+        self.assertEqual(len(self.stored()), 2)
         _, message = self.command("projects", "forget", cwd=tree)
         self.assertIn("forgot which project files you have accepted", message)
         for folder in self.main, tree:
@@ -1307,14 +1311,66 @@ It also gets access to more:
         self.accept()
         self.attempt(cwd=tree)
         self.git("worktree", "remove", "--force", str(tree), cwd=self.main)
-        line = f"project files  {tree}\n"
-        output, _ = self.command("projects", "cleanup", "--dry")
-        self.assertEqual(output, line)
-        self.assertEqual(len(self.stored()), 2)
-        self.assertEqual(self.command("projects", "cleanup", "--force")[0], line)
+        gone = f"{tree}  accepted project files  the folder no longer exists\n"
+        cleanup = ("storage", "cleanup", "--project", str(self.main))
+        output, _ = self.command(*cleanup, "--dry-run")
+        self.assertEqual(output, f"-  {gone}")
+        # A single kind has nothing to do with answers.
+        output, _ = self.command(*cleanup, "--only", "caches", "--force")
+        self.assertEqual((output, len(self.stored())), ("", 2))
+        self.assertEqual(self.command(*cleanup, "--force")[0], f"-  {gone}")
         self.assertEqual(self.stored().keys(), {str(self.main)})
         self.starts()
-        self.assertEqual(self.command("projects", "cleanup", "--force")[0], "")
+        self.assertEqual(self.command(*cleanup, "--force")[0], "")
+
+
+class StoredShells(WithoutVm):
+    """Dev shells that nobody has prepared, because that needs a VM"""
+
+    def setUp(self):
+        super().setUp()
+        self.main = self.repository()
+        self.cache = self.root / "cache"
+
+    def shell(self, project):
+        """The folder with everything that is stored for this project"""
+        name = hashlib.sha3_256(os.fsencode(project)).hexdigest()
+        folder = self.cache / "dev-shells" / f"v2-{name}"
+        entry = folder / f"{time.time_ns()}"
+        entry.mkdir(parents=True)
+        (folder / "project").write_bytes(os.fsencode(project))
+        (entry / "info.json").write_text("{}")
+        (entry / "shell.img").write_bytes(b"x" * 10_000)
+        return folder
+
+    def storage(self, *arguments, status=0):
+        env = self.variables(HOTDESK_CACHE_DIR=self.cache)
+        result = run("storage", *map(str, arguments), cwd=self.main, env=env)
+        self.assertEqual(result.returncode, status, result.stderr)
+        return result.stderr.decode()
+
+    def test_a_deletion_that_deletes_nothing_fails(self):
+        folder = self.shell(self.main)
+        with (folder / "lock").open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.assertIn("nothing was deleted", self.storage("delete", status=1))
+            self.assertEqual(len(list(folder.glob("*/shell.img"))), 1)
+        self.assertIn("deleted for", self.storage("delete"))
+        self.assertEqual(list(folder.glob("*/shell.img")), [])
+
+    def test_a_cleanup_of_something_unknown_fails(self):
+        self.shell(self.main)
+        gone = self.root / "gone"
+        for unknown in gone, "github:a/b":
+            message = self.storage("cleanup", "--project", unknown, "--force", status=1)
+            self.assertIn("there is nothing stored for", message)
+        # This one exists, but has nothing that is old.
+        for project in self.main, self.root:
+            message = self.storage("cleanup", "--project", project, "--force")
+            self.assertIn("there is nothing to clean up", message)
+        self.shell(gone)
+        message = self.storage("cleanup", "--project", gone, "--force")
+        self.assertRegex(message, r"deleted \(up to [1-9]")
 
 
 class ProjectGroups(WithoutVm):
@@ -1812,16 +1868,20 @@ class ProjectGroups(WithoutVm):
         self.assertEqual(sorted(listed()), sorted([*configured, *answers]))
 
         self.assertEqual(self.projects("list"), self.projects())
-        hint = b"1 answer is about a folder that no longer exists"
+        hint = b"1 answer of folders that no longer exist"
         self.assertNotIn(hint, run("doctor", env=self.variables()).stdout)
         gone.rmdir()
         self.assertIn(hint, run("doctor", env=self.variables()).stdout)
-        self.assertIn(b"--dry", run("projects", "cleanup", env=self.variables()).stderr)
-        for option, left in ("--dry", 4), ("--force", 3):
-            output, _ = self.projects("cleanup", option)
-            self.assertEqual(output, f"personal  {gone}\n")
+        cleanup = ("storage", "cleanup", "--project", str(gone))
+        result = run(*cleanup, env=self.variables())
+        self.assertEqual((result.returncode, len(listed())), (1, 4))
+        for option, left in ("--dry-run", 4), ("--force", 3):
+            result = run(*cleanup, option, env=self.variables())
+            line = f"-  {gone}  project group personal  the folder no longer exists\n"
+            self.assertEqual(result.stdout.decode(), line)
             self.assertEqual(len(listed()), left)
-        self.assertEqual(self.projects("cleanup", "--force")[0], "")
+        self.assertIn("would forget", self.projects("forget", "--dry-run")[1])
+        self.assertEqual(len(listed()), 3)
         self.projects("forget")
         self.projects("forget", status=1)
         self.assertEqual(listed(), configured)

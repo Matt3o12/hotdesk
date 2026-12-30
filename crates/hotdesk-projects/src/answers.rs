@@ -98,6 +98,10 @@ impl Answers {
         hotdesk_stored::write(&self.folder.join(name(project)), &content)
     }
 
+    pub fn has(&self, project: &Path) -> bool {
+        self.folder.join(name(project)).symlink_metadata().is_ok()
+    }
+
     /// Returns whether there was an answer.
     pub fn forget(&self, project: &Path) -> Result<bool> {
         let file = self.folder.join(name(project));

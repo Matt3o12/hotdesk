@@ -97,8 +97,8 @@ fn command(global: &Global, existing: &Existing, words: &[OsString]) -> Command 
         .mut_subcommand("forward", |forward| {
             forward.mut_args(one_of("vm", sessions))
         })
-        .mut_subcommand("cache", |cache| {
-            cache.mut_subcommand("delete", |delete| {
+        .mut_subcommand("storage", |storage| {
+            storage.mut_subcommand("delete", |delete| {
                 delete
                     .mut_args(one_of("key", &existing.keys))
                     .mut_args(one_of("profile", &existing.profiles))
@@ -124,7 +124,7 @@ fn command(global: &Global, existing: &Existing, words: &[OsString]) -> Command 
             .mut_subcommand("exec", |exec| exec.hide(true))
             .mut_subcommand("list", |list| list.hide(true))
             .mut_subcommand("forward", |forward| forward.hide(true))
-            .mut_subcommand("cache", |cache| cache.hide(true))
+            .mut_subcommand("storage", |storage| storage.hide(true))
             .mut_subcommand("state", |state| state.hide(true))
             .mut_subcommand("projects", |projects| projects.hide(true))
             .mut_subcommand("update", |update| update.hide(true))
@@ -163,7 +163,7 @@ mod tests {
             &file,
             "[project-groups]\nclient = []\nown = []\n[profiles.claude]\nenable = false\n\
              [profiles.work]\ninherits = \"claude\"\n[profiles.private]\ninherits = \"claude\"\n\
-             [profiles.cache]\ninherits = \"claude\"",
+             [profiles.storage]\ninherits = \"claude\"",
         )
         .unwrap();
         fs::write(folder.path().join("a-file"), "").unwrap();
@@ -207,7 +207,6 @@ mod tests {
     fn profiles_and_commands_come_first() {
         let commands = [
             "antigravity",
-            "cache",
             "config",
             "doctor",
             "exec",
@@ -217,6 +216,7 @@ mod tests {
             "projects",
             "shell",
             "state",
+            "storage",
             "update",
             "work",
         ];
@@ -249,19 +249,23 @@ mod tests {
     fn commands_have_their_own_words() {
         assert_eq!(completed(&["projects", "set", ""]), ["client", "own"]);
         assert_eq!(completed(&["projects", "f"]), ["forget"]);
-        assert_eq!(completed(&["cache", ""]), ["cleanup", "delete", "list"]);
+        assert_eq!(completed(&["storage", ""]), ["cleanup", "delete", "list"]);
         assert_eq!(completed(&["projects", "l"]), ["list"]);
         for command in ["exec", "forward"] {
             assert_eq!(completed(&[command, "--vm", ""]), ["api", "main"]);
         }
         assert_eq!(completed(&["exec", "cat", "a"]), ["a-file", "a-folder/"]);
         assert_eq!(
-            completed(&["cache", "delete", "--key", ""]),
+            completed(&["storage", "cleanup", "--only", ""]),
+            ["caches", "dev-shells", "docker", "nix-builds"]
+        );
+        assert_eq!(
+            completed(&["storage", "delete", "--key", ""]),
             [":global", "team"]
         );
-        assert_eq!(completed(&["cache", "delete", "--key", ":"]), [":global"]);
+        assert_eq!(completed(&["storage", "delete", "--key", ":"]), [":global"]);
         assert_eq!(
-            completed(&["cache", "delete", "--profile", ""]),
+            completed(&["storage", "delete", "--profile", ""]),
             ["shell", "work"]
         );
         assert_eq!(
@@ -274,8 +278,9 @@ mod tests {
             ["a-file", "a-folder/"]
         );
         for folder in [
-            &["cache", "delete", "a"] as &[&str],
-            &["state", "delete", "a"],
+            &["storage", "delete", "--project", "a"] as &[&str],
+            &["storage", "cleanup", "--project", "a"],
+            &["state", "delete", "--project", "a"],
             &["projects", "set", "own", "a"],
             &["projects", "forget", "a"],
             &["--add-dir", "a"],

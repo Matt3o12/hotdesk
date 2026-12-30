@@ -13,7 +13,7 @@ use std::{
 
 use anyhow::{Context, Result};
 use hotdesk_prepared::{Entry, Prepared, Preparing, Store};
-use hotdesk_stored as stored;
+use hotdesk_stored::{self as stored, Owner};
 use serde::{Deserialize, Serialize};
 
 /// How long the last look for updates counts
@@ -339,15 +339,57 @@ impl System {
     }
 }
 
+/// What the systems of all images take, in bytes
+pub fn space(cache: &Path) -> Result<u64> {
+    let all = hotdesk_prepared::all(&store(cache))?;
+    let entries = all.iter().flat_map(|(_, entries)| entries);
+    Ok(entries.map(Entry::space).sum())
+}
+
+/// What [`clean`] would delete if this was the longest time without use, by image. Never the system that new sessions use.
+pub fn unused(cache: &Path, limit: Duration) -> Result<Vec<(Owner, Vec<Entry>)>> {
+    let mut unused = hotdesk_prepared::all(&store(cache))?;
+    for (image, entries) in &mut unused {
+        let current = current(cache, image);
+        let outdated = outdated(entries, limit).into_iter();
+        *entries = outdated
+            .filter(|entry| current.as_deref() != Some(entry.name()))
+            .cloned()
+            .collect();
+    }
+    unused.retain(|(_, entries)| !entries.is_empty());
+    Ok(unused)
+}
+
+/// Deletes these systems, except for those that somebody has used in the meantime, or that new sessions use since a
+/// rollback. During an update, they stay as well. Returns how much they took, in bytes.
+pub fn delete(cache: &Path, unused: &[(Owner, Vec<Entry>)]) -> Result<u64> {
+    let mut space = 0;
+    for (image, entries) in unused {
+        let current = current(cache, image);
+        let is_wanted =
+            |entry: &Entry| entries.contains(entry) && current.as_deref() != Some(entry.name());
+        let deleted = hotdesk_prepared::delete(&store(cache), image, &is_wanted)?;
+        space += deleted.unwrap_or_default();
+    }
+    Ok(space)
+}
+
+/// The name of the system that new sessions use, unless it is that of the image
+fn current(cache: &Path, image: &Owner) -> Option<String> {
+    let prepared = Prepared::existing(&store(cache), image.project()?)?;
+    read(&prepared).current
+}
+
+fn outdated(entries: &[Entry], limit: Duration) -> Vec<&Entry> {
+    let entries = entries.iter();
+    entries.filter(|entry| entry.unused() > limit).collect()
+}
+
 /// Deletes the systems of all images that were replaced or that nobody uses. Sessions that run are not affected. Whoever
 /// comes back after a while gets the last one, because a session uses it before it cleans up.
 pub fn clean(cache: &Path) -> Result<()> {
-    hotdesk_prepared::clean(&store(cache), &|entries| {
-        entries
-            .iter()
-            .filter(|entry| entry.unused() > KEEP)
-            .collect()
-    })
+    hotdesk_prepared::clean(&store(cache), &|entries| outdated(entries, KEEP))
 }
 
 fn store(cache: &Path) -> Store {
@@ -458,6 +500,29 @@ mod tests {
     #[allow(clippy::unnecessary_wraps, reason = "to compare it")]
     fn just(package: &str) -> Option<Vec<String>> {
         Some(vec![package.to_owned()])
+    }
+
+    #[test]
+    fn the_user_can_delete_what_was_replaced() {
+        let setup = Setup::new();
+        let cache = setup.folder.path();
+        let unused = |hours| super::unused(cache, Duration::from_hours(hours)).unwrap();
+        assert_eq!((unused(24), space(cache).unwrap()), (vec![], 0));
+        for package in ["first", "second", "third"] {
+            assert!(setup.update(Cause::User, package));
+        }
+        setup.wait(48);
+        assert_eq!(unused(72), []);
+        let listed = unused(24);
+        assert_eq!(listed[0].1.len(), 2);
+        let all = space(cache).unwrap();
+
+        // In the meantime, the second one is needed again.
+        setup.open().roll_back().unwrap();
+        let deleted = delete(cache, &listed).unwrap();
+        assert!(deleted > 0 && deleted < all);
+        assert_eq!(setup.count(), 1);
+        assert_eq!(setup.current(), just("second"));
     }
 
     #[test]

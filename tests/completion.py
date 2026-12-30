@@ -129,8 +129,8 @@ def main():
             ("hotdesk forward --v", "--vm"),
             ("hotdesk --na", "--name"),
             ("hotdesk doctor --c", "--config"),
-            ("hotdesk cache cl", "cleanup"),
-            ("hotdesk cache delete --key t", "team"),
+            ("hotdesk storage cl", "cleanup"),
+            ("hotdesk storage delete --key t", "team"),
         ):
             for shell in bash, fish:
                 found = shell(environment, line)
@@ -139,7 +139,7 @@ def main():
             zsh(environment, line, f"{line[: line.rindex(' ')]} {word}")
 
         # Bash ends a word at the colon.
-        line = "hotdesk cache delete --key"
+        line = "hotdesk storage delete --key"
         if fish(environment, f"{line} :") != [":global"]:
             sys.exit("fish does not complete a key with a colon")
         for shell in zsh, interactive_bash:

@@ -11,7 +11,8 @@
 //!   <project>/work          files for that, only for the holder of the lock
 //!   <project>/new           a result that is not complete, in the same way
 //!   <project>/<number>/     one result, complete from the moment it has this name
-//!     <info>                what the caller wants to know about it. Its time is that of the last use
+//!     <info>                what the caller wants to know about it. Its time is that of the last use, and whoever uses
+//!                           the result can hold a shared lock on it
 //!     <disk>                missing if there was nothing to prepare
 //!
 //! The version and the names of the last two are up to the caller, see [`Store`].
@@ -19,14 +20,14 @@
 use std::{
     fs::{self, File, FileTimes, TryLockError},
     io::{ErrorKind, Write},
-    os::unix::ffi::OsStrExt,
+    os::unix::{ffi::OsStrExt, fs::MetadataExt},
     path::{Path, PathBuf},
     thread::sleep,
     time::{Duration, Instant, SystemTime},
 };
 
 use anyhow::{Context, Result, ensure};
-use hotdesk_stored::{Owner, create_folder, lock, open_lock};
+use hotdesk_stored::{InUse, Owner, create_folder, is_used, lock, open_lock};
 
 /// Where results of one kind are
 #[derive(Debug, Clone)]
@@ -175,6 +176,28 @@ impl Entry {
         Ok(())
     }
 
+    /// The same, and nobody [`delete`]s it as unused until the result is dropped.
+    pub fn hold(&self) -> Result<InUse> {
+        InUse::begin(&self.info_file)
+    }
+
+    /// Whether somebody holds it at this moment
+    pub fn is_held(&self) -> bool {
+        is_used(&self.info_file)
+    }
+
+    /// When it was used for the last time
+    pub fn used(&self) -> SystemTime {
+        self.used
+    }
+
+    /// How much it takes on the host, in bytes
+    pub fn space(&self) -> u64 {
+        let files = [&self.info_file, &self.disk_file].into_iter();
+        let blocks = files.filter_map(|file| Some(file.metadata().ok()?.blocks()));
+        blocks.sum::<u64>() * 512
+    }
+
     /// How long ago that was
     pub fn unused(&self) -> Duration {
         self.used.elapsed().unwrap_or_default()
@@ -244,25 +267,8 @@ impl Drop for Preparing<'_> {
 /// Deletes the results of all projects that nobody needs, those in an older format, and what is left of a preparation
 /// that was killed. Projects for which something is prepared have to wait for the next time.
 pub fn clean(store: &Store, outdated: &Outdated) -> Result<()> {
-    let projects = match fs::read_dir(&store.folder) {
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
-        projects => projects?,
-    };
-    for project in projects {
-        let project = project?;
-        if !project.file_type()?.is_dir() {
-            continue;
-        }
-        let project = project.path();
-        // Others are from a newer version, or damaged, or nobody can say whose they are.
-        let Some(owner) = Owner::read(&project).ok().flatten() else {
-            continue;
-        };
-        let is_in = |version| project == store.folder.join(owner.name_in(version));
-        let is_old = (1..store.version).any(is_in);
-        if !is_old && !is_in(store.version) {
-            continue;
-        }
+    for (project, owner) in store.projects()? {
+        let is_old = project != store.folder_of(&owner);
         let Some(_lock) = try_lock(&project)? else {
             continue;
         };
@@ -272,11 +278,54 @@ pub fn clean(store: &Store, outdated: &Outdated) -> Result<()> {
         }
         remove(&project.join(WORK))?;
         remove(&project.join(NEW))?;
+        // Without this file, somebody was interrupted while deleting the rest.
+        for folder in results(&project)? {
+            if matches!(folder.join(store.info).try_exists(), Ok(false)) {
+                remove(&folder)?;
+            }
+        }
         for entry in outdated(&store.entries(&project)?) {
             entry.delete()?;
         }
     }
     Ok(())
+}
+
+/// The results of all projects in the current format. Changes nothing.
+pub fn all(store: &Store) -> Result<Vec<(Owner, Vec<Entry>)>> {
+    let mut all = Vec::new();
+    for (project, owner) in store.projects()? {
+        if project == store.folder_of(&owner) {
+            all.push((owner, store.entries(&project)?));
+        }
+    }
+    Ok(all)
+}
+
+/// Deletes the results of a project for which `is_wanted` returns true. Returns how much they took, in bytes. Does nothing
+/// and returns nothing if something is being prepared for it.
+pub fn delete(
+    store: &Store,
+    owner: &Owner,
+    is_wanted: &dyn Fn(&Entry) -> bool,
+) -> Result<Option<u64>> {
+    let project = store.folder_of(owner);
+    if Owner::read(&project)?.as_ref() != Some(owner) {
+        return Ok(Some(0));
+    }
+    let Some(_lock) = try_lock(&project)? else {
+        return Ok(None);
+    };
+    let mut space = 0;
+    for entry in store
+        .entries(&project)?
+        .iter()
+        .filter(|entry| is_wanted(entry))
+    {
+        space += entry.space();
+        entry.delete()?;
+    }
+    Ok(Some(space))
 }
 
 /// The lock of a project, unless somebody holds it.
@@ -297,6 +346,31 @@ impl Store {
         self.folder.join(owner.name_in(self.version))
     }
 
+    /// The folders of all projects, in this format and in older ones
+    fn projects(&self) -> Result<Vec<(PathBuf, Owner)>> {
+        let projects = match fs::read_dir(&self.folder) {
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            projects => projects?,
+        };
+        let mut found = Vec::new();
+        for project in projects {
+            let project = project?;
+            if !project.file_type()?.is_dir() {
+                continue;
+            }
+            let project = project.path();
+            // Others are from a newer version, or damaged, or nobody can say whose they are.
+            let Some(owner) = Owner::read(&project).ok().flatten() else {
+                continue;
+            };
+            let is_in = |version| project == self.folder.join(owner.name_in(version));
+            if (1..=self.version).any(is_in) {
+                found.push((project, owner));
+            }
+        }
+        Ok(found)
+    }
+
     fn entry(&self, folder: PathBuf, info: Vec<u8>, used: SystemTime) -> Entry {
         Entry {
             info_file: folder.join(self.info),
@@ -309,15 +383,10 @@ impl Store {
 
     fn entries(&self, project: &Path) -> Result<Vec<Entry>> {
         let mut entries = Vec::new();
-        for entry in fs::read_dir(project)? {
-            let folder = entry?.path();
-            let is_result = folder
-                .file_name()
-                .is_some_and(|name| name.as_bytes().iter().all(u8::is_ascii_digit));
+        for folder in results(project)? {
             let path = folder.join(self.info);
             // Somebody may be deleting it.
-            if is_result
-                && let Ok(info) = fs::read(&path)
+            if let Ok(info) = fs::read(&path)
                 && let Ok(used) = path.metadata().and_then(|metadata| metadata.modified())
             {
                 entries.push(self.entry(folder, info, used));
@@ -326,6 +395,19 @@ impl Store {
         entries.sort_by(|a, b| (b.used, &b.folder).cmp(&(a.used, &a.folder)));
         Ok(entries)
     }
+}
+
+/// The folders of all results, also of those that are not complete any more. Behind a link is nothing that was stored here.
+fn results(project: &Path) -> Result<Vec<PathBuf>> {
+    let mut results = Vec::new();
+    for entry in fs::read_dir(project)? {
+        let entry = entry?;
+        let is_number = entry.file_name().as_bytes().iter().all(u8::is_ascii_digit);
+        if is_number && entry.file_type()?.is_dir() {
+            results.push(entry.path());
+        }
+    }
+    Ok(results)
 }
 
 fn remove(folder: &Path) -> Result<()> {
@@ -341,6 +423,7 @@ fn remove(folder: &Path) -> Result<()> {
 mod tests {
     use super::*;
     use std::{
+        os::unix::fs::symlink,
         sync::atomic::{AtomicUsize, Ordering},
         thread,
     };
@@ -549,5 +632,79 @@ mod tests {
         assert_eq!(left(), [false, true, true]);
         assert!(unknown.exists());
         assert_eq!(infos(&versions[1]), ["info"]);
+    }
+
+    #[test]
+    fn only_what_is_wanted_is_deleted() {
+        let all = tempfile::tempdir().unwrap();
+        let (one, two) = (open(&all, "/a"), open(&all, "/b"));
+        for info in ["1", "2", "3"] {
+            save(&one, info, 1);
+        }
+        save(&two, "1", 1);
+        let owner = Owner::Project("/a".into());
+        let is_wanted = |entry: &Entry| entry.info != b"2";
+        let found = |project: &str| {
+            let owner = Owner::Project(project.into());
+            let all = super::all(&store(&all)).unwrap().into_iter();
+            all.filter(|(other, _)| *other == owner)
+                .map(|(_, entries)| entries.len())
+                .sum::<usize>()
+        };
+        {
+            let _lock = lock(&one);
+            assert_eq!(delete(&store(&all), &owner, &is_wanted).unwrap(), None);
+        }
+        assert_eq!((found("/a"), found("/b")), (3, 1));
+        let deleted = delete(&store(&all), &owner, &is_wanted).unwrap();
+        assert!(deleted.unwrap() > 0);
+        assert_eq!((infos(&one), found("/b")), (vec!["2".to_owned()], 1));
+        let missing = Owner::Project("/c".into());
+        let deleted = delete(&store(&all), &missing, &|_| true).unwrap();
+        assert_eq!(deleted, Some(0));
+    }
+
+    #[test]
+    fn a_link_is_no_result() {
+        let all = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        fs::write(elsewhere.path().join(INFO), "info").unwrap();
+        let prepared = open(&all, "/a");
+        symlink(elsewhere.path(), prepared.folder.join("1")).unwrap();
+        assert_eq!(infos(&prepared), NONE);
+        delete(&store(&all), &Owner::Project("/a".into()), &|_| true).unwrap();
+        clean(&all);
+        assert!(elsewhere.path().join(INFO).exists());
+    }
+
+    #[test]
+    fn an_interrupted_deletion_is_finished() {
+        let all = tempfile::tempdir().unwrap();
+        let prepared = open(&all, "/a");
+        let (half, kept) = (save(&prepared, "1", 0), save(&prepared, "2", 0));
+        fs::write(&half.disk_file, "large").unwrap();
+        fs::remove_file(&half.info_file).unwrap();
+        clean(&all);
+        assert!(!half.folder.exists());
+        assert!(kept.folder.exists());
+    }
+
+    #[test]
+    fn whoever_uses_a_result_can_say_so() {
+        let all = tempfile::tempdir().unwrap();
+        let entry = save(&open(&all, "/a"), "info", 9);
+        assert!(!entry.is_held());
+        let held = entry.hold().unwrap();
+        assert!(entry.is_held());
+        let project = open(&all, "/a");
+        let used = project.entries().unwrap();
+        assert!(
+            used.iter()
+                .all(|entry| entry.unused() < Duration::from_hours(1))
+        );
+        drop(held);
+        assert!(!entry.is_held());
+        entry.delete().unwrap();
+        assert!(entry.hold().is_err());
     }
 }

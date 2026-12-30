@@ -363,6 +363,7 @@ dependencies = [
  "hotdesk-ssh",
  "hotdesk-state-files",
  "hotdesk-states",
+ "hotdesk-storage",
  "hotdesk-stored",
  "hotdesk-surroundings",
  "hotdesk-system",
@@ -423,6 +424,7 @@ dependencies = [
  "hotdesk-disk-mount",
  "hotdesk-prepared",
  "hotdesk-rules",
+ "hotdesk-stored",
  "tempfile",
 ]
 
@@ -989,6 +991,22 @@ dependencies = [
  "anyhow",
  "hotdesk-stored",
  "rustix",
+ "tempfile",
+]
+
+[[package]]
+name = "hotdesk-storage"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "hotdesk-agents",
+ "hotdesk-cache",
+ "hotdesk-disk",
+ "hotdesk-docker",
+ "hotdesk-nix",
+ "hotdesk-prepared",
+ "hotdesk-stored",
+ "hotdesk-system",
  "tempfile",
 ]
 

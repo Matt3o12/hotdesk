@@ -76,7 +76,7 @@ own crates. The builds of its dependencies stay.
 
 Only `target` is copied, and none of the other caches of the worktree. Changing the setting counts as a new cache, so
 no worktree goes on with the `target` that it had. The old one stays on the host until you
-[delete](../storage/cleanup.md) everything that is stored for the project. A worktree that already has saved caches
+[delete it or run cleanup](../storage/cleanup.md). A worktree that already has saved caches
 with the key `:worktree` starts with an empty `target` instead of a copy.
 
 ## Limits

@@ -40,14 +40,15 @@ command without `--refresh-dev-shell` still works.
 
 Because a refresh reuses unchanged packages, it is not enough if a stored package is broken or you no longer
 trust the previous shell, for example because an agent
-[may have forged a package](preparing.md#packages-from-earlier-shells). In that case, delete all stored shells:
+[may have forged a package](preparing.md#packages-from-earlier-shells). In that case,
+[delete the project's stored shells](../storage/cleanup.md#deleting):
 
 ```sh
-rm -r ~/.cache/hotdesk/dev-shells
+hotdesk storage delete --only dev-shells
 ```
 
-Running sessions are not affected, but nothing should be preparing a shell at that moment. The next session of each
-project then builds or downloads everything from scratch.
+For the shell of an [external flake](overview.md), add `--project` with the folder of that flake. Running sessions are
+not affected. The next session then builds or downloads everything from scratch.
 
 ## Using an earlier shell
 

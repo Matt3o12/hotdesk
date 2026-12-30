@@ -110,36 +110,60 @@ impl Checked {
     }
 }
 
-/// Deletes files that nobody needs any more. Returns the versions that a channel names.
-pub fn clean(all: &Path) -> Result<Vec<String>> {
-    let files = match fs::read_dir(all) {
+/// The versions that the channels name
+pub fn newest(all: &Path) -> Result<Vec<String>> {
+    let files = files(all)?.into_iter().filter(|file| !file.is_new);
+    Ok(files
+        .filter_map(|file| file.channel.read().version)
+        .collect())
+}
+
+/// Deletes files that nobody needs any more.
+pub fn clean(all: &Path) -> Result<()> {
+    for File {
+        channel,
+        is_new,
+        age,
+    } in files(all)?
+    {
+        let limit = if is_new { FORGOTTEN } else { UNUSED };
+        if age > limit && (is_new || channel.read().version.is_none()) {
+            channel.forget()?;
+        }
+    }
+    Ok(())
+}
+
+struct File {
+    channel: Channel,
+    /// Whether somebody has not finished it
+    is_new: bool,
+    age: Duration,
+}
+
+fn files(all: &Path) -> Result<Vec<File>> {
+    let entries = match fs::read_dir(all) {
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-        files => files?,
+        entries => entries?,
     };
-    let mut versions = Vec::new();
-    for file in files {
-        let file = file?;
+    let mut files = Vec::new();
+    for entry in entries {
+        let entry = entry?;
         // Somebody may just have replaced it.
-        let Ok(metadata) = file.metadata() else {
+        let Ok(metadata) = entry.metadata() else {
             continue;
         };
         if !metadata.is_file() {
             continue;
         }
-        let is_new = file
-            .file_name()
-            .as_encoded_bytes()
-            .starts_with(NEW.as_bytes());
-        let limit = if is_new { FORGOTTEN } else { UNUSED };
-        let is_old = metadata.modified()?.elapsed().is_ok_and(|age| age > limit);
-        let channel = Channel { file: file.path() };
-        match channel.read().version {
-            Some(version) if !is_new => versions.push(version),
-            _ if is_old => channel.forget()?,
-            _ => {}
-        }
+        let name = entry.file_name();
+        files.push(File {
+            is_new: name.as_encoded_bytes().starts_with(NEW.as_bytes()),
+            age: metadata.modified()?.elapsed().unwrap_or_default(),
+            channel: Channel { file: entry.path() },
+        });
     }
-    Ok(versions)
+    Ok(files)
 }
 
 fn seconds(time: SystemTime) -> u64 {
@@ -198,19 +222,23 @@ mod tests {
     #[test]
     fn what_was_left_behind_is_deleted() {
         let folder = tempfile::tempdir().unwrap();
-        assert_eq!(clean(&folder.path().join("missing")).unwrap(), [""; 0]);
+        let missing = folder.path().join("missing");
+        clean(&missing).unwrap();
+        assert_eq!(newest(&missing).unwrap(), [""; 0]);
         Channel::new(folder.path(), "latest").succeed("1").unwrap();
         Channel::new(folder.path(), "2.0.0").fail("gone").unwrap();
         fs::write(folder.path().join(".latest.123"), "5\n3\n\n").unwrap();
         let count = || fs::read_dir(folder.path()).unwrap().count();
-        assert_eq!(clean(folder.path()).unwrap(), ["1"]);
+        clean(folder.path()).unwrap();
+        assert_eq!(newest(folder.path()).unwrap(), ["1"]);
         assert_eq!(count(), 3);
         for (age, left) in [(2 * FORGOTTEN, 2), (2 * UNUSED, 1)] {
             for file in fs::read_dir(folder.path()).unwrap() {
                 let file = fs::File::open(file.unwrap().path()).unwrap();
                 file.set_modified(SystemTime::now() - age).unwrap();
             }
-            assert_eq!(clean(folder.path()).unwrap(), ["1"]);
+            clean(folder.path()).unwrap();
+            assert_eq!(newest(folder.path()).unwrap(), ["1"]);
             assert_eq!(count(), left);
         }
     }

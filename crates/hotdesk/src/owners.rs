@@ -12,12 +12,12 @@ use hotdesk_config::Key;
 use hotdesk_folders::real;
 use hotdesk_notice::printable;
 use hotdesk_repository::Repository;
-use hotdesk_stored::Owner;
+use hotdesk_stored::{Missing, Owner};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::{
     cli::SHELL,
-    projects::{identity, is_gone, is_root},
+    projects::{identity, is_root},
 };
 
 /// Limits for reading which worktrees Git knows, because an agent can make this list as long as it wants.
@@ -64,23 +64,6 @@ pub fn of_folder<T>(
     Ok(found)
 }
 
-/// What the owner was, if it does not exist any more. That includes everything on a disk that is not
-/// connected.
-pub enum Missing<'a> {
-    Project,
-    Worktree(&'a Path),
-}
-
-pub fn missing(owner: &Owner) -> Option<Missing<'_>> {
-    if owner.project().is_some_and(is_gone) {
-        return Some(Missing::Project);
-    }
-    match owner {
-        Owner::Worktree { folder, .. } if is_gone(folder) => Some(Missing::Worktree(folder)),
-        _ => None,
-    }
-}
-
 /// Where Git expects the linked worktrees of a repository, as it has written them. Fails if the list is too long, because
 /// nobody could say then what is missing in it.
 pub fn known_worktrees(repository: &Repository) -> Result<Vec<PathBuf>> {
@@ -118,7 +101,7 @@ impl KnownWorktrees {
     }
 }
 
-/// One line about an owner, and whether it still exists.
+/// One line about the owner of a state, and whether it still exists.
 pub fn describe(owner: &Owner, lists: &mut Lists) -> String {
     let path = |path: &Path| printable(&path.display().to_string());
     let name = match owner {
@@ -127,43 +110,34 @@ pub fn describe(owner: &Owner, lists: &mut Lists) -> String {
             format!("{}  shells without a profile", Key::Profile)
         }
         Owner::Profile(name) => format!("{}  {}", Key::Profile, printable(name)),
-        Owner::Project(project) => path(project),
         Owner::Worktree {
-            project,
-            folder,
-            is_copied,
-        } => {
-            let copied = if *is_copied {
-                ", copied to new ones"
-            } else {
-                ""
-            };
-            format!("{}  worktree {}{copied}", path(project), path(folder))
-        }
-        Owner::Service { project, name } if name == hotdesk_docker::NAME => {
-            format!("{}  Docker images", path(project))
-        }
-        Owner::Service { project, name } if name == hotdesk_nix::NAME => {
-            format!("{}  Nix builds", path(project))
-        }
-        Owner::Service { project, name } => {
-            format!("{}  service {}", path(project), printable(name))
-        }
+            project, folder, ..
+        } => format!("{}  worktree {}", path(project), path(folder)),
+        // Nothing with a state is a service.
+        Owner::Project(project) | Owner::Service { project, .. } => path(project),
     };
-    let remark = match missing(owner) {
+    let remark = match owner.missing() {
         None => return name,
-        Some(Missing::Project) => "the project no longer exists",
-        Some(Missing::Worktree(folder)) => match is_known(owner, folder, lists) {
-            Some(false) => "the worktree no longer exists",
-            Some(true) => "the worktree no longer exists, but Git still knows it",
-            None => "the worktree no longer exists, but Git may still know it",
-        },
+        Some(Missing::Project) => "the project no longer exists".to_owned(),
+        Some(Missing::Worktree(folder)) => {
+            let known = known(owner, folder, lists);
+            format!("the worktree no longer exists{known}")
+        }
     };
     format!("{name}  ({remark})")
 }
 
 /// Which worktrees Git knows, for each project. Nothing if that cannot be read.
 pub type Lists = BTreeMap<PathBuf, Option<KnownWorktrees>>;
+
+/// What to add to the message that this worktree is missing. It can be on a disk that is not connected.
+pub fn known(owner: &Owner, folder: &Path, lists: &mut Lists) -> &'static str {
+    match is_known(owner, folder, lists) {
+        Some(false) => "",
+        Some(true) => ", but Git still knows it",
+        None => ", but Git may still know it",
+    }
+}
 
 /// Whether Git still knows this worktree of a project that exists. Nothing if nobody can say.
 fn is_known(owner: &Owner, folder: &Path, lists: &mut Lists) -> Option<bool> {

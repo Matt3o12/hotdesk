@@ -17,6 +17,7 @@ use hotdesk_prepared::{Entry, Prepared};
 use hotdesk_rules::{Plan, Rule};
 use hotdesk_session::{Outcome, Preparation, Programs, Setup, Signals, prepare};
 use hotdesk_shell_disk::{FINISH, NEW_SERIAL, SERIAL, store};
+use hotdesk_stored::InUse;
 
 use crate::{accept::short, settings::Settings};
 
@@ -28,16 +29,16 @@ const LOW_SPACE: u64 = 1 << 30;
 
 pub const WITHOUT: &str = "'--dev-shell none' starts without the dev shell";
 
-pub enum DevShell {
-    /// Only the system
-    Plain,
-    Ready {
-        disk: Programs,
-        /// Paths of its programs in the VM
-        programs: Vec<String>,
-    },
-    /// A signal has asked hotdesk to end.
-    Stopped(i32),
+const DELETED: &str = "the prepared dev shell was deleted. Please try again";
+
+/// What a session gets. Nothing if it only has the system.
+#[derive(Default)]
+pub struct DevShell {
+    pub disk: Option<Programs>,
+    /// Paths of its programs in the VM
+    pub programs: Vec<String>,
+    /// As long as this exists, nobody deletes the shell as unused.
+    _in_use: Option<InUse>,
 }
 
 /// What the user wants.
@@ -90,8 +91,13 @@ fn programs(disk: PathBuf) -> Programs {
 }
 
 /// `setup` describes the session. The VM that prepares a shell is a similar one, but gets nothing of
-/// what the session gets.
-pub fn get(wish: &Wish, settings: &Settings, setup: &Setup, signals: &Signals) -> Result<DevShell> {
+/// what the session gets. Returns the signal if one has asked hotdesk to end.
+pub fn get(
+    wish: &Wish,
+    settings: &Settings,
+    setup: &Setup,
+    signals: &Signals,
+) -> Result<Result<DevShell, i32>> {
     let found = find(wish, settings).inspect_err(|_| {
         // Somebody who has asked for a shell knows how to do without.
         if *wish.choice == Choice::Project {
@@ -99,10 +105,10 @@ pub fn get(wish: &Wish, settings: &Settings, setup: &Setup, signals: &Signals) -
         }
     })?;
     let flake = match found {
-        Found::Nothing => return Ok(DevShell::Plain),
+        Found::Nothing => return Ok(Ok(DevShell::default())),
         Found::Unknown(flake) => {
             notice(unknown(&flake));
-            return Ok(DevShell::Plain);
+            return Ok(Ok(DevShell::default()));
         }
         Found::Flake(flake) => flake,
     };
@@ -111,16 +117,17 @@ pub fn get(wish: &Wish, settings: &Settings, setup: &Setup, signals: &Signals) -
     let result = find_or_prepare(wish, &flake, &prepared, settings, setup, signals);
     if let Some(signal) = signals.stop() {
         // Errors are only a consequence.
-        return Ok(DevShell::Stopped(signal));
+        return Ok(Err(signal));
     }
     let (entry, shell) = result?;
     match (shell.name, entry.disk()) {
-        (Some(_), Some(disk)) => Ok(DevShell::Ready {
-            disk: programs(disk),
+        (Some(_), Some(disk)) => Ok(Ok(DevShell {
+            _in_use: Some(entry.hold().context(DELETED)?),
+            disk: Some(programs(disk)),
             programs: shell.programs,
-        }),
-        (Some(_), None) => bail!("the prepared dev shell was deleted. Please try again"),
-        (None, _) if *wish.choice == Choice::Project => Ok(DevShell::Plain),
+        })),
+        (Some(_), None) => bail!(DELETED),
+        (None, _) if *wish.choice == Choice::Project => Ok(Ok(DevShell::default())),
         (None, _) => bail!("the flake in {} has no dev shell", flake.folder.display()),
     }
 }

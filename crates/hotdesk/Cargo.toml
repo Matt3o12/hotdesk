@@ -54,6 +54,7 @@ hotdesk-shell-disk.workspace = true
 hotdesk-ssh.workspace = true
 hotdesk-state-files.workspace = true
 hotdesk-states.workspace = true
+hotdesk-storage.workspace = true
 hotdesk-stored.workspace = true
 hotdesk-surroundings.workspace = true
 hotdesk-system.workspace = true

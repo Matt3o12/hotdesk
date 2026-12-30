@@ -1,7 +1,7 @@
 # Command line
 
 `hotdesk` starts an agent in a fresh VM for the project in the current folder. Additional subcommands inspect
-running sessions, manage configuration and caches, and check the host environment.
+running sessions, manage configuration and stored data, and check the host environment.
 
 ```sh
 hotdesk claude                       # start Claude Code
@@ -34,7 +34,7 @@ not count as a project.
 | `list`     | Show running [sessions](sessions.md)                                                                              |
 | `forward`  | Forward a [port](../networking/forwarding/overview.md) from a running session to the host                         |
 | `config`   | Show the resolved [configuration](../configuration/overview.md) and where each value came from                    |
-| `cache`    | Inspect and delete [persistent project data](../storage/cleanup.md)                                               |
+| `storage`  | Inspect and delete [stored data](../storage/cleanup.md) on the host                                               |
 | `state`    | Inspect and delete the [state](../agents/state.md) that agents keep for VMs only                                  |
 | `projects` | Inspect and update what hotdesk [remembers about projects](../configuration/project-groups.md#changing-an-answer) |
 | `update`   | [Update](../updates.md#updating-now) the VM's system and the installed agents now, or roll back the system        |

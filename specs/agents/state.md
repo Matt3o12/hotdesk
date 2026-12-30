@@ -102,14 +102,16 @@ instructions; those are copied as-is.
 ## Deleting
 
 Unlike a cache, a lost conversation cannot be recreated. hotdesk therefore never deletes a state
-automatically, even after its project or worktree is gone, and `hotdesk cache` does not touch states.
+automatically, even after its project or worktree is gone. [`hotdesk storage`](../storage/cleanup.md) shows
+how much space states use, but never deletes them.
 
 ```sh
 hotdesk state                               # list states, their projects, and sizes
 hotdesk state delete                        # delete states for the current project
-hotdesk state delete ~/old                  # delete states for another project
+hotdesk state delete --project ~/old        # delete states for another project
 hotdesk state delete --profile claude-work  # delete a profile's state
 hotdesk state delete --key :global          # delete the global state
+hotdesk state delete --dry-run              # only show what would be deleted
 ```
 
 hotdesk shows what will be deleted and asks for confirmation first. You cannot delete a state while a session

@@ -10,6 +10,7 @@
 //!   <owner>/worktree         the path of the worktree, if it belongs to a single one
 //!   <owner>/service          the name of the service, if it has stored what is on the disk
 //!   <owner>/key              what the projects that share the disk have in common
+//!   <owner>/used             its time is that of the last start of a session with it, which holds a lock on it
 //!   <owner>/generation       changes when the caches are deleted
 //!   <owner>/copy.img         the disk, missing until a session has saved one
 //!
@@ -29,7 +30,7 @@ use std::{
 
 use anyhow::{Context, Result};
 use hotdesk_builds::Builds;
-use hotdesk_stored::{create_folder, lock};
+use hotdesk_stored::{InUse, create_folder, is_used, lock, open_lock};
 
 pub use crate::place::{Places, rule, rule_anywhere};
 pub use hotdesk_stored::Owner;
@@ -42,6 +43,7 @@ const SIZE: u64 = 256 << 30;
 const LOCK_TIMEOUT: Duration = Duration::from_secs(5);
 
 const LOCK: &str = "lock";
+const USED: &str = "used";
 const GENERATION: &str = "generation";
 const DISK: &str = "copy.img";
 const BUILDS: &str = "builds";
@@ -53,18 +55,23 @@ pub struct Caches {
 }
 
 /// The right to replace the caches of an owner. It ends when they are deleted.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct Ticket {
     folder: PathBuf,
     generation: String,
+    _in_use: InUse,
 }
 
 /// The caches of one owner.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Saved {
     pub owner: Owner,
-    /// The space that they use on the host, in bytes.
-    pub space: u64,
+    /// The space that they use on the host, in bytes. Nothing if a session could have saved some, but has not.
+    pub space: Option<u64>,
+    /// When a session has started with them or saved them for the last time
+    pub used: SystemTime,
+    /// Whether a session runs with them
+    pub is_used: bool,
 }
 
 impl Caches {
@@ -81,6 +88,7 @@ impl Caches {
         let lock = self.lock()?;
         let folder = self.of(owner);
         claim(&folder, owner)?;
+        let in_use = use_folder(&folder)?;
         let generation = if let Some(generation) = read_generation(&folder) {
             generation
         } else {
@@ -101,7 +109,11 @@ impl Caches {
             drop(lock);
             hotdesk_disk::create(target, SIZE, mke2fs)?;
         }
-        Ok(Ticket { folder, generation })
+        Ok(Ticket {
+            folder,
+            generation,
+            _in_use: in_use,
+        })
     }
 
     /// Replaces what was saved with this disk, and moves it for that. It has to be a plain image, and complete,
@@ -123,21 +135,20 @@ impl Caches {
         Builds::new(self.of(owner).join(BUILDS))
     }
 
-    /// Makes this folder known, so that it can be listed and deleted.
-    pub fn create_builds(&self, owner: &Owner) -> Result<Builds> {
+    /// Makes this folder known, so that it can be listed and deleted. It is in use as long as the second result exists.
+    pub fn create_builds(&self, owner: &Owner) -> Result<(Builds, InUse)> {
         self.create()?;
         let _lock = self.lock()?;
-        claim(&self.of(owner), owner)?;
-        Ok(self.builds(owner))
+        let folder = self.of(owner);
+        claim(&folder, owner)?;
+        Ok((self.builds(owner), use_folder(&folder)?))
     }
 
-    /// Everything that is saved: first what several projects can share, then sorted by project.
+    /// Everything that is saved, or could be: first what several projects can share, then sorted by project.
     pub fn list(&self) -> Result<Vec<Saved>> {
         let mut found = Vec::new();
         for (folder, owner) in self.folders()? {
-            if let Some(space) = space(&folder) {
-                found.push(Saved { owner, space });
-            }
+            found.push(saved(&folder, owner));
         }
         found.sort_by(|a, b| (a.owner.project(), &a.owner).cmp(&(b.owner.project(), &b.owner)));
         Ok(found)
@@ -153,53 +164,62 @@ impl Caches {
         Ok(owners.filter(is_worktree).collect())
     }
 
-    /// Whether there is any owner that matches, also if nothing was saved for it.
-    pub fn contains(&self, matches: impl Fn(&Owner) -> bool) -> Result<bool> {
-        Ok(self.folders()?.iter().any(|(_, owner)| matches(owner)))
-    }
-
     /// Deletes all caches whose owner matches, also for sessions that still run: these keep their copies, but cannot
     /// save them any more. They can add to what Nix has built again. Returns what was saved for them, if anything.
     pub fn delete(&self, matches: impl Fn(&Owner) -> bool) -> Result<Vec<Saved>> {
+        self.delete_if(|_, owner| matches(owner))
+    }
+
+    /// The same for these owners, but leaves alone what somebody uses, or has used since they were [`Caches::list`]ed.
+    pub fn delete_unused(&self, listed: &[Saved]) -> Result<Vec<Saved>> {
+        self.delete_if(|folder, owner| {
+            let mut listed = listed.iter();
+            listed.any(|saved| saved.owner == *owner && saved.used == used(folder))
+                && !is_used(&folder.join(USED))
+        })
+    }
+
+    fn delete_if(&self, matches: impl Fn(&Path, &Owner) -> bool) -> Result<Vec<Saved>> {
         // Without any, there may be no folder for the lock.
-        if !self.contains(&matches)? {
+        let folders = self.folders()?;
+        if !folders.iter().any(|(folder, owner)| matches(folder, owner)) {
             return Ok(Vec::new());
         }
         let mut deleted = self.delete_builds(&matches)?;
         let _lock = self.lock()?;
         // Somebody else may have deleted some in the meantime.
         for (folder, owner) in self.folders()? {
-            if !matches(&owner) || is_shared(&folder) {
+            if is_shared(&folder) || !matches(&folder, &owner) {
                 continue;
             }
-            let space = space(&folder).unwrap_or_default();
+            let saved = saved(&folder, owner);
             // First, so that no session can bring them back, even if this is interrupted. Then what takes space.
             remove(&folder.join(GENERATION))?;
             remove(&folder.join(DISK))?;
             fs::remove_dir_all(&folder)
                 .with_context(|| format!("cannot delete {}", folder.display()))?;
-            deleted.push(Saved { owner, space });
+            deleted.push(saved);
         }
         Ok(deleted)
     }
 
     /// Does not hold the lock, because VMs decide how much there is to delete.
-    fn delete_builds(&self, matches: &impl Fn(&Owner) -> bool) -> Result<Vec<Saved>> {
+    fn delete_builds(&self, matches: &impl Fn(&Path, &Owner) -> bool) -> Result<Vec<Saved>> {
         let mut deleted = Vec::new();
         for (folder, owner) in self.folders()? {
-            if !matches(&owner) || !is_shared(&folder) {
+            if !is_shared(&folder) || !matches(&folder, &owner) {
                 continue;
             }
-            let space = space(&folder);
+            let saved = saved(&folder, owner);
             Builds::new(folder.join(BUILDS)).clear()?;
             // Otherwise, there can be sessions that go on to use the folder.
-            if owner.project().is_some_and(|project| !project.exists()) {
+            if saved.owner.missing().is_some() {
                 let _lock = self.lock()?;
                 fs::remove_dir(folder.join(BUILDS))
                     .and_then(|()| fs::remove_dir_all(&folder))
                     .with_context(|| format!("cannot delete {}", folder.display()))?;
             }
-            deleted.extend(space.map(|space| Saved { owner, space }));
+            deleted.extend(Some(saved).filter(|saved| saved.space.is_some()));
         }
         Ok(deleted)
     }
@@ -250,7 +270,12 @@ impl Caches {
         };
         let mut found = Vec::new();
         for entry in entries {
-            let folder = entry?.path();
+            let entry = entry?;
+            // Behind a link is nothing that hotdesk has stored.
+            if !entry.file_type()?.is_dir() {
+                continue;
+            }
+            let folder = entry.path();
             let owner = Owner::read(&folder)?;
             // Others are from another version, or damaged.
             let owner = owner.filter(|owner| folder == self.of(owner));
@@ -308,6 +333,30 @@ fn remove(file: &Path) -> Result<()> {
 /// Whether sessions use what is in there at the same time, instead of a copy.
 fn is_shared(folder: &Path) -> bool {
     folder.join(BUILDS).is_dir()
+}
+
+/// Creates what it needs for that. The folder has to exist.
+fn use_folder(folder: &Path) -> Result<InUse> {
+    let file = folder.join(USED);
+    open_lock(&file)?;
+    InUse::begin(&file)
+}
+
+fn saved(folder: &Path, owner: Owner) -> Saved {
+    Saved {
+        space: space(folder),
+        used: used(folder),
+        is_used: is_used(&folder.join(USED)),
+        owner,
+    }
+}
+
+/// When a session has used the folder of an owner for the last time. An earlier hotdesk has only left behind when
+/// something was saved.
+fn used(folder: &Path) -> SystemTime {
+    let times = [USED, DISK, BUILDS].into_iter();
+    let times = times.filter_map(|name| folder.join(name).metadata().ok()?.modified().ok());
+    times.max().unwrap_or(SystemTime::UNIX_EPOCH)
 }
 
 /// How much is saved in the folder of an owner, or nothing if there is nothing.
@@ -414,6 +463,7 @@ mod tests {
 
         fn owners(&self) -> Vec<Owner> {
             let saved = self.caches.list().unwrap().into_iter();
+            let saved = saved.filter(|saved| saved.space.is_some());
             saved.map(|saved| saved.owner).collect()
         }
 
@@ -443,7 +493,7 @@ mod tests {
         // Other projects do not see it.
         assert_eq!(host.content("/work/b"), "new");
         assert_eq!(host.owners(), [Owner::Project(PROJECT_A.into())]);
-        assert!(host.caches.list().unwrap()[0].space >= 512);
+        assert!(host.caches.list().unwrap()[0].space.unwrap() >= 512);
     }
 
     #[test]
@@ -455,7 +505,7 @@ mod tests {
         assert!(host.save(&first, "1", "one"));
         let deleted = host.delete(PROJECT_A);
         assert_eq!(deleted[0].owner, Owner::Project(PROJECT_A.into()));
-        assert!(deleted[0].space > 0);
+        assert!(deleted[0].space.unwrap() > 0);
         assert!(!host.save(&old, "2", "old"));
         assert_eq!(host.content(PROJECT_A), "new");
 
@@ -467,7 +517,7 @@ mod tests {
         // A session that has not saved anything yet counts as well.
         host.delete(PROJECT_A);
         let running = host.open(PROJECT_A, "4");
-        assert_eq!(host.delete(PROJECT_A)[0].space, 0);
+        assert_eq!(host.delete(PROJECT_A)[0].space, None);
         assert!(!host.save(&running, "4", "four"));
     }
 
@@ -480,7 +530,7 @@ mod tests {
             project: project.clone(),
             name: "nix".to_owned(),
         };
-        let builds = host.caches.create_builds(&owner).unwrap();
+        let (builds, _in_use) = host.caches.create_builds(&owner).unwrap();
         builds.open().unwrap();
         // Nobody wants to know about an empty one.
         assert_eq!(host.owners(), [] as [Owner; 0]);
@@ -495,7 +545,7 @@ mod tests {
 
         fs::remove_dir(project).unwrap();
         assert_eq!(host.delete(project).len(), 1);
-        assert!(!host.caches.contains(|_| true).unwrap());
+        assert_eq!(host.caches.list().unwrap(), []);
     }
 
     #[test]
@@ -529,7 +579,7 @@ mod tests {
             assert_eq!(host.content(PROJECT_A), "new");
             assert!(!host.save(&old, "late", "two"));
 
-            let builds = host.caches.create_builds(&owner).unwrap();
+            let (builds, _in_use) = host.caches.create_builds(&owner).unwrap();
             builds.open().unwrap();
             fs::write(builds.folder().join("a"), "a").unwrap();
             fs::write(old.folder.join("project"), stored).unwrap();
@@ -542,7 +592,7 @@ mod tests {
         owner.write(&old).unwrap();
         fs::write(old.join(DISK), "old").unwrap();
         host.delete(PROJECT_A);
-        assert!(!host.caches.contains(|_| true).unwrap());
+        assert_eq!(host.caches.list().unwrap(), []);
         assert_eq!(host.content(PROJECT_A), "new");
         assert!(old.join(DISK).exists());
     }
@@ -604,6 +654,74 @@ mod tests {
             }
         });
         assert_eq!(host.owners(), [] as [Owner; 0]);
+    }
+
+    #[test]
+    fn unused_caches_can_be_deleted() {
+        let host = host();
+        let nix = Owner::Service {
+            project: PROJECT_A.into(),
+            name: "nix".to_owned(),
+        };
+        let ticket = host.open(PROJECT_A, "1");
+        assert!(host.save(&ticket, "1", "one"));
+        let (builds, in_use) = host.caches.create_builds(&nix).unwrap();
+        builds.open().unwrap();
+        fs::write(builds.folder().join("a"), "a").unwrap();
+
+        // Nothing goes away under a session.
+        let listed = host.caches.list().unwrap();
+        assert!(listed.iter().all(|saved| saved.is_used));
+        assert_eq!(host.caches.delete_unused(&listed).unwrap(), []);
+        drop((ticket, in_use));
+
+        // Somebody has used it in the meantime.
+        let listed = eventually(|| {
+            let listed = host.caches.list().unwrap();
+            let is_unused = listed.iter().all(|saved| !saved.is_used);
+            is_unused.then_some(listed)
+        });
+        assert_eq!(host.content(PROJECT_A), "one");
+        let left = |listed: &[Saved]| {
+            host.caches.delete_unused(listed).unwrap();
+            host.owners()
+        };
+        let changed = [Owner::Project(PROJECT_A.into())];
+        eventually(|| (left(&listed) == changed).then_some(()));
+        eventually(|| left(&host.caches.list().unwrap()).is_empty().then_some(()));
+    }
+
+    /// Other tests start programs, which inherit every lock for a moment.
+    fn eventually<T>(find: impl Fn() -> Option<T>) -> T {
+        for _ in 0..500 {
+            if let Some(found) = find() {
+                return found;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        panic!("something still has a lock");
+    }
+
+    #[test]
+    fn the_last_use_is_known() {
+        let host = host();
+        let day = Duration::from_hours(24);
+        let used = || host.caches.list().unwrap()[0].used.elapsed().unwrap();
+        let ticket = host.open(PROJECT_A, "1");
+        let folder = ticket.folder.clone();
+        assert!(host.save(&ticket, "1", "one"));
+        drop(ticket);
+        for name in [USED, DISK] {
+            let file = File::open(folder.join(name)).unwrap();
+            file.set_modified(SystemTime::now() - 9 * day).unwrap();
+        }
+        assert!(used() > 8 * day);
+        // A session that changes nothing counts as well.
+        host.content(PROJECT_A);
+        assert!(used() < day);
+        // From before this was written down
+        fs::remove_file(folder.join(USED)).unwrap();
+        assert!(used() > 8 * day);
     }
 
     fn worktree(folder: &str) -> Owner {

@@ -48,6 +48,7 @@ use crate::{
     projects::{self, Preview},
     settings::{Settings, home},
     state::{self, AgentState, CLAIMS},
+    storage,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -325,24 +326,23 @@ fn check_editor(configurations: &[(Configuration, bool)], report: &mut Report) {
 
 /// Mentions what the user could clean up. If something cannot be read, this is not the place to say so.
 fn look_for_leftovers(settings: &Settings, report: &mut Report) {
-    if let Ok(space @ 1..) = caches::space_of_gone(settings) {
+    let Ok((space, answers)) = storage::left_behind(settings) else {
+        return;
+    };
+    let space = (space > 0).then(|| format!("up to {}", size(space)));
+    let answers = match answers {
+        0 => None,
+        1 => Some("1 answer".to_owned()),
+        count => Some(format!("{count} answers")),
+    };
+    let left: Vec<_> = space.into_iter().chain(answers).collect();
+    if !left.is_empty() {
         let text = format!(
-            "those of projects and worktrees that no longer exist take up to {}. 'hotdesk cache cleanup --dry' shows \
-             them, and '--force' deletes them",
-            size(space)
+            "{} of folders that no longer exist are left. 'hotdesk storage cleanup' shows them, and asks before it \
+             deletes them",
+            left.join(" and ")
         );
-        report.add(Status::Info, "caches", text);
-    }
-    if let Ok(count @ 1..) = projects::count_gone(settings) {
-        let text = format!(
-            "{}. 'hotdesk projects cleanup --dry' shows what would be removed, and '--force' removes it",
-            if count == 1 {
-                "1 answer is about a folder that no longer exists".to_owned()
-            } else {
-                format!("{count} answers are about folders that no longer exist")
-            }
-        );
-        report.add(Status::Info, GROUPS, text);
+        report.add(Status::Info, "storage", text);
     }
 }
 

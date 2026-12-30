@@ -5,7 +5,9 @@
 //! to match, see [`Owner`].
 
 mod files;
+mod in_use;
 mod lock;
+mod missing;
 mod owner;
 
 use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
@@ -14,7 +16,9 @@ use sha3::{Digest, Sha3_256};
 
 pub use crate::{
     files::{create_folder, read, write},
+    in_use::{InUse, is_used},
     lock::{lock, open_lock},
+    missing::{Missing, is_gone},
     owner::Owner,
 };
 

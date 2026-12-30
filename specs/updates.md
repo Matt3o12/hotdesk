@@ -93,6 +93,9 @@ folder of its own there, named `v1-` and a hash of the image's path, because upd
 | `project`            | The path of the image                                                                                                                   |
 | `work/`              | Only exists during an update                                                                                                            |
 
+[`hotdesk storage`](storage/cleanup.md#the-list) counts them among the system images, together with the prepared disk with
+hotdesk's own image.
+
 hotdesk compares the names of these package files to find out whether there is anything new. Sessions get a copy of the disk, so
 you can delete the folder at any time. Sessions then use the system that came with hotdesk until the next check, which is due at
 once.

@@ -74,7 +74,8 @@ pub fn command(agent: BuiltIn, wanted: &Program) -> (bool, Vec<OsString>) {
     }
 }
 
-fn all(cache: &Path) -> PathBuf {
+/// The folder with everything that is installed
+pub fn all(cache: &Path) -> PathBuf {
     cache.join("agents")
 }
 

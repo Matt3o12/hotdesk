@@ -23,6 +23,7 @@ mod sessions;
 mod settings;
 mod state;
 mod states;
+mod storage;
 mod system;
 mod trust;
 mod update;
@@ -51,7 +52,7 @@ use signal_hook::low_level::emulate_default_handler;
 use crate::{
     cli::{Cli, Program, SHELL, Task},
     configuration::Configuration,
-    dev_shell::{DevShell, Wish},
+    dev_shell::Wish,
     extensions::{Extensions, extensions},
     inputs::{Inputs, git},
     settings::Settings,
@@ -105,7 +106,7 @@ fn start(cli: &Cli) -> Result<Outcome> {
             let shown = configuration.show(accepted.as_deref(), &home)?;
             stdout().write_all(shown.as_bytes())?;
         }
-        Task::Cache(action) => caches::command(action, &Settings::from_environment()?)?,
+        Task::Storage(action) => storage::command(action, &Settings::from_environment()?)?,
         Task::State(action) => states::command(action, &Settings::from_environment()?)?,
         Task::List => {
             let home = settings::home()?;
@@ -187,14 +188,13 @@ fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
             Ok(agent) => agent,
             Err(signal) => return Ok(Outcome::Stopped(signal)),
         };
-        let shell = dev_shell::get(&wish, settings, &setup, &signals)?;
-        let (disk, programs) = match shell {
-            DevShell::Plain => (None, Vec::new()),
-            DevShell::Ready { disk, programs } => (Some(disk), programs),
-            DevShell::Stopped(signal) => return Ok(Outcome::Stopped(signal)),
+        let shell = match dev_shell::get(&wish, settings, &setup, &signals)? {
+            Ok(shell) => shell,
+            Err(signal) => return Ok(Outcome::Stopped(signal)),
         };
+        let disk = shell.disk;
         let installed = [dev_shell::rules(disk.as_ref()), agent.rules].concat();
-        let planned = inputs.plan(&programs, &installed)?;
+        let planned = inputs.plan(&shell.programs, &installed)?;
         let warnings = planned.uncertain_warnings.iter().chain(&planned.warnings);
         warnings.for_each(notice);
         check_login(&planned.login, is_agent, disk.is_some())?;
@@ -302,14 +302,16 @@ fn shrink(
 fn tidy(configuration: &Configuration, settings: &Settings) -> JoinHandle<Result<()>> {
     let agent = agent::update(configuration, settings);
     let system = system::update_in_background(configuration, settings);
-    let cache = settings.cache.clone();
+    let (cache, image) = (settings.cache.clone(), settings.image.clone());
+    let resize2fs = settings.tools.resize2fs.clone();
     thread::spawn(move || {
         // One failure does not keep the others from their work.
         agent
             .and(system)
             .and(dev_shell::clean(&cache))
             .and(agent::clean(&cache))
-            .and(system::clean(&cache))
+            .and(hotdesk_system::clean(&cache))
+            .and(hotdesk_session::template(&cache, &image, &resize2fs).clean())
     })
 }
 
@@ -317,7 +319,7 @@ fn tidy(configuration: &Configuration, settings: &Settings) -> JoinHandle<Result
 fn finish_tidying(tidying: JoinHandle<Result<()>>) {
     if let Ok(Err(error)) = tidying.join() {
         notice(format!(
-            "cannot update agents and the VM's system, or delete old ones and dev shells: {error:#}"
+            "cannot update agents and the VM's system, or delete what is old: {error:#}"
         ));
     }
 }

@@ -1,0 +1,25 @@
+[package]
+name = "hotdesk-storage"
+description = "Everything on the host that can be created again, as one list, and what of it can go"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+hotdesk-agents.workspace = true
+hotdesk-cache.workspace = true
+hotdesk-disk.workspace = true
+hotdesk-docker.workspace = true
+hotdesk-nix.workspace = true
+hotdesk-prepared.workspace = true
+hotdesk-stored.workspace = true
+hotdesk-system.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

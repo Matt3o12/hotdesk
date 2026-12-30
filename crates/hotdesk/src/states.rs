@@ -22,7 +22,8 @@ use crate::{
 /// Runs a command that shows or deletes states. Without one, shows them.
 pub fn command(action: Option<&StateAction>, settings: &Settings) -> Result<()> {
     let states = state::states(settings);
-    if let Err(error) = states.finish_deletions() {
+    let is_dry = matches!(action, Some(StateAction::Delete { dry_run: true, .. }));
+    if !is_dry && let Err(error) = states.finish_deletions() {
         notice(format!("{error:#}"));
     }
     let all = states.list()?;
@@ -50,8 +51,8 @@ pub fn command(action: Option<&StateAction>, settings: &Settings) -> Result<()> 
             of(&all, &|owner| *owner == Owner::Profile(name.clone())),
             format!("of the profile '{name}'"),
         ),
-        Some(StateAction::Delete { folder, .. }) => {
-            let folder = folder_or_current(folder.as_deref())?;
+        Some(StateAction::Delete { project, .. }) => {
+            let folder = folder_or_current(project.as_deref())?;
             let found = of_folder(
                 &folder,
                 &settings.home,
@@ -65,6 +66,13 @@ pub fn command(action: Option<&StateAction>, settings: &Settings) -> Result<()> 
         !found.is_empty(),
         "there are no states {which}. 'hotdesk state' lists those that exist"
     );
+    if is_dry {
+        print(&found)?;
+        notice(
+            "nothing was deleted. Without --dry-run, hotdesk asks whether it should delete this",
+        );
+        return Ok(());
+    }
     delete(&states, &found, settings)
 }
 

@@ -93,12 +93,6 @@ pub fn update_in_background(configuration: &Configuration, settings: &Settings) 
     Ok(())
 }
 
-/// Deletes systems and images that nobody uses any more.
-pub fn clean(cache: &Path) -> Result<()> {
-    hotdesk_system::clean(cache)?;
-    hotdesk_session::clean_templates(cache)
-}
-
 /// Which updates are missing, although the last attempt has succeeded
 pub fn missing(state: &State) -> Option<String> {
     let names = state.held.join(", ");

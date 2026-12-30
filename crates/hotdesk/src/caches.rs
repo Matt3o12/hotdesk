@@ -3,28 +3,21 @@
 use std::{
     cell::RefCell,
     collections::BTreeMap,
-    io::{Write, stdout},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, Error, Result, bail, ensure};
-use hotdesk_cache::{Caches, Owner, Places, Saved, Ticket};
+use anyhow::{Context, Error, Result};
+use hotdesk_cache::{Caches, Owner, Places, Ticket};
 use hotdesk_config::{Cache, Config, Key, Kind, Section, Source};
 use hotdesk_folders::{Folders, NOWHERE};
 use hotdesk_notice::notice;
 use hotdesk_rules::{COPIED, HOME, Kept, Plan, Rule, key_title};
 use hotdesk_session::Signals;
+use hotdesk_stored::{InUse, Missing};
 use hotdesk_vm::check_devices;
 
-use crate::{
-    cli::{CacheAction, SHELL},
-    owners::{
-        KnownWorktrees, Lists, Missing, describe, folder_or_current, is_worktree, missing,
-        of_folder, size,
-    },
-    settings::Settings,
-};
+use crate::{cli::SHELL, owners::KnownWorktrees, settings::Settings};
 
 /// Nobody should have to wait for this at the end of a session. Even a large disk takes less.
 const CLEANING: Duration = Duration::from_millis(500);
@@ -124,7 +117,7 @@ fn all(settings: &Settings) -> Caches {
     caches_in(&settings.cache)
 }
 
-fn caches_in(cache: &Path) -> Caches {
+pub fn caches_in(cache: &Path) -> Caches {
     Caches::new(cache.join("caches"))
 }
 
@@ -216,6 +209,7 @@ pub struct Builds {
     /// Without links, for a VM.
     pub folder: PathBuf,
     before: hotdesk_builds::State,
+    _in_use: InUse,
 }
 
 fn builds_of(folders: &Folders) -> Owner {
@@ -235,13 +229,14 @@ impl Builds {
     /// Makes the folder ready for a session. Other sessions can prevent that, but this one is possible without it.
     pub fn open(settings: &Settings, folders: &Folders) -> Option<Self> {
         let open = || -> Result<Self> {
-            let cache = all(settings).create_builds(&builds_of(folders))?;
+            let (cache, in_use) = all(settings).create_builds(&builds_of(folders))?;
             let before = cache.open()?;
             let folder = cache.folder().canonicalize()?;
             Ok(Self {
                 cache,
                 folder,
                 before,
+                _in_use: in_use,
             })
         };
         open()
@@ -274,14 +269,14 @@ pub fn remove_old_worktrees(settings: &Settings, folders: &Folders) {
     let caches = all(settings);
     let remove = || -> Result<()> {
         let mut gone = caches.worktrees(folders.identity())?;
-        gone.retain(|owner| matches!(missing(owner), Some(Missing::Worktree(_))));
+        gone.retain(|owner| matches!(owner.missing(), Some(Missing::Worktree(_))));
         if gone.is_empty() {
             return Ok(());
         }
         let known = KnownWorktrees::of(repository)?;
         let start = Instant::now();
         for owner in gone {
-            if matches!(missing(&owner), Some(Missing::Worktree(folder)) if !known.contains(folder))
+            if matches!(owner.missing(), Some(Missing::Worktree(folder)) if !known.contains(folder))
             {
                 caches.delete(|other| *other == owner)?;
             }
@@ -299,57 +294,11 @@ pub fn remove_old_worktrees(settings: &Settings, folders: &Folders) {
     }
 }
 
-/// Runs a command that shows or deletes caches. Without one, shows them.
-pub fn command(action: Option<&CacheAction>, settings: &Settings) -> Result<()> {
-    let caches = all(settings);
-    match action {
-        None | Some(CacheAction::List) => list(&caches),
-        Some(CacheAction::Delete { key: Some(key), .. }) => delete_shared(
-            &caches,
-            &Owner::Key(key.clone()),
-            &format!("with the key '{key}'"),
-        ),
-        Some(CacheAction::Delete {
-            profile: Some(name),
-            ..
-        }) => delete_shared(
-            &caches,
-            &Owner::Profile(name.clone()),
-            &format!("of the profile '{name}'"),
-        ),
-        Some(CacheAction::Delete { folder, .. }) => {
-            delete(&caches, folder.as_deref(), &settings.home)
-        }
-        Some(CacheAction::Cleanup(how)) => cleanup(&caches, how.dry),
-    }
-}
-
-fn list(caches: &Caches) -> Result<()> {
-    let saved = caches.list()?;
-    if saved.is_empty() {
-        notice("there are no caches");
-    }
-    print(&saved)
-}
-
-fn print(saved: &[Saved]) -> Result<()> {
-    let mut stdout = stdout();
-    let mut lists = Lists::new();
-    for Saved { owner, space } in saved {
-        writeln!(
-            stdout,
-            "{:>8}  {}",
-            size(*space),
-            describe(owner, &mut lists)
-        )?;
-    }
-    Ok(())
-}
-
 /// The keys of all caches that several projects can share.
 pub fn shared_keys(cache: &Path) -> Result<Vec<String>> {
-    let owners = caches_in(cache).list()?.into_iter();
-    let keys = owners.filter_map(|saved| match saved.owner {
+    let saved = caches_in(cache).list()?.into_iter();
+    let saved = saved.filter(|saved| saved.space.is_some());
+    let keys = saved.filter_map(|saved| match saved.owner {
         Owner::Key(key) => Some(key),
         _ => None,
     });
@@ -358,95 +307,13 @@ pub fn shared_keys(cache: &Path) -> Result<Vec<String>> {
 
 /// The profiles that have caches of their own.
 pub fn profiles(cache: &Path) -> Result<Vec<String>> {
-    let owners = caches_in(cache).list()?.into_iter();
-    let names = owners.filter_map(|saved| match saved.owner {
+    let saved = caches_in(cache).list()?.into_iter();
+    let saved = saved.filter(|saved| saved.space.is_some());
+    let names = saved.filter_map(|saved| match saved.owner {
         Owner::Profile(name) => Some(name),
         _ => None,
     });
     Ok(names.collect())
-}
-
-/// Deletes the caches of the project that contains this folder, or the current one, with those of its worktrees.
-fn delete(caches: &Caches, folder: Option<&Path>, home: &Path) -> Result<()> {
-    let folder = folder_or_current(folder)?;
-    let deleted = of_folder(
-        &folder,
-        home,
-        &|matches| caches.contains(matches),
-        &|matches| caches.delete(matches),
-    )?;
-    let what = match deleted.as_slice() {
-        [] => bail!(
-            "there are no caches for {}. 'hotdesk cache' lists those that exist",
-            folder.display()
-        ),
-        all if all.iter().all(|saved| is_worktree(&saved.owner, &folder)) => {
-            format!("the worktree {}", folder.display())
-        }
-        [first, ..] => {
-            let project = first.owner.project().unwrap_or(&folder).display();
-            let is_other = |saved: &Saved| matches!(saved.owner, Owner::Worktree { .. });
-            if deleted.len() > 1 && deleted.iter().any(is_other) {
-                format!("{project} and its worktrees")
-            } else {
-                project.to_string()
-            }
-        }
-    };
-    notice(format!(
-        "deleted the caches of {what} ({})",
-        size(space(&deleted))
-    ));
-    Ok(())
-}
-
-/// Deletes the caches of an owner that is no project. `which` says in a message who that is.
-fn delete_shared(caches: &Caches, owner: &Owner, which: &str) -> Result<()> {
-    let deleted = caches.delete(|other| other == owner)?;
-    ensure!(
-        !deleted.is_empty(),
-        "there are no caches {which}. 'hotdesk cache' lists those that exist"
-    );
-    notice(format!(
-        "deleted the caches {which} ({})",
-        size(space(&deleted))
-    ));
-    Ok(())
-}
-
-/// Deletes the caches of projects and worktrees that are gone, or only shows them.
-fn cleanup(caches: &Caches, is_dry: bool) -> Result<()> {
-    let gone = gone(caches)?;
-    if gone.is_empty() {
-        notice("there are no caches of projects or worktrees that no longer exist");
-        return Ok(());
-    }
-    print(&gone)?;
-    if is_dry {
-        notice("nothing was deleted. '--force' deletes these caches");
-        return Ok(());
-    }
-    caches.delete(|owner| gone.iter().any(|saved| saved.owner == *owner))?;
-    notice(format!(
-        "these caches were deleted ({})",
-        size(space(&gone))
-    ));
-    Ok(())
-}
-
-fn gone(caches: &Caches) -> Result<Vec<Saved>> {
-    let mut saved = caches.list()?;
-    saved.retain(|saved| missing(&saved.owner).is_some());
-    Ok(saved)
-}
-
-/// The space that the command for cleaning up would free at most. Disks can share some of it.
-pub fn space_of_gone(settings: &Settings) -> Result<u64> {
-    Ok(space(&gone(&all(settings))?))
-}
-
-fn space(saved: &[Saved]) -> u64 {
-    saved.iter().map(|saved| saved.space).sum()
 }
 
 /// Whether other projects can use the caches with this key.

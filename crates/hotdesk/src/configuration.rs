@@ -1095,7 +1095,7 @@ mod tests {
         let error = |args: &[&str]| load(args).err().unwrap().to_string();
         assert_eq!(
             error(&["claude"]),
-            "the profile 'claude' is disabled. Available are: antigravity, work. Commands are: shell, bash, exec, list, forward, config, cache, state, projects, update, doctor"
+            "the profile 'claude' is disabled. Available are: antigravity, work. Commands are: shell, bash, exec, list, forward, config, storage, state, projects, update, doctor"
         );
         assert!(error(&["--profile", "a", "shell"]).ends_with("Available are: antigravity, work"));
         fs::write(&global, "[profiles.list]\ninherits = \"claude\"").unwrap();

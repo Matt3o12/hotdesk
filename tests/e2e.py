@@ -5409,16 +5409,22 @@ class States(OwnStates, ClaudeTest):
 
         self.assertEqual(listed(), names)
         # Caches are something else.
-        run("cache", "delete", cwd=main, env=self.environment())
-        run("cache", "cleanup", "--force", cwd=main, env=self.environment())
+        run("storage", "delete", cwd=main, env=self.environment())
+        run("storage", "cleanup", "--force", cwd=main, env=self.environment())
         for arguments, message in (
             ((), "needs a terminal"),
             (("--profile", "missing"), "no states of the profile 'missing'"),
-            ((self.home,), "no states for"),
+            (("--project", self.home), "no states for"),
         ):
             _, error = self.states("delete", *map(str, arguments), status=1, cwd=main)
             self.assertIn(message, error)
         self.assertIn("nothing was deleted", self.delete(answer="", cwd=main))
+        output, error = self.states("delete", "--dry-run", cwd=tree)
+        self.assertEqual(output.count("\n"), 3)
+        self.assertIn("nothing was deleted", error)
+        # The space is only shown there.
+        output = run("storage", cwd=main, env=self.environment()).stdout.decode()
+        self.assertRegex(output, rf"kB +- +{re.escape(str(main))}\n")
         self.assertEqual(listed(), names)
 
         self.delete("--profile", "one")
@@ -5432,7 +5438,11 @@ class States(OwnStates, ClaudeTest):
         self.assertEqual(
             listed(), [names[2], f"{other}  (the project no longer exists)"]
         )
-        self.delete(other)
+        result = run("storage", "cleanup", cwd=main, env=self.environment())
+        self.assertIn(
+            b"the states of 1 folder that no longer exists stay", result.stderr
+        )
+        self.delete("--project", other)
         self.assertEqual(listed(), [names[2]])
         states = self.own / "states"
         self.assertEqual(len(list(states.glob("v1-*"))), 1)
@@ -5728,24 +5738,45 @@ class CacheTest(ProjectTest):
         self.assertEqual(process.returncode, status, stderr)
         return stderr.decode()
 
-    def cache(self, *arguments, status=0, cwd=None):
-        result = run("cache", *arguments, env=environment(), cwd=cwd or self.main)
+    def storage(self, *arguments, status=0, cwd=None):
+        result = run("storage", *arguments, env=environment(), cwd=cwd or self.main)
         self.assertEqual(result.returncode, status, result.stderr)
         return result.stdout.decode(), result.stderr.decode()
 
+    def row(self, name=None):
+        """The line of the list for the project or this name, by column. Empty if there is none."""
+        lines = [
+            re.split(" {2,}", line.strip(), maxsplit=7)
+            for line in self.storage()[0].splitlines()
+        ]
+        rows = [line for line in lines if line[-1] == str(name or self.main)]
+        return dict(zip(lines[0], rows[0])) if rows else {}
+
+    def stored(self):
+        """The projects and worktrees that have caches."""
+        found = []
+        for disk in (CACHE / "caches").glob("v1-*/copy.img"):
+            names = [disk.with_name(name) for name in ("project", "worktree")]
+            paths = [Path(name.read_text()) for name in names if name.exists()]
+            if paths and paths[0].is_relative_to(self.root):
+                found.append(paths)
+        return sorted(found)
+
     def doctor(self):
-        """The status, and what it says about caches that can be cleaned up."""
+        """The status, and what it says about data that can be cleaned up."""
         result = run("doctor", env=environment())
         text = re.sub(r"\n +", " ", result.stdout.decode())
-        lines = [line for line in text.splitlines() if "cache cleanup" in line]
+        lines = [line for line in text.splitlines() if "storage cleanup" in line]
         return result.returncode, lines
 
     def space(self):
         """The space on the host that the caches of the project use."""
-        lines = self.cache()[0].splitlines()
-        (line,) = [line for line in lines if line.endswith(f"  {self.main}")]
-        number, unit = line.split()[:2]
-        return float(number) * {"kB": 1e3, "MB": 1e6, "GB": 1e9}[unit]
+        return in_bytes(self.row()["CACHES"])
+
+
+def in_bytes(size):
+    number, unit = size.split()
+    return float(number) * {"kB": 1e3, "MB": 1e6, "GB": 1e9}[unit]
 
 
 class CacheContent(CacheTest):
@@ -6003,13 +6034,13 @@ class NixBuilds(CacheTest):
         (project / "default.nix").write_text(self.FILE)
 
         def listed():
-            lines = self.cache()[0].splitlines()
-            return [line for line in lines if f"  {project}  Nix builds" in line]
+            row = self.row(project) or self.row(f"{project}  (no longer exists)")
+            return row and row["NIX BUILDS"] != "-"
 
         self.use("true", cwd=project)
-        self.assertEqual(listed(), [])
-        _, stderr = self.cache("delete", status=1, cwd=project)
-        self.assertIn("there are no caches", stderr)
+        self.assertFalse(listed())
+        _, stderr = self.storage("delete", status=1, cwd=project)
+        self.assertIn("there is nothing stored", stderr)
 
         script = f"{self.BUILD}\nbuild whole; echo ready; read -r _; build other"
         running = start("shell", "-ec", script, cwd=project, env=self.variables())
@@ -6021,25 +6052,29 @@ class NixBuilds(CacheTest):
             "not everything was saved",
         )
         self.assertTrue(listed())
-        self.assertIn(
-            f"the caches of {project} (", self.cache("delete", cwd=project)[1]
+        # Only when somebody asks for it
+        self.assertNotIn(
+            str(project), self.storage("cleanup", "--unused-for", "1d", "--dry-run")[0]
         )
-        self.assertEqual(listed(), [])
+        self.assertIn(
+            f"deleted for {project}: Nix builds (",
+            self.storage("delete", cwd=project)[1],
+        )
+        self.assertFalse(listed())
         # It can add to them again.
         self.assertEqual(self.end(running), "")
-        self.assertEqual(len(listed()), 1)
+        self.assertTrue(listed())
         self.assertFalse(self.build("other", cwd=project)[0])
         is_new, again = self.build(cwd=project)
         self.assertTrue(is_new)
         self.assertNotEqual(again, result)
 
         shutil.rmtree(project)
-        self.assertIn("(the project no longer exists)", listed()[0])
         self.assertTrue(self.doctor()[1])
-        self.assertIn(str(project), self.cache("cleanup", "--dry")[0])
-        self.assertEqual(len(listed()), 1)
-        self.cache("cleanup", "--force")
-        self.assertEqual(listed(), [])
+        self.assertIn(str(project), self.storage("cleanup", "--dry-run")[0])
+        self.assertTrue(listed())
+        self.storage("cleanup", "--force")
+        self.assertFalse(listed())
 
     def test_damage_only_costs_time(self):
         self.damage("no content", "other content", "settings that never end")
@@ -6553,7 +6588,8 @@ class ForcedExit(CacheTest):
                     # What hotdesk was doing still comes to its end.
                     _, stderr = process.communicate(timeout=TIMEOUT)
                     self.assertEqual(stderr, b"")
-                self.assertEqual(str(tree) in self.cache()[0], is_forced)
+                output, _ = self.storage("cleanup", "--dry-run")
+                self.assertEqual(str(tree) in output, is_forced)
 
 
 class CacheLimits(CacheTest):
@@ -6634,7 +6670,7 @@ class CacheLimits(CacheTest):
                     sudo {command} {disk}/build
                 """)
                 self.refuse("is not a folder any more")
-                self.cache("delete")
+                self.storage("delete")
                 self.assertEqual(self.use("ls -A rust/target"), "")
 
     def test_what_agents_leave_behind_misleads_nobody(self):
@@ -6658,6 +6694,8 @@ class CacheLimits(CacheTest):
                 echo "# disks"
                 damaged() { mount() { false; }; open_caches 0 "$1"; }
                 for key in :repo :worktree :global work; do try damaged "$key"; done
+                service() { mount() { false; }; open_service_data 0 data "$1"; }
+                for name in docker nix; do try service "$name"; done
                 try open_caches 77 work
 
                 echo "# folders"
@@ -6694,7 +6732,7 @@ class CacheLimits(CacheTest):
         )
         place = "the cache 'name' cannot be at /tmp/places"
         link = "because this leads through a link to /tmp"
-        damaged = "are damaged. 'hotdesk cache delete"
+        damaged = "are damaged. 'hotdesk storage delete"
         left = "/tmp/service:\none\n\n/tmp/service/one:\na"
         expected = f"""# places
 {place}/link, {link}/places/real
@@ -6710,13 +6748,17 @@ status 1
 {place}/file, because this is not a folder
 status 1
 # disks
-the caches with the key ':repo' {damaged}' deletes them
+the caches with the key ':repo' {damaged} --only caches' deletes them
 status 1
-the caches with the key ':worktree' {damaged}' deletes them
+the caches with the key ':worktree' {damaged} --only caches' deletes them
 status 1
 the caches with the key ':global' {damaged} --key :global' deletes them
 status 1
 the caches with the key 'work' {damaged} --key work' deletes them
+status 1
+data {damaged} --only docker' deletes them
+status 1
+data {damaged} --only nix-builds' deletes them
 status 1
 the disk with the caches with the key 'work' is missing
 status 1
@@ -6740,7 +6782,7 @@ file
             self.configure(text)
             output = self.use("(cat /sys/block/*/serial; ls /run/hotdesk) 2>&1 || true")
             self.assertNotIn("cache", output)
-        self.assertNotIn(str(self.main), self.cache()[0])
+        self.assertNotIn(str(self.main), self.storage()[0])
 
     def test_the_number_of_keys_is_limited(self):
         def configure(count, more=""):
@@ -6774,7 +6816,7 @@ file
             self.assertEqual(result.returncode, 1)
             self.assertIn(b"this one needs 2 and 21", result.stdout)
         for number in range(19):
-            self.cache("delete", "--key", f"limit-{number}")
+            self.storage("delete", "--key", f"limit-{number}")
 
 
 class CacheKeys(CacheTest):
@@ -6791,7 +6833,7 @@ class CacheKeys(CacheTest):
             own = {{ path = "~/own", key = "{self.key}" }}
         """)
         # Another test could have left something there.
-        run("cache", "delete", "--key", ":global", env=environment())
+        run("storage", "delete", "--key", ":global", env=environment())
 
     PATHS = "repo tree ~/all ~/own"
 
@@ -6852,21 +6894,21 @@ class CacheKeys(CacheTest):
             self.assertEqual(result.returncode, 0, result.stderr)
             return result.stdout.decode()
 
-        run("cache", "delete", "--profile", "shell", env=environment())
+        run("storage", "delete", "--profile", "shell", env=environment())
         for name in *names, None:
             self.assertEqual(use(name, "ls ~/shared", self.main), "")
             use(name, f"echo {name} > ~/shared/file", self.main)
         for name in *names, None:
             self.assertEqual(use(name, "cat ~/shared/file", other), f"{name}\n")
 
-        self.cache("delete", "--profile", names[0])
-        listed = self.cache()[0]
+        self.storage("delete", "--profile", names[0])
+        listed = self.storage()[0]
         self.assertNotIn(names[0], listed)
-        self.assertIn(f":profile  {names[1]}\n", listed)
-        self.assertIn(":profile  shells without a profile\n", listed)
+        self.assertIn(f"  profile {names[1]}\n", listed)
+        self.assertIn("  profile shell  (shells without a profile)\n", listed)
         self.assertEqual(use(names[0], "ls ~/shared", other), "")
-        _, error = self.cache("delete", "--profile", "missing", status=1)
-        self.assertIn("no caches of the profile 'missing'", error)
+        _, error = self.storage("delete", "--profile", "missing", status=1)
+        self.assertIn("nothing stored for profile missing", error)
 
     def test_a_project_without_git(self):
         folder = self.folder("plain")
@@ -6874,7 +6916,7 @@ class CacheKeys(CacheTest):
         self.assertEqual(self.content(folder), ["plain"] * 4)
         script = 'test "$(stat -c %d repo)" = "$(stat -c %d tree)" && echo same'
         self.assertEqual(self.use(script, folder), "same\n")
-        lines = [line for line in self.cache()[0].splitlines() if str(folder) in line]
+        lines = [line for line in self.storage()[0].splitlines() if str(folder) in line]
         self.assertEqual(len(lines), 1)
         self.assertTrue(lines[0].endswith(f"  {folder}"), lines)
 
@@ -6925,11 +6967,11 @@ class CacheKeys(CacheTest):
             sudo umount ~/own
             sudo sh -ec 'own=$(echo /run/hotdesk/caches/*/own); rm -r "$own"; touch "$own"'
         """)
-        command = f"hotdesk cache delete --key {self.key}"
+        command = f"hotdesk storage delete --key {self.key}"
         result = run("shell", "-c", "true", cwd=self.main, env=self.variables())
         self.assertEqual(result.returncode, 1)
         self.assertIn(command, result.stderr.decode())
-        self.cache("delete", "--key", self.key)
+        self.storage("delete", "--key", self.key)
         self.assertEqual(self.content()[3], "-")
 
     def test_the_format_of_a_repository_stays_the_same(self):
@@ -6938,7 +6980,7 @@ class CacheKeys(CacheTest):
         name = "v1-" + hashlib.sha3_256(os.fsencode(self.main)).hexdigest()
         folder = CACHE / "caches" / name
         files = sorted(path.name for path in folder.iterdir())
-        self.assertEqual(files, ["copy.img", "generation", "project"])
+        self.assertEqual(files, ["copy.img", "generation", "project", "used"])
         self.assertEqual((folder / "project").read_bytes(), os.fsencode(self.main))
 
 
@@ -6953,11 +6995,12 @@ class CacheWorktrees(CacheTest):
             other = "other"
         """)
 
-    def listed(self, *arguments):
-        """What is shown of this test, without the space."""
-        output = self.cache(*(arguments or ["list"]))[0]
+    def stale(self):
+        """What a cleanup would delete of this test, without the space and in a fixed order."""
+        output = self.storage("cleanup", "--dry-run")[0]
         lines = [line for line in output.splitlines() if str(self.root) in line]
-        return [line.split("  ", 1)[1].strip() for line in map(str.strip, lines)]
+        lines = [re.sub(" {2,}", "  ", line.strip()) for line in lines]
+        return sorted(line.split("  ", 1)[1] for line in lines)
 
     def fill(self, folder):
         self.use(f"echo {folder.name} | tee build/file other/file", folder)
@@ -6971,12 +7014,8 @@ class CacheWorktrees(CacheTest):
         self.assertEqual(self.use("cat build/file"), "main\n")
         self.assertEqual(self.use("cat build/file", tree), "a\n")
         self.assertEqual(
-            self.listed(),
-            [
-                str(self.main),
-                f"{self.main}  worktree {tree}",
-                f"{self.main}  worktree {self.main}",
-            ],
+            self.stored(),
+            [[self.main], [self.main, tree], [self.main, self.main]],
         )
 
     def test_a_removed_one_is_forgotten_at_the_end(self):
@@ -6992,20 +7031,20 @@ class CacheWorktrees(CacheTest):
         # As if it was on a disk that is not connected
         moved.rename(self.root / "hidden")
 
-        gone = "(the worktree no longer exists"
+        gone = "no longer exists"
         expected = [
-            f"{elsewhere}  worktree {elsewhere_tree}  {gone})",
-            f"{self.main}  worktree {moved}  {gone}, but Git still knows it)",
-            f"{self.main}  worktree {removed}  {gone})",
+            f"{elsewhere}  caches  the worktree {elsewhere_tree} {gone}",
+            f"{self.main}  caches  the worktree {moved} {gone}, but Git still knows it",
+            f"{self.main}  caches  the worktree {removed} {gone}",
         ]
-        self.assertEqual(self.listed("cleanup", "--dry"), expected)
+        self.assertEqual(self.stale(), expected)
 
         session = self.start("echo ready; read -r _")
         # Not at the start
-        self.assertEqual(self.listed("cleanup", "--dry"), expected)
+        self.assertEqual(self.stale(), expected)
         self.assertEqual(self.end(session), "")
-        self.assertEqual(self.listed("cleanup", "--dry"), expected[:2])
-        self.assertIn(f"{self.main}  worktree {kept}", self.listed())
+        self.assertEqual(self.stale(), expected[:2])
+        self.assertIn([self.main, kept], self.stored())
         # It comes back with its caches.
         (self.root / "hidden").rename(moved)
         self.assertEqual(self.use("cat build/file", moved), "moved\n")
@@ -7018,8 +7057,8 @@ class CacheWorktrees(CacheTest):
         foreign.rename(self.root / "hidden")
         script = "rm -rf .git/worktrees; ln -s ../../another/.git/worktrees .git"
         self.use(f"{script}/worktrees")
-        self.assertIn(f"{self.main}  worktree {own}", self.listed())
-        self.assertEqual(len(self.listed("cleanup", "--dry")), 1)
+        self.assertIn([self.main, own], self.stored())
+        self.assertEqual(len(self.stale()), 1)
 
     def test_the_two_ways_to_write_an_accent(self):
         """Git can write a path in another way than the disk. Both are the same folder on a Mac."""
@@ -7029,7 +7068,7 @@ class CacheWorktrees(CacheTest):
         entry.write_text(f"{self.root}/disk-\u00e4/tree/.git\n")
         tree.parent.rename(self.root / "hidden")
         self.use("true")
-        (line,) = self.listed("cleanup", "--dry")
+        (line,) = self.stale()
         self.assertIn("but Git still knows it", line)
 
     def test_a_long_list_does_not_hold_up_the_end(self):
@@ -7066,7 +7105,7 @@ class CacheWorktrees(CacheTest):
                 stderr = self.end(process, status=5)
                 self.assertLess(time.monotonic() - begin, 5)
                 begin = time.monotonic()
-                lines = [line for line in self.listed() if str(tree) in line]
+                lines = [line for line in self.stale() if str(tree) in line]
                 self.assertLess(time.monotonic() - begin, 5)
                 if count == 5:
                     self.assertEqual((stderr, lines), ("", []))
@@ -7086,9 +7125,9 @@ class CacheWorktrees(CacheTest):
         result = run("shell", "-c", "exit 5", cwd=self.main, env=self.variables())
         self.assertEqual(result.returncode, 5)
         self.assertIn(b"cannot delete the caches of worktrees", result.stderr)
-        remark = "(the worktree no longer exists, but Git may still know it)"
-        expected = [f"{self.main}  worktree {tree}  {remark}"]
-        self.assertEqual(self.listed("cleanup", "--dry"), expected)
+        remark = "no longer exists, but Git may still know it"
+        expected = [f"{self.main}  caches  the worktree {tree} {remark}"]
+        self.assertEqual(self.stale(), expected)
 
 
 class Cargo(CacheTest):
@@ -7154,34 +7193,44 @@ class CacheCommand(CacheTest):
             self.use("date | tee repo/file tree/file ~/own/file", folder)
         # A single worktree that is gone, as the list shows it
         shutil.rmtree(trees[1])
-        _, stderr = self.cache("delete", trees[1])
-        self.assertIn(f"deleted the caches of the worktree {trees[1]} (", stderr)
-        self.assertEqual(self.cache()[0].count(str(self.main)), 4)
+        before = len(self.stored())
+        _, stderr = self.storage("delete", "--project", trees[1])
+        self.assertIn(f"deleted for the worktree {trees[1]}: caches (", stderr)
+        self.assertEqual(len(self.stored()), before - 1)
         # What is left of a worktree is inside of the project, but is no part of it.
         inside = self.worktree(self.main, "main/inside")
         self.use("date > tree/file", inside)
         self.git("worktree", "remove", "--force", inside, cwd=self.main)
         inside.mkdir()
-        _, stderr = self.cache("delete", inside)
-        self.assertIn(f"deleted the caches of the worktree {inside} (", stderr)
-        self.assertEqual(self.cache()[0].count(str(self.main)), 4)
-        _, stderr = self.cache("delete", cwd=trees[0])
-        self.assertIn(f"the caches of {self.main} and its worktrees (", stderr)
-        output, _ = self.cache()
+        _, stderr = self.storage("delete", "--project", inside)
+        self.assertIn(f"deleted for the worktree {inside}: caches (", stderr)
+        self.assertEqual(len(self.stored()), before - 1)
+        output, stderr = self.storage("delete", "--dry-run", cwd=trees[0])
+        self.assertRegex(
+            output, rf"^[0-9.]+ [kMG]B  {re.escape(str(self.main))}  caches$"
+        )
+        self.assertIn("nothing was deleted", stderr)
+        _, stderr = self.storage("delete", "--only", "docker", cwd=trees[0], status=1)
+        self.assertIn("nothing of this kind stored", stderr)
+        self.assertEqual(len(self.stored()), before - 1)
+        _, stderr = self.storage("delete", "--only", "caches", cwd=trees[0])
+        self.assertIn(f"deleted for {self.main}: caches (", stderr)
+        self.assertEqual(self.stored(), [])
+        output, _ = self.storage()
         self.assertNotIn(str(self.main), output)
-        self.assertRegex(output, rf"(?m)^ *[0-9.]+ [kMG]B  {key}$")
+        self.assertEqual(self.row(f"key {key}")["LAST USED"], "today")
 
-        _, stderr = self.cache("delete", "--key", key)
-        self.assertIn(f"deleted the caches with the key '{key}' (", stderr)
-        _, stderr = self.cache("delete", "--key", key, status=1)
-        self.assertIn(f"there are no caches with the key '{key}'", stderr)
+        _, stderr = self.storage("delete", "--key", key)
+        self.assertIn(f"deleted for key {key}: caches (", stderr)
+        _, stderr = self.storage("delete", "--key", key, status=1)
+        self.assertIn(f"there is nothing stored for key {key}", stderr)
         for arguments, message in (
-            (["--key", ":repo"], "'hotdesk cache delete' in the project"),
-            (["--key", ":worktree"], "'hotdesk cache delete' in the project"),
+            (["--key", ":repo"], "'hotdesk storage delete' in the project"),
+            (["--key", ":worktree"], "'hotdesk storage delete' in the project"),
             (["--key", ":other"], "Possible are"),
-            (["--key", key, self.main], "cannot be used with"),
+            (["--key", key, "--project", self.main], "cannot be used with"),
         ):
-            _, stderr = self.cache("delete", *arguments, status=2)
+            _, stderr = self.storage("delete", *arguments, status=2)
             self.assertIn(message, stderr)
 
     def test_cleanup(self):
@@ -7195,65 +7244,115 @@ class CacheCommand(CacheTest):
         other = self.repository("other\x1b[2J")
         self.use("date > repo/file", other)
         # What other tests have left behind
-        self.cache("cleanup", "--force")
-        self.cache("cleanup", status=2)
-        self.cache("cleanup", "--dry", "--force", status=2)
-        _, stderr = self.cache("cleanup", "--dry")
-        self.assertIn("there are no caches of projects or worktrees that", stderr)
+        self.storage("cleanup", "--force")
+        self.storage("cleanup", "--dry-run", "--force", status=2)
+        _, stderr = self.storage("cleanup")
+        self.assertIn("there is nothing to clean up", stderr)
 
         self.assertEqual(self.doctor(), (0, []))
         shutil.rmtree(tree)
         shutil.rmtree(other)
-        before = self.cache()[0]
-        output, stderr = self.cache("cleanup", "--dry")
+        before = self.storage()[0]
+        output, stderr = self.storage("cleanup", "--dry-run")
         self.assertIn("nothing was deleted", stderr)
         self.assertNotIn("\x1b", output + before)
-        gone, project = output.splitlines()
-        self.assertIn(f"worktree {tree}  (the worktree no longer exists, but", gone)
-        self.assertRegex(project, r"\[2J  \(the project no longer exists\)$")
+        gone = "\n".join(sorted(output.splitlines()))
+        self.assertIn(f"the worktree {tree} no longer exists, but Git still", gone)
+        self.assertRegex(gone, r"\[2J +caches +the folder no longer exists")
         status, lines = self.doctor()
         self.assertEqual((status, len(lines)), (0, 1), lines)
-        self.assertRegex(lines[0], "^info +caches +those of projects and worktrees")
-        self.assertEqual(self.cache("list")[0], before)
+        self.assertRegex(lines[0], "^info +storage +up to [0-9.]+ [kMG]B of folders")
+        # Nobody can answer the question.
+        same, stderr = self.storage("cleanup", status=1)
+        self.assertEqual(same, output)
+        self.assertIn("nothing was deleted, because hotdesk asks before", stderr)
+        self.assertEqual(self.storage("list")[0], before)
+        # Only one project
+        same, _ = self.storage("cleanup", "--project", self.main, "--dry-run")
+        self.assertEqual(len(same.splitlines()), 1, same)
+        same, _ = self.storage("cleanup", "--only", "dev-shells", "--dry-run")
+        self.assertEqual(same, "")
 
-        output, stderr = self.cache("cleanup", "--force")
-        self.assertEqual(output.splitlines(), [gone, project])
-        self.assertIn("these caches were deleted", stderr)
+        with Terminal(
+            *("storage", "cleanup"),
+            columns=250,
+            cwd=self.main,
+            **environment(),
+        ) as terminal:
+            terminal.expect("[y/N]")
+            terminal.send("\r")
+            terminal.expect_end(0)
+        self.assertEqual(self.storage("list")[0], before)
+
+        same, stderr = self.storage("cleanup", "--force")
+        self.assertEqual(same, output)
+        self.assertIn("deleted (up to", stderr)
         self.assertEqual(self.doctor(), (0, []))
         # What still exists stays.
-        lines = [
-            line for line in self.cache()[0].splitlines() if str(self.main) in line
-        ]
-        self.assertEqual(len(lines), 1, lines)
+        self.assertEqual(self.stored(), [[self.main]])
+
+    def test_cleanup_of_unused_data(self):
+        self.configure("""
+            [caches]
+            repo = "repo"
+            tree = { path = "tree", key = ":worktree" }
+        """)
+        self.use("date | tee repo/file tree/file")
+
+        def age(days):
+            """As if nobody had used the cache of the repository for this long."""
+            name = "v1-" + hashlib.sha3_256(os.fsencode(self.main)).hexdigest()
+            for file in "used", "copy.img":
+                time_ = time.time() - days * 24 * 60 * 60 - 60
+                os.utime(CACHE / "caches" / name / file, (time_, time_))
+
+        project = ("cleanup", "--project", self.main)
+        age(89)
+        self.assertEqual(self.storage(*project, "--force")[0], "")
+        output, _ = self.storage(*project, "--unused-for", "7d", "--dry-run")
+        self.assertRegex(output, r"  caches  unused for 89 days\n$")
+        age(90)
+        # A session that changes nothing uses it as well, and as long as it runs.
+        session = self.start("echo ready; read -r _")
+        age(90)
+        self.assertEqual(self.row()["LAST USED"], "in use")
+        self.assertEqual(self.storage(*project, "--force")[0], "")
+        self.end(session)
+        self.assertRegex(self.storage(*project, "--dry-run")[0], "unused for 90 days")
+        self.use("cat repo/file")
+        self.assertEqual(self.storage(*project, "--force")[0], "")
+        age(90)
+        self.storage(*project, "--force")
+        self.assertEqual(self.stored(), [[self.main, self.main]])
 
     def test_show_and_delete(self):
-        self.assertNotIn(str(self.main), self.cache()[0])
-        _, stderr = self.cache("delete", status=1)
-        self.assertIn("there are no caches for", stderr)
+        self.assertNotIn(str(self.main), self.storage()[0])
+        _, stderr = self.storage("delete", status=1)
+        self.assertIn("there is nothing stored for", stderr)
 
         self.use("echo a > rust/target/file")
         self.assertGreater(self.space(), 0)
         # Any folder in any worktree
         tree = self.worktree(self.main, "tree")
         (tree / "sub").mkdir()
-        _, stderr = self.cache("delete", tree / "sub")
-        self.assertIn(f"deleted the caches of {self.main}", stderr)
-        self.assertNotIn(str(self.main), self.cache()[0])
+        _, stderr = self.storage("delete", "--project", tree / "sub")
+        self.assertIn(f"deleted for {self.main}: caches (", stderr)
+        self.assertNotIn(str(self.main), self.storage()[0])
         self.assertEqual(self.use("ls -A rust/target; touch rust/target/b"), "")
 
         # The project does not have to exist any more.
         self.main.rename(self.root / "moved")
-        self.cache("delete", self.main, cwd=self.root)
-        self.assertNotIn(str(self.main), self.cache(cwd=self.root)[0])
+        self.storage("delete", "--project", self.main, cwd=self.root)
+        self.assertNotIn(str(self.main), self.storage(cwd=self.root)[0])
 
     def test_deleted_caches_do_not_come_back(self):
         self.use("echo old > rust/target/file")
         # It keeps its copy.
         script = "echo ready; read -r _; cat rust/target/file; touch rust/target/new"
         sessions = [self.start(script) for _ in range(2)]
-        self.cache("delete")
+        self.storage("delete")
         self.assertIn("were deleted during this session", self.end(sessions[0]))
-        self.assertNotIn(str(self.main), self.cache()[0])
+        self.assertNotIn(str(self.main), self.storage()[0])
         # Also not if there is a new one by now
         self.assertEqual(self.use("ls rust/target; touch rust/target/other"), "")
         self.assertIn("were deleted during this session", self.end(sessions[1]))
@@ -9120,6 +9219,21 @@ class Updates(WithUpdates, ConfigurationTest):
         self.assertEqual(self.session(), "zip 100\n")
         self.assertNotIn("rolled back", self.hotdesk("doctor"))
 
+    def test_a_cleanup_only_deletes_what_was_replaced(self):
+        for version in "99", "100":
+            self.add(version)
+            self.hotdesk("update")
+        replaced, current = self.stored()
+        # Before a session has used it, both are old.
+        time_ = time.time() - 3 * 24 * 3600
+        for disk in replaced, current:
+            os.utime(disk.with_name("info.json"), (time_, time_))
+        self.assertIn("system images", self.hotdesk("storage"))
+        cleanup = ("storage", "cleanup", "--unused-for", "1d", "--force")
+        self.assertIn("system images", self.hotdesk(*cleanup))
+        self.assertEqual(self.stored(), [current])
+        self.assertEqual(self.session(), "zip 100\n")
+
     def test_running_sessions_keep_their_system(self):
         self.add()
         self.hotdesk("update")
@@ -10629,11 +10743,8 @@ class DockerImages(CacheTest):
 
     def saved(self):
         """The space that the images of the project use, if any are saved."""
-        for line in self.cache()[0].splitlines():
-            if line.endswith(f"  {self.main}  Docker images"):
-                number, unit = line.split()[:2]
-                return float(number) * {"kB": 1e3, "MB": 1e6, "GB": 1e9}[unit]
-        return None
+        size = self.row().get("DOCKER", "-")
+        return None if size == "-" else in_bytes(size)
 
     def test_only_images_and_builds_come_back(self):
         (self.main / "Dockerfile").write_text(
@@ -10708,8 +10819,10 @@ class DockerImages(CacheTest):
         process = self.start(
             "docker tag small new; echo ready; read -r _",
         )
-        _, message = self.cache("delete")
-        self.assertIn(f"deleted the caches of {self.main} (", message)
+        _, message = self.storage("delete")
+        self.assertRegex(
+            message, r"deleted for .*: (caches, )?Docker(, Nix builds)? \("
+        )
         self.assertIn("the Docker images were deleted during this", self.end(process))
         self.assertIsNone(self.saved())
         # Without an image, there is nothing to save.
@@ -10809,18 +10922,18 @@ class DockerImages(CacheTest):
             "tar -C /etc -c hostname | docker import - other > /dev/null", cwd=other
         )
         # What other tests have left behind
-        self.cache("cleanup", "--force")
+        self.storage("cleanup", "--force")
         self.assertEqual(self.doctor(), (0, []))
         shutil.rmtree(other)
         status, lines = self.doctor()
         self.assertEqual((status, len(lines)), (0, 1), lines)
         self.assertRegex(lines[0], r"[1-9][0-9.]* MB")
-        for how in "--dry", "--force":
-            (line,) = self.cache("cleanup", how)[0].splitlines()
-            gone = f"  {other}  Docker images  (the project no longer exists)"
+        for how in "--dry-run", "--force":
+            (line,) = self.storage("cleanup", how)[0].splitlines()
+            gone = f"  {other}  Docker  the folder no longer exists"
             self.assertTrue(line.endswith(gone), line)
         self.assertEqual(self.doctor(), (0, []))
-        self.assertNotIn(str(other), self.cache()[0])
+        self.assertNotIn(str(other), self.storage()[0])
         self.assertIsNotNone(self.saved())
 
     def test_docker_that_does_not_stop_properly(self):

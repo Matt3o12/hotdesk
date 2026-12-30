@@ -308,7 +308,7 @@ impl Script {
                 }
                 Kept::ServiceData(data) => {
                     self.0.push(format!("open_service_data {position} "));
-                    self.line(&[data.title.as_ref()]);
+                    self.line(&[data.title.as_ref(), data.name.as_ref()]);
                     self.0.push("show_service_data ");
                     let kept = data.kept.iter().map(OsStr::new);
                     let words: Vec<_> = iter::once(data.folder.as_os_str()).chain(kept).collect();
@@ -567,7 +567,7 @@ mod tests {
         assert_eq!(
             lines(&plan)[lines(&plan).len() - 3..],
             [
-                "open_service_data 1 'the data' ",
+                "open_service_data 1 'the data' 'it' ",
                 "show_service_data '/var/lib/it' 'one' 'two' ",
                 "start_caches"
             ]

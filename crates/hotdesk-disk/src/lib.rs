@@ -27,8 +27,8 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use rustix::fs::statvfs;
 
-/// Templates are deleted when nobody used them for this long, usually after an update of hotdesk. Once a day, the update of
-/// the system uses the current one, which would otherwise be prepared again each time.
+/// Templates of other versions are deleted when nobody used them for this long. The current one always stays, because each
+/// update of the system starts from it.
 const KEEP_UNUSED: Duration = Duration::from_hours(48);
 
 /// The user is told if waiting for somebody else takes longer.
@@ -49,6 +49,18 @@ pub struct Template<'a> {
     /// Size of the disk in bytes. It only uses space for what is written.
     pub size: u64,
     pub resize2fs: &'a Path,
+}
+
+/// A template that exists
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stored {
+    file: PathBuf,
+    /// What it takes on the host, in bytes
+    pub space: u64,
+    /// When a VM has started with it for the last time
+    pub used: SystemTime,
+    /// Whether the next VM of this hotdesk needs it, or nobody can say that
+    pub is_current: bool,
 }
 
 /// How the caller takes part in work that can last for seconds.
@@ -106,11 +118,69 @@ impl Template<'_> {
             let _lock = self.lock(File::try_lock, progress)?;
             // Someone else may have prepared it in the meantime.
             if !template.exists() {
-                remove_old(&self.folder)?;
+                self.remove_old()?;
                 (progress.preparing)();
                 self.prepare(enlarge, &template, progress)
                     .context("cannot prepare the VM's disk")?;
             }
+        }
+    }
+
+    /// All templates, also those of other versions of hotdesk
+    pub fn stored(&self) -> Result<Vec<Stored>> {
+        let entries = match fs::read_dir(&self.folder) {
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            entries => entries.with_context(|| format!("cannot read {}", self.folder.display()))?,
+        };
+        let current = self.path().ok();
+        let mut stored = Vec::new();
+        for entry in entries {
+            let file = entry?.path();
+            // Somebody else may be deleting it.
+            if file.extension().is_some_and(|extension| extension == "img")
+                && let Ok(metadata) = file.metadata()
+            {
+                stored.push(Stored {
+                    space: metadata.blocks() * 512,
+                    used: metadata.modified()?,
+                    is_current: current.as_ref().is_none_or(|current| *current == file),
+                    file,
+                });
+            }
+        }
+        Ok(stored)
+    }
+
+    /// Deletes these templates, except for those that somebody has used in the meantime. Running VMs do not need them.
+    /// Returns how much they took, in bytes.
+    pub fn delete(&self, wanted: &[Stored]) -> Result<u64> {
+        if wanted.is_empty() {
+            return Ok(0);
+        }
+        let progress = Progress {
+            preparing: &|| {},
+            waiting: &|| {},
+            stopped: &|| false,
+        };
+        let _lock = self.lock(File::try_lock, &progress)?;
+        let stored = self.stored()?.into_iter();
+        let mut space = 0;
+        for stored in stored.filter(|stored| wanted.contains(stored)) {
+            remove(&stored.file)?;
+            space += stored.space;
+        }
+        Ok(space)
+    }
+
+    /// Deletes those that nobody has used for a while. If another hotdesk is busy with them, the next start does that.
+    pub fn clean(&self) -> Result<()> {
+        if !self.folder.exists() {
+            return Ok(());
+        }
+        match self.open_lock()?.try_lock() {
+            Ok(()) => self.remove_old(),
+            Err(TryLockError::WouldBlock) => Ok(()),
+            Err(TryLockError::Error(error)) => Err(error.into()),
         }
     }
 
@@ -141,13 +211,7 @@ impl Template<'_> {
         try_lock: fn(&File) -> Result<(), TryLockError>,
         progress: &Progress,
     ) -> Result<File> {
-        let path = self.folder.join(LOCK);
-        let file = File::options()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(&path)
-            .with_context(|| format!("cannot open {}", path.display()))?;
+        let file = self.open_lock()?;
         let start = Instant::now();
         let mut is_mentioned = false;
         loop {
@@ -162,10 +226,21 @@ impl Template<'_> {
                     sleep(Duration::from_millis(20));
                 }
                 Err(TryLockError::Error(error)) => {
-                    return Err(error).with_context(|| format!("cannot lock {}", path.display()));
+                    return Err(error)
+                        .with_context(|| format!("cannot lock {}", self.folder.display()));
                 }
             }
         }
+    }
+
+    fn open_lock(&self) -> Result<File> {
+        let path = self.folder.join(LOCK);
+        File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .with_context(|| format!("cannot open {}", path.display()))
     }
 
     /// Only for the holder of the exclusive lock.
@@ -213,40 +288,28 @@ impl Template<'_> {
         to.sync_all()?;
         Ok(())
     }
-}
 
-/// Deletes the templates in this folder that nobody needs any more, unless somebody uses one at the moment.
-pub fn clean(folder: &Path) -> Result<()> {
-    let path = folder.join(LOCK);
-    let lock = match File::options().write(true).open(&path) {
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
-        lock => lock.with_context(|| format!("cannot open {}", path.display()))?,
-    };
-    match lock.try_lock() {
-        Ok(()) => remove_old(folder),
-        Err(TryLockError::WouldBlock) => Ok(()),
-        Err(TryLockError::Error(error)) => {
-            Err(error).with_context(|| format!("cannot lock {}", path.display()))
+    /// Only for the holder of the exclusive lock.
+    fn remove_old(&self) -> Result<()> {
+        for entry in fs::read_dir(&self.folder)? {
+            let path = entry?.path();
+            if path.extension().is_some_and(|extension| extension == "tmp") {
+                remove(&path)?;
+            }
         }
-    }
-}
-
-/// Only for the holder of the exclusive lock.
-fn remove_old(folder: &Path) -> Result<()> {
-    for entry in fs::read_dir(folder)? {
-        let path = entry?.path();
-        let unused =
-            || -> Option<Duration> { path.metadata().ok()?.modified().ok()?.elapsed().ok() };
-        let remove = match path.extension().and_then(|e| e.to_str()) {
-            Some("tmp") => true,
-            Some("img") => unused().is_some_and(|time| time > KEEP_UNUSED),
-            _ => false,
+        let is_old = |stored: &Stored| {
+            let unused = stored.used.elapsed();
+            !stored.is_current && unused.is_ok_and(|time| time > KEEP_UNUSED)
         };
-        if remove {
-            fs::remove_file(&path).with_context(|| format!("cannot delete {}", path.display()))?;
+        for stored in self.stored()?.iter().filter(|stored| is_old(stored)) {
+            remove(&stored.file)?;
         }
+        Ok(())
     }
-    Ok(())
+}
+
+fn remove(file: &Path) -> Result<()> {
+    fs::remove_file(file).with_context(|| format!("cannot delete {}", file.display()))
 }
 
 fn enlarge(disk: &Path, resize2fs: &Path) -> Result<()> {
@@ -501,13 +564,6 @@ mod tests {
         file.set_modified(SystemTime::now() - 2 * KEEP_UNUSED)
             .unwrap();
         fs::write(template.folder.join("crashed.tmp"), "").unwrap();
-        {
-            // Somebody may be about to use it.
-            let other = File::create(template.folder.join(LOCK)).unwrap();
-            other.lock_shared().unwrap();
-            clean(&template.folder).unwrap();
-            assert!(old.exists());
-        }
 
         // A new version of the image
         fs::write(&template.image, "new content").unwrap();
@@ -517,13 +573,63 @@ mod tests {
         assert!(recent.exists());
         assert!(!old.exists());
         assert_eq!(setup.files().len(), 3);
+    }
 
-        let file = File::open(&recent).unwrap();
-        file.set_modified(SystemTime::now() - 2 * KEEP_UNUSED)
+    #[test]
+    fn old_templates_can_be_deleted_at_any_time() {
+        let setup = setup();
+        let template = setup.template();
+        template.clean().unwrap();
+        assert_eq!(template.stored().unwrap(), []);
+        let target = setup.root.path().join("disk");
+        template.clone_with(SLOWLY, &target, &QUIET).unwrap();
+        let current = template.path().unwrap();
+        for (name, days) in [("old.img", 3), ("newer.img", 1)] {
+            let file = File::create(template.folder.join(name)).unwrap();
+            let time = SystemTime::now() - Duration::from_hours(24 * days);
+            file.set_modified(time).unwrap();
+        }
+        // The next VM needs this one, however old it is.
+        let file = File::open(&current).unwrap();
+        file.set_modified(SystemTime::now() - 9 * KEEP_UNUSED)
             .unwrap();
-        clean(&template.folder).unwrap();
-        assert!(!recent.exists());
+        {
+            // Somebody may be about to use one.
+            let other = File::open(template.folder.join(LOCK)).unwrap();
+            other.lock_shared().unwrap();
+            template.clean().unwrap();
+            assert!(template.folder.join("old.img").exists());
+        }
+        // It does nothing if a program that another test has just started still has the lock.
+        for _ in 0..500 {
+            template.clean().unwrap();
+            if !template.folder.join("old.img").exists() {
+                break;
+            }
+            sleep(Duration::from_millis(10));
+        }
+        let mut stored = template.stored().unwrap();
+        stored.sort_by_key(|stored| stored.is_current);
+        let found: Vec<_> = stored
+            .iter()
+            .map(|stored| (&stored.file, stored.is_current))
+            .collect();
+        let newer = template.folder.join("newer.img");
+        assert_eq!(found, [(&newer, false), (&current, true)]);
+
+        // Somebody uses it at the last moment.
+        File::open(&newer)
+            .unwrap()
+            .set_modified(SystemTime::now())
+            .unwrap();
+        template.delete(&stored[..1]).unwrap();
+        assert!(newer.exists());
+        let stored = template.stored().unwrap();
+        let old: Vec<_> = stored
+            .into_iter()
+            .filter(|stored| !stored.is_current)
+            .collect();
+        template.delete(&old).unwrap();
         assert_eq!(setup.files().len(), 2);
-        clean(&setup.root.path().join("missing")).unwrap();
     }
 }

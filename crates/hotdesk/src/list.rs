@@ -46,7 +46,7 @@ pub fn command(cache: &Path, home: &Path) -> Result<()> {
                 ]
             }),
     );
-    stdout().write_all(table(&rows).as_bytes())?;
+    stdout().write_all(table(&rows, 0).as_bytes())?;
     Ok(())
 }
 
@@ -80,7 +80,8 @@ fn short(path: &str, home: &Path) -> String {
     }
 }
 
-fn table<const COLUMNS: usize>(rows: &[[String; COLUMNS]]) -> String {
+/// The first columns, as many as `right`, end at the same place, so that numbers are easy to compare.
+pub fn table<const COLUMNS: usize>(rows: &[[String; COLUMNS]], right: usize) -> String {
     let mut widths = [0; COLUMNS];
     for row in rows {
         for (width, cell) in widths.iter_mut().zip(row) {
@@ -91,7 +92,14 @@ fn table<const COLUMNS: usize>(rows: &[[String; COLUMNS]]) -> String {
     for row in rows {
         let cells = row.iter().zip(widths);
         let cells: Vec<_> = cells
-            .map(|(cell, width)| format!("{cell:width$}"))
+            .enumerate()
+            .map(|(column, (cell, width))| {
+                if column < right {
+                    format!("{cell:>width$}")
+                } else {
+                    format!("{cell:width$}")
+                }
+            })
             .collect();
         shown.push_str(cells.join("  ").trim_end());
         shown.push('\n');
@@ -165,6 +173,7 @@ mod tests {
     #[test]
     fn columns_are_as_wide_as_needed() {
         let rows = [["A", "B"], ["größer", "b"]].map(|row| row.map(ToOwned::to_owned));
-        assert_eq!(table(&rows), "A       B\ngrößer  b\n");
+        assert_eq!(table(&rows, 0), "A       B\ngrößer  b\n");
+        assert_eq!(table(&rows, 1), "     A  B\ngrößer  b\n");
     }
 }

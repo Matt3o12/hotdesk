@@ -259,12 +259,17 @@ impl Setup<'_> {
 
     /// How the disk for new VMs is made. It is only made when it is needed.
     fn template(&self) -> Template<'_> {
-        Template {
-            folder: templates(&self.cache),
-            image: self.image.join("root.img"),
-            size: DISK_SIZE,
-            resize2fs: &self.tools.resize2fs,
-        }
+        template(&self.cache, &self.image, &self.tools.resize2fs)
+    }
+}
+
+/// How the disk for new VMs is made from an image, in the folder for what can be created again
+pub fn template<'a>(cache: &Path, image: &Path, resize2fs: &'a Path) -> Template<'a> {
+    Template {
+        folder: cache.join("templates"),
+        image: image.join("root.img"),
+        size: DISK_SIZE,
+        resize2fs,
     }
 }
 
@@ -362,15 +367,6 @@ fn outcome(result: Result<End>, signals: &Signals) -> Result<Outcome> {
         End::VmLost(error) => Err(error),
         End::Stopped => Err(anyhow!("interrupted")),
     }
-}
-
-fn templates(cache: &Path) -> PathBuf {
-    cache.join("templates")
-}
-
-/// Deletes the disks with images that nobody uses any more. Sessions that run are not affected.
-pub fn clean_templates(cache: &Path) -> Result<()> {
-    hotdesk_disk::clean(&templates(cache))
 }
 
 fn runs(cache: &Path) -> PathBuf {

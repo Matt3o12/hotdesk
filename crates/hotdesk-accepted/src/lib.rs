@@ -128,21 +128,31 @@ impl Accepted {
             return Ok(Vec::new());
         }
         let _lock = self.lock()?;
+        let found = self.find(folders, is_wanted)?;
+        for folder in &found {
+            let file = self.file(folder);
+            fs::remove_file(&file).with_context(|| format!("cannot delete {}", file.display()))?;
+        }
+        Ok(found)
+    }
+
+    /// The same without deleting anything: for which folders there is one.
+    pub fn find(
+        &self,
+        folders: &[&Path],
+        is_wanted: impl Fn(&Path, &Answer) -> bool,
+    ) -> Result<Vec<PathBuf>> {
         let all = self.all()?.into_iter();
-        let wanted =
-            all.filter_map(|(folder, answer)| is_wanted(&folder, &answer).then_some(folder));
-        let mut deleted = Vec::new();
-        for folder in wanted.chain(folders.iter().map(|folder| folder.to_path_buf())) {
-            let file = self.file(&folder);
-            match fs::remove_file(&file) {
-                Ok(()) => deleted.push(folder),
-                Err(error) if error.kind() == ErrorKind::NotFound => {}
-                Err(error) => {
-                    return Err(error).with_context(|| format!("cannot delete {}", file.display()));
-                }
+        let wanted = all.filter(|(folder, answer)| is_wanted(folder, answer));
+        let mut found: Vec<_> = wanted.map(|(folder, _)| folder).collect();
+        for folder in folders {
+            if !found.iter().any(|other| other == folder)
+                && self.file(folder).symlink_metadata().is_ok()
+            {
+                found.push(folder.to_path_buf());
             }
         }
-        Ok(deleted)
+        Ok(found)
     }
 
     fn file(&self, folder: &Path) -> PathBuf {

@@ -17,6 +17,7 @@ use anyhow::{Context, Result};
 use hotdesk_disk_mount::READ_ONLY;
 use hotdesk_prepared::{Entry, Prepared, Store};
 use hotdesk_rules::Rule;
+use hotdesk_stored::Owner;
 
 pub use channel::{Channel, Checked};
 
@@ -142,12 +143,54 @@ fn store(all: &Path) -> Store {
 /// The version that a channel names now always stays. The last one that somebody has used stays too, because there may be
 /// no internet when it is needed again.
 pub fn clean(all: &Path) -> Result<()> {
-    let newest = channel::clean(all)?;
-    let newest: Vec<_> = newest.iter().map(|version| info(version)).collect();
-    let outdated = |entry: &&Entry| entry.unused() > UNUSED && !newest.contains(&entry.info);
-    hotdesk_prepared::clean(&store(all), &|entries| {
-        entries.iter().skip(1).filter(outdated).collect()
-    })
+    channel::clean(all)?;
+    let newest = newest(all)?;
+    hotdesk_prepared::clean(&store(all), &|entries| outdated(entries, &newest, UNUSED))
+}
+
+fn newest(all: &Path) -> Result<Vec<Vec<u8>>> {
+    let versions = channel::newest(all)?;
+    Ok(versions.iter().map(|version| info(version)).collect())
+}
+
+fn outdated<'a>(entries: &'a [Entry], newest: &[Vec<u8>], limit: Duration) -> Vec<&'a Entry> {
+    let entries = entries.iter().skip(1);
+    entries
+        .filter(|entry| entry.unused() > limit && !newest.contains(&entry.info))
+        .collect()
+}
+
+/// How much all installed agents take on the host, in bytes
+pub fn space(all: &Path) -> Result<u64> {
+    let found = hotdesk_prepared::all(&store(all))?;
+    let entries = found.iter().flat_map(|(_, entries)| entries);
+    Ok(entries.map(Entry::space).sum())
+}
+
+/// What [`clean`] would delete if this was the longest time without use, by source
+pub fn unused(all: &Path, limit: Duration) -> Result<Vec<(Owner, Vec<Entry>)>> {
+    let newest = newest(all)?;
+    let mut unused = hotdesk_prepared::all(&store(all))?;
+    for (_, entries) in &mut unused {
+        *entries = outdated(entries, &newest, limit)
+            .into_iter()
+            .cloned()
+            .collect();
+    }
+    unused.retain(|(_, entries)| !entries.is_empty());
+    Ok(unused)
+}
+
+/// Deletes these agents, except for those that somebody has used in the meantime. If something is being installed from the
+/// same source, they stay as well. Returns how much they took, in bytes.
+pub fn delete(all: &Path, unused: &[(Owner, Vec<Entry>)]) -> Result<u64> {
+    let mut space = 0;
+    for (source, entries) in unused {
+        let is_wanted = |entry: &Entry| entries.contains(entry);
+        let deleted = hotdesk_prepared::delete(&store(all), source, &is_wanted)?;
+        space += deleted.unwrap_or_default();
+    }
+    Ok(space)
 }
 
 /// Shows the disk in the VM, and makes `program` available for everyone. That is a name and its place in the VM.
@@ -291,5 +334,30 @@ mod tests {
         let all = tempfile::tempdir().unwrap();
         assert!(!Installed::has(all.path(), "a", "1").unwrap());
         assert_eq!(fs::read_dir(all.path()).unwrap().count(), 0);
+    }
+    #[test]
+    fn unused_versions_can_be_deleted_earlier() {
+        let all = tempfile::tempdir().unwrap();
+        assert_eq!(unused(all.path(), DAY).unwrap(), []);
+        let installed = Installed::open(all.path(), "a").unwrap();
+        let versions = ["old", "exact", "channel", "last"];
+        for version in versions {
+            install(&installed, version, Reason::Chosen);
+        }
+        Channel::new(all.path(), "a-latest")
+            .succeed("channel")
+            .unwrap();
+        wait(&installed, 3 * DAY);
+        installed.find("last", Reason::Chosen).unwrap().unwrap();
+        assert_eq!(left(all.path(), &versions), versions);
+        assert_eq!(unused(all.path(), 4 * DAY).unwrap(), []);
+
+        let found = unused(all.path(), 2 * DAY).unwrap();
+        assert_eq!(found[0].1.len(), 2);
+        // Somebody needs one of them again.
+        installed.find("exact", Reason::Chosen).unwrap().unwrap();
+        delete(all.path(), &found).unwrap();
+        assert_eq!(left(all.path(), &versions), ["exact", "channel", "last"]);
+        assert!(space(all.path()).unwrap() > 0);
     }
 }

@@ -29,7 +29,7 @@ Persistent data is mostly scoped to a repository, so all of its worktrees share 
 ## A session
 
 1. hotdesk loads the configuration and selects the profile.
-2. If the project's dev shell is new or has changed, hotdesk prepares it in a dedicated VM.
+2. If the project's dev shell needs to be prepared, hotdesk builds it in a dedicated VM.
 3. A new VM starts with the project, the agent's state, and any configured host folders.
 4. The agent runs inside the dev shell, attached to the user's terminal.
 5. When the agent exits, hotdesk saves persistent data for future sessions and deletes the VM.

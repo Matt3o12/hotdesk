@@ -42,7 +42,7 @@ Some issues do not prevent startup but can make a session unusable or require cl
   if the current project has more worktrees than hotdesk can mount, and as a hint otherwise
 - an `EDITOR` or `VISUAL` in `[env]` that programs use instead of [your editor](../vm/editor.md#choosing-the-editor) on
   the host, shown as a hint
-- [caches](../storage/cleanup.md) and
+- [stored data](../storage/cleanup.md#cleaning-up) and
   [saved project group assignments](../configuration/project-groups.md#changing-an-answer) for folders that no
   longer exist
 
