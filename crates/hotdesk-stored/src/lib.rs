@@ -18,13 +18,18 @@ pub use crate::{
     owner::Owner,
 };
 
-/// Of the names and of all formats. Whoever changes it has to make sure that new answers of the user also delete those of
-/// the versions before. Otherwise, an old permission could come back.
+/// Of the names and of all formats that have no version of their own. Whoever changes it has to make sure that new
+/// answers of the user also delete those of the versions before. Otherwise, an old permission could come back.
 pub const VERSION: u32 = 1;
 
 /// The name for data that belongs to this, for example to the full path of a project.
 pub fn name(text: &[u8]) -> String {
-    format!("v{VERSION}-{:x}", Sha3_256::digest(text))
+    name_in(VERSION, text)
+}
+
+/// The same for data whose format has a version of its own
+pub fn name_in(version: u32, text: &[u8]) -> String {
+    format!("v{version}-{:x}", Sha3_256::digest(text))
 }
 
 /// Whether this is a name from before there were versions. Such data is ignored, and stays until the user deletes it.
@@ -43,6 +48,8 @@ mod tests {
         let expected = "v1-936f15eb976cef19ec8409e7e19f3bd62fc1b542a596fd621690184e4407c1d8";
         let found = name(b"/Users/you/code/shop/main");
         assert_eq!(found, expected);
+        let other = name_in(2, b"/Users/you/code/shop/main");
+        assert_eq!(other, expected.replace("v1", "v2"));
         assert!(!has_no_version(found.as_ref()));
         let old = "0123456789abcdef".repeat(4);
         assert!(has_no_version(old.as_ref()));

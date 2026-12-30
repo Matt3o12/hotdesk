@@ -10,7 +10,7 @@ use std::{
 
 use anyhow::{Context, Result};
 
-use crate::name;
+use crate::{VERSION, name_in};
 
 const KEY: &str = "key";
 const PROFILE: &str = "profile";
@@ -51,9 +51,14 @@ impl Owner {
         }
     }
 
-    /// The name for something that belongs to it, see [`name`].
+    /// The name for something that belongs to it, see [`crate::name`].
     pub fn name(&self) -> String {
-        name(&self.text())
+        self.name_in(VERSION)
+    }
+
+    /// The same for something whose format has a version of its own
+    pub fn name_in(&self, version: u32) -> String {
+        name_in(version, &self.text())
     }
 
     /// Different for each owner. That of a project is its path.

@@ -15,7 +15,7 @@ use std::{
 
 use anyhow::{Context, Result};
 use hotdesk_disk_mount::READ_ONLY;
-use hotdesk_prepared::{Entry, Keep, Prepared};
+use hotdesk_prepared::{Entry, Prepared, Store};
 use hotdesk_rules::Rule;
 
 pub use channel::{Channel, Checked};
@@ -26,15 +26,8 @@ pub const SERIAL: &str = "hotdesk-agent";
 /// Where the disk is in the VM
 pub const FOLDER: &str = "/opt/hotdesk/agent";
 
-/// The version that a channel names now always stays as well, see [`clean`]. The last one that somebody has chosen stays
-/// too, because there may be no internet when it is needed again.
-const KEEP: Keep = Keep {
-    at_least: 1,
-    // Whoever has chosen some versions needs all of them, however many there are.
-    at_most: usize::MAX,
-    unused: UNUSED,
-};
-
+/// A version is deleted when nobody used it for this long, see [`clean`] for exceptions. Whoever has chosen some versions
+/// needs all of them, however many there are.
 const UNUSED: Duration = Duration::from_hours(30 * 24);
 
 /// A version from a channel starts as if nobody had used it for this long. It only stays for another day once the channel
@@ -72,7 +65,7 @@ pub struct Installed(Prepared);
 impl Installed {
     /// `all` is the folder for the agents of all sources.
     pub fn open(all: &Path, source: &str) -> Result<Self> {
-        Prepared::open(all, Path::new(source)).map(Self)
+        Prepared::open(&store(all), Path::new(source)).map(Self)
     }
 
     /// Fails if another hotdesk already installs something from this source, which is an update most of the time.
@@ -96,7 +89,7 @@ impl Installed {
 
     /// Whether this agent is installed. Changes nothing, not even how long it stays.
     pub fn has(all: &Path, source: &str, id: &str) -> Result<bool> {
-        let Some(installed) = Prepared::existing(all, Path::new(source)) else {
+        let Some(installed) = Prepared::existing(&store(all), Path::new(source)) else {
             return Ok(false);
         };
         let mut entries = installed.entries()?.into_iter();
@@ -135,11 +128,26 @@ fn info(id: &str) -> Vec<u8> {
     format!("{FORMAT} {id}").into()
 }
 
+fn store(all: &Path) -> Store {
+    Store {
+        folder: all.to_owned(),
+        version: 1,
+        info: "info",
+        disk: "root.img",
+    }
+}
+
 /// Deletes what nobody needs any more. Sessions that run are not affected.
+///
+/// The version that a channel names now always stays. The last one that somebody has used stays too, because there may be
+/// no internet when it is needed again.
 pub fn clean(all: &Path) -> Result<()> {
     let newest = channel::clean(all)?;
     let newest: Vec<_> = newest.iter().map(|version| info(version)).collect();
-    hotdesk_prepared::clean(all, &KEEP, &|info| newest.iter().any(|id| id == info))
+    let outdated = |entry: &&Entry| entry.unused() > UNUSED && !newest.contains(&entry.info);
+    hotdesk_prepared::clean(&store(all), &|entries| {
+        entries.iter().skip(1).filter(outdated).collect()
+    })
 }
 
 /// Shows the disk in the VM, and makes `program` available for everyone. That is a name and its place in the VM.

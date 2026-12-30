@@ -12,7 +12,7 @@ use hotdesk_dev_shell::{
     Choice, Copying, FINISH, Flake, Found, RESULT, Shell, find, many_files, unknown,
 };
 use hotdesk_notice::notice;
-use hotdesk_prepared::{Entry, Keep, Prepared};
+use hotdesk_prepared::{Entry, Prepared, Store};
 use hotdesk_rules::{Plan, Rule};
 use hotdesk_session::{Outcome, Preparation, Setup, Signals, prepare, system};
 use rustix::fs::statvfs;
@@ -24,11 +24,8 @@ const MEMORY_MIB: u64 = 4096;
 const LOW_SPACE: u64 = 1 << 30;
 
 /// Branches and worktrees can need different ones.
-const KEEP: Keep = Keep {
-    at_least: 0,
-    at_most: 4,
-    unused: Duration::from_hours(7 * 24),
-};
+const MAX_KEPT: usize = 4;
+const UNUSED: Duration = Duration::from_hours(7 * 24);
 
 pub const WITHOUT: &str = "'--dev-shell none' starts without the dev shell";
 
@@ -57,7 +54,13 @@ pub struct Wish<'a> {
 
 /// Deletes what is no longer needed.
 pub fn clean(cache: &Path) -> Result<()> {
-    hotdesk_prepared::clean(&all(cache), &KEEP, &|_| false)
+    hotdesk_prepared::clean(&store(cache), &|entries| {
+        let entries = entries.iter().enumerate();
+        entries
+            .filter(|(position, entry)| *position >= MAX_KEPT || entry.unused() > UNUSED)
+            .map(|(_, entry)| entry)
+            .collect()
+    })
 }
 
 /// Whether the session probably gets one. Only [`get`] knows for sure, and says what is wrong.
@@ -66,8 +69,13 @@ pub fn is_expected(wish: &Wish, home: &Path, git: &hotdesk_repository::Git) -> b
     matches!(found, Ok(Found::Flake(_)))
 }
 
-fn all(cache: &Path) -> PathBuf {
-    cache.join("dev-shells")
+fn store(cache: &Path) -> Store {
+    Store {
+        folder: cache.join("dev-shells"),
+        version: 1,
+        info: "info",
+        disk: "root.img",
+    }
 }
 
 /// `setup` describes the session. The VM that prepares a shell is a similar one, but gets nothing of
@@ -94,7 +102,7 @@ pub fn get(
         Found::Flake(flake) => flake,
     };
     let system = system(&setup.cache, &setup.image, &setup.tools)?;
-    let prepared = Prepared::open(&all(&setup.cache), &flake.project)?;
+    let prepared = Prepared::open(&store(&setup.cache), &flake.project)?;
 
     let result = find_or_prepare(wish, &flake, &system, &prepared, setup, signals);
     if let Some(signal) = signals.stop() {
