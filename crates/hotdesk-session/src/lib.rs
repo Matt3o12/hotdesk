@@ -72,6 +72,9 @@ const SSH_SOCKET: &str = "ssh.sock";
 /// The same for programs that the user starts later. Whatever happens to those does not affect the VM.
 const LATER_SOCKET: &str = "sub.sock";
 
+/// The same for the main program of the session, whose ssh is suspended during a dialog.
+const MAIN_SOCKET: &str = "run.sock";
+
 /// Where the VM opens them
 const TUNNELS_SOCKET: &str = "tun.sock";
 /// With less, the system in the VM does not start reliably.
@@ -685,14 +688,21 @@ fn run_in_vm(
     let connection = prestart.connection.clone();
     let root = prestart.root.clone();
     let door = Arc::clone(&prestart.door);
+    let relayed = Connection {
+        socket: prestart.run.path().join(MAIN_SOCKET),
+        greeting: None,
+        ..connection.clone()
+    };
     // This can fail because of what the user has asked for. Find out before the slow part.
-    let ssh_command = connection.command(&program, Some(&login))?;
+    let ssh_command = relayed.command(&program, Some(&login))?;
 
     let mut deadline = Instant::now();
     let mut vm = match prestart.start(setup, &extra, signals, &mut deadline) {
         Ok(vm) => vm,
         Err(end) => return Ok(end),
     };
+    let (socket, greeting) = (connection.socket.clone(), connection.greeting.clone());
+    hotdesk_relay::listen(&relayed.socket, socket, greeting, 1)?;
     let_others_in(setup, vm.run.path(), &door)?;
     let pasted = vm.run.path().join("pasted");
     let (mut client, mut input) = start_program(setup, ssh_command, &connection, &program, pasted)?;

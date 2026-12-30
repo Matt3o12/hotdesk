@@ -86,7 +86,8 @@ pasted then, and the key does not reach the VM.
 
 ### Limits
 
-- While a dialog is open, VM output is paused, and its network connections may stall.
+- While a dialog is open, the terminal shows no new output. A program that prints a lot waits until the dialog closes.
+  Everything else in the VM goes on.
 - A program in the VM can draw something that looks like a dialog. Answering it has no effect on the host.
 - A program in the VM can influence what a dialog is about, for example by placing a file on the clipboard. Only
   confirm actions you just triggered yourself.

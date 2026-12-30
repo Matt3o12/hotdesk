@@ -3819,6 +3819,36 @@ class Dialogs(PastingTest):
         lines = b"".join(b"%d\r\n" % number for number in range(1, 60_001))
         self.assertTrue(lines in before + after, "something is missing")
 
+    def test_the_vm_stays_reachable_while_a_program_prints(self):
+        (port,) = free_ports(1)
+        config = self.root / "hotdesk.toml"
+        config.write_text(f"[ports]\nweb = {port}\n")
+        script = """
+            socat "TCP4-LISTEN:$1,fork,reuseaddr" "EXEC:echo hi" < /dev/null > /dev/null 2>&1 &
+            until ss -Hltn "sport = :$1" | grep -q .; do sleep 0.01; done
+            echo READY
+            until [ -e print ]; do sleep 0.01; done
+            seq 1 60000; touch printed; echo DONE
+        """
+        terminal = self.terminal(
+            *("shell", "-c", script, "sh", str(port)), HOTDESK_PROJECT_CONFIG=config
+        )
+        terminal.expect("READY")
+        terminal.send(self.CTRL_V)
+        terminal.expect(self.KEYS)
+        (self.project / "print").touch()
+        wait_until((self.project / "printed").exists, "the program cannot print")
+        result = run(
+            *("exec", "echo", "hi"), cwd=self.project, env=environment(HOME=self.home)
+        )
+        self.assertEqual((result.stdout, result.stderr), (b"hi\n", b""))
+        with socket.create_connection(("127.0.0.1", port), timeout=TIMEOUT) as client:
+            client.settimeout(TIMEOUT)
+            self.assertEqual(client.recv(3, socket.MSG_WAITALL), b"hi\n")
+        terminal.send("n")
+        terminal.expect("DONE")
+        terminal.expect_end(0)
+
     def test_claude(self):
         """In both of its modes, and in the one for shell commands"""
         start = """
