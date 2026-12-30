@@ -8,6 +8,9 @@ use hotdesk_rules::{Rule, ServiceData};
 /// Stands for what Docker has stored, on the host.
 pub const NAME: &str = "docker";
 
+/// Where programs in the VM reach Docker
+pub const SOCKET: &str = "/run/docker.sock";
+
 /// All that comes back in later sessions. Nothing of containers, volumes, networks, plugins and what Docker remembers
 /// about itself is in there.
 const KEPT: &[&str] = &[

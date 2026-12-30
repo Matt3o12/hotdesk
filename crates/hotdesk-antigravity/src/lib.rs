@@ -10,6 +10,7 @@
 
 mod account;
 mod preferences;
+mod sandbox;
 mod variables;
 
 use std::{
@@ -28,10 +29,11 @@ use hotdesk_rules::{Access, File, HOME, Link, Mount, Rule};
 use hotdesk_state_files::{
     Content, Copies, FromHost, Kept, Places, copy_links, hide, name_links, read, read_plain,
 };
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 pub use crate::{
     account::usual_address,
+    sandbox::Shown,
     variables::{forwarded, influence},
 };
 pub use hotdesk_agent_account::{Account, Address, Api, Influence};
@@ -193,7 +195,9 @@ pub struct Section {
     /// What does not work as the user may expect.
     pub warnings: Vec<String>,
     provider: Provider,
-    /// The settings, if they ask for a key that the session does not have
+    /// The settings of the user. Nothing if hotdesk has not read them.
+    settings: Option<Map<String, Value>>,
+    /// The path of the settings, if they ask for a key that the session does not have
     needs_key: Option<PathBuf>,
     /// Whether the state contains a login
     has_token: bool,
@@ -293,12 +297,14 @@ pub fn rules(
         Kept::ForVms(folder) => folder,
         Kept::WithUser | Kept::Lost => host.state,
     };
+    let settings = match host.kept {
+        Kept::ForVms(folder) if !folder.exists() => Some(parsed(&first())),
+        Kept::Lost => Some(parsed(&first())),
+        Kept::ForVms(_) | Kept::WithUser => settings(state, &copies)?,
+    };
     let mut section = Section {
-        provider: match host.kept {
-            Kept::ForVms(folder) if !folder.exists() => provider_in(&first()),
-            Kept::Lost => provider_in(&first()),
-            Kept::ForVms(_) | Kept::WithUser => provider(state, &copies)?,
-        },
+        provider: settings.as_ref().map_or(Provider::Unknown, provider_in),
+        settings,
         has_token: host.kept != Kept::Lost && has_token(state),
         ..Section::default()
     };
@@ -557,33 +563,37 @@ impl Section {
     }
 }
 
-/// Reads from the settings which login they ask for. Never fails because of what an agent has written there.
-fn provider(state: &Path, copies: &Copies) -> Result<Provider> {
+/// Reads the settings. Nothing if hotdesk must not do that. Never fails because of what an agent has written there.
+fn settings(state: &Path, copies: &Copies) -> Result<Option<Map<String, Value>>> {
     let folder = state.join(CLI);
     if folder.is_symlink() {
-        return Ok(Provider::Unknown);
+        return Ok(None);
     }
     let path = folder.join(SETTINGS);
     let content = match read(&path, MAX_SETTINGS)? {
         Content::File(content) => content,
-        Content::Missing => return Ok(Provider::Usual),
-        Content::TooLarge => return Ok(Provider::Unknown),
+        Content::Missing => return Ok(Some(Map::new())),
+        Content::TooLarge => return Ok(None),
         Content::Link => {
             let destination = fs::read_link(&path).unwrap_or_default();
             match copies.read(&destination) {
                 Some(content) if copies.contains(&destination) => content,
                 // Broken on the host as well
-                _ if !path.exists() => return Ok(Provider::Usual),
-                _ => return Ok(Provider::Unknown),
+                _ if !path.exists() => return Ok(Some(Map::new())),
+                _ => return Ok(None),
             }
         }
     };
-    Ok(provider_in(&content))
+    Ok(Some(parsed(&content)))
 }
 
-/// The same for the content of the settings. Antigravity ignores those that are no JSON.
-fn provider_in(content: &[u8]) -> Provider {
-    let settings: Value = serde_json::from_slice(without_mark(content)).unwrap_or_default();
+/// Antigravity ignores settings that are no JSON.
+fn parsed(content: &[u8]) -> Map<String, Value> {
+    serde_json::from_slice(without_mark(content)).unwrap_or_default()
+}
+
+/// Which login the settings ask for
+fn provider_in(settings: &Map<String, Value>) -> Provider {
     match settings.get(preferences::PROVIDER) {
         Some(Value::String(name)) if name == "gemini" => Provider::Key,
         _ => Provider::Usual,

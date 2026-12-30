@@ -5027,6 +5027,143 @@ class Antigravity(AntigravityTest):
         self.script("true", cwd=self.project, env=self.environment())
 
 
+class AntigravitySandbox(AntigravityTest):
+    """The agent's commands run in Antigravity's own sandbox, which only shows what a rule allows."""
+
+    # Runs in the sandbox. Everything on one line has worked.
+    PROBE = """
+        try() { name=$1; shift; "$@" > /dev/null 2>&1 && echo "$name"; }
+        cd "$(dirname "$0")"
+        readlink /proc/self/ns/mnt > namespace
+        try status git status
+        try commit sh -c "date +%N > new; git add new; git commit -m new"
+        try tool tool
+        try nix nix store info
+        try docker docker version
+        try cache touch ~/.tool/file
+        . ./places
+        for place in "$MAIN" "$EXTRA" "$FIXED" "$DENIED"; do
+            try "read ${place##*/}" cat "$place/file"
+            try "write ${place##*/}" touch "$place/written"
+        done
+        # Only with the sandbox, these do not work.
+        try sudo sudo -n true
+        try home touch ~/written
+    """
+
+    def setUp(self):
+        self.addCleanup(DevShellTest.delete_dev_shells, self)
+        super().setUp()
+        self.main = self.repository("main")
+        # The hook runs wherever the session starts.
+        hook = r"bash \"$(git rev-parse --show-toplevel)/start\""
+        flake = DevShellTest.FLAKE.replace("read -r x || true", hook)
+        self.assertIn(hook, flake)
+        # The stand-in has to run in the VM of the agent.
+        start = """
+            cd "$(dirname "$0")"
+            readlink /proc/self/ns/mnt > outside
+            rm -rf requests
+            perl ./api 8080 requests > /dev/null 2>&1 < /dev/null &
+            until [ -e requests ]; do sleep 0.01; done
+        """
+        (self.main / "listed").mkdir()
+        for file, content in {
+            "listed/one": "",
+            "version": "1",
+            "build.sh": DevShellTest.BUILD,
+            "flake.nix": flake,
+            "start": start,
+            "api": ClaudeTest.API.read_text(),
+            "probe": self.PROBE,
+        }.items():
+            (self.main / file).write_text(content)
+        self.git("add", ".", cwd=self.main)
+        self.git("commit", "-qm", "second", cwd=self.main)
+        self.linked = self.worktree(self.main, "linked")
+        self.places = {"MAIN": self.main}
+        for name in "extra", "fixed", "denied":
+            folder = self.places[name.upper()] = self.folder(f"others/{name}")
+            (folder / "file").write_text("")
+        self.config = self.root / "hotdesk.toml"
+        self.config.write_text('[caches]\ntest = "~/.tool"\n')
+
+    def use(self, project, message, *arguments, folder="."):
+        """Sends a message to Antigravity, and returns what its command said."""
+        places = [f"{k}={shlex.quote(str(v))}\n" for k, v in self.places.items()]
+        (project / "places").write_text("".join(places))
+        self.project = project / folder
+        extra, fixed, denied = [self.places[n] for n in ("EXTRA", "FIXED", "DENIED")]
+        status, output, messages = self.session(
+            *("--docker", "--add-dir", extra, "--add-dir", f"{fixed}:ro"),
+            *("--add-dir", denied, "antigravity", *arguments, "-p", message),
+            HOTDESK_PROJECT_CONFIG=self.config,
+        )
+        self.assertEqual((status, output), (0, "pong\n"), messages)
+        self.assertNotIn("own sandbox", messages)
+        last = max((project / "requests").glob("message-*"))
+        body = json.loads(last.read_text().partition("\n\n")[2])
+        parts = [part for content in body["contents"] for part in content["parts"]]
+        answers = [p["functionResponse"] for p in parts if "functionResponse" in p]
+        return json.dumps(answers[-1]["response"])
+
+    def probe(self, project, *arguments, folder="."):
+        command = f"sh {'../' if folder != '.' else ''}probe > ~/.tool/report; cat ~/.tool/report"
+        answer = self.use(project, f"run: {command}", *arguments, folder=folder)
+        inside, outside = [
+            (project / name).read_text() for name in ("namespace", "outside")
+        ]
+        self.assertNotEqual(inside, outside)
+        return answer
+
+    def settings(self):
+        """With the sandbox, and with rules of the user"""
+        denied = f"write_file({self.places['DENIED']})"
+        rules = {"allow": ["command(head)"], "deny": [denied, "command(tail)"]}
+        return {
+            "enableTerminalSandbox": True,
+            "toolPermission": "proceed-in-sandbox",
+            "permissions": rules,
+        }
+
+    def check(self, answer, *more):
+        text = json.loads(answer)["output"].replace("\r", "")
+        found = text.partition("Command output:\n")[2].splitlines()
+        expected = [
+            *("status", "commit", "tool", "nix", "docker", "cache", "read main"),
+            *(*more, "read extra", "write extra", "read fixed", "read denied"),
+        ]
+        self.assertEqual([line for line in found if line], expected)
+
+    def test_it_shows_what_the_vm_shows(self):
+        settings = self.settings() | {"modelProvider": "gemini"}
+        self.write(self.SETTINGS, json.dumps(settings))
+        self.check(self.probe(self.linked))
+        subject = self.git("log", "-1", "--format=%s", cwd=self.linked)
+        self.assertEqual(subject, "new")
+        # What hotdesk adds is only for the session.
+        kept = json.loads((self.state / self.SETTINGS).read_text())
+        self.assertEqual(kept["permissions"], settings["permissions"])
+
+        # The rules of the user still count.
+        self.assertIn("deny rule", self.use(self.linked, "run: tail file"))
+        self.assertIn("first", self.use(self.linked, "run: head file"))
+
+        # Subcommands accept the rules, too.
+        status, output, messages = self.session("antigravity", "mcp", "list")
+        self.assertEqual(
+            (status, output), (0, "No MCP servers configured.\n"), messages
+        )
+
+    def test_settings_for_one_session_are_joined(self):
+        """Also in the main worktree, from a folder in it"""
+        (self.main / "sub").mkdir()
+        settings = json.dumps(self.settings())
+        answer = self.probe(self.main, "--settings", settings, folder="sub")
+        self.check(answer, "write main")
+        self.assertNotIn("Sandbox", (self.state / self.SETTINGS).read_text())
+
+
 class OwnStates:
     """States that only VMs use, for the tests of each agent. Every test has its own folder for them."""
 
@@ -9027,6 +9164,10 @@ class AntigravityDownload(AgentTest):
         self.server = VendorServer(self.site)
         self.addCleanup(self.server.stop)
         self.publish("1.0.0")
+        # Without Antigravity's own sandbox, hotdesk leaves the arguments as they are.
+        settings = self.home / ".gemini" / AntigravityTest.SETTINGS
+        settings.parent.mkdir(parents=True)
+        settings.write_text('{"agentMode": "plan"}')
 
     def variables(self, **variables):
         return super().variables(
@@ -9050,7 +9191,6 @@ class AntigravityDownload(AgentTest):
         self.global_file.write_text(f"[profiles.antigravity]\n{setting}\n")
 
     def use_agy(self):
-        (self.home / ".gemini").mkdir(exist_ok=True)
         return self.use("agy a 'b  c'", *self.OPTIONS)
 
     def update(self):
@@ -9110,7 +9250,6 @@ class AntigravityDownload(AgentTest):
 
     def test_a_package(self):
         self.choose(f'package = "{AgentPackage.PACKAGE}"')
-        self.folder("home/.gemini")
         command = ("shell", "-c", 'agy; echo "$AGY_CLI_DISABLE_AUTO_UPDATE"')
         env = self.variables()
         result = run(*self.OPTIONS, *command, cwd=self.project, env=env)

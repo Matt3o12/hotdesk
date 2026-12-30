@@ -68,7 +68,8 @@ The tests use an API key and a mock of Google's service. What needs a Google acc
 Google's terms of service, relies on Antigravity's documentation:
 
 - [trust prompts](trust.md), and whether the answer counts in later VMs and on the host
-- `auto` mode, and how commands leave Antigravity's own [sandbox](settings.md#permissions-and-the-sandbox)
+- `auto` mode, and how commands run outside Antigravity's [command sandbox](settings.md#command-sandbox). The
+  tests enable the sandbox without `auto`; `auto` itself has only been tested manually
 
 It is also untested whether Antigravity on the host can resume a session from a VM, which should work because
 both use the same folder.

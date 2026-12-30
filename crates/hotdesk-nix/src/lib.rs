@@ -11,6 +11,9 @@ use hotdesk_rules::{Access, File, Finish, Mount, Rule};
 /// Stands for what Nix has built, on the host.
 pub const NAME: &str = "nix";
 
+/// Everything of Nix in the VM: its store, with the tools of the dev shell, and how programs reach it
+pub const FOLDER: &str = "/nix";
+
 /// Nix reads this together with the settings of the image.
 const SETTINGS: &str = "/etc/nix/hotdesk.conf";
 

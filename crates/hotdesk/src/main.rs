@@ -54,7 +54,7 @@ use crate::{
     configuration::Configuration,
     dev_shell::Wish,
     extensions::{Extensions, extensions},
-    inputs::{Inputs, git},
+    inputs::{Inputs, Planned, git},
     settings::Settings,
     state::{AgentState, Login, unless_dev_shell},
 };
@@ -204,13 +204,14 @@ fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
         let warnings = planned.uncertain_warnings.iter().chain(&planned.warnings);
         warnings.for_each(notice);
         check_login(&planned.login, is_agent, disk.is_some())?;
+        let command = if is_agent {
+            start_of_agent(&command, &planned, &folders, config, disk.is_some())
+        } else {
+            command.clone()
+        };
         // In a shell, nobody knows whether the agent has asked the user.
         let question = planned.trust_question.filter(|_| is_agent);
         let tidying = tidy(&configuration, settings);
-        let command = match disk {
-            Some(_) if is_agent => hotdesk_dev_shell::inside(command.clone()),
-            _ => command.clone(),
-        };
         let result = hotdesk_session::run(
             &Setup {
                 newcomer: Some(newcomer),
@@ -243,6 +244,29 @@ fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
         }
         // Another hotdesk has cleaned up at the wrong moment.
         wish.refresh = false;
+    }
+}
+
+/// The complete command that starts the agent. Tells the user what does not work with it.
+fn start_of_agent(
+    command: &[OsString],
+    planned: &Planned,
+    folders: &Folders,
+    config: &Config,
+    has_dev_shell: bool,
+) -> Vec<OsString> {
+    let (command, warnings) = agent::with_open_sandbox(
+        command,
+        &planned.login,
+        &planned.plan,
+        &folders.current,
+        config.docker.enable.value,
+    );
+    warnings.iter().for_each(notice);
+    if has_dev_shell {
+        hotdesk_dev_shell::inside(command)
+    } else {
+        command
     }
 }
 

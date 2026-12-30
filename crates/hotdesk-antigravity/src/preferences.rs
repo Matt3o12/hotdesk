@@ -10,7 +10,7 @@ use crate::{CLI, MAX_SETTINGS, SETTINGS};
 /// Everything else stays on the host: which folders are trusted, the project of a login, and the password of a proxy.
 /// Commands for the status line may not exist in the VM.
 const PREFERENCES: &[&str] = &[
-    "agentMode",
+    MODE,
     "allowNonWorkspaceAccess",
     "altScreenMode",
     "artifactReviewPolicy",
@@ -19,7 +19,7 @@ const PREFERENCES: &[&str] = &[
     "copyOnSelect",
     "darkColorScheme",
     "editorMode",
-    "enableTerminalSandbox",
+    SANDBOX,
     "hideActiveItems",
     "historySize",
     "lightColorScheme",
@@ -37,12 +37,18 @@ const PREFERENCES: &[&str] = &[
     "vimInsertFirst",
 ];
 
+/// Which mode Antigravity starts in
+pub const MODE: &str = "agentMode";
+/// Whether commands run in Antigravity's own sandbox in every mode
+pub const SANDBOX: &str = "enableTerminalSandbox";
+
 /// Decides which login Antigravity needs.
 pub const PROVIDER: &str = "modelProvider";
 
 /// Limits for tools are lists of rules.
-const PERMISSIONS: &str = "permissions";
-const LISTS: [&str; 3] = ["allow", "ask", "deny"];
+pub const PERMISSIONS: &str = "permissions";
+pub const ALLOW: &str = "allow";
+const LISTS: [&str; 3] = [ALLOW, "ask", "deny"];
 
 /// The user's preferences from the folder on the host. `has_key` is whether the session gets a key for the Gemini API.
 /// Without one, Antigravity would not start with settings that ask for it, and nobody could log in.

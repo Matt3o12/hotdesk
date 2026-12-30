@@ -15,10 +15,10 @@ use hotdesk_download::Progress as Download;
 use hotdesk_editor::Shortcut;
 use hotdesk_notice::notice;
 use hotdesk_release::{Releases, Wanted};
-use hotdesk_rules::Rule;
+use hotdesk_rules::{Plan, Rule};
 use hotdesk_session::{Programs, Signals};
 
-use crate::{cli::Program, configuration::Configuration, settings::Settings};
+use crate::{cli::Program, configuration::Configuration, settings::Settings, state::Login};
 
 /// The disk with the agent, which every session may have
 pub const DISKS: usize = 1;
@@ -72,6 +72,29 @@ pub fn command(agent: BuiltIn, wanted: &Program) -> (bool, Vec<OsString>) {
         }
         Program::Shell(command) => (false, command.clone()),
     }
+}
+
+/// Adds what lets the agent's own sandbox for commands show what the VM shows. Returns what the user should know, too.
+/// `current` is where the agent starts, and `has_docker` whether Docker is on.
+pub fn with_open_sandbox(
+    command: &[OsString],
+    login: &Login,
+    plan: &Plan,
+    current: &Path,
+    has_docker: bool,
+) -> (Vec<OsString>, Vec<String>) {
+    let (Login::Antigravity(section), Some((program, arguments))) = (login, command.split_first())
+    else {
+        return (command.to_vec(), Vec::new());
+    };
+    let mut shown = hotdesk_antigravity::Shown::new(plan, current);
+    shown.readable.insert(hotdesk_nix::FOLDER.into());
+    if has_docker {
+        shown.writable.insert(hotdesk_docker::SOCKET.into());
+    }
+    let (arguments, warnings) = section.open_sandbox(arguments, &shown);
+    let program = [program.clone()].into_iter();
+    (program.chain(arguments).collect(), warnings)
 }
 
 /// The folder with everything that is installed
