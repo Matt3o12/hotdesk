@@ -56,6 +56,9 @@ pub struct Session {
     pub project: String,
     /// The profile, or the command
     pub runs: String,
+    /// The most that its VM can use. Missing for older versions.
+    #[serde(default)]
+    pub memory_mib: Option<u64>,
     /// In seconds since 1970
     since: u64,
     /// Stands for its kernel and its system. Empty for older versions
@@ -116,13 +119,15 @@ impl Newcomer {
         Self { system, ..self }
     }
 
-    /// The description for this session with this ID, given those of the others. No other session may start in the meantime.
-    pub fn describe(&self, id: &str, others: &[Vec<u8>]) -> Result<Vec<u8>> {
+    /// The description for this session with this ID and this much memory, given those of the others. No other session may
+    /// start in the meantime.
+    pub fn describe(&self, id: &str, memory_mib: u64, others: &[Vec<u8>]) -> Result<Vec<u8>> {
         let session = Session {
             id: id.to_owned(),
             name: self.choose_name(&sessions(others))?,
             project: self.project.to_string_lossy().into_owned(),
             runs: self.runs.clone(),
+            memory_mib: Some(memory_mib),
             since: now().as_secs(),
             system: self.system.clone(),
         };
@@ -201,7 +206,7 @@ mod tests {
         let mut descriptions = Vec::new();
         for project in projects {
             let new = newcomer(None, project)
-                .describe("id", &descriptions)
+                .describe("id", 2048, &descriptions)
                 .unwrap();
             descriptions.push(new);
         }
@@ -213,8 +218,9 @@ mod tests {
     fn each_id_is_new() {
         let ids = [new_id().unwrap(), new_id().unwrap()];
         assert_ne!(ids[0], ids[1]);
-        let description = newcomer(None, "/a").describe(&ids[0], &[]).unwrap();
-        assert_eq!(Session::read(&description).unwrap().id, ids[0]);
+        let description = newcomer(None, "/a").describe(&ids[0], 2048, &[]).unwrap();
+        let session = Session::read(&description).unwrap();
+        assert_eq!((&session.id, session.memory_mib), (&ids[0], Some(2048)));
         assert_eq!(ids[0].len(), 32);
     }
 
@@ -252,8 +258,8 @@ mod tests {
 
     #[test]
     fn a_name_is_free_after_the_end() {
-        let first = newcomer(None, "/a").describe("id", &[]).unwrap();
-        let second = newcomer(None, "/a").describe("id", &[first]).unwrap();
+        let first = newcomer(None, "/a").describe("id", 2048, &[]).unwrap();
+        let second = newcomer(None, "/a").describe("id", 2048, &[first]).unwrap();
         // The second one keeps its name.
         let others = sessions(&[second]);
         assert_eq!(others[0].name, "a-2");
@@ -263,7 +269,7 @@ mod tests {
     #[test]
     fn a_chosen_name_must_be_free() {
         let other = newcomer(Some("api"), "/work/app")
-            .describe("id", &[])
+            .describe("id", 2048, &[])
             .unwrap();
         let others = sessions(&[other]);
         let choose = |name, project| newcomer(name, project).choose_name(&others);
@@ -272,7 +278,7 @@ mod tests {
         assert_eq!(choose(Some("b"), "/work/app").unwrap(), "b");
 
         // The name of a folder must not look like a message of hotdesk.
-        let other = newcomer(Some("api"), "/a\nhotdesk: b").describe("id", &[]);
+        let other = newcomer(Some("api"), "/a\nhotdesk: b").describe("id", 2048, &[]);
         let others = sessions(&[other.unwrap()]);
         let chosen = newcomer(Some("api"), "/b").choose_name(&others);
         let error = chosen.unwrap_err().to_string();
@@ -282,7 +288,7 @@ mod tests {
     #[test]
     fn a_folder_with_the_name_of_a_session_gets_a_number() {
         let other = newcomer(Some("api"), "/work/app")
-            .describe("id", &[])
+            .describe("id", 2048, &[])
             .unwrap();
         let others = sessions(&[other]);
         let choose = |name, project| newcomer(name, project).choose_name(&others);
@@ -304,7 +310,8 @@ mod tests {
     #[test]
     fn descriptions_of_other_versions_are_no_error() {
         let later = r#"{"name":"a","project":"/a","runs":"shell","since":5,"later":[1]}"#;
-        assert_eq!(Session::read(later.as_bytes()).unwrap().name, "a");
+        let session = Session::read(later.as_bytes()).unwrap();
+        assert_eq!((session.name.as_str(), session.memory_mib), ("a", None));
         for unknown in [b"" as &[u8], b"{", b"[]", b"{}", PREPARING] {
             assert_eq!(Session::read(unknown), None, "{unknown:?}");
         }

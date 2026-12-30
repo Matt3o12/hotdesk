@@ -511,7 +511,7 @@ impl Prestart {
         }
         let id = new_id().context("cannot choose an ID for the session")?;
         let describe = |others: &[Vec<u8>]| match &setup.newcomer {
-            Some(newcomer) => newcomer.describe(&id, others),
+            Some(newcomer) => newcomer.describe(&id, setup.memory_mib, others),
             None => Ok(PREPARING.to_vec()),
         };
         let name = RefCell::default();
