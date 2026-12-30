@@ -5,7 +5,7 @@
 mod delivery;
 #[cfg(test)]
 mod integration;
-mod name;
+mod message;
 mod process;
 
 use std::{

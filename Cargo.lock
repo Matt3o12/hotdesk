@@ -640,6 +640,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "hotdesk-editor-request"
+version = "0.1.0"
+
+[[package]]
 name = "hotdesk-exec"
 version = "0.1.0"
 dependencies = [
@@ -752,10 +756,10 @@ dependencies = [
  "hotdesk-clipboard",
  "hotdesk-dialog",
  "hotdesk-input",
+ "hotdesk-safe-name",
  "rustix",
  "serde_json",
  "tempfile",
- "unicode-normalization",
 ]
 
 [[package]]
@@ -860,6 +864,13 @@ dependencies = [
  "hotdesk-notice",
  "serde",
  "serde_json",
+ "unicode-normalization",
+]
+
+[[package]]
+name = "hotdesk-safe-name"
+version = "0.1.0"
+dependencies = [
  "unicode-normalization",
 ]
 

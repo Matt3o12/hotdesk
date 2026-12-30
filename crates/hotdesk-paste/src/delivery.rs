@@ -12,12 +12,9 @@ use anyhow::Result;
 use hotdesk_clipboard::{CONTENT, COPY, Copied, Message, OpenFile, Outcome};
 use hotdesk_dialog::{Choice, Dialog, Reply, Subject};
 use hotdesk_input::{Reaction, User, Waiter};
+use hotdesk_safe_name::safe;
 
-use crate::{
-    IsFree, Setup,
-    name::{quoted, safe},
-    process::Processes,
-};
+use crate::{IsFree, Setup, message::quoted, process::Processes};
 
 /// The keyboard waits for these, so they are short. Usually, both take a fraction of a second.
 const COPY_TIMEOUT: Duration = Duration::from_secs(3);

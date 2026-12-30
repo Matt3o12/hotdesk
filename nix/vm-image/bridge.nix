@@ -1,7 +1,7 @@
-# The program in the VM that passes on connections between its programs and the host. It is linked
-# statically, so that the image needs nothing else for it.
+# Our programs in the VM: the one that passes on connections between its programs and the host, and the
+# editor. They are linked statically, so that the image needs nothing else for them.
 #
-# It becomes a part of the image, which is large. So this only depends on what matters for it: other
+# They become a part of the image, which is large. So this only depends on what matters for them: other
 # crates and their dependencies can change without a new image.
 {
   lib,
@@ -14,6 +14,7 @@ let
   crates = [
     "hotdesk-bridge"
     "hotdesk-chunks"
+    "hotdesk-editor-request"
     "hotdesk-wake"
   ];
   isOther = name: lib.hasPrefix "hotdesk-" name && !lib.elem name crates;

@@ -1,4 +1,4 @@
-//! Text that hotdesk types: names for the copies of files in the VM, and messages.
+//! Names for copies of files, whose own names can come from anybody.
 
 use unicode_normalization::UnicodeNormalization;
 
@@ -42,19 +42,6 @@ pub fn safe(name: &str) -> String {
     short
 }
 
-/// A message in quotes, which is a single word for a shell and cannot do anything there, wherever it is in a line.
-pub fn quoted(message: &str) -> String {
-    let message: String = message
-        .chars()
-        .map(|c| match c {
-            ' ' | '.' | ',' | ':' | '-' | '_' => c,
-            c if c.is_alphanumeric() => c,
-            _ => '_',
-        })
-        .collect();
-    format!("'[hotdesk: {message}]'")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -80,17 +67,5 @@ mod tests {
         let long = safe(&format!("{}.pdf", "日".repeat(300)));
         assert!(long.len() < 255 && long.ends_with("日.pdf"), "{long}");
         assert!(safe(&"a.".repeat(500)).len() < 255);
-    }
-
-    #[test]
-    fn messages_are_one_harmless_word() {
-        assert_eq!(
-            quoted("a.pdf is too large"),
-            "'[hotdesk: a.pdf is too large]'"
-        );
-        assert_eq!(
-            quoted("'; touch x; echo '\n\x1b[201~$(x)`x`"),
-            "'[hotdesk: __ touch x_ echo ____201___x__x_]'"
-        );
     }
 }
