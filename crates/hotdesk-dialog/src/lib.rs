@@ -9,6 +9,7 @@
 mod answer;
 mod input;
 mod pause;
+mod press;
 mod proof;
 mod screen;
 mod terminal;
@@ -28,6 +29,7 @@ use rustix::{
     termios::{Winsize, tcgetwinsize, tcsetwinsize},
 };
 
+pub use crate::press::Press;
 pub use crate::terminal::{cannot_work, check, output};
 use crate::{
     answer::{Judge, Step},

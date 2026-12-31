@@ -1,5 +1,7 @@
 //! Splits what a terminal sends into keys and everything else, so that nothing but a key can be an answer.
 
+use crate::press::{Press, at, numbers};
+
 /// Longer than any answer that is needed here. What is longer is not held back.
 const MAX: usize = 1 << 20;
 
@@ -201,13 +203,10 @@ impl Token {
                 [0x03 | 0x1b] => Answer::Leave,
                 _ => Answer::Other,
             },
-            // kitty: ESC [ key:shifted:usual ; modifiers:event ; text u
-            Self::Csi { content, end: b'u' } => kitty(content),
-            // xterm: ESC [ 27 ; modifiers ; key ~
+            Self::Csi { content, end } if let Some(press) = Press::read(content, *end) => {
+                answer(press)
+            }
             Self::Csi { content, end: b'~' } => match numbers(content).as_slice() {
-                [first, modifiers, key] if first.first() == Some(&27) => {
-                    answer(at(key, 0), at(modifiers, 0))
-                }
                 [first, ..] if first.first() == Some(&201) => Answer::Nothing,
                 parts => pressed(parts),
             },
@@ -244,20 +243,6 @@ impl Token {
     }
 }
 
-fn kitty(content: &[u8]) -> Answer {
-    let parts = numbers(content);
-    let get = |part: usize, place| parts.get(part).map_or(0, |part| at(part, place));
-    // An answer to a query starts with "?", which is no number.
-    let key = get(0, 0);
-    // Locks, media keys, and modifiers alone. The keypad is between them.
-    let is_no_key = matches!(key, 57_358..=57_360 | 57_428..=57_454);
-    // 1 is a press, 2 a repeated one, 3 a release.
-    if key == 0 || get(1, 1) > 1 || is_no_key {
-        return Answer::Nothing;
-    }
-    answer(key, get(1, 0))
-}
-
 /// For a key without a character: not if it is released
 fn pressed(parts: &[Vec<u32>]) -> Answer {
     match parts.get(1).map_or(0, |modifiers| at(modifiers, 1)) {
@@ -266,24 +251,18 @@ fn pressed(parts: &[Vec<u32>]) -> Answer {
     }
 }
 
-fn answer(key: u32, modifiers: u32) -> Answer {
-    const LOCKS: u32 = 64 | 128;
-    let modifiers = modifiers.saturating_sub(1) & !LOCKS;
-    match (key, modifiers) {
-        (27, _) | (99, 4) => Answer::Leave,
-        (0x21..=0x7e, 0) => char::from_u32(key).map_or(Answer::Other, Answer::Key),
+fn answer(press: Press) -> Answer {
+    // Locks, media keys, and modifiers alone. The keypad is between them.
+    let is_no_key = matches!(press.key, 57_358..=57_360 | 57_428..=57_454);
+    if !press.is_new() || is_no_key {
+        return Answer::Nothing;
+    }
+    match (press.key, press.modifiers) {
+        (27, _) => Answer::Leave,
+        _ if press.with_ctrl() == Some('c') => Answer::Leave,
+        (0x21..=0x7e, 0) => char::from_u32(press.key).map_or(Answer::Other, Answer::Key),
         _ => Answer::Other,
     }
-}
-
-fn numbers(content: &[u8]) -> Vec<Vec<u32>> {
-    let content = String::from_utf8_lossy(content);
-    let part = |part: &str| part.split(':').map(|n| n.parse().unwrap_or(0)).collect();
-    content.split(';').map(part).collect()
-}
-
-fn at(numbers: &[u32], place: usize) -> u32 {
-    numbers.get(place).copied().unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -320,9 +299,14 @@ mod tests {
             (b"\x03", Leave),
             (b"\x1b[27u", Leave),
             (b"\x1b[99;5u", Leave),
+            (b"\x1b[27;5;99~", Leave),
+            // With a Cyrillic keyboard. Only what it writes is the answer.
+            (b"\x1b[1089::99;5u", Leave),
+            (b"\x1b[1085::121u", Other),
             // Released, repeated, and a modifier alone
             (b"\x1b[121;1:3u", Nothing),
             (b"\x1b[121;1:2u", Nothing),
+            (b"\x1b[121;1:4u", Nothing),
             (b"\x1b[57441;2u", Nothing),
             (b"\x1b[57360u", Nothing),
             // The keypad

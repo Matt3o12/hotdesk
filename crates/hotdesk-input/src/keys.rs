@@ -6,6 +6,8 @@
 
 use std::time::Duration;
 
+use hotdesk_dialog::Press;
+
 /// A terminal sends a sequence at once. After a longer pause, what looked like the start of an answer was a key, for
 /// example Alt+].
 const GAP: Duration = Duration::from_millis(100);
@@ -219,7 +221,9 @@ impl Keys {
             }
             (State::Sequence(content), b'~') if content == PASTE_START => State::Paste(0),
             (State::Sequence(content), b'M') if content.is_empty() => State::Mouse(3),
-            (State::Sequence(content), 0x40..=0x7e) => return key(&content, byte),
+            (State::Sequence(content), 0x40..=0x7e) => {
+                return Press::read(&content, byte)?.with_ctrl();
+            }
             (State::Mouse(left), _) if left > 1 => State::Mouse(left - 1),
             (State::Answer(was_escape), _) if byte != 0x07 && !(was_escape && byte == b'\\') => {
                 State::Answer(byte == 0x1b)
@@ -262,36 +266,6 @@ fn is_typed(content: &[u8], end: u8) -> bool {
 fn is_release(content: &[u8]) -> bool {
     let modifiers = content.split(|byte| *byte == b';').nth(1);
     modifiers.is_some_and(|modifiers| modifiers.ends_with(b":3"))
-}
-
-/// Terminals send a sequence instead of 0x16 if a program asks for it. The protocol of kitty:
-/// `ESC [ key:shifted:usual ; modifiers:event u`. The one of xterm: `ESC [ 27 ; modifiers ; key ~`.
-fn key(content: &[u8], end: u8) -> Option<char> {
-    const CTRL: u32 = 4;
-    const CAPS_LOCK: u32 = 64;
-    const NUM_LOCK: u32 = 128;
-    const RELEASE: u32 = 3;
-
-    let content = std::str::from_utf8(content).ok()?;
-    let mut parts = content.split(';').map(|part| {
-        let numbers = part.split(':').map(|number| number.parse().unwrap_or(0));
-        numbers.collect::<Vec<u32>>()
-    });
-    let mut next = || parts.next().unwrap_or_default();
-    let (first, second, third) = (next(), next(), next());
-    let at = |numbers: &[u32], place: usize| numbers.get(place).copied().unwrap_or(0);
-    let letter = match (end, at(&first, 0)) {
-        // For another script, such as Cyrillic, the terminal also says which key it would usually be.
-        (b'u', 128..) => at(&first, 2),
-        (b'u', letter) => letter,
-        (b'~', 27) => at(&third, 0),
-        _ => return None,
-    };
-    let modifiers = at(&second, 0).saturating_sub(1) & !(CAPS_LOCK | NUM_LOCK);
-    if modifiers != CTRL || at(&second, 1) == RELEASE {
-        return None;
-    }
-    char::from_u32(letter).filter(char::is_ascii_lowercase)
 }
 
 #[cfg(test)]
