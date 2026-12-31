@@ -32,11 +32,8 @@ pub enum Provider {
 
 /// Reads the settings. Nothing if hotdesk must not do that. Never fails because of what an agent has written there.
 pub fn read(state: &Path, copies: &Copies) -> Result<Option<Map<String, Value>>> {
-    let folder = state.join(CLI);
-    if folder.is_symlink() {
-        return Ok(None);
-    }
-    let (content, _) = read_managed(&folder.join(SETTINGS), MAX_SETTINGS, copies)?;
+    let name = Path::new(CLI).join(SETTINGS);
+    let (content, _) = read_managed(state, &name, MAX_SETTINGS, copies)?;
     Ok(match content {
         Content::File(content) => Some(parsed(&content)),
         Content::Missing => Some(Map::new()),
@@ -62,9 +59,9 @@ fn without_mark(content: &[u8]) -> &[u8] {
     content.strip_prefix(b"\xef\xbb\xbf").unwrap_or(content)
 }
 
-/// Whether the state contains a login
-pub fn has_token(state: &Path) -> bool {
-    let folder = state.join(CLI);
-    let content = hotdesk_state_files::read(&folder.join(TOKEN), MAX_TOKEN);
-    !folder.is_symlink() && matches!(content, Ok(Content::File(content)) if !content.is_empty())
+/// Whether the state contains a login. A link is none.
+pub fn has_token(state: &Path, copies: &Copies) -> bool {
+    let name = Path::new(CLI).join(TOKEN);
+    let content = read_managed(state, &name, MAX_TOKEN, copies);
+    matches!(content, Ok((Content::File(content), None)) if !content.is_empty())
 }

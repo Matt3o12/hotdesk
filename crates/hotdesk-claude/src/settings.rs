@@ -46,7 +46,8 @@ impl Section {
     /// The user's settings as they fit to the VM, if there are any that can be read
     pub fn read_settings(&mut self, host: &Host, copies: &mut Copies) -> Result<Option<Settings>> {
         let path = host.state.join(SETTINGS);
-        let (content, stored) = read_managed(&path, MAX_SETTINGS, copies)?;
+        let (content, stored) =
+            read_managed(host.state, Path::new(SETTINGS), MAX_SETTINGS, copies)?;
         let content = match content {
             Content::Missing => return Ok(None),
             Content::File(content) => content,

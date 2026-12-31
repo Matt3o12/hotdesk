@@ -207,7 +207,7 @@ pub fn rules(
             .as_ref()
             .map_or(Provider::Unknown, settings::provider_in),
         settings,
-        has_token: host.kept != Kept::Lost && settings::has_token(state),
+        has_token: host.kept != Kept::Lost && settings::has_token(state, &copies),
         ..Section::default()
     };
     section.add_state(host, state)?;

@@ -1,8 +1,8 @@
 //! Reads files that an agent could have replaced with something else.
 
 use std::{
-    ffi::OsString,
-    fs::{self, File, OpenOptions},
+    ffi::{OsStr, OsString},
+    fs::{File, OpenOptions},
     io::{self, ErrorKind, Read},
     os::{
         fd::OwnedFd,
@@ -13,7 +13,10 @@ use std::{
 
 use anyhow::{Context, Result};
 use hotdesk_files::open_plain;
-use rustix::fs::{Mode, OFlags, openat, readlinkat};
+use rustix::{
+    fs::{AtFlags, Mode, OFlags, openat, readlinkat, statat},
+    io::Errno,
+};
 
 use crate::Copies;
 
@@ -40,12 +43,16 @@ pub enum Content {
 
 /// Reads a file, but does not follow a link. An agent could have created it.
 pub fn read(path: &Path, limit: u64) -> Result<Content> {
-    let file = match open(path) {
-        Ok(file) => file,
+    let content = match open(path) {
+        Ok(file) => content(file, limit),
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Content::Missing),
         Err(_) if path.is_symlink() => return Ok(Content::Link),
-        Err(error) => return Err(error).with_context(|| format!("cannot read {}", path.display())),
+        Err(error) => Err(error),
     };
+    content.with_context(|| format!("cannot read {}", path.display()))
+}
+
+fn content(file: File, limit: u64) -> io::Result<Content> {
     let metadata = file.metadata()?;
     if !metadata.is_file() {
         // The agent cannot read it either.
@@ -55,29 +62,42 @@ pub fn read(path: &Path, limit: u64) -> Result<Content> {
         return Ok(Content::TooLarge);
     }
     let mut content = Vec::new();
-    file.take(limit)
-        .read_to_end(&mut content)
-        .with_context(|| format!("cannot read {}", path.display()))?;
+    file.take(limit).read_to_end(&mut content)?;
     Ok(Content::File(content))
 }
 
 /// The same for a file that the user may manage with Nix. If a link itself names a file in the store, this reads that one,
 /// and also returns its path. A link that leads to nothing is the same as no file, as for the agent.
+///
+/// `name` is relative to the folder, which has to be free of links. One on the way counts like one at the end, but is never
+/// followed, also not into the store.
 pub fn read_managed(
-    path: &Path,
+    folder: &Path,
+    name: &Path,
     limit: u64,
     copies: &Copies,
 ) -> Result<(Content, Option<PathBuf>)> {
-    let content = read(path, limit)?;
-    if !matches!(content, Content::Link) {
-        return Ok((content, None));
+    let find = || {
+        let mut parent = OwnedFd::from(open(folder)?);
+        let mut parts = name.iter().peekable();
+        while let Some(part) = parts.next() {
+            if parts.peek().is_none() {
+                return read_entry(&parent, part, limit, copies);
+            }
+            parent = match openat(&parent, part, OPEN | OFlags::DIRECTORY, Mode::empty()) {
+                Ok(folder) => folder,
+                Err(_) if readlinkat(&parent, part, Vec::new()).is_ok() => {
+                    return Ok((Content::Link, None));
+                }
+                Err(error) => return Err(error.into()),
+            };
+        }
+        Ok((Content::Missing, None))
+    };
+    match find() {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok((Content::Missing, None)),
+        found => found.with_context(|| format!("cannot read {}", folder.join(name).display())),
     }
-    let destination = fs::read_link(path).unwrap_or_default();
-    Ok(match copies.read(&destination) {
-        Some(content) => (Content::File(content), Some(destination)),
-        None if !path.exists() => (Content::Missing, None),
-        None => (Content::Link, None),
-    })
 }
 
 /// Reads a file of the user, or one in the Nix store that a link leads to. Follows no other link, also not on the way.
@@ -85,26 +105,49 @@ pub fn read_managed(
 pub fn read_plain(folder: &Path, name: &Path, max: u64, copies: &Copies) -> Option<Vec<u8>> {
     let path = folder.join(name);
     let parent = OwnedFd::from(open_plain(path.parent()?).ok()?);
-    let entry = path.file_name()?;
-    if let Ok(destination) = readlinkat(&parent, entry, Vec::new()) {
+    match read_entry(&parent, path.file_name()?, max, copies) {
+        Ok((Content::File(content), _)) => Some(content),
+        _ => None,
+    }
+}
+
+fn read_entry(
+    parent: &OwnedFd,
+    entry: &OsStr,
+    limit: u64,
+    copies: &Copies,
+) -> io::Result<(Content, Option<PathBuf>)> {
+    if let Ok(destination) = readlinkat(parent, entry, Vec::new()) {
         let destination = PathBuf::from(OsString::from_vec(destination.into_bytes()));
-        return copies.read(&destination);
+        return Ok(match copies.read(&destination) {
+            Some(content) => (Content::File(content), Some(destination)),
+            None if statat(parent, entry, AtFlags::empty()).is_err() => (Content::Missing, None),
+            None => (Content::Link, None),
+        });
     }
-    let file = File::from(openat(&parent, entry, OPEN, Mode::empty()).ok()?);
-    let metadata = file.metadata().ok()?;
-    if !metadata.is_file() || metadata.len() > max {
-        return None;
-    }
-    let mut content = Vec::new();
-    file.take(max).read_to_end(&mut content).ok()?;
-    Some(content)
+    let content = match openat(parent, entry, OPEN, Mode::empty()) {
+        Ok(file) => content(File::from(file), limit)?,
+        // It was none a moment ago.
+        Err(Errno::LOOP) => Content::Link,
+        Err(error) => return Err(error.into()),
+    };
+    Ok((content, None))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::Programs;
-    use std::os::unix::fs::symlink;
+    use std::{fs, os::unix::fs::symlink};
+
+    fn describe(content: &Content) -> &str {
+        match content {
+            Content::File(content) => str::from_utf8(content).unwrap(),
+            Content::Missing => "missing",
+            Content::TooLarge => "too large",
+            Content::Link => "a link",
+        }
+    }
 
     #[test]
     fn only_a_link_that_names_the_store_is_followed() {
@@ -143,27 +186,31 @@ mod tests {
             "plain", "large", "pipe", "missing", "stored", "secret", "out", "detour", "back",
             "relative", "chain", "inside", "folder", "broken", "gone",
         ] {
-            let (content, path) = read_managed(&state.join(name), 6, &copies).unwrap();
+            let (content, path) = read_managed(&state, Path::new(name), 6, &copies).unwrap();
             assert_eq!(path, (name == "stored").then(|| stored.clone()), "{name}");
-            let found = match &content {
-                Content::File(content) => str::from_utf8(content).unwrap(),
-                Content::Missing => "missing",
-                Content::TooLarge => "too large",
-                Content::Link => "a link",
-            };
             let expected = match name {
                 "plain" | "stored" => name,
                 "large" => "too large",
                 "pipe" | "missing" | "broken" | "gone" => "missing",
                 _ => "a link",
             };
-            assert_eq!(found, expected, "{name}");
+            assert_eq!(describe(&content), expected, "{name}");
             let expected = ["plain", "stored"].contains(&name).then(|| name.into());
             let found = read_plain(&state, Path::new(name), 6, &copies);
             assert_eq!(found, expected, "{name}");
         }
         // A link on the way counts for this one as well.
         symlink(&state, root.join("other")).unwrap();
+        for (name, expected) in [
+            ("other/plain", "a link"),
+            ("other/missing", "a link"),
+            ("missing/plain", "missing"),
+            ("state/plain", "plain"),
+        ] {
+            let (content, path) = read_managed(&root, Path::new(name), 6, &copies).unwrap();
+            assert_eq!((describe(&content), path), (expected, None), "{name}");
+        }
+        assert!(read_managed(&root, Path::new("secret/plain"), 6, &copies).is_err());
         assert_eq!(
             read_plain(&root, Path::new("other/plain"), 6, &copies),
             None
