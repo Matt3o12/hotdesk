@@ -16,7 +16,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use hotdesk_config::is_name;
-use hotdesk_stored::{create_folder, has_no_version};
+use hotdesk_stored::{create_folder, entries, has_no_version, name_of};
 
 /// Others only hold the lock for a moment.
 const LOCK_TIMEOUT: Duration = Duration::from_secs(10);
@@ -38,17 +38,8 @@ impl Answers {
 
     /// All of them, by the project. Fails if a single one is damaged, because nobody knows what it said.
     pub fn read(&self) -> Result<BTreeMap<PathBuf, String>> {
-        let entries = match fs::read_dir(&self.folder) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(BTreeMap::new()),
-            Err(error) => {
-                return Err(error)
-                    .with_context(|| format!("cannot read {}", self.folder.display()));
-            }
-        };
         let mut answers = BTreeMap::new();
-        for entry in entries {
-            let entry = entry.with_context(|| format!("cannot read {}", self.folder.display()))?;
+        for entry in entries(&self.folder)? {
             // Never an answer. It can be left over from a write that was interrupted.
             let name = entry.file_name();
             if name.as_bytes().starts_with(b".") || has_no_version(&name) {
@@ -95,26 +86,26 @@ impl Answers {
 
     fn write(&self, project: &Path, group: &str) -> Result<()> {
         let content = [group.as_bytes(), b"\n", project.as_os_str().as_bytes()].concat();
-        hotdesk_stored::write(&self.folder.join(name(project)), &content)
+        hotdesk_stored::write(&self.file(project), &content)
     }
 
     pub fn has(&self, project: &Path) -> bool {
-        self.folder.join(name(project)).symlink_metadata().is_ok()
+        self.file(project).symlink_metadata().is_ok()
     }
 
     /// Returns whether there was an answer.
     pub fn forget(&self, project: &Path) -> Result<bool> {
-        let file = self.folder.join(name(project));
+        let file = self.file(project);
         match fs::remove_file(&file) {
             Ok(()) => Ok(true),
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
             Err(error) => Err(error).with_context(|| format!("cannot delete {}", file.display())),
         }
     }
-}
 
-fn name(project: &Path) -> String {
-    hotdesk_stored::name(project.as_os_str().as_bytes())
+    fn file(&self, project: &Path) -> PathBuf {
+        self.folder.join(name_of(project))
+    }
 }
 
 fn read(file: &Path) -> Result<Option<(PathBuf, String)>> {
@@ -126,7 +117,7 @@ fn read(file: &Path) -> Result<Option<(PathBuf, String)>> {
     let project = Path::new(OsStr::from_bytes(parts.next().unwrap_or_default()));
     let group = str::from_utf8(group).unwrap_or_default();
     ensure!(
-        is_name(group) && file.file_name() == Some(OsStr::new(&name(project))),
+        is_name(group) && file.file_name() == Some(OsStr::new(&name_of(project))),
         "it is damaged"
     );
     Ok(Some((project.to_owned(), group.to_owned())))
@@ -200,7 +191,7 @@ mod tests {
     fn a_damaged_answer_is_not_a_missing_one() {
         let (folder, answers) = answers();
         let project = Path::new("/a");
-        let file = answers.folder.join(name(project));
+        let file = answers.file(project);
         for content in [
             "",
             "\n",
@@ -222,7 +213,7 @@ mod tests {
         symlink(folder.path().join("moved"), &file).unwrap();
         assert!(answers.read().is_err());
         fs::remove_file(&file).unwrap();
-        let later = name(project).replace("v1", "v2");
+        let later = name_of(project).replace("v1", "v2");
         for other in ["other", &later] {
             let other = answers.folder.join(other);
             fs::write(&other, "work\n/a").unwrap();

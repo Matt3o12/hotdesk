@@ -1,7 +1,7 @@
 //! Files and folders that only the user can read or change.
 
 use std::{
-    fs::{self, DirBuilder, File},
+    fs::{self, DirBuilder, DirEntry, File},
     io::{ErrorKind, Read, Write},
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::Path,
@@ -19,6 +19,15 @@ pub fn create_folder(folder: &Path) -> Result<()> {
         .mode(0o700)
         .create(folder)
         .with_context(|| format!("cannot create {}", folder.display()))
+}
+
+/// Everything in a folder, in no order. Nothing if the folder is missing.
+pub fn entries(folder: &Path) -> Result<Vec<DirEntry>> {
+    let entries = match fs::read_dir(folder) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        entries => entries.and_then(Iterator::collect),
+    };
+    entries.with_context(|| format!("cannot read {}", folder.display()))
 }
 
 /// Replaces a file in one step, so that nobody ever finds a part of it, also after a power failure. Until then, there is a
@@ -92,13 +101,18 @@ mod tests {
         create_folder(&folder).unwrap();
         let file = folder.join("file");
         assert_eq!(read(&file, 9).unwrap(), None);
+        assert_eq!(entries(&file).unwrap().len(), 0);
         for content in ["first", "2"] {
             write(&file, content.as_bytes()).unwrap();
             assert_eq!(read(&file, 5).unwrap().unwrap(), content.as_bytes());
         }
         let mode = |path: &Path| path.metadata().unwrap().permissions().mode() & 0o777;
         assert_eq!((mode(&folder), mode(&file)), (0o700, 0o600));
-        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+        let [entry] = &entries(&folder).unwrap()[..] else {
+            panic!("there is more than the file");
+        };
+        assert_eq!(entry.path(), file);
+        assert!(entries(&file).is_err());
 
         remove_file(&file).unwrap();
         remove_file(&file).unwrap();

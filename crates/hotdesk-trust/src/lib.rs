@@ -10,7 +10,7 @@ use std::{
 };
 
 use anyhow::Result;
-use hotdesk_stored::{create_folder, name, read, write};
+use hotdesk_stored::{create_folder, name_of, read, write};
 
 /// More than any path
 const MAX_SIZE: u64 = 1 << 16;
@@ -38,7 +38,7 @@ impl Trusted {
     }
 
     fn file(&self, project: &Path) -> PathBuf {
-        self.folder.join(name(project.as_os_str().as_bytes()))
+        self.folder.join(name_of(project))
     }
 }
 

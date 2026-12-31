@@ -22,7 +22,7 @@ mod place;
 
 use std::{
     fs::{self, File},
-    io::{ErrorKind, Read},
+    io::Read,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     time::{Duration, SystemTime},
@@ -30,7 +30,7 @@ use std::{
 
 use anyhow::{Context, Result};
 use hotdesk_builds::Builds;
-use hotdesk_stored::{InUse, create_folder, is_used, lock, open_lock, remove_file};
+use hotdesk_stored::{InUse, create_folder, entries, is_used, lock, open_lock, remove_file};
 
 pub use crate::place::{Places, rule, rule_anywhere};
 pub use hotdesk_stored::Owner;
@@ -264,13 +264,8 @@ impl Caches {
 
     /// The folders of all owners, also of those for which nothing was saved
     fn folders(&self) -> Result<Vec<(PathBuf, Owner)>> {
-        let entries = match fs::read_dir(&self.folder) {
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-            entries => entries.with_context(|| format!("cannot read {}", self.folder.display()))?,
-        };
         let mut found = Vec::new();
-        for entry in entries {
-            let entry = entry?;
+        for entry in entries(&self.folder)? {
             // Behind a link is nothing that hotdesk has stored.
             if !entry.file_type()?.is_dir() {
                 continue;

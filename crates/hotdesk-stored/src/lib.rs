@@ -10,12 +10,12 @@ mod lock;
 mod missing;
 mod owner;
 
-use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+use std::{ffi::OsStr, os::unix::ffi::OsStrExt, path::Path};
 
 use sha3::{Digest, Sha3_256};
 
 pub use crate::{
-    files::{create_folder, read, remove_file, write},
+    files::{create_folder, entries, read, remove_file, write},
     in_use::{InUse, is_used},
     lock::{lock, open_lock, try_lock, wait_for_lock},
     missing::{Missing, is_gone},
@@ -26,9 +26,14 @@ pub use crate::{
 /// answers of the user also delete those of the versions before. Otherwise, an old permission could come back.
 pub const VERSION: u32 = 1;
 
-/// The name for data that belongs to this, for example to the full path of a project.
+/// The name for data that belongs to this
 pub fn name(text: &[u8]) -> String {
     name_in(VERSION, text)
+}
+
+/// The name for data that belongs to the folder with this full path
+pub fn name_of(folder: &Path) -> String {
+    name(folder.as_os_str().as_bytes())
 }
 
 /// The same for data whose format has a version of its own
@@ -50,7 +55,7 @@ mod tests {
     fn names_have_a_version() {
         // printf /Users/you/code/shop/main | openssl dgst -sha3-256
         let expected = "v1-936f15eb976cef19ec8409e7e19f3bd62fc1b542a596fd621690184e4407c1d8";
-        let found = name(b"/Users/you/code/shop/main");
+        let found = name_of(Path::new("/Users/you/code/shop/main"));
         assert_eq!(found, expected);
         let other = name_in(2, b"/Users/you/code/shop/main");
         assert_eq!(other, expected.replace("v1", "v2"));

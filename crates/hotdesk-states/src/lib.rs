@@ -18,14 +18,14 @@ mod size;
 
 use std::{
     fs::{self, File, TryLockError},
-    io::{self, ErrorKind},
+    io,
     path::{Path, PathBuf},
     time::Duration,
 };
 
 use anyhow::{Context, Result, bail, ensure};
 use hotdesk_remove::tree;
-use hotdesk_stored::{InUse, Owner, create_folder, is_used, lock, open_lock};
+use hotdesk_stored::{InUse, Owner, create_folder, entries, is_used, lock, open_lock};
 
 pub use crate::size::Size;
 
@@ -167,12 +167,8 @@ impl States {
 
     fn search(&self) -> Result<Search> {
         let mut search = Search::default();
-        let entries = match fs::read_dir(&self.folder) {
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(search),
-            entries => entries.with_context(|| format!("cannot read {}", self.folder.display()))?,
-        };
-        for entry in entries {
-            let folder = entry?.path();
+        for entry in entries(&self.folder)? {
+            let folder = entry.path();
             let name = folder.file_name().unwrap_or_default();
             // Files such as the lock, and what is not complete
             if [LOCK, NEW].iter().any(|other| name == *other)
@@ -234,12 +230,7 @@ impl States {
 
     /// Deletes what is left if somebody has interrupted this before. The user has agreed to that, and no VM has it.
     pub fn finish_deletions(&self) -> Result<()> {
-        let entries = match fs::read_dir(&self.folder) {
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
-            entries => entries.with_context(|| format!("cannot read {}", self.folder.display()))?,
-        };
-        for entry in entries {
-            let entry = entry?;
+        for entry in entries(&self.folder)? {
             if entry
                 .file_name()
                 .as_encoded_bytes()

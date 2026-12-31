@@ -10,16 +10,14 @@
 mod time;
 
 use std::{
-    fs::{self, File},
-    io::ErrorKind,
-    os::unix::ffi::OsStrExt,
+    fs::File,
     path::{Path, PathBuf},
     time::Duration,
 };
 
 use anyhow::{Context, Result};
 use hotdesk_config::Written;
-use hotdesk_stored::{VERSION, create_folder, name, read, write};
+use hotdesk_stored::{VERSION, create_folder, entries, name_of, read, remove_file, write};
 use serde::{Deserialize, Serialize};
 
 pub use crate::time::{ago, now};
@@ -104,13 +102,9 @@ impl Accepted {
 
     /// Everything that can be read, by folder. A session never needs this, because it knows its folder.
     pub fn all(&self) -> Result<Vec<(PathBuf, Answer)>> {
-        let entries = match fs::read_dir(&self.folder) {
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-            entries => entries.with_context(|| format!("cannot read {}", self.folder.display()))?,
-        };
         let mut all = Vec::new();
-        for entry in entries {
-            let file = entry?.path();
+        for entry in entries(&self.folder)? {
+            let file = entry.path();
             all.extend(read_file(&file).filter(|(folder, _)| file == self.file(folder)));
         }
         all.sort_by(|(one, _), (other, _)| one.cmp(other));
@@ -130,8 +124,7 @@ impl Accepted {
         let _lock = self.lock()?;
         let found = self.find(folders, is_wanted)?;
         for folder in &found {
-            let file = self.file(folder);
-            fs::remove_file(&file).with_context(|| format!("cannot delete {}", file.display()))?;
+            remove_file(&self.file(folder))?;
         }
         Ok(found)
     }
@@ -156,8 +149,7 @@ impl Accepted {
     }
 
     fn file(&self, folder: &Path) -> PathBuf {
-        let name = name(folder.as_os_str().as_bytes());
-        self.folder.join(format!("{name}.json"))
+        self.folder.join(format!("{}.json", name_of(folder)))
     }
 
     fn lock(&self) -> Result<File> {
@@ -183,7 +175,11 @@ mod tests {
     use super::*;
     use std::{
         ffi::OsStr,
-        os::unix::fs::{PermissionsExt, symlink},
+        fs,
+        os::unix::{
+            ffi::OsStrExt,
+            fs::{PermissionsExt, symlink},
+        },
         thread,
     };
 
