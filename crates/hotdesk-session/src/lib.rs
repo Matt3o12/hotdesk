@@ -32,7 +32,7 @@ use std::{
 use anyhow::{Context, Error, Result, anyhow, ensure};
 use hotdesk_control::Answer;
 use hotdesk_disk::{Progress, Template};
-use hotdesk_input::{Input, Requests};
+use hotdesk_input::{Input, Requests, Shortcut};
 use hotdesk_notice::notice;
 use hotdesk_ports::Tunnels;
 use hotdesk_rules::{Access, Kept, Mount, Plan, USER, key_title};
@@ -104,11 +104,9 @@ const DISK: &str = "root.img";
 /// is written.
 const DISK_SIZE: u64 = 64 << 30;
 
-/// Everything a session needs to know.
+/// What every VM needs, whatever it is for.
 #[derive(Clone)]
 pub struct Setup<'a> {
-    /// How the session introduces itself to others. Missing for a VM that only prepares a disk.
-    pub newcomer: Option<Newcomer>,
     pub backend: &'a dyn Backend,
     pub tools: Tools,
     /// Folder for everything that hotdesk stores.
@@ -116,16 +114,19 @@ pub struct Setup<'a> {
     pub kernel: PathBuf,
     /// Folder with the system disk and the kernel command line that belongs to it.
     pub image: PathBuf,
-    /// The disk of a newer version of the system in the image. The VM gets a clone of it.
+    /// The disk of a newer version of the system in the image. The VM gets a clone of it. Without one, it gets the system
+    /// of the image.
     pub system: Option<PathBuf>,
     /// Where the VM can connect to
     pub reach: Reach,
     pub cpus: u32,
     pub memory_mib: u64,
-    /// Whether the VM can run VMs of its own.
-    pub nested: bool,
-    /// How the VM recognises the platform's translator for programs of `x86_64`, if it gets that.
-    pub translator: Option<&'static str>,
+}
+
+/// What only the VM of a session gets, in which the user works.
+pub struct UserSession<'a> {
+    /// How the session introduces itself to others
+    pub newcomer: Newcomer,
     /// What to run in the VM.
     pub command: Vec<OsString>,
     /// Where to run it, a path in the VM.
@@ -134,25 +135,36 @@ pub struct Setup<'a> {
     pub plan: &'a Plan,
     /// Those of [`Plan::variables`] that other programs get, which the user starts later in the same VM.
     pub shared_variables: Vec<(String, OsString)>,
-    /// Disks with programs. The VM gets a clone of each, so it can neither change the original nor be disturbed if that
-    /// is deleted.
     pub programs: Vec<Programs>,
+    /// Whether the VM can run VMs of its own.
+    pub nested: bool,
+    /// How the VM recognises the platform's translator for programs of `x86_64`, if it gets that.
+    pub translator: Option<&'static str>,
+    /// The ports of the VM that are available on the host from the start, each of them once.
+    pub ports: Vec<u16>,
+    /// Without it, only text can be pasted.
+    pub paste: Option<Paste>,
+    /// Opens files of the VM on the host. Without it, nothing of that runs.
+    pub editor: Option<Editing>,
+    /// The disks for what the plan keeps
+    pub caches: Caches<'a>,
     /// Something to find out at the end.
     pub question: Option<Question<'a>>,
-    /// The ports of the VM that are available on the host from the start, each of them once. A VM that only prepares a
-    /// disk has none.
-    pub ports: Vec<u16>,
-    /// The user can paste the files in these folders without a question. Free of links
+}
+
+/// Lets the user paste images and files.
+#[derive(Debug, Clone)]
+pub struct Paste {
+    /// The program that reads the clipboard
+    pub clipboard: PathBuf,
+    /// The files in these folders need no question. Free of links
     pub allowed: Vec<PathBuf>,
     /// How long a dialog is there before keys count
     pub delay: Duration,
-    /// Opens files of the VM on the host. Without it, nothing of that runs.
-    pub editor: Option<Editing>,
-    /// The disks for what the plan keeps. They are not used if there are none.
-    pub caches: Option<Caches<'a>>,
 }
 
-/// A disk that something in [`Setup::plan`] looks for in the VM
+/// A disk with programs that something in the plan looks for in the VM. The VM gets a clone of it, so it can neither change
+/// the original nor be disturbed if that is deleted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Programs {
     /// How the VM recognises it, with at most 20 characters
@@ -181,8 +193,13 @@ pub struct Question<'a> {
     pub answer: &'a dyn Fn(&[u8]),
 }
 
-/// What to do with a VM that prepares a disk.
+/// What only a VM gets that prepares a disk for later sessions.
 pub struct Preparation<'a> {
+    /// What to run in the VM.
+    pub command: Vec<OsString>,
+    /// What the VM receives from the host. It must not keep anything.
+    pub plan: &'a Plan,
+    pub programs: Vec<Programs>,
     /// How the VM recognises the new disk, as in [`Programs::serial`]
     pub serial: &'static str,
     /// Creates it at this path.
@@ -203,8 +220,6 @@ pub struct Tools {
     pub ssh: PathBuf,
     pub connect: PathBuf,
     pub resize2fs: PathBuf,
-    /// Reads the clipboard. Without it, only text can be pasted.
-    pub clipboard: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -242,7 +257,6 @@ impl State {
 }
 
 impl Setup<'_> {
-    /// Without one, the VM gets the system of the image.
     #[must_use]
     pub fn with_system(self, system: Option<PathBuf>) -> Self {
         Self { system, ..self }
@@ -278,7 +292,7 @@ pub fn template<'a>(cache: &Path, image: &Path, resize2fs: &'a Path) -> Template
     }
 }
 
-/// A disk that a [`Setup`] names was deleted before the VM could start. Nothing has happened yet, so
+/// A disk that a session names was deleted before the VM could start. Nothing has happened yet, so
 /// another one can be used.
 #[derive(Debug)]
 pub struct DiskGone;
@@ -292,10 +306,10 @@ impl fmt::Display for DiskGone {
 impl std::error::Error for DiskGone {}
 
 /// Runs a program for the user. Fails with [`DiskGone`] if that is the reason. Returns when the VM is gone.
-pub fn run(setup: &Setup, signals: &Signals) -> Result<Outcome> {
+pub fn run(setup: &Setup, session: &UserSession, signals: &Signals) -> Result<Outcome> {
     let terminal = Terminal::save();
     let mut state = State::default();
-    let result = run_in_vm(setup, signals, &terminal, &mut state);
+    let result = run_in_vm(setup, session, signals, &terminal, &mut state);
 
     log_end(&result, signals);
     let ended_by_itself = matches!(result, Ok(End::Program(_))) && signals.stop().is_none();
@@ -304,7 +318,7 @@ pub fn run(setup: &Setup, signals: &Signals) -> Result<Outcome> {
     if !matches!(&result, Err(error) if error.is::<DiskGone>()) {
         signals.begin_step(Step::CLEANING_UP);
     }
-    if let (Some(question), Some(answer)) = (&setup.question, state.answer) {
+    if let (Some(question), Some(answer)) = (&session.question, state.answer) {
         (question.answer)(&answer);
     }
     outcome(result, signals)
@@ -357,9 +371,9 @@ pub fn prepare(setup: &Setup, preparation: &Preparation, signals: &Signals) -> R
     outcome(result, signals)
 }
 
-/// Starts a VM only to find out whether it works. The script for its root has to succeed.
-pub fn try_out(setup: &Setup, script: &str, signals: &Signals) -> Result<Outcome> {
-    let result = try_out_in_vm(setup, script, signals);
+/// Starts a VM with this plan only to find out whether it works. The script for its root has to succeed.
+pub fn try_out(setup: &Setup, plan: &Plan, script: &str, signals: &Signals) -> Result<Outcome> {
+    let result = try_out_in_vm(setup, plan, script, signals);
     outcome(result, signals)
 }
 
@@ -502,7 +516,12 @@ pub fn check_memory(mib: u64) -> Result<()> {
 }
 
 /// A VM that is about to start, with everything that can fail before that.
-struct Prestart {
+struct Prestart<'a> {
+    setup: &'a Setup<'a>,
+    plan: &'a Plan,
+    extra: Vec<Extra<'a>>,
+    /// Missing for a VM in which no user works
+    session: Option<&'a UserSession<'a>>,
     /// Of the session
     id: String,
     /// Empty if this only prepares something
@@ -514,10 +533,16 @@ struct Prestart {
     door: Arc<Door>,
 }
 
-impl Prestart {
-    fn new(setup: &Setup, extra: &[Extra], signals: &Signals) -> Result<Self> {
+impl<'a> Prestart<'a> {
+    fn new(
+        setup: &'a Setup,
+        plan: &'a Plan,
+        extra: Vec<Extra<'a>>,
+        session: Option<&'a UserSession>,
+        signals: &Signals,
+    ) -> Result<Self> {
         check_memory(setup.memory_mib)?;
-        check_devices(setup.plan.devices(), extra.len())?;
+        check_devices(plan.devices(), extra.len())?;
         let stopped = || signals.stop().is_some();
         let runs = runs(&setup.cache);
         if let Err(error) = remove_dead(&runs, &stopped)
@@ -527,8 +552,8 @@ impl Prestart {
             notice(format!("{error:#}"));
         }
         let id = new_id().context("cannot choose an ID for the session")?;
-        let describe = |others: &[Vec<u8>]| match &setup.newcomer {
-            Some(newcomer) => newcomer.describe(&id, setup.memory_mib, others),
+        let describe = |others: &[Vec<u8>]| match session {
+            Some(session) => session.newcomer.describe(&id, setup.memory_mib, others),
             None => Ok(PREPARING.to_vec()),
         };
         let name = RefCell::default();
@@ -579,11 +604,11 @@ impl Prestart {
                     socket: folder.join("net.sock"),
                 },
             ],
-            shares: shares(setup.plan),
-            group: group(setup.plan),
+            shares: shares(plan),
+            group: group(plan),
             clock_port: Some(CLOCK_PORT),
-            nested: setup.nested,
-            translator: setup.translator,
+            nested: session.is_some_and(|session| session.nested),
+            translator: session.and_then(|session| session.translator),
         };
         let connection = Connection {
             ssh: setup.tools.ssh.clone(),
@@ -598,6 +623,10 @@ impl Prestart {
         };
         let launch = setup.backend.command(&machine)?;
         Ok(Self {
+            setup,
+            plan,
+            extra,
+            session,
             id,
             name: name.into_inner(),
             run,
@@ -609,13 +638,8 @@ impl Prestart {
     }
 
     /// Creates the disks, starts the VM and prepares it for programs.
-    fn start<'a>(
-        self,
-        setup: &Setup,
-        extra: &[Extra],
-        signals: &'a Signals,
-        deadline: &mut Instant,
-    ) -> Result<Vm<'a>, End> {
+    fn start<'b>(self, signals: &'b Signals, deadline: &mut Instant) -> Result<Vm<'b>, End> {
+        let setup = self.setup;
         let start = Instant::now();
         let folder = self.run.path().to_owned();
         let disk = folder.join(DISK);
@@ -623,15 +647,15 @@ impl Prestart {
             Some(system) => clone_prepared(system, &disk)?,
             None => setup.clone_image(&disk, signals)?,
         }
-        for extra in extra {
+        for extra in &self.extra {
             (extra.create)(&folder.join(&extra.file))?;
         }
         let files = Files::new();
         hotdesk_proxy::start(&folder.join("net.sock"), files.proxy, setup.reach.clone())
             .context("cannot provide a network for the VM")?;
         let tunnels = Tunnels::listen(&folder.join(TUNNELS_SOCKET), files.ports)?;
-        let ports = match setup.newcomer {
-            Some(_) => {
+        let ports = match self.session {
+            Some(session) => {
                 let way = Way {
                     socket: folder.join(PORTS_SOCKET),
                     greeting: setup.backend.greeting(PORTS_PORT),
@@ -642,7 +666,7 @@ impl Prestart {
                     &self.name,
                     tunnels,
                     way,
-                    &setup.ports,
+                    &session.ports,
                     self.door,
                 );
                 Some(ports?)
@@ -668,7 +692,7 @@ impl Prestart {
         };
         vm.wait_until_ready(*deadline)?;
         debug!("the VM has booted after {:.1?}", start.elapsed());
-        vm.set_up(setup.plan, &self.root, *deadline)?;
+        vm.set_up(self.plan, &self.root, *deadline)?;
         info!("the VM is ready after {:.1?}", start.elapsed());
         Ok(vm)
     }
@@ -688,28 +712,25 @@ fn clone_prepared(original: &Path, disk: &Path) -> Result<()> {
 
 /// The disks for a session besides that of the system. Those for `kept` come first, in the same order.
 fn extra_disks<'a>(
-    setup: &'a Setup,
-    caches: Option<&'a Caches>,
     kept: &[Kept<'a>],
+    caches: &'a Caches,
+    programs: &'a [Programs],
 ) -> Vec<Extra<'a>> {
-    let mut extra = Vec::new();
-    if let Some(caches) = caches {
-        for (position, &kept) in kept.iter().enumerate() {
-            extra.push(Extra {
-                file: format!("caches-{position}.img"),
-                serial: Some(hotdesk_setup::cache_disk(position)),
-                create: Box::new(move |disk| (caches.open)(kept, disk)),
-            });
-        }
-    }
-    for (position, Programs { serial, disk }) in setup.programs.iter().enumerate() {
-        extra.push(Extra {
-            file: format!("programs-{position}.img"),
-            serial: Some((*serial).to_owned()),
-            create: Box::new(move |target| clone_prepared(disk, target)),
-        });
-    }
-    extra
+    let kept = kept.iter().enumerate().map(|(position, &kept)| Extra {
+        file: format!("caches-{position}.img"),
+        serial: Some(hotdesk_setup::cache_disk(position)),
+        create: Box::new(move |disk| (caches.open)(kept, disk)),
+    });
+    kept.chain(program_disks(programs)).collect()
+}
+
+fn program_disks(programs: &[Programs]) -> impl Iterator<Item = Extra<'_>> {
+    let programs = programs.iter().enumerate();
+    programs.map(|(position, Programs { serial, disk })| Extra {
+        file: format!("programs-{position}.img"),
+        serial: Some((*serial).to_owned()),
+        create: Box::new(move |target| clone_prepared(disk, target)),
+    })
 }
 
 /// The connection for the main program, which does not hold up any other. It needs [`relay`].
@@ -729,21 +750,16 @@ fn relay(relayed: &Connection, connection: &Connection) -> Result<()> {
 
 fn run_in_vm(
     setup: &Setup,
+    session: &UserSession,
     signals: &Signals,
     terminal: &Terminal,
     state: &mut State,
 ) -> Result<End> {
-    let kept = setup.plan.kept();
-    let caches = setup.caches.as_ref().filter(|_| !kept.is_empty());
-    ensure!(
-        caches.is_some() || kept.is_empty(),
-        "there is no disk for the caches"
-    );
-    let title = caches.map(|_| title(&kept));
-    let title = title.as_deref();
-    let extra = extra_disks(setup, caches, &kept);
-    let prestart = Prestart::new(setup, &extra, signals)?;
-    let cache_disks: Vec<_> = extra
+    let kept = session.plan.kept();
+    let extra = extra_disks(&kept, &session.caches, &session.programs);
+    let prestart = Prestart::new(setup, session.plan, extra, Some(session), signals)?;
+    let cache_disks: Vec<_> = prestart
+        .extra
         .iter()
         .take(kept.len())
         .map(|extra| CacheDisk {
@@ -752,12 +768,12 @@ fn run_in_vm(
         .collect();
     let mut program = Program {
         id: String::new(),
-        command: setup.command.clone(),
-        folder: Some(setup.current.clone()),
-        environment: setup.plan.variables.clone(),
+        command: session.command.clone(),
+        folder: Some(session.current.clone()),
+        environment: session.plan.variables.clone(),
         terminal: terminal.is_interactive(),
     };
-    let editor = setup.editor.clone().filter(|_| program.terminal);
+    let editor = session.editor.clone().filter(|_| program.terminal);
     let editor =
         editor.and_then(|editor| editor.listen(prestart.run.path(), EDITOR_SOCKET.to_owned()));
     let (mut desk, requests) = editor.unzip();
@@ -773,15 +789,16 @@ fn run_in_vm(
     let ssh_command = relayed.command(&program, Some(&login))?;
 
     let mut deadline = Instant::now();
-    let mut vm = match prestart.start(setup, &extra, signals, &mut deadline) {
+    let mut vm = match prestart.start(signals, &mut deadline) {
         Ok(vm) => vm,
         Err(end) => return Ok(end),
     };
     relay(&relayed, &connection)?;
-    let_others_in(setup, vm.run.path(), &door)?;
+    let_others_in(setup, session, vm.run.path(), &door)?;
     let pasted = vm.run.path().join("pasted");
-    let (mut client, mut input) =
-        start_program(setup, ssh_command, &connection, &program, pasted, requests)?;
+    let paste = session.paste.as_ref().filter(|_| program.terminal);
+    let paste = paste.map(|paste| input::paste(paste, session.plan, pasted, &connection));
+    let (mut client, mut input) = start_program(ssh_command, paste, requests)?;
     if let Some(desk) = &mut desk {
         desk.connect(&connection);
     }
@@ -796,8 +813,9 @@ fn run_in_vm(
     let mut storing =
         Storing::new("saving everything takes a moment. Ctrl-C shows what is lost by quitting");
     signals.set_vm(vm.run.vm_process()?);
+    let title = (!kept.is_empty()).then(|| title(&kept));
     signals.begin_step(if state.connected {
-        Step::storing(title, &setup.plan.finishes)
+        Step::storing(title.as_deref(), &session.plan.finishes)
     } else {
         Step::CLEANING_UP
     });
@@ -818,9 +836,9 @@ fn run_in_vm(
     state.leave(terminal, ended_by_itself);
     lost.iter().for_each(Lost::tell);
     let left = Left {
-        plan: setup.plan,
-        question: setup.question.as_ref(),
-        caches,
+        plan: session.plan,
+        question: session.question.as_ref(),
+        caches: &session.caches,
         disks: &cache_disks,
         is_lost: matches!(end, End::VmLost(_)),
         tell: &|loss, message| {
@@ -834,10 +852,7 @@ fn run_in_vm(
 }
 
 /// From now on, the user can run other programs in the VM.
-fn let_others_in(setup: &Setup, folder: &Path, door: &Door) -> Result<()> {
-    let Some(newcomer) = &setup.newcomer else {
-        return Ok(());
-    };
+fn let_others_in(setup: &Setup, session: &UserSession, folder: &Path, door: &Door) -> Result<()> {
     let max = Files::new().programs;
     let clients = hotdesk_relay::listen(
         &folder.join(LATER_SOCKET),
@@ -845,31 +860,25 @@ fn let_others_in(setup: &Setup, folder: &Path, door: &Door) -> Result<()> {
         setup.backend.greeting(SSH_PORT),
         CLIENTS_PER_PROGRAM * max,
     )?;
-    let editor = setup.editor.as_ref().map(|editor| Editor {
+    let editor = session.editor.as_ref().map(|editor| Editor {
         command: editor.command.clone(),
         delay: editor.delay,
     });
     let answer = Answer::Entered {
-        project: newcomer.project.clone().into(),
-        variables: setup.shared_variables.clone(),
+        project: session.newcomer.project.clone().into(),
+        variables: session.shared_variables.clone(),
         editor,
     };
     door.open(answer, clients, max)
 }
 
-/// Connects the user's terminal to the program. `pasted` is a folder for copies of what the user pastes.
+/// Connects the user's terminal to the program.
 fn start_program(
-    setup: &Setup,
     mut ssh: Command,
-    connection: &Connection,
-    program: &Program,
-    pasted: PathBuf,
+    paste: Option<Shortcut>,
     requests: Option<Requests>,
 ) -> Result<(Client, Option<Input>)> {
-    let paste = program
-        .terminal
-        .then(|| input::paste(pasted, connection, setup));
-    let input = input::watch(paste.flatten(), requests, &mut ssh);
+    let input = input::watch(paste, requests, &mut ssh);
     let client = Client::start(&mut ssh)?;
     if let Some(input) = &input {
         input.start(client.0.id());
@@ -879,23 +888,23 @@ fn start_program(
 
 fn prepare_in_vm(setup: &Setup, preparation: &Preparation, signals: &Signals) -> Result<End> {
     ensure!(
-        setup.plan.kept().is_empty(),
+        preparation.plan.kept().is_empty(),
         "a VM that prepares a disk must not see caches"
     );
-    let mut extra = extra_disks(setup, None, &[]);
+    let mut extra: Vec<_> = program_disks(&preparation.programs).collect();
     extra.push(Extra {
         file: "new.img".to_owned(),
         serial: Some(preparation.serial.to_owned()),
         create: Box::new(preparation.create),
     });
-    let prestart = Prestart::new(setup, &extra, signals)?;
-    let mut environment = setup.plan.variables.clone();
+    let prestart = Prestart::new(setup, preparation.plan, extra, None, signals)?;
+    let mut environment = preparation.plan.variables.clone();
     if let Ok(size) = tcgetwinsize(stderr()) {
         environment.push(("COLUMNS".to_owned(), size.ws_col.to_string().into()));
     }
     let program = Program {
         id: String::new(),
-        command: setup.command.clone(),
+        command: preparation.command.clone(),
         folder: None,
         environment,
         // Programs show their progress differently then.
@@ -914,7 +923,7 @@ fn prepare_in_vm(setup: &Setup, preparation: &Preparation, signals: &Signals) ->
     ssh_command.stdin(Stdio::null()).stdout(output);
 
     let mut deadline = Instant::now();
-    let mut vm = match prestart.start(setup, &extra, signals, &mut deadline) {
+    let mut vm = match prestart.start(signals, &mut deadline) {
         Ok(vm) => vm,
         Err(end) => return Ok(end),
     };
@@ -955,17 +964,14 @@ fn prepare_in_vm(setup: &Setup, preparation: &Preparation, signals: &Signals) ->
     Ok(End::Program(0))
 }
 
-fn try_out_in_vm(setup: &Setup, script: &str, signals: &Signals) -> Result<End> {
-    let extra = extra_disks(setup, None, &[]);
-    let prestart = Prestart::new(setup, &extra, signals)?;
+fn try_out_in_vm(setup: &Setup, plan: &Plan, script: &str, signals: &Signals) -> Result<End> {
+    let prestart = Prestart::new(setup, plan, Vec::new(), None, signals)?;
     let root = prestart.root.clone();
     let mut deadline = Instant::now();
-    let answer = prestart
-        .start(setup, &extra, signals, &mut deadline)
-        .and_then(|mut vm| {
-            let mut storing = Storing::new("checking the new system takes a moment");
-            vm.ask(&root, script, &mut storing)
-        });
+    let answer = prestart.start(signals, &mut deadline).and_then(|mut vm| {
+        let mut storing = Storing::new("checking the new system takes a moment");
+        vm.ask(&root, script, &mut storing)
+    });
     Ok(answer.map_or_else(|end| end, |_| End::Program(0)))
 }
 

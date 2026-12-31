@@ -209,7 +209,7 @@ pub fn everything(cli: &Cli) -> Result<bool> {
         let mut all = configurations.iter();
         all.any(|(configuration, _)| enable(&configuration.config))
     };
-    let has_clipboard = |settings: &Settings| settings.tools.clipboard.is_some();
+    let has_clipboard = |settings: &Settings| settings.clipboard.is_some();
     let pastes = settings.as_ref().is_some_and(has_clipboard)
         && is_wanted(|config| config.paste.enable.value);
     surroundings::check_terminal(pastes, is_wanted(has_editor), &mut report);

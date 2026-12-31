@@ -73,7 +73,7 @@ impl Storing {
 pub struct Left<'a> {
     pub plan: &'a Plan,
     pub question: Option<&'a Question<'a>>,
-    pub caches: Option<&'a Caches<'a>>,
+    pub caches: &'a Caches<'a>,
     /// One for each of [`Plan::kept`]
     pub disks: &'a [CacheDisk],
     /// The VM does not answer any more.
@@ -93,7 +93,7 @@ pub fn store(
 ) -> Option<Vec<u8>> {
     let signals = vm.signals;
     let kept = left.plan.kept();
-    let title = left.caches.map(|_| title(&kept));
+    let title = (!kept.is_empty()).then(|| title(&kept));
     let title = title.as_deref();
 
     let flushed = if left.is_lost {
@@ -134,9 +134,9 @@ pub fn store(
     }
 
     // This stops everything in the VM, so it comes last.
-    if let (Some(caches), Some(title)) = (left.caches, title) {
+    if let Some(title) = title {
         let keep = |position: usize, disk: &Path| match kept.get(position) {
-            Some(kept) => (caches.keep)(*kept, disk),
+            Some(kept) => (left.caches.keep)(*kept, disk),
             None => Ok(()),
         };
         // Whoever has quit should read what was going on then.

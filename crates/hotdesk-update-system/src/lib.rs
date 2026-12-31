@@ -187,13 +187,16 @@ impl Updater {
             Rule::Script(hotdesk_disk_mount::script(SERIAL, NEW_SYSTEM, NEW)),
         ])?;
         let backend = hotdesk_backend::new(|name| self.tool(name));
-        let setup = self.setup(&backend, &plan)?;
+        let setup = self.setup(&backend)?;
 
         let (log, new) = (work.join("log"), work.join("new.img"));
         let packages = std::cell::RefCell::default();
         let outcome = prepare(
             &setup,
             &Preparation {
+                command: self.command(),
+                plan: &plan,
+                programs: Vec::new(),
                 serial: SERIAL,
                 create: &|disk| setup.clone_image(disk, signals),
                 result: PACKAGES,
@@ -222,13 +225,12 @@ impl Updater {
 
         let plan = Plan::new(vec![shared])?;
         let trial = Setup {
-            plan: &plan,
             system: Some(new.clone()),
             reach: Reach::Only(Vec::new()),
             ..setup
         };
         if let Outcome::Stopped(signal) =
-            try_out(&trial, CHECK, signals).context("the updated system does not work")?
+            try_out(&trial, &plan, CHECK, signals).context("the updated system does not work")?
         {
             return Ok(Updated::Stopped(signal));
         }
@@ -255,18 +257,34 @@ impl Updater {
     }
 
     /// What both VMs have in common. They get nothing that belongs to the user.
-    fn setup<'a>(
-        &self,
-        backend: &'a hotdesk_backend::Platform,
-        plan: &'a Plan,
-    ) -> Result<Setup<'a>> {
-        let url = self.server.as_ref().map(|server| server.url.as_str());
-        let servers = match url {
-            Some(url) => vec![address(url).context("the server for tests has an unusual address")?],
+    fn setup<'a>(&self, backend: &'a hotdesk_backend::Platform) -> Result<Setup<'a>> {
+        let servers = match &self.server {
+            Some(Server { url, .. }) => {
+                vec![address(url).context("the server for tests has an unusual address")?]
+            }
             None => SERVERS.map(|(name, port)| (name.to_owned(), port)).into(),
         };
+        Ok(Setup {
+            backend,
+            tools: Tools {
+                ssh: self.tool("ssh"),
+                connect: self.tool("hotdesk-connect"),
+                resize2fs: self.tool("resize2fs"),
+            },
+            cache: self.cache.clone(),
+            kernel: self.kernel.clone(),
+            image: self.image.clone(),
+            system: None,
+            reach: Reach::Only(servers),
+            cpus: CPUS,
+            memory_mib: MEMORY_MIB,
+        })
+    }
+
+    /// What updates the system in the VM. Whatever is still running at the end does not keep the disk.
+    fn command(&self) -> Vec<OsString> {
         let seconds = TIMEOUT.as_secs().to_string();
-        // Whatever is still running at the end does not keep the disk.
+        let url = self.server.as_ref().map(|server| server.url.as_str());
         let command = [
             "sudo",
             "timeout",
@@ -281,36 +299,7 @@ impl Updater {
             SCRIPT,
             url.unwrap_or_default(),
         ];
-        Ok(Setup {
-            newcomer: None,
-            backend,
-            tools: Tools {
-                ssh: self.tool("ssh"),
-                connect: self.tool("hotdesk-connect"),
-                resize2fs: self.tool("resize2fs"),
-                clipboard: None,
-            },
-            cache: self.cache.clone(),
-            kernel: self.kernel.clone(),
-            image: self.image.clone(),
-            system: None,
-            reach: Reach::Only(servers),
-            cpus: CPUS,
-            memory_mib: MEMORY_MIB,
-            nested: false,
-            translator: None,
-            command: command.map(OsString::from).into(),
-            current: PathBuf::new(),
-            plan,
-            shared_variables: Vec::new(),
-            programs: Vec::new(),
-            question: None,
-            ports: Vec::new(),
-            allowed: Vec::new(),
-            delay: Duration::ZERO,
-            editor: None,
-            caches: None,
-        })
+        command.map(OsString::from).into()
     }
 
     fn tool(&self, name: &str) -> PathBuf {
@@ -396,20 +385,17 @@ mod tests {
     }
 
     #[test]
-    fn the_vm_only_gets_what_it_needs() {
-        let plan = Plan::default();
+    fn the_vm_only_reaches_the_servers() {
         let backend = hotdesk_backend::new(|name| name.into());
         let real = updater(None, None);
-        let setup = real.setup(&backend, &plan).unwrap();
-        assert!(setup.newcomer.is_none() && setup.caches.is_none() && setup.editor.is_none());
-        assert_eq!(setup.programs, []);
+        let setup = real.setup(&backend).unwrap();
         let servers = SERVERS.map(|(name, port)| (name.to_owned(), port));
         assert_eq!(setup.reach, Reach::Only(servers.into()));
-        assert_eq!(setup.command.last().unwrap(), "");
+        assert_eq!(real.command().last().unwrap(), "");
         let test = updater(Some(server()), None);
-        let setup = test.setup(&backend, &plan).unwrap();
+        let setup = test.setup(&backend).unwrap();
         assert_eq!(setup.reach, Reach::Only(vec![("127.0.0.1".to_owned(), 80)]));
-        assert_eq!(setup.command.last().unwrap(), "http://127.0.0.1:80");
+        assert_eq!(test.command().last().unwrap(), "http://127.0.0.1:80");
     }
 
     #[test]

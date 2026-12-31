@@ -35,7 +35,7 @@ use std::{
     env,
     ffi::OsString,
     io::{Write, stdout},
-    path::Path,
+    path::{Path, PathBuf},
     process::ExitCode,
     thread::{self, JoinHandle},
 };
@@ -44,9 +44,9 @@ use anyhow::{Context, Error, Result, ensure};
 use hotdesk_config::{Config, Port, Refresh};
 use hotdesk_folders::{Added, Folders, Request};
 use hotdesk_notice::notice;
-use hotdesk_rules::Plan;
+use hotdesk_rules::Rule;
 use hotdesk_running::Newcomer;
-use hotdesk_session::{DiskGone, Outcome, Question, Reach, Setup, Signals, Tools};
+use hotdesk_session::{DiskGone, Outcome, Paste, Question, Reach, Setup, Signals, UserSession};
 use hotdesk_vm::Backend;
 use signal_hook::low_level::emulate_default_handler;
 use tracing::{info, warn};
@@ -55,7 +55,7 @@ use crate::{
     cli::{Cli, Program, SHELL, Task},
     configuration::Configuration,
     dev_shell::Wish,
-    extensions::{Extensions, extensions},
+    extensions::extensions,
     inputs::{Inputs, Planned, git},
     settings::Settings,
     state::{AgentState, Login, unless_dev_shell},
@@ -167,20 +167,13 @@ fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
     state.map_or(Ok(()), AgentState::create)?;
     let builds = caches::Builds::open(settings, &folders);
     let builds_folder = builds.as_ref().map(|builds| builds.folder.clone());
-    let Extensions {
-        nested,
-        translator,
-        rules: extensions,
-    } = extensions(config, &settings.backend, builds_folder)?;
-    let git = git(config, settings, &folders, state)?;
-    git.warnings.iter().for_each(notice);
-    let inputs = Inputs::new(config, settings, &folders, state, git.rules, extensions)?;
+    let extensions = extensions(config, &settings.backend, builds_folder)?;
+    let inputs = inputs(config, settings, &folders, state, extensions.rules)?;
     let cache_disks = caches::Disks::new(settings, &folders, configuration.profile.as_deref());
 
     let newcomer = newcomer(cli, &folders, settings)?;
     let signals = Signals::register()?;
-    let nothing = Plan::new(Vec::new())?;
-    let setup = setup(&configuration, is_agent, settings, &folders, &nothing);
+    let setup = setup(config, settings);
     let remember = |answer: &[u8]| inputs.trust.remember(answer);
     let mut wish = Wish {
         choice: &configuration.dev_shell,
@@ -222,26 +215,30 @@ fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
         };
         // In a shell, nobody knows whether the agent has asked the user.
         let question = planned.trust_question.filter(|_| is_agent);
+        let shortcut = is_agent.then(|| agent::shortcut(configuration.built_in));
         let tidying = tidy(&configuration, settings);
         let result = hotdesk_session::run(
-            &Setup {
-                newcomer: Some(newcomer),
-                programs: disk.into_iter().chain(agent.programs).collect(),
-                nested,
-                translator,
+            &setup,
+            &UserSession {
+                newcomer,
                 command,
+                current: folders.current.clone(),
                 plan: &planned.plan,
                 shared_variables: planned.shared_variables,
-                allowed: allowed.clone(),
+                programs: disk.into_iter().chain(agent.programs).collect(),
+                nested: extensions.nested,
+                translator: extensions.translator,
+                ports: ports(config).into_keys().collect(),
+                paste: paste(config, settings, allowed.clone()),
+                editor: editor::editing(config, shortcut, settings),
                 question: question.as_deref().map(|script| Question {
                     script,
                     answer: &remember,
                 }),
-                caches: Some(hotdesk_session::Caches {
+                caches: hotdesk_session::Caches {
                     open: &|kept, disk| cache_disks.open(kept, disk),
                     keep: &|kept, disk| cache_disks.keep(kept, disk),
-                }),
-                ..setup.clone()
+                },
             },
             &signals,
         );
@@ -256,6 +253,19 @@ fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome> {
         // Another hotdesk has cleaned up at the wrong moment.
         wish.refresh = false;
     }
+}
+
+/// Finds out whether the VM can get everything else that the user wants, and mentions what is unusual about Git.
+fn inputs<'a>(
+    config: &'a Config,
+    settings: &'a Settings,
+    folders: &'a Folders,
+    state: Option<&'a AgentState>,
+    extensions: Vec<Rule>,
+) -> Result<Inputs<'a>> {
+    let git = git(config, settings, folders, state)?;
+    git.warnings.iter().for_each(notice);
+    Inputs::new(config, settings, folders, state, git.rules, extensions)
 }
 
 /// The complete command that starts the agent. Tells the user what does not work with it.
@@ -464,23 +474,11 @@ fn folders(
     Ok(folders)
 }
 
-/// What all VMs have in common.
-fn setup<'a>(
-    configuration: &Configuration,
-    is_agent: bool,
-    settings: &'a Settings,
-    folders: &Folders,
-    nothing: &'a Plan,
-) -> Setup<'a> {
-    let config = &configuration.config;
-    let clipboard = settings.tools.clipboard.clone();
-    let shortcut = is_agent.then(|| agent::shortcut(configuration.built_in));
+/// What the VM of the session and the one that prepares its dev shell have in common.
+fn setup<'a>(config: &Config, settings: &'a Settings) -> Setup<'a> {
     Setup {
         backend: &settings.backend,
-        tools: Tools {
-            clipboard: clipboard.filter(|_| config.paste.enable.value),
-            ..settings.tools.clone()
-        },
+        tools: settings.tools.clone(),
         cache: settings.cache.clone(),
         kernel: settings.kernel.clone(),
         image: settings.image.clone(),
@@ -488,22 +486,19 @@ fn setup<'a>(
         reach: Reach::Everything,
         cpus: config.cpus.value.get(),
         memory_mib: config.memory.value.mib(),
-        ports: ports(config).into_keys().collect(),
-        allowed: Vec::new(),
-        delay: config.dialogs.delay.value.duration(),
-        editor: editor::editing(config, shortcut, settings),
-        // Only the session needs these.
-        newcomer: None,
-        programs: Vec::new(),
-        nested: false,
-        translator: None,
-        command: Vec::new(),
-        current: folders.current.clone(),
-        plan: nothing,
-        shared_variables: Vec::new(),
-        question: None,
-        caches: None,
     }
+}
+
+/// `allowed` are the folders whose files need no question. Nothing if the user does not want it, or if this computer cannot
+/// do it.
+fn paste(config: &Config, settings: &Settings, allowed: Vec<PathBuf>) -> Option<Paste> {
+    let clipboard = settings.clipboard.clone();
+    let clipboard = clipboard.filter(|_| config.paste.enable.value)?;
+    Some(Paste {
+        clipboard,
+        allowed,
+        delay: config.dialogs.delay.value.duration(),
+    })
 }
 
 /// Tells the user what they may not expect.

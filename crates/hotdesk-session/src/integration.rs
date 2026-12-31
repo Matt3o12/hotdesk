@@ -156,7 +156,7 @@ fn end(steps: &Steps, limit: Duration, signals: &Signals) -> Ended {
             script: "question".as_ref(),
             answer: &|_| {},
         }),
-        caches: Some(&caches),
+        caches: &caches,
         disks: &disks,
         is_lost: false,
         tell: &|_, message| RefCell::<Vec<String>>::borrow_mut(&told).push(message.to_owned()),

@@ -1,7 +1,7 @@
 //! Gives a session the dev shell of its project. Prepares it first if nothing fits.
 
 use std::{
-    ffi::{OsStr, OsString},
+    ffi::OsStr,
     fs,
     path::{Path, PathBuf},
     time::{Instant, SystemTime},
@@ -120,8 +120,8 @@ fn programs(disk: PathBuf) -> Programs {
     }
 }
 
-/// `setup` describes the session. The VM that prepares a shell is a similar one, but gets nothing of
-/// what the session gets. Returns the signal if one has asked hotdesk to end.
+/// The VM that prepares a shell has the same `setup` as that of the session, but gets nothing that belongs to the session.
+/// Returns the signal if one has asked hotdesk to end.
 pub fn get(
     wish: &Wish,
     settings: &Settings,
@@ -288,29 +288,6 @@ fn reusable(flake: &Flake, earlier: &[Entry]) -> Option<PathBuf> {
     same.chain(earlier).find_map(Entry::disk)
 }
 
-/// A VM like that of the session, which gets nothing that belongs to the session. `earlier` is the disk of an earlier
-/// shell.
-fn preparing<'a>(
-    session: &Setup<'a>,
-    command: Vec<OsString>,
-    plan: &'a Plan,
-    earlier: Option<PathBuf>,
-) -> Setup<'a> {
-    Setup {
-        newcomer: None,
-        memory_mib: session.memory_mib.max(MEMORY_MIB),
-        command,
-        current: PathBuf::new(),
-        plan,
-        programs: earlier.map(programs).into_iter().collect(),
-        question: None,
-        ports: Vec::new(),
-        // The project's code runs before the session, and nobody would notice what it does there.
-        caches: None,
-        ..session.clone()
-    }
-}
-
 /// What is stored before a shell is prepared
 struct Earlier {
     entries: Vec<Entry>,
@@ -321,7 +298,7 @@ fn prepare_shell(
     wish: &Wish,
     flake: &Flake,
     mke2fs: &Path,
-    session: &Setup,
+    setup: &Setup,
     lock: &hotdesk_prepared::Preparing,
     earlier: &Earlier,
     signals: &Signals,
@@ -361,11 +338,18 @@ fn prepare_shell(
         rules.push(hotdesk_shell_disk::show(&deletion(&flake.owner)));
     }
     let plan = Plan::new(rules)?;
-    let setup = preparing(session, flake.command(wanted), &plan, reused);
+    let setup = Setup {
+        memory_mib: setup.memory_mib.max(MEMORY_MIB),
+        ..setup.clone()
+    };
     let saved = std::cell::Cell::new(None);
     let outcome = prepare(
         &setup,
         &Preparation {
+            command: flake.command(wanted),
+            // No caches: the project's code runs before the session, and nobody would notice what it does there.
+            plan: &plan,
+            programs: reused.map(programs).into_iter().collect(),
             serial: NEW_SERIAL,
             create: &|disk| hotdesk_shell_disk::create(disk, mke2fs),
             result: RESULT,
@@ -420,7 +404,6 @@ fn prepare_shell(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hotdesk_session::{Caches, Tools};
 
     #[test]
     fn the_command_that_deletes_a_shell_names_its_flake() {
@@ -434,71 +417,5 @@ mod tests {
         ] {
             assert_eq!(deletion(&owner), format!("{command} {place}"));
         }
-    }
-
-    #[test]
-    fn the_vm_that_prepares_a_shell_has_no_caches() {
-        let session = Plan::new(vec![Rule::Cache(hotdesk_rules::Cache {
-            name: "a".into(),
-            key: ":repo".into(),
-            target: "/home/agent/.a".into(),
-            within: "/home/agent".into(),
-            extension: None,
-            file: None,
-        })])
-        .unwrap();
-        let backend = hotdesk_backend::new(|name| name.into());
-        let session = Setup {
-            editor: None,
-            newcomer: Some(hotdesk_running::Newcomer {
-                name: None,
-                project: "/project".into(),
-                runs: "claude".to_owned(),
-                system: String::new(),
-                log: None,
-            }),
-            backend: &backend,
-            tools: Tools {
-                ssh: "ssh".into(),
-                connect: "connect".into(),
-                resize2fs: "resize2fs".into(),
-                clipboard: None,
-            },
-            cache: "/cache".into(),
-            kernel: "/kernel".into(),
-            image: "/image".into(),
-            system: None,
-            reach: hotdesk_session::Reach::Everything,
-            cpus: 1,
-            nested: false,
-            translator: None,
-            memory_mib: 1,
-            command: vec!["claude".into()],
-            current: "/project".into(),
-            plan: &session,
-            shared_variables: Vec::new(),
-            programs: vec![hotdesk_session::Programs {
-                serial: "agent",
-                disk: "/agent".into(),
-            }],
-            question: None,
-            allowed: Vec::new(),
-            delay: std::time::Duration::ZERO,
-            ports: vec![3000],
-            caches: Some(Caches {
-                open: &|_, _| bail!("this is only for the session"),
-                keep: &|_, _| bail!("this is only for the session"),
-            }),
-        };
-        let plan = Plan::default();
-        let setup = preparing(&session, vec!["prepare".into()], &plan, None);
-        assert!(setup.newcomer.is_none());
-        assert!(setup.caches.is_none());
-        assert_eq!(setup.programs, []);
-        assert_eq!(setup.ports, [] as [u16; 0]);
-        assert_eq!(setup.plan.caches, []);
-        assert_eq!(setup.command, ["prepare"]);
-        let setup = preparing(&session, Vec::new(), &plan, Some("/earlier".into()));
-        assert_eq!(setup.programs, [programs("/earlier".into())]);
     }
 }

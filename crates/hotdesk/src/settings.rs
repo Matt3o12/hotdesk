@@ -28,6 +28,8 @@ pub struct Settings {
     pub git: Git,
     pub mke2fs: PathBuf,
     pub tools: Tools,
+    /// Reads the clipboard. Only macOS needs a program for that.
+    pub clipboard: Option<PathBuf>,
     /// Where versions of Claude come from
     pub claude: hotdesk_claude_release::Vendor,
     /// Where versions of Antigravity come from
@@ -91,8 +93,8 @@ impl Settings {
                 ssh: tool("ssh"),
                 connect: tool("hotdesk-connect"),
                 resize2fs: tool("resize2fs"),
-                clipboard: cfg!(target_os = "macos").then(|| tool("hotdesk-clipboard")),
             },
+            clipboard: cfg!(target_os = "macos").then(|| tool("hotdesk-clipboard")),
             programs: folder,
         })
     }
