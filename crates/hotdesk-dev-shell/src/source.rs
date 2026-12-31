@@ -234,7 +234,7 @@ impl Source {
                 add(&mut hasher, &name);
             }
         }
-        Ok(hex(&hasher.finalize()))
+        Ok(format!("{:x}", hasher.finalize()))
     }
 
     fn parts_of_folder(
@@ -446,10 +446,6 @@ fn is_inside(path: &Path) -> bool {
         && path
             .components()
             .all(|part| matches!(part, Component::Normal(_)))
-}
-
-pub fn hex(hash: &Output<Sha256>) -> String {
-    format!("{hash:x}")
 }
 
 #[cfg(test)]

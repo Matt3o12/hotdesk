@@ -164,21 +164,19 @@ impl Tree {
 
     /// Writes something new and never replaces anything. Returns whether there was a place for it.
     pub fn write(&mut self, path: &Path, item: Item) -> io::Result<bool> {
-        if matches!(item, Item::Folder) {
-            return Ok(self.folder(path)?.is_some());
-        }
-        if let Item::File(mut file) = item {
-            let is_executable = is_executable(&file)?;
-            return self.write_file(path, is_executable, &mut file);
-        }
-        let Some((parent, name)) = self.parent(path)? else {
-            return Ok(false);
-        };
         match item {
-            Item::Link(target) => {
-                is_new(symlinkat(OsString::from_vec(target), parent, name)).map(|new| new.is_some())
+            Item::Folder => Ok(self.folder(path)?.is_some()),
+            Item::File(mut file) => {
+                let is_executable = is_executable(&file)?;
+                self.write_file(path, is_executable, &mut file)
             }
-            Item::File(_) | Item::Folder => Ok(true),
+            Item::Link(target) => {
+                let Some((parent, name)) = self.parent(path)? else {
+                    return Ok(false);
+                };
+                let link = is_new(symlinkat(OsString::from_vec(target), parent, name))?;
+                Ok(link.is_some())
+            }
         }
     }
 
