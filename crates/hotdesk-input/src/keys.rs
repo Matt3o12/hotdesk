@@ -69,10 +69,15 @@ pub struct Keys {
     held: Vec<u8>,
     /// See [`Part::Other`].
     is_typed: bool,
-    /// An answer has paused for so long that it did not look like one any more. The BEL at its end would be Ctrl+G.
-    is_cut_off: bool,
-    /// The same right after its ESC, which could also have been the key. The next byte tells.
-    is_after_escape: bool,
+    cut_off: Option<CutOff>,
+}
+
+/// What has paused for so long that it did not look like an answer any more. The BEL at its end would be Ctrl+G.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CutOff {
+    Answer,
+    /// Right after ESC, which could also have been the key. The next byte tells.
+    Escape,
 }
 
 impl Keys {
@@ -82,8 +87,7 @@ impl Keys {
             state: State::Ground,
             held: Vec::new(),
             is_typed: false,
-            is_cut_off: false,
-            is_after_escape: false,
+            cut_off: None,
         }
     }
 
@@ -116,8 +120,11 @@ impl Keys {
     }
 
     fn cut_off(&mut self) {
-        self.is_cut_off |= matches!(self.state, State::Answer(_) | State::Mouse(_));
-        self.is_after_escape |= self.state == State::Escape;
+        match self.state {
+            State::Answer(_) | State::Mouse(_) => self.cut_off = Some(CutOff::Answer),
+            State::Escape => self.cut_off = Some(CutOff::Escape),
+            State::Ground | State::Sequence(_) | State::Paste(_) => {}
+        }
         self.state = State::Ground;
     }
 
@@ -199,9 +206,11 @@ impl Keys {
     /// The same for all keys with Ctrl
     fn next(&mut self, byte: u8) -> Option<char> {
         let state = std::mem::replace(&mut self.state, State::Ground);
-        let was_after_escape = std::mem::replace(&mut self.is_after_escape, false);
-        let was_cut_off = std::mem::replace(&mut self.is_cut_off, false)
-            || was_after_escape && STARTS_OF_ANSWERS.contains(&byte);
+        let is_rest_of_answer = match self.cut_off.take() {
+            Some(CutOff::Answer) => true,
+            Some(CutOff::Escape) => STARTS_OF_ANSWERS.contains(&byte),
+            None => false,
+        };
         self.is_typed |= match &state {
             State::Ground => byte != 0x1b,
             State::Escape => !b"\x1b[".contains(&byte) && !STARTS_OF_ANSWERS.contains(&byte),
@@ -210,7 +219,7 @@ impl Keys {
             State::Mouse(_) | State::Answer(_) => false,
         };
         self.state = match (state, byte) {
-            (State::Ground, 0x07) if was_cut_off => State::Ground,
+            (State::Ground, 0x07) if is_rest_of_answer => State::Ground,
             (State::Ground, 0x01..=0x1a) => return Some(char::from(byte | 0x60)),
             (State::Ground | State::Escape | State::Sequence(_), 0x1b) => State::Escape,
             (State::Escape, b'[') => State::Sequence(Vec::new()),
@@ -241,7 +250,7 @@ impl Keys {
                 }
             }
             (State::Ground, _) => {
-                self.is_cut_off = was_cut_off;
+                self.cut_off = is_rest_of_answer.then_some(CutOff::Answer);
                 State::Ground
             }
             _ => State::Ground,
