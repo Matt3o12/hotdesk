@@ -183,18 +183,14 @@ fn use_screen(
     to_redraw: &mut Option<State>,
 ) -> Result<Reply> {
     terminal.print(GROUND)?;
-    let state = match terminal.state(rest) {
-        Ok(Asked::Known(state)) => state,
-        other => {
-            return Ok(match other? {
-                Asked::Stop => Reply::Stopped,
-                Asked::Cancelled => {
-                    *to_redraw = Some(State::default());
-                    Reply::Declined
-                }
-                _ => Reply::Impossible,
-            });
+    let state = match terminal.state(rest)? {
+        Asked::Known(state) => state,
+        Asked::Unknown => return Ok(Reply::Impossible),
+        Asked::Cancelled => {
+            *to_redraw = Some(State::default());
+            return Ok(Reply::Declined);
         }
+        Asked::Stop => return Ok(Reply::Stopped),
     };
     if state.is_alternate {
         *to_redraw = Some(state.clone());
