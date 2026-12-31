@@ -14,7 +14,6 @@ use std::{
     io::{Write, stdout},
     iter,
     path::Path,
-    slice,
 };
 
 use anyhow::{Context, Error, Result, anyhow};
@@ -36,10 +35,10 @@ use crate::{
     agent::{self, Note},
     caches,
     cli::Cli,
-    configuration::{ANY_HOME, Configuration, check_global, read_any_global},
+    configuration::{ANY_HOME, Configuration, GROUPS, check_global, read_any_global},
     dev_shell::WITHOUT,
     editor,
-    extensions::nix,
+    extensions::{self, nix},
     files,
     inputs::{Inputs, Planned, git},
     mentions,
@@ -496,7 +495,6 @@ fn is_server_suspicious(configuration: &Configuration, home: &Path) -> bool {
 
 const PROJECT_FILES: &str = "project files";
 const RESOURCES: &str = "memory and CPUs";
-const GROUPS: &str = "project groups";
 
 /// A session that could be started here, or in a project
 struct Session<'a> {
@@ -681,32 +679,23 @@ impl Session<'_> {
     ) {
         let configuration = self.configuration;
         let state = state.and_then(AgentState::writable);
-        for folder in added {
-            if let Err(error) = folders.check_added(slice::from_ref(folder), state) {
-                report.problem("folders", &error);
+        for (topic, error) in configuration.within_reach(folders, added, state) {
+            report.problem(topic, &error);
+        }
+        if configuration.groups.folders.is_empty() {
+            return;
+        }
+        let groups = projects::groups(&configuration.groups, self.settings).map(drop);
+        if configuration.limits.is_some() {
+            if let Err(error) = groups {
+                report.problem(GROUPS, &error);
             }
+            return;
         }
-        if let Err(error) = configuration.check_global(folders, state) {
-            report.problem("configuration", &error);
-        }
-        for error in configuration
-            .allowed(folders, state)
-            .filter_map(Result::err)
-        {
-            report.problem("pasting", &error);
-        }
-        // A session only looks at the groups if its profile is limited.
-        let status = if configuration.limits.is_some() {
-            Status::Problem
-        } else {
-            Status::Warning
-        };
-        if !configuration.groups.folders.is_empty() {
-            let groups = projects::groups(&configuration.groups, self.settings).map(drop);
-            let folders = configuration.check_groups(folders, state);
-            for error in folders.chain([groups]).filter_map(Result::err) {
-                report.add(status, GROUPS, format!("{error:#}"));
-            }
+        // A session of this profile does not look at the groups.
+        let folders = configuration.check_groups(folders, state);
+        for error in folders.chain([groups]).filter_map(Result::err) {
+            report.add(Status::Warning, GROUPS, format!("{error:#}"));
         }
     }
 
@@ -772,10 +761,9 @@ impl Session<'_> {
         };
         let check = |config: &Config| {
             let git = git.clone();
-            // The other extensions make no difference here.
-            let docker = hotdesk_docker::rules(config.docker.enable.value);
             let builds = caches::builds_folder(self.settings, folders);
-            let rules = [docker, nix(config, Some(builds))].concat();
+            // KVM and Rosetta only add scripts, which are never wrong.
+            let rules = extensions::rules(config, Some(builds));
             let inputs = Inputs::new(config, self.settings, folders, state, git, rules)?;
             inputs.plan(&[], &[])
         };

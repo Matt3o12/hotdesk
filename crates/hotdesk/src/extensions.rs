@@ -31,8 +31,23 @@ pub fn nix(config: &Config, builds: Option<PathBuf>) -> Vec<Rule> {
     hotdesk_nix::rules(caches, builds)
 }
 
+/// What the VM gets for everything that does not depend on this computer. `builds` is the folder with what Nix has built, if
+/// it can be used.
+pub fn rules(config: &Config, builds: Option<PathBuf>) -> Vec<Rule> {
+    let docker = hotdesk_docker::rules(config.docker.enable.value);
+    let paste = (!config.paste.enable.value).then(|| Rule::Script(WITHOUT_PASTING.to_owned()));
+    let editor = editor::rules(config, |name| env::var_os(name));
+    [
+        docker,
+        nix(config, builds),
+        paste.into_iter().collect(),
+        editor,
+    ]
+    .concat()
+}
+
 /// Fails if this computer cannot do something that the user requires, and mentions what is missing otherwise.
-/// `builds` is the folder with what Nix has built, if it can be used.
+/// `builds` is that of [`rules`].
 pub fn extensions(
     config: &Config,
     backend: &impl Backend,
@@ -46,17 +61,12 @@ pub fn extensions(
     let rosetta = hotdesk_rosetta::rosetta(settings.enable.value, settings.require.value, || {
         backend.check_translator()
     })?;
-    let nix = nix(config, builds);
-    let docker = hotdesk_docker::rules(config.docker.enable.value);
-    let paste = (!config.paste.enable.value).then(|| Rule::Script(WITHOUT_PASTING.to_owned()));
-    let paste = paste.into_iter().collect();
-    let editor = editor::rules(config, |name| env::var_os(name));
     for warning in [kvm.warning, rosetta.warning].into_iter().flatten() {
         notice(warning);
     }
     Ok(Extensions {
         nested: kvm.nested,
         translator: rosetta.translator,
-        rules: [kvm.rules, rosetta.rules, docker, nix, paste, editor].concat(),
+        rules: [kvm.rules, rosetta.rules, rules(config, builds)].concat(),
     })
 }
