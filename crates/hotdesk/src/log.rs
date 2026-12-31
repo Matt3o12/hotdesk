@@ -1,10 +1,8 @@
 //! `hotdesk log`: shows what hotdesk did, together with the system log of the VM.
 
 use std::{
-    collections::HashSet,
     env,
     io::{self, BufWriter, ErrorKind, IsTerminal, Write, stdout},
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{Arc, atomic::AtomicBool, mpsc::sync_channel},
@@ -15,7 +13,9 @@ use std::{
 use anyhow::{Context, Error, Result, anyhow, bail, ensure};
 use hotdesk_folders::real;
 use hotdesk_log_files::{Kind, LogFile, list};
-use hotdesk_log_view::{Answer, Line, LogReader, PATIENCE, Part, Source, ask, last, merge};
+use hotdesk_log_view::{
+    Answer, Line, LogReaders, PATIENCE, Part, Source, ask, last, merge, tagged,
+};
 use hotdesk_notice::{notice, printable};
 use hotdesk_session::{Contact, Entrance, Outcome, Signals, raise_limit, running};
 use humantime::format_rfc3339_seconds;
@@ -257,7 +257,7 @@ impl<'a> Shown<'a> {
         };
         let files = list(folder)?.into_iter();
         let files = files.filter_map(|file| match file.kind {
-            Kind::Session { name, .. } => is_all.then(|| (Some(printable(&name)), file.path)),
+            Kind::Session { name, .. } => is_all.then_some((Some(name), file.path)),
             Kind::Background => Some((is_all.then(|| "background".to_owned()), file.path)),
         });
         Ok(files.collect())
@@ -270,46 +270,17 @@ fn ends(entrance: &Entrance) -> bool {
     poll(&mut end, Some(&Timespec::default())).is_ok_and(|count| count > 0)
 }
 
-/// The files that are shown, each opened once, whatever it is called later
-#[derive(Default)]
-struct Readers {
-    readers: Vec<(Option<String>, LogReader)>,
-    known: HashSet<(u64, u64)>,
-}
-
-impl Readers {
-    fn add_new(&mut self, shown: &Shown) -> Result<()> {
-        let files = shown.now()?;
-        raise_limit(self.readers.len() + files.len() + OTHER_FILES);
-        for (tag, path) in files {
-            // It may have been deleted at this moment.
-            let Ok(metadata) = path.metadata() else {
-                continue;
-            };
-            if self.known.insert((metadata.dev(), metadata.ino())) {
-                let reader = LogReader::open(&path)
-                    .with_context(|| format!("cannot read {}", path.display()))?;
-                self.readers.push((tag, reader));
-            }
-        }
-        Ok(())
-    }
-
-    fn sources(&mut self) -> impl Iterator<Item = Source<'_>> {
-        self.readers
-            .iter_mut()
-            .map(|(tag, reader)| tagged(reader, tag.as_deref()))
-    }
-}
-
-fn tagged<'a>(lines: impl Iterator<Item = Line> + 'a, tag: Option<&'a str>) -> Source<'a> {
-    Box::new(lines.map(move |line| line.tagged(tag)))
+/// Opens the files that are new.
+fn add_new(readers: &mut LogReaders, shown: &Shown) -> Result<()> {
+    let files = shown.now()?;
+    raise_limit(readers.count() + files.len() + OTHER_FILES);
+    readers.add_new(files)
 }
 
 /// Writes everything that is there. Returns where the journal goes on.
 fn show_existing(
     output: &mut dyn Write,
-    readers: &mut Readers,
+    readers: &mut LogReaders,
     shown: &Shown,
     count: Option<usize>,
     entrance: Option<&Entrance>,
@@ -359,8 +330,8 @@ fn is_closed(error: &Error) -> bool {
 }
 
 fn show(shown: &Shown, view: &LogView, entrance: Option<&Entrance>) -> Result<()> {
-    let mut readers = Readers::default();
-    readers.add_new(shown)?;
+    let mut readers = LogReaders::default();
+    add_new(&mut readers, shown)?;
     let mut write = |output: &mut dyn Write| {
         show_existing(output, &mut readers, shown, view.lines, entrance).map(drop)
     };
@@ -409,8 +380,8 @@ fn follow(
     cache: &Path,
 ) -> Result<Outcome> {
     let mut output = BufWriter::new(stdout().lock());
-    let mut readers = Readers::default();
-    readers.add_new(shown)?;
+    let mut readers = LogReaders::default();
+    add_new(&mut readers, shown)?;
     // The journal has nothing that belongs before the new messages then.
     let before = entrance.filter(|_| view.lines != Some(0));
     let cursor = show_existing(&mut output, &mut readers, shown, view.lines, before)?;
@@ -454,7 +425,7 @@ fn follow(
         }
         if checked.elapsed() > LONG_INTERVAL {
             checked = Instant::now();
-            readers.add_new(shown)?;
+            add_new(&mut readers, shown)?;
             // After that, its last messages are still shown.
             is_over = shown.running.is_some_and(|one| !one.is_running(cache));
         }

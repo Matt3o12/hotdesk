@@ -5,30 +5,24 @@
 //! Nothing here keeps a whole log in memory.
 
 mod answer;
+mod files;
 mod journal;
 mod lines;
 
 use std::{
     collections::VecDeque,
     fmt::{self, Display, Formatter},
-    fs::File,
-    io::{self, BufReader},
     iter::from_fn,
-    path::Path,
     time::SystemTime,
 };
 
-use hotdesk_log_files::time_of;
 use hotdesk_notice::printable;
 
-use crate::lines::Lines;
 pub use crate::{
     answer::{Answer, PATIENCE, ask},
+    files::LogReaders,
     journal::Part,
 };
-
-/// Longer than any line that hotdesk writes to a file
-const MAX_LINE: usize = 64 << 10;
 
 /// One message, safe to print
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,8 +41,7 @@ impl Line {
     }
 
     /// With the name of its source in front of it, if there is one
-    #[must_use]
-    pub fn tagged(self, tag: Option<&str>) -> Self {
+    fn tagged(self, tag: Option<&str>) -> Self {
         match tag {
             Some(tag) => Self {
                 text: format!("{} {}", printable(tag), self.text),
@@ -65,36 +58,13 @@ impl Display for Line {
     }
 }
 
-/// The lines of a file. After the last one, there can be more later.
-pub struct LogReader {
-    lines: Lines<BufReader<File>>,
-    /// Of the line before, for one that is damaged
-    time: SystemTime,
-}
-
-impl LogReader {
-    pub fn open(path: &Path) -> io::Result<Self> {
-        Ok(Self {
-            lines: Lines::new(BufReader::new(File::open(path)?), MAX_LINE),
-            time: SystemTime::UNIX_EPOCH,
-        })
-    }
-}
-
-impl Iterator for LogReader {
-    type Item = Line;
-
-    fn next(&mut self) -> Option<Line> {
-        // An error is like the end, because nothing more can be shown.
-        let line = self.lines.read().ok()??;
-        let text = String::from_utf8_lossy(&line);
-        self.time = time_of(&text).unwrap_or(self.time);
-        Some(Line::new(self.time, &text))
-    }
-}
-
 /// Lines in the order in which somebody has written them
 pub type Source<'a> = Box<dyn Iterator<Item = Line> + 'a>;
+
+/// Each line gets this in front of it, if there is something.
+pub fn tagged<'a>(lines: impl Iterator<Item = Line> + 'a, tag: Option<&'a str>) -> Source<'a> {
+    Box::new(lines.map(move |line| line.tagged(tag)))
+}
 
 /// All lines of these sources, the oldest one first. Those of one source keep their order.
 pub fn merge(sources: Vec<Source<'_>>) -> impl Iterator<Item = Line> {
@@ -122,7 +92,7 @@ pub fn last(lines: impl Iterator<Item = Line>, count: usize) -> VecDeque<Line> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs::OpenOptions, io::Write, time::Duration};
+    use std::time::Duration;
 
     fn line(second: u64, text: &str) -> Line {
         Line::new(SystemTime::UNIX_EPOCH + Duration::from_secs(second), text)
@@ -151,27 +121,5 @@ mod tests {
     fn a_line_can_say_where_it_comes_from() {
         assert_eq!(line(1, "a").tagged(Some("b\n")).to_string(), "b\\n a");
         assert_eq!(line(1, "a").tagged(None), line(1, "a"));
-    }
-
-    #[test]
-    fn a_file_can_grow() {
-        let folder = tempfile::tempdir().unwrap();
-        let path = folder.path().join("log");
-        std::fs::write(
-            &path,
-            b"1970-01-01T00:00:07.000Z INFO one\nx\x1b[2J\xff\nha",
-        )
-        .unwrap();
-        let mut log = LogReader::open(&path).unwrap();
-        let first: Vec<_> = log.by_ref().collect();
-        let seven = SystemTime::UNIX_EPOCH + Duration::from_secs(7);
-        assert!(first.iter().all(|line| line.time == seven));
-        assert_eq!(
-            texts(first),
-            ["1970-01-01T00:00:07.000Z INFO one", "x\\u{1b}[2J\u{fffd}"]
-        );
-        let mut file = OpenOptions::new().append(true).open(&path).unwrap();
-        file.write_all(b"lf\nmore\n").unwrap();
-        assert_eq!(texts(log), ["half", "more"]);
     }
 }
