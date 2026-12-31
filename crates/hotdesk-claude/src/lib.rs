@@ -579,8 +579,9 @@ impl Section {
             Content::TooLarge => {
                 self.has_unknown_settings = true;
                 self.warnings.push(format!(
-                    "your settings in {} are too large, so {NOT_ADAPTED}",
-                    path.display()
+                    "your settings in {} are too large, so {}",
+                    path.display(),
+                    without_changes(host, &path)
                 ));
                 return Ok(None);
             }
@@ -592,7 +593,12 @@ impl Section {
                     _ if !path.exists() => return Ok(None),
                     _ => {
                         self.has_unknown_settings = true;
-                        self.warnings.push(linked_settings(host, &path));
+                        self.warnings.push(format!(
+                            "your settings in {} are a link to another folder, so {}. A file, or a link into the \
+                             Nix store, works",
+                            path.display(),
+                            without_changes(host, &path)
+                        ));
                         return Ok(None);
                     }
                 }
@@ -721,18 +727,14 @@ fn scripts(state: &Path) -> Vec<String> {
 const NOT_ADAPTED: &str =
     "hotdesk cannot adapt them to the VM. Hooks may fail, and rules for files in ~/ do not apply";
 
-/// Rules for permissions could be among the settings, so the user has to know.
-fn linked_settings(host: &Host, path: &Path) -> String {
-    let effect = if host.sees(path) {
+/// What it means that hotdesk has not read the settings. Rules for permissions could be among them, so the user has to
+/// know. Another state only gets what hotdesk has read.
+fn without_changes(host: &Host, path: &Path) -> &'static str {
+    if host.kept == Kept::WithUser && host.sees(path) {
         NOT_ADAPTED
     } else {
         "Claude runs without them, and without the limits in them"
-    };
-    format!(
-        "your settings in {} are a link to another folder, so {effect}. A file, or a link into the \
-         Nix store, works",
-        path.display()
-    )
+    }
 }
 
 #[cfg(test)]
@@ -1022,11 +1024,30 @@ mod tests {
     }
 
     #[test]
-    fn settings_that_are_too_large_are_noticed() {
+    fn settings_that_were_not_read_are_noticed() {
         let fixture = Fixture::new();
+        let settings = fixture.home.join(".claude/settings.json");
+        let state = fixture.home.join("states/a");
+        let check = |problem: &str| {
+            for (kept, effect) in [
+                (Kept::WithUser, "Hooks may fail"),
+                // These only get what hotdesk has read.
+                (Kept::ForVms(&state), "Claude runs without them"),
+                (Kept::Lost, "Claude runs without them"),
+            ] {
+                let section = fixture.section_kept(kept, None);
+                assert!(section.has_warning(problem), "{:?}", section.warnings);
+                assert!(section.has_warning(effect), "{:?}", section.warnings);
+            }
+        };
         let size = usize::try_from(MAX_SETTINGS).unwrap();
-        fixture.write(".claude/settings.json", &" ".repeat(size + 1));
-        assert!(fixture.section(false).has_warning("are too large"));
+        fs::write(&settings, " ".repeat(size + 1)).unwrap();
+        check("are too large");
+        fs::remove_file(&settings).unwrap();
+        // The VM sees this file.
+        fixture.write("project/settings.json", "{}");
+        symlink(fixture.home.join("project/settings.json"), &settings).unwrap();
+        check("are a link to another folder");
     }
 
     #[test]
