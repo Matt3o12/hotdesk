@@ -125,7 +125,7 @@ fn show_files(sessions: &[Contact], folder: &Path, all: bool) -> Result<()> {
                 name,
                 "ended".to_owned(),
                 project.unwrap_or_else(nothing),
-                in_list(&start),
+                start,
                 file_path,
             ],
             Kind::Background => [
@@ -147,14 +147,6 @@ fn show_files(sessions: &[Contact], folder: &Path, all: bool) -> Result<()> {
     }
     stdout().write_all(table(&rows, 0..0).as_bytes())?;
     Ok(())
-}
-
-/// The start in the name of a file has no colons.
-fn in_list(start: &str) -> String {
-    match start.split_once('T') {
-        Some((day, time)) => format!("{day}T{}Z", time.replace('-', ":")),
-        None => start.to_owned(),
-    }
 }
 
 /// What the user wants to see
@@ -575,13 +567,6 @@ fn follow(shown: &Shown, view: &LogView, way: Option<&Way>, cache: &Path) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_start_is_shown_as_a_time() {
-        assert_eq!(in_list("2026-12-30T14-05-12"), "2026-12-30T14:05:12Z");
-        // Somebody else has named the file.
-        assert_eq!(in_list("0"), "0");
-    }
 
     #[test]
     fn a_closed_output_is_no_error() {

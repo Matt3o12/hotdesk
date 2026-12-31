@@ -50,7 +50,7 @@ pub struct LogFile {
 pub enum Kind {
     Session {
         name: String,
-        /// As in the name of the file. Later ones are larger.
+        /// As in `2026-12-30T14:05:12Z`, if nobody else has named the file
         start: String,
         /// Made visible, see [`LogFile::is_of`]. Missing if the first line does not say it.
         project: Option<String>,
@@ -130,8 +130,7 @@ pub fn create(folder: &Path, name: &str, project: &Path) -> Result<(PathBuf, Fil
     let (path, mut file) = loop {
         // Another session has the name of this second.
         let start = now + Duration::from_secs(attempt.into());
-        let start = format_rfc3339_seconds(start).to_string();
-        let start = start.trim_end_matches('Z').replace(':', "-");
+        let start = in_name(&format_rfc3339_seconds(start).to_string());
         let path = folder.join(format!("{start}-{name}{END}"));
         match options().create_new(true).open(&path) {
             Err(error) if error.kind() == ErrorKind::AlreadyExists && attempt < ATTEMPTS => {
@@ -148,6 +147,18 @@ pub fn create(folder: &Path, name: &str, project: &Path) -> Result<(PathBuf, Fil
     let text = format!("{}{}", PROJECT.trim_start(), visible(project));
     file.write_all(line("INFO", &text).as_bytes())?;
     Ok((path, file))
+}
+
+fn in_name(time: &str) -> String {
+    time.trim_end_matches('Z').replace(':', "-")
+}
+
+/// The other way round
+fn from_name(start: &str) -> String {
+    match start.split_once('T') {
+        Some((day, time)) => format!("{day}T{}Z", time.replace('-', ":")),
+        None => start.to_owned(),
+    }
 }
 
 /// Gives the file of a session another name for that. Whoever has opened it can go on. Returns the path that it has now,
@@ -192,7 +203,7 @@ fn kind(path: &Path) -> Option<Kind> {
         .starts_with(|c: char| c.is_ascii_digit())
         .then(|| Kind::Session {
             name: name.to_owned(),
-            start: start.to_owned(),
+            start: from_name(start),
             project: project(path),
         })
 }
@@ -271,6 +282,15 @@ mod tests {
         assert_eq!(background.kind, Kind::Background);
         assert!(!background.is_of(project));
         assert_eq!(list(&folder.join("missing")).unwrap(), []);
+    }
+
+    #[test]
+    fn the_start_of_a_session_is_a_time() {
+        let time = "2026-12-30T14:05:12Z";
+        assert_eq!(in_name(time), "2026-12-30T14-05-12");
+        assert_eq!(from_name(&in_name(time)), time);
+        // Somebody else has named the file.
+        assert_eq!(from_name("0"), "0");
     }
 
     #[test]
