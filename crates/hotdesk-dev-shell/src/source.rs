@@ -449,7 +449,7 @@ fn is_inside(path: &Path) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use std::{
         fs::{self, Permissions},
@@ -458,6 +458,12 @@ mod tests {
         thread,
     };
     use tempfile::TempDir;
+
+    /// Never stops, and says nothing.
+    pub const COPYING: Copying = Copying {
+        stopped: &|| false,
+        large: &|_| {},
+    };
 
     struct Fixture {
         _folder: TempDir,
@@ -500,13 +506,7 @@ mod tests {
     }
 
     fn copy(source: &Source, target: &Path) -> Result<usize> {
-        source.copy_to(
-            target,
-            &Copying {
-                stopped: &|| false,
-                large: &|_| {},
-            },
-        )
+        source.copy_to(target, &COPYING)
     }
 
     fn files_in(folder: &Path) -> Vec<String> {
