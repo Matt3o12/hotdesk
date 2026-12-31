@@ -10,7 +10,7 @@ use std::{
     os::unix::net::{UnixListener, UnixStream},
     path::{Path, PathBuf},
     sync::{
-        Arc, Weak,
+        Arc, Mutex, MutexGuard, PoisonError, Weak,
         atomic::{AtomicUsize, Ordering},
         mpsc::channel,
     },
@@ -28,6 +28,9 @@ use hotdesk_wake::Wakeable;
 const MAX_WAITING: usize = 128 << 20;
 
 const STACK: usize = 256 << 10;
+
+/// How much is read or written at once
+const BLOCK: usize = 64 << 10;
 
 /// Open files that one client needs
 pub const FILES_PER_CLIENT: usize = 2;
@@ -94,10 +97,35 @@ fn connect(server: &Path, greeting: Option<&str>) -> Result<UnixStream> {
     Ok(vm)
 }
 
+/// What the VM has sent and nobody has started to write yet. It is in one piece, because the VM decides how much arrives at
+/// once: if each byte was a block of its own, it would need more than 40 times its size.
+#[derive(Default)]
+struct Rest(Mutex<Vec<u8>>);
+
+impl Rest {
+    /// Returns whether it was empty before.
+    fn add(&self, data: &[u8]) -> bool {
+        let mut rest = self.lock();
+        let was_empty = rest.is_empty();
+        rest.extend_from_slice(data);
+        was_empty
+    }
+
+    fn take(&self) -> Vec<u8> {
+        std::mem::take(&mut *self.lock())
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Vec<u8>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 /// Returns when both connections are closed. Each direction goes on by itself, however slow the other one is.
 fn pass_on(client: &UnixStream, vm: &UnixStream, max: usize) -> io::Result<()> {
     let waiting = AtomicUsize::new(0);
-    let (sender, blocks) = channel::<Vec<u8>>();
+    let rest = Rest::default();
+    // Says that there is a rest again, and ends after the last one.
+    let (sender, filled) = channel::<()>();
     // Ends whatever still waits for one of them.
     let close = || {
         let _ = client.shutdown(Shutdown::Both);
@@ -111,11 +139,13 @@ fn pass_on(client: &UnixStream, vm: &UnixStream, max: usize) -> io::Result<()> {
             let _ = vm.shutdown(Shutdown::Both);
         });
         let to_client = builder().spawn_scoped(scope, || {
-            for block in blocks {
-                if (&*client).write_all(&block).is_err() {
-                    break;
+            'all: for () in filled {
+                for block in rest.take().chunks(BLOCK) {
+                    if (&*client).write_all(block).is_err() {
+                        break 'all;
+                    }
+                    waiting.fetch_sub(block.len(), Ordering::Relaxed);
                 }
-                waiting.fetch_sub(block.len(), Ordering::Relaxed);
             }
             close();
         });
@@ -123,7 +153,7 @@ fn pass_on(client: &UnixStream, vm: &UnixStream, max: usize) -> io::Result<()> {
             close();
             return Err(error);
         }
-        let mut buffer = vec![0; 64 << 10];
+        let mut buffer = vec![0; BLOCK];
         loop {
             let length = match Wakeable(vm).read(&mut buffer) {
                 Err(error) if error.kind() == ErrorKind::Interrupted => continue,
@@ -134,8 +164,8 @@ fn pass_on(client: &UnixStream, vm: &UnixStream, max: usize) -> io::Result<()> {
                 close();
                 break;
             }
-            let block = buffer.iter().take(length).copied().collect();
-            if sender.send(block).is_err() {
+            let was_empty = rest.add(buffer.get(..length).unwrap_or_default());
+            if was_empty && sender.send(()).is_err() {
                 break;
             }
         }
@@ -177,6 +207,18 @@ mod tests {
         client.read_to_end(&mut received).unwrap();
         assert_eq!(received.len(), data.len());
         assert_eq!(received, data);
+    }
+
+    #[test]
+    fn single_bytes_need_no_more_memory_than_others() {
+        let rest = Rest::default();
+        for n in 0..100_000_u32 {
+            assert_eq!(rest.add(&[1]), n == 0);
+        }
+        let all = rest.take();
+        assert_eq!(all, vec![1; 100_000]);
+        assert!(all.capacity() < 3 * all.len(), "{}", all.capacity());
+        assert!(rest.add(&[1]));
     }
 
     #[test]
