@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 from harness.cases import LOGIN, TRUST_QUESTION, ClaudeTest
-from harness.hotdesk import TIMEOUT, quoted, run, runs, start, wait_until
+from harness.hotdesk import TIMEOUT, quoted, run, runs, start
 from harness.places import CACHE
 from harness.terminal import Terminal
 
@@ -689,15 +689,10 @@ class Accounts(ClaudeTest):
         settings = {"hooks": {"SessionStart": [{"hooks": [hook]}]}}
         (state / "settings.json").write_text(json.dumps(settings))
         env = self.environment(HOTDESK_CONFIG=self.config)
-        process = start("work", "-p", "hi", cwd=self.project, env=env)
-        seen = state / "seen"
-        wait_until(lambda: seen.exists() and "KEPT" in seen.read_text(), "no hook")
-        process.terminate()
-        process.communicate(timeout=TIMEOUT)
-        lines = seen.read_text().splitlines()
+        seen = self.seen_by_a_hook(state / "seen", "work", env=env, text="KEPT")
         for line in (f"CLAUDE_CONFIG_DIR={state}", *expected.splitlines()):
-            self.assertIn(line, lines)
-        self.assertNotIn("sk-the-secret", seen.read_text())
+            self.assertIn(line, seen.splitlines())
+        self.assertNotIn("sk-the-secret", seen)
         # The other account stays as it is.
         self.assertEqual(
             sorted(os.listdir(self.state)), [".credentials.json"], messages
@@ -768,14 +763,11 @@ class Accounts(ClaudeTest):
         settings = {"hooks": {"SessionStart": [{"hooks": [hook]}]}}
         (self.state / "settings.json").write_text(json.dumps(settings))
         env = self.environment(HOTDESK_CONFIG=self.config, **host)
-        process = start("own", "-p", "hi", cwd=self.project, env=env)
-        seen = self.state / "seen"
-        wait_until(lambda: seen.exists() and "ANTHROPIC" in seen.read_text(), "no hook")
-        process.terminate()
-        process.communicate(timeout=TIMEOUT)
-        self.assertIn(general, seen.read_text())
+        file = self.state / "seen"
+        seen = self.seen_by_a_hook(file, "own", env=env, text="ANTHROPIC")
+        self.assertIn(general, seen)
         for value in "exported", "sk-the-secret", "http://hotdesk", "1234":
-            self.assertNotIn(value, seen.read_text())
+            self.assertNotIn(value, seen)
 
         for profile, folder, variables in (
             ("claude", other, "passed on"),

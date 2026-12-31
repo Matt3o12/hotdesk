@@ -293,6 +293,20 @@ class ClaudeTest(ProjectTest):
         self.assertEqual((result.returncode, result.stderr.decode()), (0, stderr))
         return [json.loads(line) for line in result.stdout.splitlines()]
 
+    def seen_by_a_hook(self, file, *command, env, text=""):
+        """Starts Claude until its hook has written something with this text to the file, and returns that. Claude itself
+        would wait for its servers."""
+        process = start(*command, "-p", "hi", cwd=self.project, env=env)
+
+        def has_run():
+            seen = file.read_text() if file.exists() else ""
+            return seen and text in seen
+
+        wait_until(has_run, "no hook")
+        process.terminate()
+        process.communicate(timeout=TIMEOUT)
+        return file.read_text()
+
     def result(self, requests):
         """What the command that Claude has run said."""
         (block,) = [

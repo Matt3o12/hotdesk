@@ -1,6 +1,5 @@
 """What hotdesk asks while a program uses the terminal, for example before it pastes a file."""
 
-import json
 import os
 import re
 import shlex
@@ -11,7 +10,7 @@ import subprocess
 import time
 from contextlib import suppress
 
-from harness.cases import LOGIN, manual
+from harness.cases import manual
 from harness.hotdesk import TIMEOUT, environment, quoted, run, wait_until
 from harness.places import ROOT
 from harness.system import free_ports, only_on_macos
@@ -446,21 +445,11 @@ class Dialogs(PastingTest):
 
     def test_claude(self):
         """In both of its modes, and in the one for shell commands"""
-        start = """
-            perl -e "$1" 8080 /tmp/requests & until [ -e /tmp/requests ]; do sleep 0.01; done
-            jq -n --arg p "$PWD" '{hasCompletedOnboarding: true,
-                projects: {($p): {hasTrustDialogAccepted: true}}}' > ~/.claude.json
-            printf %s "$2" > ~/.claude/.credentials.json
-            export ANTHROPIC_BASE_URL=http://127.0.0.1:8080 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
-            claude; echo DONE
-        """
         for number in "0", "1":
             with self.subTest(full_screen=number):
-                command = f"mkdir -p ~/.claude; export CLAUDE_CODE_NO_FLICKER={number}\n{start}"
-                arguments = (self.API.read_text(), json.dumps(LOGIN))
+                mode = f"export CLAUDE_CODE_NO_FLICKER={number}"
                 self.ask_in_claude(
-                    self.terminal("shell", "-c", command, "sh", *arguments),
-                    is_full_screen=number == "1",
+                    self.claude(before=mode), is_full_screen=number == "1"
                 )
 
     def ask_in_claude(self, terminal, is_full_screen):

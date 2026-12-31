@@ -32,6 +32,17 @@ class PastingTest(ClaudeTest):
         sleep "$1"; wl-paste; ls /tmp/.hotdesk-clipboard | wc -l; echo DONE
     """
 
+    # Starts Claude with a login and without its first questions.
+    CLAUDE = """
+        mkdir -p ~/.claude
+        perl -e "$1" 8080 /tmp/requests & until [ -e /tmp/requests ]; do sleep 0.01; done
+        jq -n --arg p "$PWD" '{hasCompletedOnboarding: true,
+            projects: {($p): {hasTrustDialogAccepted: true}}}' > ~/.claude.json
+        printf %s "$2" > ~/.claude/.credentials.json
+        export ANTHROPIC_BASE_URL=http://127.0.0.1:8080 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+        claude
+    """
+
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
@@ -113,6 +124,12 @@ class PastingTest(ClaudeTest):
         # The prompt contains the long path of the project.
         options = {"rows": 40, "columns": 300, "cwd": self.project} | options
         return self.enterContext(Terminal(*arguments, **options, **env))
+
+    def claude(self, before="", after=""):
+        """Claude in a terminal, with commands for the shell around it"""
+        script = f"{before}\n{self.CLAUDE}\n{after}"
+        arguments = (self.API.read_text(), json.dumps(LOGIN))
+        return self.terminal("shell", "-c", script, "sh", *arguments)
 
     def fetch(self, key, seconds=0):
         """What a program gets that asks for an image after this key."""
@@ -457,21 +474,13 @@ class Pasting(PastingTest):
     def test_claude(self):
         """Claude attaches an image, and sees the path of another file."""
         self.write(".credentials.json", LOGIN)
-        start = """
-            perl -e "$1" 8080 /tmp/requests & until [ -e /tmp/requests ]; do sleep 0.01; done
-            jq -n --arg p "$PWD" '{hasCompletedOnboarding: true,
-                projects: {($p): {hasTrustDialogAccepted: true}}}' > ~/.claude.json
-            printf %s "$2" > ~/.claude/.credentials.json
-            ANTHROPIC_BASE_URL=http://127.0.0.1:8080 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 claude
+        look = """
             clear; cat /tmp/requests/message-* | grep -o "\\"media_type\\":\\"image/[a-z]*\\"\\|/tmp/pasted/[^ \\\\]*pdf" | sort -u
             echo DONE
         """
         pdf = self.project / "report.pdf"
         pdf.write_bytes(b"%PDF-1.4")
-        terminal = self.terminal(
-            *("shell", "-c", "mkdir -p ~/.claude\n" + start, "sh"),
-            *(self.API.read_text(), json.dumps(LOGIN)),
-        )
+        terminal = self.claude(after=look)
         terminal.expect("❯")
         time.sleep(1)
         # At the start of the prompt, a slash could also begin a command.

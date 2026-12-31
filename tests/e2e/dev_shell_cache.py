@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 from harness.cases import DevShellTest, WithUpdates, manual
-from harness.hotdesk import TIMEOUT, run, start, stop_started
+from harness.hotdesk import IMAGE, TIMEOUT, run, start, stop_started
 from harness.places import ROOT
 from harness.vendors import FileServer
 
@@ -146,17 +146,19 @@ class DevShellCache(WithUpdates, DevShellTest):
         self.assertIn(self.PREPARING, errors)
         self.assertEqual(self.use("tool", **manual), ("version 2\n", False))
 
+    def copy_of_the_image(self):
+        image = self.folder("image")
+        for name in "root.img", "cmdline":
+            shutil.copyfile(Path(IMAGE) / name, image / name)
+        return image
+
     def serve(self, folder):
         """Serves a folder on the host. Returns the server, its address, and an image in which Nix can reach it.
 
         The VM that prepares a shell gets nothing from its user, so only the image can tell it to use the proxy without
         encryption. The host takes this address for itself, and no program in the VM leaves the proxy out for it.
         """
-        image = self.root / "image"
-        image.mkdir()
-        original = Path(os.environ["HOTDESK_E2E_IMAGE"])
-        for name in "root.img", "cmdline":
-            shutil.copyfile(original / name, image / name)
+        image = self.copy_of_the_image()
 
         def change(command):
             subprocess.run(
@@ -264,11 +266,7 @@ class DevShellCache(WithUpdates, DevShellTest):
     @manual("a change of what a dev shell needs from the image")
     def test_a_new_image_can_use_it(self):
         self.assertEqual(self.use("tool"), ("version 1\n", True))
-        original = Path(os.environ["HOTDESK_E2E_IMAGE"])
-        image = self.root / "image"
-        image.mkdir()
-        for name in "root.img", "cmdline":
-            shutil.copyfile(original / name, image / name)
+        image = self.copy_of_the_image()
         result = run(
             *("shell", "-c", "tool"),
             cwd=self.project,

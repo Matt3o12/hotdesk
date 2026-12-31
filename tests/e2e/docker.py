@@ -7,7 +7,7 @@ import time
 import unittest
 
 from harness.cases import CacheTest, DevShellTest, in_bytes, manual
-from harness.hotdesk import TIMEOUT, environment, run, start, wait_until
+from harness.hotdesk import TIMEOUT, environment, run, start
 from harness.places import CACHE
 from harness.system import IS_MAC, IS_X86_64, has_rosetta
 from harness.vendors import FileServer
@@ -481,13 +481,6 @@ class DockerInDevShell(DevShellTest):
 
         hook = {"type": "command", "command": f"{info} > started 2>&1; :"}
         self.write("settings.json", {"hooks": {"SessionStart": [{"hooks": [hook]}]}})
-        process = start(
-            *("--docker", "claude", "-p", "hi"),
-            cwd=self.project,
-            env=self.environment(),
-        )
-        result = self.project / "started"
-        wait_until(lambda: result.exists() and result.read_text(), "no hook")
-        process.terminate()
-        process.communicate(timeout=TIMEOUT)
-        self.assertEqual(result.read_text(), "/var/lib/docker\n")
+        file = self.project / "started"
+        seen = self.seen_by_a_hook(file, "--docker", "claude", env=self.environment())
+        self.assertEqual(seen, "/var/lib/docker\n")

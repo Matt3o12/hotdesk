@@ -625,12 +625,9 @@ class DevShells(DevShellTest):
                 }
             },
         )
-        process = start("claude", "-p", "hi", cwd=self.project, env=self.environment())
-        result = self.project / "started"
-        wait_until(lambda: result.exists() and result.read_text(), "no hook")
-        process.terminate()
-        process.communicate(timeout=TIMEOUT)
-        self.assertEqual(result.read_text(), "version 1\n")
+        file = self.project / "started"
+        seen = self.seen_by_a_hook(file, "claude", env=self.environment())
+        self.assertEqual(seen, "version 1\n")
 
 
 class ConfiguredDevShell(DevShellTest):
