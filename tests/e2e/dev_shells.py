@@ -27,8 +27,24 @@ from harness.terminal import Terminal
 
 
 class DevShells(DevShellTest):
+    def build_waits_for(self, server):
+        """The build goes on when this server of the host has answered."""
+        port = server.getsockname()[1]
+        (self.project / "build.sh").write_text(f"""
+            curl -sS --proxytunnel --proxy http://127.0.0.1:1080 http://localhost:{port}/
+            {self.BUILD}
+        """)
+
+    @staticmethod
+    def answer(server):
+        connection, _ = server.accept()
+        with connection:
+            connection.recv(1000)
+            connection.sendall(b"HTTP/1.0 200 OK\r\n\r\n")
+
     def test_the_vm_that_prepares_a_shell_is_no_session(self):
-        (self.project / "build.sh").write_text(f"sleep 5\n{self.BUILD}")
+        server = self.enterContext(socket.create_server(("127.0.0.1", 0)))
+        self.build_waits_for(server)
         env = self.environment()
         process = start(
             *("shell", "-c", "echo ready; read -r _"), cwd=self.project, env=env
@@ -40,6 +56,8 @@ class DevShells(DevShellTest):
         self.assertEqual((result.returncode, result.stdout), (0, b""))
         found = run("doctor", cwd=self.project, env=env).stdout.decode()
         self.assertNotIn("sessions  ", found)
+        server.settimeout(TIMEOUT)
+        self.answer(server)
         process.expect("ready")
         self.assertIn(b"project  ", run("list", env=env).stdout)
         process.communicate(b"\n", timeout=TIMEOUT)
@@ -50,11 +68,8 @@ class DevShells(DevShellTest):
 
         def answer(server):
             with suppress(OSError):
-                connection, _ = server.accept()
-                with connection:
-                    connection.recv(1000)
-                    connection.sendall(b"HTTP/1.0 200 OK\r\n\r\n")
-                    reached.set()
+                self.answer(server)
+                reached.set()
 
         # Much more than a connection to the VM takes that nobody reads
         text = 'builtins.concatStringsSep "\\n" (builtins.genList toString 60000)'
@@ -65,11 +80,7 @@ class DevShells(DevShellTest):
         self.assertNotEqual(flake, self.FLAKE)
         (self.project / "flake.nix").write_text(flake)
         with socket.create_server(("127.0.0.1", 0)) as server:
-            port = server.getsockname()[1]
-            (self.project / "build.sh").write_text(f"""
-                curl -sS --proxytunnel --proxy http://127.0.0.1:1080 http://localhost:{port}/
-                {self.BUILD}
-            """)
+            self.build_waits_for(server)
             env = self.environment()
             with Terminal("shell", "-c", "tool", cwd=self.project, **env) as terminal:
                 threading.Thread(target=answer, args=(server,), daemon=True).start()
