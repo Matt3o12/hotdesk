@@ -146,6 +146,9 @@ Note that a folder on a disconnected external drive looks missing to hotdesk. Re
 confirming, or reconnect the drive first. If you delete too much, nothing is lost for good, but hotdesk has to
 prepare, download, or ask again, which can take hours.
 
+A session can give the folder with its project's Nix builds a date in the future, so that `cleanup` never finds them
+unused; their [size limit](nix.md#size) still applies, and `hotdesk storage delete` still removes them.
+
 ## Automatic cleanup
 
 | Data                                                                                    | Deleted automatically                                                                                      |
