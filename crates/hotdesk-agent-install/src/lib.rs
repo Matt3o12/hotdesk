@@ -17,11 +17,10 @@ use hotdesk_download::Progress;
 use hotdesk_release::{Channel, Releases, Version, Wanted};
 use tracing::{debug, info};
 
-#[derive(Debug, Clone)]
-pub struct Installer<V> {
+pub struct Installer {
     /// The folder for the agents of all sources
     pub agents: PathBuf,
-    pub vendor: V,
+    pub vendor: Box<dyn Releases>,
     pub mke2fs: PathBuf,
 }
 
@@ -43,7 +42,7 @@ pub struct Listener<'a> {
     pub progress: Progress<'a>,
 }
 
-impl<V: Releases> Installer<V> {
+impl Installer {
     /// The disk with what the user wants, if it is there. For a channel, this can be an older version.
     pub fn find(&self, wanted: &Wanted) -> Result<Option<PathBuf>> {
         match self.known(wanted) {
@@ -197,10 +196,10 @@ impl<V: Releases> Installer<V> {
 
 /// What the program in the background has to do. `vendor` finds the vendor by the name of its source, and gets the rest
 /// of the arguments. Nothing if these are not the arguments that hotdesk gives to the program.
-pub fn from_arguments<V: Releases>(
+pub fn from_arguments(
     arguments: Vec<OsString>,
-    vendor: impl FnOnce(&str, Vec<OsString>) -> Option<V>,
-) -> Option<(Installer<V>, Channel)> {
+    vendor: impl FnOnce(&str, Vec<OsString>) -> Option<Box<dyn Releases>>,
+) -> Option<(Installer, Channel)> {
     let mut arguments = arguments.into_iter();
     let source = arguments.next()?;
     let channel = Channel::parse(arguments.next()?.to_str()?)?;
@@ -223,13 +222,13 @@ fn reason(wanted: &Wanted) -> Reason {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{cell::Cell, fs};
+    use std::{cell::Cell, fs, rc::Rc};
 
     use anyhow::ensure;
     use tempfile::TempDir;
 
     /// Stands in for the vendor. All exact versions exist.
-    struct Fake {
+    struct Site {
         latest: Cell<Result<&'static str, &'static str>>,
         is_offline: Cell<bool>,
         requests: Cell<usize>,
@@ -238,13 +237,15 @@ mod tests {
         was_due: Cell<bool>,
     }
 
-    impl Fake {
+    impl Site {
         fn answer(&self) -> Result<()> {
             self.requests.set(self.requests.get() + 1);
             ensure!(!self.is_offline.get(), "no internet");
             Ok(())
         }
     }
+
+    struct Fake(Rc<Site>);
 
     impl Releases for Fake {
         fn source(&self) -> &'static str {
@@ -256,10 +257,11 @@ mod tests {
         }
 
         fn newest(&self, _: Channel, _: &dyn Fn() -> bool) -> Result<Version> {
-            let memory = Memory::new(&self.agents, "claude-latest");
-            self.was_due.set(memory.read().is_due());
-            self.answer()?;
-            let version = self.latest.get().map_err(anyhow::Error::msg)?;
+            let site = &self.0;
+            let memory = Memory::new(&site.agents, "claude-latest");
+            site.was_due.set(memory.read().is_due());
+            site.answer()?;
+            let version = site.latest.get().map_err(anyhow::Error::msg)?;
             Ok(Version::parse(version).unwrap())
         }
 
@@ -271,7 +273,7 @@ mod tests {
             started: &dyn Fn(Option<u64>),
             _: Progress,
         ) -> Result<()> {
-            self.answer()?;
+            self.0.answer()?;
             started(Some(7));
             Ok(fs::write(target, version.as_str())?)
         }
@@ -279,26 +281,29 @@ mod tests {
 
     struct Setup {
         _folder: TempDir,
-        installer: Installer<Fake>,
+        site: Rc<Site>,
+        installer: Installer,
     }
 
     impl Setup {
         fn new() -> Self {
             let folder = tempfile::tempdir().unwrap();
             let agents = folder.path().join("agents");
-            let installer = Installer {
+            let site = Rc::new(Site {
                 agents: agents.clone(),
+                was_due: Cell::new(false),
+                latest: Cell::new(Ok("1.0.0")),
+                is_offline: Cell::new(false),
+                requests: Cell::new(0),
+            });
+            let installer = Installer {
+                agents,
                 mke2fs: "/missing/mke2fs".into(),
-                vendor: Fake {
-                    agents,
-                    was_due: Cell::new(false),
-                    latest: Cell::new(Ok("1.0.0")),
-                    is_offline: Cell::new(false),
-                    requests: Cell::new(0),
-                },
+                vendor: Box::new(Fake(site.clone())),
             };
             Self {
                 _folder: folder,
+                site,
                 installer,
             }
         }
@@ -321,15 +326,15 @@ mod tests {
 
         /// How often the vendor was asked for something since the last time
         fn requests(&self) -> usize {
-            self.installer.vendor.requests.take()
+            self.site.requests.take()
         }
 
         fn publish(&self, latest: Result<&'static str, &'static str>) {
-            self.installer.vendor.latest.set(latest);
+            self.site.latest.set(latest);
         }
 
         fn go_offline(&self, is_offline: bool) {
-            self.installer.vendor.is_offline.set(is_offline);
+            self.site.is_offline.set(is_offline);
         }
     }
 
@@ -394,7 +399,7 @@ mod tests {
         make_due(&installer.agents);
         installer.update(Channel::Latest).unwrap();
         // Even if this one had never come to an end
-        assert!(!installer.vendor.was_due.get());
+        assert!(!setup.site.was_due.get());
         let second = installer.find(&latest).unwrap().unwrap();
         assert_ne!(second, first);
         // Sessions with the exact version still have it.
@@ -447,7 +452,7 @@ mod tests {
             &["claude", "1.0.0", "a", "b"],
         ] {
             let wrong = wrong.iter().map(Into::into).collect();
-            assert!(from_arguments(wrong, |_, _| None::<Fake>).is_none());
+            assert!(from_arguments(wrong, |_, _| None).is_none());
         }
     }
 

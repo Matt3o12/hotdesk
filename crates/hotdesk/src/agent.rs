@@ -15,7 +15,7 @@ use hotdesk_download::Progress;
 use hotdesk_editor::Shortcut;
 use hotdesk_extensions::{docker, nix};
 use hotdesk_notice::notice;
-use hotdesk_release::{Releases, Wanted};
+use hotdesk_release::Wanted;
 use hotdesk_rules::{Plan, Rule};
 use hotdesk_session::{Programs, Signals};
 use tracing::warn;
@@ -184,7 +184,7 @@ fn wanted(configuration: &Configuration) -> Option<Result<Wanted>> {
     }
 }
 
-pub fn installer(agent: BuiltIn, settings: &Settings) -> Installer<Box<dyn Releases>> {
+pub fn installer(agent: BuiltIn, settings: &Settings) -> Installer {
     Installer {
         agents: all(&settings.cache),
         vendor: match agent {

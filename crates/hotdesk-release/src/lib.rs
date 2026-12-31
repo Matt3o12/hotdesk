@@ -33,28 +33,3 @@ pub trait Releases {
     /// Everything that another process needs to find the same place
     fn arguments(&self) -> Vec<OsString>;
 }
-
-impl<R: Releases + ?Sized> Releases for Box<R> {
-    fn source(&self) -> &'static str {
-        (**self).source()
-    }
-
-    fn newest(&self, channel: Channel, stopped: &dyn Fn() -> bool) -> Result<Version> {
-        (**self).newest(channel, stopped)
-    }
-
-    fn create_disk(
-        &self,
-        version: &Version,
-        target: &Path,
-        mke2fs: &Path,
-        started: &dyn Fn(Option<u64>),
-        progress: Progress,
-    ) -> Result<()> {
-        (**self).create_disk(version, target, mke2fs, started, progress)
-    }
-
-    fn arguments(&self) -> Vec<OsString> {
-        (**self).arguments()
-    }
-}
