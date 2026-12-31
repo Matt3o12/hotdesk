@@ -100,11 +100,12 @@ struct State {
 
 impl State {
     /// Puts the terminal in order once the program does not use it any more.
-    fn leave(&mut self, terminal: &Terminal, ended_by_itself: bool) {
+    fn leave(&mut self, terminal: &Terminal, end: &Result<u8, End>, signals: &Signals) {
         if self.has_left {
             return;
         }
         self.has_left = true;
+        let ended_by_itself = end.is_ok() && signals.stop().is_none();
         if self.connected && !ended_by_itself {
             terminal.reset();
         } else {
@@ -119,8 +120,7 @@ pub fn run(setup: &Setup, session: &UserSession, signals: &Signals) -> Result<Ou
     let mut state = State::default();
     let result = run_in_vm(setup, session, signals, &terminal, &mut state);
     let is_disk_gone = matches!(&result, Err(End::Failed(error)) if error.is::<DiskGone>());
-    let ended_by_itself = result.is_ok() && signals.stop().is_none();
-    state.leave(&terminal, ended_by_itself);
+    state.leave(&terminal, &result, signals);
     // Then there is another start.
     let is_repeated = is_disk_gone && signals.stop().is_none();
     if !is_repeated {
@@ -212,8 +212,7 @@ fn run_in_vm(
     }
 
     // From now on, there can be messages, and Ctrl-C belongs to hotdesk.
-    let ended_by_itself = end.is_ok() && signals.stop().is_none();
-    state.leave(terminal, ended_by_itself);
+    state.leave(terminal, &end, signals);
     lost.iter().for_each(Lost::tell);
     let left = Left {
         plan: session.plan,
