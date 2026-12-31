@@ -1,7 +1,7 @@
 """Tests of the configuration and of project groups with the real command, which refuses to start before there is a VM.
 
 They need nothing that can run one, so `nix flake check` runs them. HOTDESK is the command to test. The tests that start
-VMs are in e2e.py, and so is what both have in common.
+VMs are in e2e/, and what both have in common is in harness/.
 """
 
 import fcntl
@@ -15,16 +15,20 @@ import time
 import unittest
 from unittest import mock
 
-import e2e
-from e2e import IS_MAC, Terminal, quoted, run
+from harness import hotdesk
+from harness.cases import ConfigurationTest
+from harness.hotdesk import TIMEOUT, environment, popen, quoted, run
+from harness.places import ROOT, prepare
+from harness.system import IS_MAC
+from harness.terminal import Terminal
 
-# No VM can start, because this is no kernel. It also has to work without the sandbox of e2e.py, which is there for what
-# runs in VMs, and which a Nix build on a Mac cannot start.
+# No VM can start, because this is no kernel. It also has to work without the sandbox of the end-to-end
+# tests, which is there for what runs in VMs, and which a Nix build on a Mac cannot start.
 NOTHING = ("HOTDESK_KERNEL=/dev/null", "HOTDESK_IMAGE=/dev/null")
-e2e.HOTDESK = ["env", *NOTHING, os.environ["HOTDESK"]]
+hotdesk.HOTDESK = ["env", *NOTHING, os.environ["HOTDESK"]]
 
 
-class WithoutVm(e2e.ConfigurationTest):
+class WithoutVm(ConfigurationTest):
     @classmethod
     def setUpClass(cls):
         """No VM needs a disk here."""
@@ -366,7 +370,7 @@ class ProjectFiles(WithoutVm):
 
     def variables(self, **variables):
         own = {"HOME": self.home, "HOTDESK_STATE_DIR": self.root / "state"}
-        return e2e.environment(**own | variables)
+        return environment(**own | variables)
 
     def write(self, text, folder=None, name="hotdesk.toml"):
         file = (folder or self.main) / name
@@ -377,10 +381,10 @@ class ProjectFiles(WithoutVm):
         """Starts a session without a terminal, and returns everything that hotdesk says."""
         env = self.variables(**variables)
         # Only with these files, "run" would accept them.
-        process = e2e.popen(
-            [*e2e.HOTDESK, *options, "shell", "-c", "true"], env, cwd or self.main
+        process = popen(
+            [*hotdesk.HOTDESK, *options, "shell", "-c", "true"], env, cwd or self.main
         )
-        stdout, stderr = subprocess.Popen.communicate(process, timeout=e2e.TIMEOUT)
+        stdout, stderr = subprocess.Popen.communicate(process, timeout=TIMEOUT)
         self.assertEqual((process.returncode, stdout), (1, b""), stderr)
         return stderr.decode()
 
@@ -556,8 +560,11 @@ It also gets access to more:
 
     def test_what_was_typed_before_the_question_is_no_answer(self):
         self.write('memory = "8G"')
-        command = ["/bin/sh", "-c", 'sleep 1; exec "$@"', "sh", *e2e.HOTDESK]
-        with mock.patch.object(e2e, "HOTDESK", command), self.terminal() as terminal:
+        command = ["/bin/sh", "-c", 'sleep 1; exec "$@"', "sh", *hotdesk.HOTDESK]
+        with (
+            mock.patch.object(hotdesk, "HOTDESK", command),
+            self.terminal() as terminal,
+        ):
             terminal.send("y\ny\n")
             terminal.expect(self.QUESTION)
             time.sleep(1)
@@ -1028,11 +1035,11 @@ It also gets access to more:
         env = self.variables()
         for _ in range(3):
             self.accept()
-            command = [*e2e.HOTDESK, "shell", "-c", "true"]
-            starts = [e2e.popen(command, env, tree) for tree in trees]
+            command = [*hotdesk.HOTDESK, "shell", "-c", "true"]
+            starts = [popen(command, env, tree) for tree in trees]
             self.command("projects", "forget")
             for start in starts:
-                subprocess.Popen.communicate(start, timeout=e2e.TIMEOUT)
+                subprocess.Popen.communicate(start, timeout=TIMEOUT)
             self.assertEqual(self.stored(), {})
 
     def test_a_long_list_of_worktrees(self):
@@ -1078,7 +1085,7 @@ It also gets access to more:
                 return terminal.text()
 
         both = {"HOTDESK_PROJECT_CONFIG": shared, "HOTDESK_LOCAL_CONFIG": own}
-        with mock.patch.object(e2e, "accepting", lambda _: ()):
+        with mock.patch.object(hotdesk, "accepting", lambda _: ()):
             for names, expected in (
                 ((), ("in-project", "local")),
                 (("HOTDESK_PROJECT_CONFIG",), ("a",)),
@@ -1097,7 +1104,7 @@ It also gets access to more:
             result = run("shell", "-c", "true", cwd=self.main, env=env)
             self.assertIn(f"{name} refers to", result.stderr.decode())
         # Relative ones start at the current folder.
-        with mock.patch.object(e2e, "accepting", lambda _: ()):
+        with mock.patch.object(hotdesk, "accepting", lambda _: ()):
             text = shown(HOTDESK_LOCAL_CONFIG="../elsewhere/own.toml")
         self.assertIn('b = "~/b"', text)
 
@@ -1966,8 +1973,8 @@ class ProjectGroups(WithoutVm):
 
 
 if __name__ == "__main__":
-    e2e.prepare()
+    prepare()
     try:
         unittest.main(verbosity=2)
     finally:
-        shutil.rmtree(e2e.ROOT)
+        shutil.rmtree(ROOT)

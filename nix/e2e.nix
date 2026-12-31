@@ -93,6 +93,6 @@ writeShellApplication {
     export HOTDESK_E2E_ANTIGRAVITY_VERSION=${guestPkgs.antigravity-cli.version}
     export HOTDESK_E2E_ANTIGRAVITY_FILES=${antigravityFiles}
     export HOTDESK_E2E_PACKAGE=${agents.package} HOTDESK_E2E_PACKAGE_OF_HOST=${agents.ofHost}
-    exec python3 ${../tests}/e2e.py "$@"
+    exec python3 ${../tests}/run_e2e.py "$@"
   '';
 }
