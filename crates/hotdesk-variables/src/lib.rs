@@ -13,9 +13,11 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use hotdesk_config::{Entries, Section, Setting, Switch, Variable};
 use hotdesk_rules::Rule;
+use hotdesk_ssh::{is_plain, max_value};
 
-/// Cannot be changed, because the session depends on them. ssh receives variables in its own environment on the
-/// host, so this also has those that mean something to ssh or to the programs that it starts.
+/// Cannot be changed, because the session depends on them. This also has those that mean something to ssh, to the shell or to
+/// what every program loads. On the host, nothing gets them under their names, but in the VM, they reach the SSH server and
+/// everything after it.
 const RESERVED: &[&str] = &[
     // The user and the shell in the VM
     "HOME",
@@ -56,12 +58,9 @@ const RESERVED: &[&str] = &[
     "HOTDESK_*",
 ];
 
-/// Longer than any secret. Linux does not start a program with a variable of this size, including its name.
-const MAX_SIZE: u64 = (128 << 10) - 2;
-
-/// The length that a value can have.
+/// The length that a value can have. Longer than any secret
 fn max_size(name: &str) -> u64 {
-    MAX_SIZE.saturating_sub(name.len() as u64)
+    max_value(name) as u64
 }
 
 /// Variables that other parts of hotdesk decide about. Each is a name or a pattern.
@@ -281,13 +280,6 @@ fn from_file(mut content: Vec<u8>) -> Result<OsString> {
 
 fn is_possible(value: &OsStr) -> bool {
     !value.as_bytes().contains(&0)
-}
-
-/// Whether every shell accepts it as a name. ssh would take some other characters for a pattern.
-fn is_plain(name: &str) -> bool {
-    !name.starts_with(|c: char| c.is_ascii_digit())
-        && !name.is_empty()
-        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 fn matches_any(patterns: &[&[&str]], name: &str) -> bool {

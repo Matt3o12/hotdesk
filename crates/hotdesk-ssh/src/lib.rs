@@ -3,6 +3,9 @@
 //! The connection goes through a Unix socket that only the user can open, so there is no key
 //! and nothing to verify. Nothing of the user's own SSH setup is read, used or changed.
 
+#[cfg(test)]
+mod integration;
+
 use std::{
     ffi::{OsStr, OsString},
     os::unix::{
@@ -24,6 +27,11 @@ const MAX_SCRIPT: usize = (128 << 10) - 1;
 
 /// The SSH server ignores what comes after these.
 const MAX_VARIABLES: usize = 128;
+
+/// Comes before the name of each variable on the way to the VM. ssh, and the programs and libraries that it uses, know many
+/// variables, and some of them make a program load code or write files. They know none that starts like this, so nothing
+/// that a project sets means something to them.
+const PREFIX: &str = "FOR_THE_VM_";
 
 /// Followed by the ID of a program. Exists in the VM if that program has ended with 255 by itself.
 const ENDED: &str = "/tmp/.hotdesk-exit-255";
@@ -51,8 +59,8 @@ pub struct Program {
     pub command: Vec<OsString>,
     /// Where it starts. Otherwise in the user's home folder.
     pub folder: Option<PathBuf>,
-    /// Set in the VM. The values do not show up in the list of processes. ssh itself sees them
-    /// too, so this is not the place for variables that mean something to it, such as `HOME`.
+    /// Set in the VM. The values do not show up in the list of processes of the host, and no program there gets them under
+    /// these names.
     pub environment: Vec<(String, OsString)>,
     /// Whether the program gets a terminal, or plain pipes that keep its output unchanged.
     pub terminal: bool,
@@ -66,13 +74,29 @@ pub fn check_variables(variables: &[(String, OsString)]) -> Result<()> {
         variables.len()
     );
     for (name, value) in variables {
-        // Linux has the same limit for a variable, which also contains its name.
         ensure!(
-            name.len() + value.len() < MAX_SCRIPT,
+            is_plain(name),
+            "the environment variable {name:?} has an unusual name"
+        );
+        ensure!(
+            value.len() <= max_value(name),
             "the environment variable {name} is too long for the VM"
         );
     }
     Ok(())
+}
+
+/// The length that the value of a variable can have. Linux has the same limit for a variable as for an argument, and this
+/// one also contains the name.
+pub fn max_value(name: &str) -> usize {
+    (MAX_SCRIPT - "=".len()).saturating_sub(PREFIX.len() + name.len())
+}
+
+/// Whether every shell accepts it as the name of a variable. ssh would take some other characters for a pattern.
+pub fn is_plain(name: &str) -> bool {
+    !name.starts_with(|c: char| c.is_ascii_digit())
+        && !name.is_empty()
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 impl Connection {
@@ -103,8 +127,8 @@ impl Connection {
         command.arg(if program.terminal { "-tt" } else { "-T" });
         for (name, value) in &program.environment {
             command
-                .env(name, value)
-                .args(["-o", &format!("SendEnv={name}")]);
+                .env(format!("{PREFIX}{name}"), value)
+                .args(["-o", &format!("SendEnv={PREFIX}{name}")]);
         }
         command.arg(self.destination()).arg("--").arg(script);
         Ok(command)
@@ -261,10 +285,11 @@ fn remote_script(program: &Program) -> OsString {
         id,
         command,
         folder,
+        environment,
         terminal,
-        ..
     } = program;
-    let mut script = OsString::from(if *terminal {
+    let mut script = OsString::from(name_variables(environment));
+    script.push(if *terminal {
         "set -m;"
     } else {
         "trap : INT QUIT;"
@@ -298,6 +323,26 @@ fn remote_script(program: &Program) -> OsString {
 /// Quotes a string so that a POSIX shell reads it as a single, unchanged word.
 pub fn quote(text: &OsStr) -> OsString {
     replace(text, b'\'', b"'\\''", "'")
+}
+
+/// Gives the variables their names, and starts the whole script again.
+///
+/// The shell cannot simply set them: some names belong to Bash, which would refuse them, change the value or even end the
+/// script. A Bash that starts with them treats them in the usual way. It has an argument, so that it does not start again
+/// itself, whatever the names are. It reads neither `~/.bashrc`, because the first one has already done that, nor the file
+/// in `BASH_ENV`, which a shell that sshd starts does not read either. The values are never part of the script, and only for
+/// a moment arguments of `env` in the VM.
+fn name_variables(variables: &[(String, OsString)]) -> String {
+    if variables.is_empty() {
+        return String::new();
+    }
+    let all = format!("${{!{PREFIX}*}}");
+    let mut script = format!("[ $# != 0 ] || {{ export -n {all}; exec env");
+    for (name, _) in variables {
+        script.extend([" ", name, "=\"$", PREFIX, name, "\""]);
+    }
+    script.push_str(" bash --norc -p -c \"$BASH_EXECUTION_STRING\" bash again; }; ");
+    script
 }
 
 /// Quotes a string for a shell command in one of ssh's options, where `%` is special.
@@ -405,7 +450,7 @@ mod tests {
             .command(&program, Some(Path::new("/connected")))
             .unwrap();
         let arguments: Vec<_> = command.get_args().filter_map(OsStr::to_str).collect();
-        assert!(arguments.contains(&"SendEnv=TOKEN"));
+        assert!(arguments.contains(&"SendEnv=FOR_THE_VM_TOKEN"));
         assert!(!arguments.iter().any(|a| a.contains("secret")));
         assert!(arguments.contains(&"ObscureKeystrokeTiming=no"));
         assert!(arguments.contains(&"ProxyCommand='connect' '/50%% off/it'\\''s.sock' 'HELLO 1'"));
@@ -434,6 +479,13 @@ mod tests {
         let message = error(vec![("LONG".into(), "secret".repeat(30_000).into())]).unwrap();
         assert!(message.contains("LONG is too long"), "{message}");
         assert!(!message.contains("secret"));
+        let longest = |length| vec![("LONG".into(), "a".repeat(length).into())];
+        assert_eq!(error(longest(max_value("LONG"))), None);
+        assert!(error(longest(max_value("LONG") + 1)).is_some());
+        for name in ["", "1A", "A-B", "A B", "A*", "A=B", "A;id", "Ä"] {
+            let message = error(vec![(name.into(), "1".into())]).unwrap();
+            assert!(message.contains("unusual name"), "{message}");
+        }
     }
 
     #[test]

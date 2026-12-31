@@ -4519,7 +4519,7 @@ class Variables(ClaudeTest):
                 ["ps", "-axww", "-o", "command="]
             ).splitlines()
         )
-        self.assertIn("SendEnv=ANTHROPIC_API_KEY", listed)
+        self.assertIn("SendEnv=FOR_THE_VM_ANTHROPIC_API_KEY", listed)
         self.assertNotIn("sk-the-secret", listed)
         for run_folder in runs():
             for path in run_folder.iterdir():
@@ -11497,8 +11497,8 @@ class ConfiguredDevShell(DevShellTest):
 
         def has_ended():
             for line in processes():
-                if "SendEnv=LANG" in line:
-                    passed_on.add("SendEnv=TOKEN" in line)
+                if "SendEnv=FOR_THE_VM_LANG" in line:
+                    passed_on.add("SendEnv=FOR_THE_VM_TOKEN" in line)
             return process.poll() is not None or passed_on == {False, True}
 
         wait_until(has_ended, "no session")
@@ -13045,7 +13045,7 @@ class Exec(SessionTest):
         # Nobody else on the host sees the values.
         running = self.start_exec("read -r _")
         listed = subprocess.check_output(["ps", "-axww", "-o", "command="])
-        self.assertIn(b"SendEnv=MY_SECRET", listed)
+        self.assertIn(b"SendEnv=FOR_THE_VM_MY_SECRET", listed)
         self.assertNotIn(b"sk-the", listed)
         for path in runs(self.cache)[0].iterdir():
             if path.is_file() and not path.name.startswith("root.img"):
@@ -13053,6 +13053,46 @@ class Exec(SessionTest):
         running.communicate(b"\n", timeout=TIMEOUT)
         self.assertEqual(running.returncode, 0)
         process.communicate(b"\n", timeout=TIMEOUT)
+
+    def test_any_variable_arrives(self):
+        values = {
+            # As long as possible: Linux has a limit for the name and the value.
+            "LONG": b"a" * (131_070 - len("FOR_THE_VM_LONG")),
+            "LINES_OF_TEXT": b'it\'s\ntwo "$HOME" `id` \\ * %\n\n',
+            "NO_TEXT": b"\xff\xfe",
+            "EMPTY": b"",
+            # These belong to Bash, which would not set them.
+            "UID": b"7",
+            "OPTARG": b"x y",
+            "PIPESTATUS": b"x y",
+            # Looks like a name on the way into the VM.
+            "FOR_THE_VM_X": b"1",
+        }
+        # Bash would end a script that sets this one to such a value.
+        lines = ["[env]", 'OPTIND = "x y"']
+        for name, value in values.items():
+            # One line break at the end does not count.
+            end = b"\n" if value.endswith(b"\n") else b""
+            (self.global_file.parent / name).write_bytes(value + end)
+            lines.append(f'{name} = {{ file = "{name}" }}')
+        self.global_file.write_text("\n".join(lines))
+        expected = "".join(
+            f"{hashlib.sha256(value + b'\n').hexdigest()} {name}\n"
+            for name, value in values.items()
+        )
+        # Not in a loop of Bash, which has values of its own for some.
+        look = "".join(
+            f"printenv {name} | sha256sum | sed 's/ .*/ {name}/'; " for name in values
+        )
+        process = start(
+            *("shell", "-c", f"dash -c {shlex.quote(look)}; echo ready; read -r _"),
+            cwd=self.main,
+            env=self.variables(),
+        )
+        lines = [process.stdout.readline().decode() for _ in range(len(values) + 1)]
+        self.assertEqual("".join(lines), f"{expected}ready\n")
+        self.assertEqual(self.exec("dash", "-c", look).decode(), expected)
+        self.end(process)
 
     def test_in_a_terminal(self):
         session = self.begin()

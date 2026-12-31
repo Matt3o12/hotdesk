@@ -50,5 +50,14 @@ A wildcard entry (`*`) only adds variables that are not already set by another s
 `false` only disables the matching entry from a lower-precedence source.
 
 Reserved variables required for the session to function—such as `PATH`, `HOME`, and networking
-variables—cannot be overridden and fail with an error if named. The same applies to variables that could make programs
-on the host load other code, because the values pass through one of them on the way into the VM.
+variables—cannot be overridden and fail with an error if named. The same applies to variables that make every program
+load other code, because they would also reach the programs in the VM that the session itself needs.
+
+## On the way into the VM
+
+No program on the host ever gets one of these variables under its own name. A variable that a project sets can therefore
+not change what a program on the host does.
+
+If you replace `~/.bashrc` in the VM, it can always add variables for an agent. But if hotdesk sets a variable as well, the
+agent gets the value from hotdesk, unless it runs in a [dev shell](../dev-shells/overview.md). In a shell, in a dev shell and
+with [`hotdesk exec`](../cli/exec.md), the value from the file wins.

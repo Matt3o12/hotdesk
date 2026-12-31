@@ -35,8 +35,8 @@ pub enum Rule {
     Link(Link),
     Cache(Cache),
     ServiceData(ServiceData),
-    /// An environment variable. ssh passes it on, so it cannot be one that means something to ssh
-    /// itself, such as `HOME`.
+    /// An environment variable. The SSH server in the VM sets it, so it cannot be one that this decides about itself, such as
+    /// `HOME`.
     Variable(String, OsString),
     /// A part of a shell script for the VM's root. It runs before the agent starts, after everything else is
     /// in place. If a command fails, the session does not start. The user sees what it writes to
