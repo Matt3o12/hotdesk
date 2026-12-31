@@ -14,17 +14,18 @@ mod store;
 
 use std::{
     fs::{self, DirBuilder},
+    io::ErrorKind,
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use hotdesk_ssh::line;
 
 pub use crate::{
     from_host::{FromHost, Kept},
     hide::hide,
-    links::{Places, copy_links, name_links},
+    links::{Places, copy_links, warn_about_links},
     preferences::preferences,
     programs::{Check, Programs},
     read::{Content, read, read_managed, read_plain},
@@ -43,6 +44,23 @@ pub fn create(folder: &Path) -> Result<bool> {
         .create(folder)
         .with_context(|| format!("cannot create {}", folder.display()))?;
     Ok(true)
+}
+
+/// Fails if something else than a folder is where an agent should have its state. A missing one will be created, and is
+/// empty then.
+pub fn check(folder: &Path, agent: &str) -> Result<()> {
+    match fs::metadata(folder) {
+        Ok(metadata) => ensure!(
+            metadata.is_dir(),
+            "{} is not a folder, but should contain {agent}'s state",
+            folder.display()
+        ),
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(error).with_context(|| format!("cannot use {}", folder.display()));
+        }
+    }
+    Ok(())
 }
 
 /// The path without links, if the VM sees it. `folders` have the same path in the VM.

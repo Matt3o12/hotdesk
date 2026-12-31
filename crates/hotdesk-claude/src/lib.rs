@@ -21,14 +21,13 @@ use std::{
     env,
     ffi::OsString,
     fs,
-    io::ErrorKind,
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use hotdesk_rules::{Access, File, HOME, Link, Mount, Rule};
 use hotdesk_state_files::{
-    Content, Copies, FromHost, Kept, Places, copy_links, hide, name_links, read, read_plain,
+    Content, Copies, FromHost, Kept, Places, copy_links, hide, read, read_plain, warn_about_links,
 };
 use serde_json::{Value, json};
 
@@ -41,6 +40,9 @@ pub use hotdesk_agent_account::{Account, Address, Api, Influence};
 pub use hotdesk_state_files::{Programs, create};
 pub use hotdesk_surroundings::Cache;
 use hotdesk_surroundings::REPLACED;
+
+/// For messages
+const NAME: &str = "Claude";
 
 /// What users and packages call the program
 pub const PROGRAM: &str = "claude";
@@ -345,18 +347,7 @@ impl Section {
             self.rules.push(Rule::File(File::new(target, content)));
         }
 
-        match fs::metadata(host.state) {
-            Ok(metadata) => ensure!(
-                metadata.is_dir(),
-                "{} is not a folder, but should contain Claude's state",
-                host.state.display()
-            ),
-            // It will be created, and is empty then.
-            Err(error) if error.kind() == ErrorKind::NotFound => {}
-            Err(error) => {
-                return Err(error).with_context(|| format!("cannot use {}", host.state.display()));
-            }
-        }
+        hotdesk_state_files::check(host.state, NAME)?;
         let usual = Path::new(HOME).join(FOLDER);
         // Claude stores paths of files in the folder, for example those of plugins. Use the ones that
         // are right on both sides.
@@ -386,7 +377,7 @@ impl Section {
             self.rules.extend(rules);
             broken.retain(|link| !INSTRUCTIONS.iter().any(|name| link == Path::new(name)));
         }
-        self.warn_about_links(&broken);
+        self.warnings.extend(warn_about_links(NAME, &broken));
         self.rules.extend(copies.into_files().map(Rule::File));
         Ok(())
     }
@@ -517,14 +508,7 @@ impl Section {
         let keys = read_plain(host.state, Path::new(name), MAX_SETTINGS, &copies);
         from_host.add_file(name, keys.unwrap_or_else(|| nothing.into()));
 
-        self.warn_about_links(&from_host.broken);
-        if !from_host.left_out.is_empty() {
-            self.warnings.push(format!(
-                "Claude does not get everything in {}, because it is too much to copy. These are missing: {}",
-                host.state.display(),
-                name_links(&from_host.left_out)
-            ));
-        }
+        self.warnings.extend(from_host.warnings(NAME));
         self.rules.extend(from_host.into_rules());
         self.rules.extend(copies.into_files().map(Rule::File));
         Ok(())
@@ -553,17 +537,6 @@ impl Section {
         if !self.warnings.contains(&warning) {
             self.warnings.push(warning);
         }
-    }
-
-    fn warn_about_links(&mut self, broken: &[PathBuf]) {
-        if broken.is_empty() {
-            return;
-        }
-        self.warnings.push(format!(
-            "Claude cannot use these links in its folder, because they lead to something that the VM \
-             does not get: {}",
-            name_links(broken)
-        ));
     }
 }
 

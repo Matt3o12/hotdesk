@@ -23,12 +23,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, bail};
 use hotdesk_agent_account::is_local;
 use hotdesk_rules::{Access, File, HOME, Link, Mount, Rule};
 use hotdesk_state_files::{
-    Content, Copies, FromHost, Kept, Places, copy_links, hide, name_links, read, read_managed,
-    read_plain,
+    Content, Copies, FromHost, Kept, Places, copy_links, hide, read, read_managed, read_plain,
+    warn_about_links,
 };
 use serde_json::{Map, Value};
 
@@ -41,6 +41,9 @@ pub use hotdesk_agent_account::{Account, Address, Api, Influence};
 pub use hotdesk_state_files::Programs;
 pub use hotdesk_surroundings::Cache;
 use hotdesk_surroundings::REPLACED;
+
+/// For messages
+const NAME: &str = "Antigravity";
 
 /// What users and packages call the program
 pub const PROGRAM: &str = "agy";
@@ -260,18 +263,7 @@ pub fn rules(
     environment: impl Iterator<Item = (OsString, OsString)>,
     named: &[String],
 ) -> Result<Section> {
-    match fs::metadata(host.state) {
-        Ok(metadata) => ensure!(
-            metadata.is_dir(),
-            "{} is not a folder, but should contain Antigravity's state",
-            host.state.display()
-        ),
-        // It will be created, and is empty then.
-        Err(error) if error.kind() == ErrorKind::NotFound => {}
-        Err(error) => {
-            return Err(error).with_context(|| format!("cannot use {}", host.state.display()));
-        }
-    }
+    hotdesk_state_files::check(host.state, NAME)?;
     let mut copies = Copies::new(host.programs);
     let environment: Vec<_> = environment.collect();
     let first = || {
@@ -323,7 +315,7 @@ pub fn rules(
         if host.instructions.is_some() {
             broken.retain(|link| !INSTRUCTIONS.iter().any(|name| link == Path::new(name)));
         }
-        section.warn_about_links(&broken);
+        section.warnings.extend(warn_about_links(NAME, &broken));
     }
     section.rules.extend(copies.into_files().map(Rule::File));
     Ok(section)
@@ -359,16 +351,6 @@ impl Section {
         self.rules.push(Rule::File(File::new(target, instructions)));
     }
 
-    fn warn_about_links(&mut self, broken: &[PathBuf]) {
-        if !broken.is_empty() {
-            self.warnings.push(format!(
-                "Antigravity cannot use these links in its folder, because they lead to something that the VM does \
-                 not get: {}",
-                name_links(broken)
-            ));
-        }
-    }
-
     /// For a VM with another state than Antigravity on the host. The user's files are copied over it.
     fn add_copies(&mut self, host: &Host, copies: &mut Copies) {
         let place = Path::new(HOME).join(if host.kept == Kept::Lost {
@@ -388,14 +370,7 @@ impl Section {
             let content = read_plain(host.state, Path::new(name), MAX_SETTINGS, copies);
             from_host.add_file(name, content.unwrap_or_else(|| nothing.into()));
         }
-        self.warn_about_links(&from_host.broken);
-        if !from_host.left_out.is_empty() {
-            self.warnings.push(format!(
-                "Antigravity does not get everything in {}, because it is too much to copy. These are missing: {}",
-                host.state.display(),
-                name_links(&from_host.left_out)
-            ));
-        }
+        self.warnings.extend(from_host.warnings(NAME));
         self.rules.extend(from_host.into_rules());
     }
 

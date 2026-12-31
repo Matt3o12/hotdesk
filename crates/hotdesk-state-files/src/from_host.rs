@@ -18,7 +18,11 @@ use rustix::{
     io::Result,
 };
 
-use crate::{Copies, call, links::View, read::OPEN};
+use crate::{
+    Copies, call,
+    links::{View, shorten, warn_about_links},
+    read::OPEN,
+};
 
 /// Below the home folder in the VM. The copies wait there until the state is mounted.
 const STAGED: &str = ".hotdesk/from-host";
@@ -59,9 +63,9 @@ pub struct FromHost<'a> {
     bytes: u64,
     steps: usize,
     /// Links that do not work in the VM, relative to the folder
-    pub broken: Vec<PathBuf>,
+    broken: Vec<PathBuf>,
     /// What is too large, or more than fits
-    pub left_out: Vec<PathBuf>,
+    left_out: Vec<PathBuf>,
 }
 
 impl<'a> FromHost<'a> {
@@ -127,6 +131,19 @@ impl<'a> FromHost<'a> {
         if self.rules.len() > before {
             self.cover("cover_file", name);
         }
+    }
+
+    /// What the user should know about the files that are missing in the VM
+    pub fn warnings(&self, agent: &str) -> Vec<String> {
+        let left_out = (!self.left_out.is_empty()).then(|| {
+            format!(
+                "{agent} does not get everything in {}, because it is too much to copy. These are missing: {}",
+                self.folder.display(),
+                shorten(&self.left_out)
+            )
+        });
+        let broken = warn_about_links(agent, &self.broken);
+        broken.into_iter().chain(left_out).collect()
     }
 
     pub fn into_rules(self) -> impl Iterator<Item = Rule> {

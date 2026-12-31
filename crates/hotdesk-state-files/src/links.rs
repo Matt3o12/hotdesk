@@ -40,8 +40,18 @@ pub fn copy_links(
     broken
 }
 
+/// What the user should know about links that [`copy_links`] has returned
+pub fn warn_about_links(agent: &str, broken: &[PathBuf]) -> Option<String> {
+    (!broken.is_empty()).then(|| {
+        format!(
+            "{agent} cannot use these links in its folder, because they lead to something that the VM does not get: {}",
+            shorten(broken)
+        )
+    })
+}
+
 /// For a message. There can be many.
-pub fn name_links(links: &[PathBuf]) -> String {
+pub(crate) fn shorten(links: &[PathBuf]) -> String {
     const SHOWN: usize = 3;
     let shown = links.iter().take(SHOWN);
     let mut names: Vec<_> = shown.map(|path| path.display().to_string()).collect();
@@ -236,9 +246,9 @@ mod tests {
         let mut copies = Copies::new(&programs);
         let broken = copy_links(&state, &state, &[], &places, &mut copies);
         assert_eq!(broken, ["6", "a/1", "a/tree/x/y/2"].map(PathBuf::from));
-        assert_eq!(name_links(&broken), "6, a/1, a/tree/x/y/2");
+        assert_eq!(shorten(&broken), "6, a/1, a/tree/x/y/2");
         assert_eq!(
-            name_links(&[&broken[..], &broken[..]].concat()),
+            shorten(&[&broken[..], &broken[..]].concat()),
             "6, a/1, a/tree/x/y/2, and 3 more"
         );
         assert_eq!(copies.into_files().count(), 0);
