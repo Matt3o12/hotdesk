@@ -10,12 +10,12 @@ import tempfile
 import threading
 import time
 from functools import partial
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from harness.cases import Test, manual
 from harness.hotdesk import environment, run
 from harness.places import AGENT, HOME, ROOT
+from harness.vendors import FileServer
 
 
 class Isolation(Test):
@@ -110,20 +110,9 @@ class Network(Test):
         return listener.getsockname()[1]
 
     def files(self, folder):
-        """Serves a folder over HTTP. The end of the connection is the end of a file."""
-
-        class Handler(SimpleHTTPRequestHandler):
-            def log_message(self, *_):
-                pass
-
-        class Server(ThreadingHTTPServer):
-            # Otherwise, only 5 connections can wait.
-            request_queue_size = 128
-
-        server = Server(("127.0.0.1", 0), partial(Handler, directory=folder))
-        self.addCleanup(server.server_close)
-        self.addCleanup(server.shutdown)
-        threading.Thread(target=server.serve_forever, daemon=True).start()
+        """Serves a folder, and returns the port."""
+        server = FileServer(folder)
+        self.addCleanup(server.stop)
         return server.server_port
 
     def folder(self):

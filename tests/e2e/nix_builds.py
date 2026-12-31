@@ -10,6 +10,7 @@ from pathlib import Path
 from harness.cases import CacheTest, manual
 from harness.hotdesk import TIMEOUT, run, start, wait_until
 from harness.places import CACHE
+from harness.vendors import FileServer
 
 from e2e.network import Network
 
@@ -220,7 +221,8 @@ class NixBuilds(CacheTest):
         """)
         self.assertEqual(self.build("other"), (False, "forged\n"))
 
-        port = Network.files(self, served)
+        server = FileServer(served)
+        self.addCleanup(server.stop)
         # Only the host can reach the server. This gives its address in the VM a name.
         reach = f"""{Network.LOOKUP}
             echo "$(lookup 127.1) cache.test" | sudo tee -a /etc/hosts > /dev/null
@@ -229,7 +231,7 @@ class NixBuilds(CacheTest):
         def configure(key):
             self.configure(f"""
                 [nix.caches.test]
-                url = "http://cache.test:{port}"
+                url = "http://cache.test:{server.server_port}"
                 public-keys = ["{key}"]
             """)
 

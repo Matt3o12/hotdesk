@@ -22,8 +22,11 @@ from harness.system import IS_X86_64, ONLY_LOCAL
 ANTIGRAVITY = Path(os.environ["HOTDESK_E2E_ANTIGRAVITY"])
 
 
-class VendorServer(ThreadingHTTPServer):
-    """Stands in for the server of an agent's vendor."""
+class FileServer(ThreadingHTTPServer):
+    """Serves a folder over HTTP, for example in place of the server of an agent's vendor."""
+
+    # Otherwise, only 5 connections can wait.
+    request_queue_size = 128
 
     def __init__(self, folder):
         self.folder = folder
@@ -69,7 +72,7 @@ class VendorServer(ThreadingHTTPServer):
 
 def install_claude():
     """Installs the real Claude once for all tests, in the way in which hotdesk updates it."""
-    server = VendorServer(VENDOR / "site")
+    server = FileServer(VENDOR / "site")
     try:
         install_from(server.url, VENDOR / "key.asc", ONLY_LOCAL)
     finally:
@@ -106,7 +109,7 @@ def install_antigravity():
     site = ROOT / "antigravity-site"
     site.mkdir()
     (site / "cli.tar.gz").symlink_to(ANTIGRAVITY)
-    server = VendorServer(site)
+    server = FileServer(site)
     version = os.environ["HOTDESK_E2E_ANTIGRAVITY_VERSION"]
     publish_antigravity(site, server.url, version, "cli.tar.gz")
     try:
@@ -138,7 +141,7 @@ class DebianArchive:
         self.gpg("--quick-generate-key", "archive", "ed25519", "sign", "never")
         self.gpg("--output", self.key, "--export", "archive")
         self.publish()
-        self.server = VendorServer(self.site)
+        self.server = FileServer(self.site)
 
     def gpg(self, *arguments, stdin=b""):
         command = ["gpg", "--homedir", self.keys, "--batch", "--quiet", "--yes"]

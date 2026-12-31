@@ -19,7 +19,7 @@ from harness.hotdesk import (
     wait_until,
 )
 from harness.places import CACHE
-from harness.vendors import VendorServer
+from harness.vendors import FileServer
 
 
 class Updates(WithUpdates, ConfigurationTest):
@@ -140,7 +140,7 @@ class Updates(WithUpdates, ConfigurationTest):
         self.assertNotIn("0123456789abcdef0123456789abcdef\n", ids)
 
     def test_the_vm_gets_nothing_and_reaches_nothing_else(self):
-        other = VendorServer(self.folder("other"))
+        other = FileServer(self.folder("other"))
         self.addCleanup(other.stop)
         (self.root / "other/file").write_text("reached")
         self.file.write_text(f'[mounts]\nextra = "{quoted(self.folder("extra"))}"\n')

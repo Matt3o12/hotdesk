@@ -304,7 +304,7 @@ class AntigravitySandbox(AntigravityTest):
     """
 
     def setUp(self):
-        self.addCleanup(DevShellTest.delete_dev_shells, self)
+        self.addCleanup(DevShellTest.delete_dev_shells)
         super().setUp()
         self.main = self.repository("main")
         # The hook runs wherever the session starts.

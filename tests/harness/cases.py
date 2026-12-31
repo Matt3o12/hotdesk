@@ -569,7 +569,8 @@ class DevShellTest(ClaudeTest):
         self.write_flake(self.project)
         self.git("add", ".", cwd=self.project)
 
-    def delete_dev_shells(self):
+    @staticmethod
+    def delete_dev_shells():
         # Not every test prepares one. A failure must not stay hidden, because the disk would fill up.
         if (CACHE / "dev-shells").exists():
             shutil.rmtree(CACHE / "dev-shells")

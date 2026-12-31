@@ -25,7 +25,7 @@ from harness.hotdesk import (
 from harness.places import CACHE
 from harness.system import IS_MAC
 from harness.terminal import Terminal
-from harness.vendors import VendorServer, publish_antigravity
+from harness.vendors import FileServer, publish_antigravity
 
 
 class AgentTest(ConfigurationTest):
@@ -176,7 +176,7 @@ class AgentDownload(AgentTest):
             if version.is_dir():
                 (self.site / version.name).symlink_to(version)
         self.publish("1.0.0")
-        self.server = VendorServer(self.site)
+        self.server = FileServer(self.site)
         self.addCleanup(self.server.stop)
         self.url = self.server.url
 
@@ -491,7 +491,7 @@ class AntigravityDownload(AgentTest):
     def setUp(self):
         super().setUp()
         self.site = self.folder("site")
-        self.server = VendorServer(self.site)
+        self.server = FileServer(self.site)
         self.addCleanup(self.server.stop)
         self.publish("1.0.0")
         # Without Antigravity's own sandbox, hotdesk leaves the arguments as they are.
@@ -553,7 +553,7 @@ class AntigravityDownload(AgentTest):
         self.assertEqual(self.use_agy(), ("small 1.0.1 true a b  c\n", False))
 
     def test_what_is_not_right_is_refused(self):
-        other = VendorServer(self.site)
+        other = FileServer(self.site)
         self.addCleanup(other.stop)
         for publish, message in (
             ({"sha512": "0" * 128}, "is damaged"),

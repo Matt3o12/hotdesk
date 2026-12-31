@@ -10,6 +10,7 @@ from harness.cases import CacheTest, DevShellTest, in_bytes, manual
 from harness.hotdesk import TIMEOUT, environment, run, start, wait_until
 from harness.places import CACHE
 from harness.system import IS_MAC, IS_X86_64, has_rosetta
+from harness.vendors import FileServer
 
 from e2e.network import Network
 from e2e.rosetta import program_for_x86_64
@@ -102,6 +103,8 @@ class Docker(CacheTest):
     def test_every_network_reaches_the_host_and_names(self):
         folder = self.folder("files")
         (folder / "file").write_text("from the host\n")
+        server = FileServer(folder)
+        self.addCleanup(server.stop)
         output = self.docker(
             f"""{Network.TUNNEL}
             # As the VM does, the DNS invents an address for each name.
@@ -117,7 +120,7 @@ class Docker(CacheTest):
             # localhost is the container.
             docker run --rm small curl -s http://localhost:1080 || echo refused
             """,
-            Network.files(self, folder),
+            server.server_port,
         )
         once = "from the host\nhas names\nproxy: \n"
         self.assertEqual(output, once * 3 + "from the host\nrefused\n")

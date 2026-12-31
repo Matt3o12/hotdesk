@@ -11,7 +11,7 @@ from pathlib import Path
 from harness.cases import DevShellTest, WithUpdates, manual
 from harness.hotdesk import TIMEOUT, run, start, stop_started
 from harness.places import ROOT
-from harness.vendors import VendorServer
+from harness.vendors import FileServer
 
 
 class DevShellCache(WithUpdates, DevShellTest):
@@ -175,7 +175,7 @@ class DevShellCache(WithUpdates, DevShellTest):
         copy.write_text(text.replace("\nSetEnv ", f"\n{proxy}"))
         change(f"rm {path}")
         change(f"write {copy.name} {path}")
-        server = VendorServer(folder)
+        server = FileServer(folder)
         self.addCleanup(server.stop)
         return server, f"http://0.0.0.0:{server.server_port}", image
 
