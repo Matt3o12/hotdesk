@@ -10,12 +10,9 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use hotdesk_log_files::time_of;
+use hotdesk_log_files::{MAX_LINE, time_of};
 
 use crate::{Line, Source, lines::Lines, tagged};
-
-/// Longer than any line that hotdesk writes to a file
-const MAX_LINE: usize = 64 << 10;
 
 /// Several files. Each of them is opened once, whatever it is called later, and read until its end again and again.
 #[derive(Default)]

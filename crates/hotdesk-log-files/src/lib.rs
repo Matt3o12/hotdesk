@@ -34,8 +34,9 @@ const START_LENGTH: usize = 19;
 /// What comes before the project in the first line
 const PROJECT: &str = " hotdesk: the project is ";
 
-/// The first line is never longer. A path has up to 4096 bytes on Linux, and can grow when it is made visible.
-const MAX_FIRST: u64 = 64 << 10;
+/// No line of hotdesk is longer. Its messages have a limit, and the path in the first line has up to 4096 bytes on Linux,
+/// but can grow when it is made visible.
+pub const MAX_LINE: usize = 64 << 10;
 
 /// Several sessions can start in the same second, but not that many.
 const ATTEMPTS: u32 = 100;
@@ -211,7 +212,7 @@ fn kind(path: &Path) -> Option<Kind> {
 fn project(path: &Path) -> Option<String> {
     let mut first = String::new();
     let file = File::open(path).ok()?;
-    let mut start = BufReader::new(file.take(MAX_FIRST));
+    let mut start = BufReader::new(file.take(MAX_LINE as u64));
     start.read_line(&mut first).ok()?;
     let (_, project) = first.trim_end_matches('\n').split_once(PROJECT)?;
     Some(project.to_owned())
