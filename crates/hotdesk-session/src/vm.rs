@@ -6,7 +6,7 @@ use std::{
     io::Read,
     os::{fd::OwnedFd, unix::process::CommandExt},
     path::{Path, PathBuf},
-    process::Stdio,
+    process::{ExitStatus, Stdio},
     sync::Arc,
     thread::{JoinHandle, spawn},
     time::{Duration, Instant},
@@ -101,9 +101,7 @@ impl Vm<'_> {
     /// A crash or a reboot may not stop the VM: with some backends, it starts again in the same
     /// process, and connections to it hang.
     fn wait(&mut self, deadline: Option<Instant>) -> Result<(), End> {
-        if self.signals.wait(self.console.reader(), deadline)? {
-            self.console.read();
-        }
+        self.read_console(deadline)?;
         if self.signals.stop().is_some() {
             return Err(End::Stopped);
         }
@@ -111,9 +109,7 @@ impl Vm<'_> {
             // The process is gone, so this ends, unless the system cannot end one of its helpers.
             let end = Instant::now() + LAST_OUTPUT_TIMEOUT;
             while self.console.reader().is_some() && Instant::now() < end {
-                if self.signals.wait(self.console.reader(), Some(end))? {
-                    self.console.read();
-                }
+                self.read_console(Some(end))?;
             }
             if !self.console.is_crashed() {
                 return Err(self.lost(&format!("the VM has stopped ({status})")));
@@ -126,6 +122,32 @@ impl Vm<'_> {
             return Err(self.lost("the VM was restarted, which ends the session"));
         }
         Ok(())
+    }
+
+    /// Waits for a signal, the console, or the deadline, whatever comes first. Whoever waits for the VM has to do it with
+    /// this, because the VM hangs if nobody reads what it writes.
+    fn read_console(&mut self, deadline: Option<Instant>) -> Result<()> {
+        if self.signals.wait(self.console.reader(), deadline)? {
+            self.console.read();
+        }
+        Ok(())
+    }
+
+    /// Waits for the end of the client. Returns nothing if the deadline has passed before that.
+    fn wait_for_exit(
+        &mut self,
+        client: &mut Client,
+        deadline: Option<Instant>,
+    ) -> Result<Option<ExitStatus>, End> {
+        loop {
+            if let Some(status) = client.exit()? {
+                return Ok(Some(status));
+            }
+            self.wait(deadline)?;
+            if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                return Ok(None);
+            }
+        }
     }
 
     pub fn wait_until_ready(&mut self) -> Result<(), End> {
@@ -155,23 +177,17 @@ impl Vm<'_> {
                 .stdout(Stdio::null())
                 .stderr(File::create(&log).context("cannot store files for the VM")?),
         )?;
-        loop {
-            if let Some(status) = client.exit()? {
-                let messages = fs::read(&log).unwrap_or_default();
-                let messages = String::from_utf8_lossy(&messages);
-                if status.success() {
-                    for warning in messages.lines().take(MAX_WARNINGS) {
-                        notice(warning);
-                    }
-                    return Ok(());
-                }
-                return Err(self.lost_because("cannot set up the VM", messages.trim()));
-            }
-            self.wait(Some(self.deadline))?;
-            if Instant::now() >= self.deadline {
-                return Err(self.timeout("being set up"));
-            }
+        let status = self.wait_for_exit(&mut client, Some(self.deadline))?;
+        let status = status.ok_or_else(|| self.timeout("being set up"))?;
+        let messages = fs::read(&log).unwrap_or_default();
+        let messages = String::from_utf8_lossy(&messages);
+        if !status.success() {
+            return Err(self.lost_because("cannot set up the VM", messages.trim()));
         }
+        for warning in messages.lines().take(MAX_WARNINGS) {
+            notice(warning);
+        }
+        Ok(())
     }
 
     /// Runs a script as root and returns what it writes. It has to succeed.
@@ -186,10 +202,10 @@ impl Vm<'_> {
         let answer = read(client.0.stdout.take(), MAX_RESULT + 1);
         let errors = read(client.0.stderr.take(), MAX_ERRORS);
         let status = loop {
-            if let Some(status) = client.exit()? {
+            let deadline = storing.check();
+            if let Some(status) = self.wait_for_exit(&mut client, Some(deadline))? {
                 break status;
             }
-            self.wait(Some(storing.check()))?;
             if storing.rest().is_zero() {
                 return Err(self.lost(TOO_LONG));
             }
@@ -351,9 +367,7 @@ impl Vm<'_> {
                 break Err(anyhow!(TOO_LONG));
             }
             let wake = storing.check().min(end);
-            if self.signals.wait(self.console.reader(), Some(wake))? {
-                self.console.read();
-            }
+            self.read_console(Some(wake))?;
             if let Err(reason) = self.check_running() {
                 break Err(reason);
             }
@@ -373,17 +387,14 @@ impl Vm<'_> {
     pub fn wait_for_program(&mut self, client: &mut Client, program: &Program) -> Result<u8, End> {
         let mut deadline = Some(self.deadline);
         let status = loop {
-            if let Some(status) = client.exit()? {
+            if let Some(status) = self.wait_for_exit(client, deadline)? {
                 break status;
             }
-            self.wait(deadline)?;
             // Whether the login has succeeded only matters when time is up.
-            if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-                if !self.is_logged_in() {
-                    return Err(self.timeout("logging the user in"));
-                }
-                deadline = None;
+            if !self.is_logged_in() {
+                return Err(self.timeout("logging the user in"));
             }
+            deadline = None;
         };
 
         let status = code(status).context("ssh was stopped by a signal")?;
