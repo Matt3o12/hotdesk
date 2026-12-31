@@ -14,7 +14,6 @@
 //!   <state>/lock               every session with this state holds it, together with the others
 //!   <state>/content            what the VMs get
 
-mod remove;
 mod size;
 
 use std::{
@@ -25,6 +24,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
+use hotdesk_remove::tree;
 use hotdesk_stored::{Owner, create_folder, lock, open_lock};
 
 pub use crate::size::Size;
@@ -120,7 +120,7 @@ impl States {
             }
             let new = self.folder.join(NEW);
             // Left behind if this was interrupted. No VM has ever seen it.
-            remove::tree(&new)?;
+            tree(&new)?;
             create_folder(&new)?;
             place.write(&new)?;
             let content = new.join(CONTENT);
@@ -231,7 +231,7 @@ impl States {
             for (folder, _) in &held {
                 let name = folder.file_name().unwrap_or_default().to_string_lossy();
                 let deleted = self.folder.join(format!("{DELETED}{name}"));
-                remove::tree(&deleted)?;
+                tree(&deleted)?;
                 fs::rename(folder, &deleted)
                     .with_context(|| format!("cannot delete {}", folder.display()))?;
             }
@@ -254,7 +254,7 @@ impl States {
                 .starts_with(DELETED.as_bytes())
             {
                 let path = entry.path();
-                remove::tree(&path).with_context(|| {
+                tree(&path).with_context(|| {
                     format!(
                         "no session gets the state again, but not all of {} can be deleted",
                         path.display()

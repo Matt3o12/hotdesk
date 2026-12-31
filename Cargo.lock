@@ -521,6 +521,7 @@ name = "hotdesk-builds"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "hotdesk-remove",
  "rustix",
  "tempfile",
 ]
@@ -967,6 +968,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "hotdesk-remove"
+version = "0.1.0"
+dependencies = [
+ "rustix",
+ "tempfile",
+]
+
+[[package]]
 name = "hotdesk-repository"
 version = "0.1.0"
 dependencies = [
@@ -1098,6 +1107,7 @@ name = "hotdesk-states"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "hotdesk-remove",
  "hotdesk-stored",
  "rustix",
  "tempfile",

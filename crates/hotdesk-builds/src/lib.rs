@@ -10,28 +10,24 @@
 //! link or relies on what it has seen a moment ago. Everything starts at the folder itself, which no VM can replace.
 //! Whatever has another name or is not a file is deleted.
 
-mod remove;
-
 use std::{
     collections::HashMap,
     ffi::{CStr, CString},
-    fs::{self, DirBuilder, Permissions},
-    io::{self, ErrorKind},
+    fs::{self, DirBuilder},
     os::{
         fd::OwnedFd,
-        unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt},
+        unix::fs::{DirBuilderExt, MetadataExt},
     },
     path::{Path, PathBuf},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context, Result};
+use hotdesk_remove::{empty, open_accessible, remove, set_aside};
 use rustix::{
     fs::{AtFlags, Dir, FileType, statat},
     io::Errno,
 };
-
-use crate::remove::{open_folder, remove, set_aside};
 
 /// Nix reads this before everything else, and does not work at all if it makes no sense. It writes a new one if there is
 /// none.
@@ -95,19 +91,13 @@ impl Builds {
                 .mode(0o700)
                 .create(&self.folder)?;
             // It can be a folder that a VM fills all the time, so there is no time to delete it.
-            let is_left = set_aside(&self.accessible()?, INFO)?;
+            let is_left = set_aside(&open_accessible(&self.folder)?, INFO)?;
             Ok(match self.state()? {
                 _ if is_left => State { changed: None },
                 state => state,
             })
         };
         prepare().with_context(|| format!("cannot use {}", self.folder.display()))
-    }
-
-    /// Opens the folder, also if a VM has removed all rights from it.
-    fn accessible(&self) -> io::Result<OwnedFd> {
-        fs::set_permissions(&self.folder, Permissions::from_mode(0o700))?;
-        Ok(open_folder(&self.folder)?)
     }
 
     /// It differs if a file was added or removed since then. A VM cannot hide that.
@@ -120,8 +110,8 @@ impl Builds {
 
     /// How much space it takes on the host, or nothing if there are no results.
     pub fn space(&self) -> Result<Option<u64>> {
-        let folder = match self.accessible() {
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        let folder = match open_accessible(&self.folder) {
+            Err(Errno::NOENT) => return Ok(None),
             folder => folder.with_context(|| format!("cannot read {}", self.folder.display()))?,
         };
         let mut space = None;
@@ -139,11 +129,11 @@ impl Builds {
     /// Deletes everything in the folder. It stays itself, because VMs that still run can go on to use it.
     pub fn clear(&self) -> Result<()> {
         let clear = || -> Result<()> {
-            let folder = match self.accessible() {
-                Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+            let folder = match open_accessible(&self.folder) {
+                Err(Errno::NOENT) => return Ok(()),
                 folder => folder?,
             };
-            remove::empty(&folder, &folder, &|| false)?;
+            empty(&folder, &|| false)?;
             Ok(())
         };
         clear().with_context(|| format!("cannot delete what is in {}", self.folder.display()))
@@ -153,7 +143,7 @@ impl Builds {
     /// does not belong there. Stops soon after `stopped` returns true, or if it takes too long.
     pub fn shrink(&self, limit: u64, stopped: &dyn Fn() -> bool) -> Result<()> {
         let shrink = || -> Result<()> {
-            let folder = self.accessible()?;
+            let folder = open_accessible(&self.folder)?;
             let start = Instant::now();
             let is_over = |limit| stopped() || start.elapsed() > limit;
             let Found { entries, foreign } = look(&folder, &|| is_over(LOOKING))?;

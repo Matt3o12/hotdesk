@@ -1,7 +1,7 @@
 use super::*;
 use std::{
-    fs::{File, FileTimes},
-    os::unix::fs::symlink,
+    fs::{File, FileTimes, Permissions},
+    os::unix::fs::{PermissionsExt, symlink},
     process::Command,
 };
 use tempfile::TempDir;
@@ -170,21 +170,9 @@ fn only_what_belongs_there_stays() {
 }
 
 #[test]
-fn any_depth_can_be_deleted() {
+fn everything_can_be_deleted() {
     let host = host();
-    let mut folder = open_folder(host.builds.folder()).unwrap();
-    let name = "x".repeat(200);
-    // Longer than any path can be, and more folders than can be open at once
-    for _ in 0..600 {
-        rustix::fs::mkdirat(&folder, &name, rustix::fs::Mode::RWXU).unwrap();
-        folder = rustix::fs::openat(
-            &folder,
-            &name,
-            rustix::fs::OFlags::DIRECTORY,
-            rustix::fs::Mode::empty(),
-        )
-        .unwrap();
-    }
+    fs::create_dir(host.builds.folder().join("folder")).unwrap();
     host.save('a', 1, 1);
     host.builds.clear().unwrap();
     assert_eq!(host.names(), [""; 0]);
