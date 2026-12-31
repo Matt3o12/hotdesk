@@ -51,7 +51,8 @@ fn is_shell(name: &OsStr) -> bool {
     arg_required_else_help = true,
     override_usage = "hotdesk [OPTIONS] PROFILE [AGENT ARGUMENTS...]\n       hotdesk [OPTIONS] COMMAND",
     after_help = "Profiles:\n  claude       Claude Code\n  antigravity  Antigravity from Google\n\n\
-                  The global file can change or disable them, and add others\n\n\
+                  The global file, usually ~/.config/hotdesk/config.toml, can change or disable them, and add others.\n\
+                  The options above belong before the profile or command. Everything after a profile goes to its agent\n\n\
                   Commands:\n  shell     Open a shell instead of an agent, or run a command. Options such as -c go to Bash. Also called 'bash'\n  \
                   exec      Run a command, or open another shell, in a running session\n  \
                   list      Show the running sessions, and how much CPU and memory they use\n  \
@@ -80,7 +81,7 @@ pub struct Cli {
     pub memory: Option<Memory>,
 
     /// Number of CPUs of the VM [default: 4, or all if there are fewer]
-    #[arg(long, value_name = "NUMBER")]
+    #[arg(long, value_name = "NUMBER", value_parser = cpus)]
     pub cpus: Option<NonZeroU32>,
 
     /// Make another folder available in the VM, at the same path. With :ro at the end, the VM can
@@ -398,6 +399,11 @@ fn address_for_others(text: &str) -> Result<Option<Ipv4Addr>, &'static str> {
     }
 }
 
+fn cpus(text: &str) -> Result<NonZeroU32, &'static str> {
+    text.parse()
+        .map_err(|_| "a whole number from 1 is needed, for example 4")
+}
+
 /// A key that does not belong to a project.
 fn shared_key(text: &str) -> Result<String, String> {
     match text.parse()? {
@@ -433,6 +439,7 @@ pub enum ProjectsAction {
     List,
     /// Remember to which group a project belongs
     Set {
+        /// Name of the group, as in the section [project-groups] of the global file
         group: String,
         /// A folder in the project [default: the current one]
         #[arg(value_hint = ValueHint::DirPath)]
@@ -1066,8 +1073,13 @@ mod tests {
 
     #[test]
     fn numbers_are_checked() {
-        for wrong in [["--cpus", "0"], ["--cpus", "a"], ["--memory", "2"]] {
-            assert!(parse(&[&wrong[..], &["shell"]].concat()).is_err());
+        for (option, wrong, hint) in [
+            ("--cpus", "0", "from 1"),
+            ("--cpus", "a", "from 1"),
+            ("--memory", "2", "for example 8G"),
+        ] {
+            let error = parse(&[option, wrong, "shell"]).unwrap_err().to_string();
+            assert!(error.contains(hint), "{error}");
         }
     }
 }
