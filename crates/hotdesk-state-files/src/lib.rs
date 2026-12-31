@@ -13,14 +13,14 @@ pub mod script;
 mod store;
 
 use std::{
-    fs::{self, DirBuilder},
+    fs,
     io::ErrorKind,
-    os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
 };
 
 use anyhow::{Context, Result, ensure};
 use hotdesk_rules::line;
+use hotdesk_stored::create_folder;
 
 pub use crate::{
     from_host::{FromHost, Kept},
@@ -38,11 +38,7 @@ pub fn create(folder: &Path) -> Result<bool> {
     if folder.exists() {
         return Ok(false);
     }
-    DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(folder)
-        .with_context(|| format!("cannot create {}", folder.display()))?;
+    create_folder(folder)?;
     Ok(true)
 }
 
