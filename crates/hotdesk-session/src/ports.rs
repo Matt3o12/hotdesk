@@ -2,22 +2,19 @@
 
 use std::{
     io,
-    os::{fd::OwnedFd, unix::net::UnixStream},
+    os::unix::net::UnixStream,
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
 
 use anyhow::{Context, Result};
-use hotdesk_control::{Answer, Request, serve};
+use hotdesk_control::{Answer, Reply, Request, serve};
 use hotdesk_notice::notice;
 use hotdesk_ports::{Port, Ports, Tunnels};
 use hotdesk_vm::greet;
 
-use crate::{
-    door::{Door, Place},
-    running::url,
-};
+use crate::{door::Door, running::url};
 
 /// Next to the sockets that lead to the VM. Not longer than them, because the path must be short.
 pub const SOCKET: &str = "ctl.sock";
@@ -99,45 +96,33 @@ pub fn start(
     Ok(Open { ports, _open: open })
 }
 
-/// Belongs to whoever has asked for it.
-type Kept = (Option<Arc<Port>>, Option<Place>);
-
-/// What it returns last has to be kept until whoever asks for it is gone.
-fn answer(ports: &Ports, door: &Door, request: &Request) -> (Answer, Vec<OwnedFd>, Kept) {
+fn answer(ports: &Ports, door: &Door, request: &Request) -> Reply {
     let describe = |port: &Port| hotdesk_control::Port {
         vm: port.vm,
         host: port.host,
         address: port.address,
     };
     let forwarded = |port: Result<Arc<Port>>| match port {
-        Ok(port) => (
-            Answer::Forwarded(describe(&port)),
-            Vec::new(),
-            (Some(port), None),
-        ),
-        Err(error) => (
-            Answer::Refused(format!("{error:#}")),
-            Vec::new(),
-            (None, None),
-        ),
+        Ok(port) => Reply {
+            answer: Answer::Forwarded(describe(&port)),
+            file: None,
+            // The port is available as long as whoever has asked for it is there.
+            kept: Some(Box::new(port)),
+        },
+        Err(error) => Answer::Refused(format!("{error:#}")).into(),
     };
-    let answer = match request {
-        Request::Enter => {
-            let (answer, allowed) = door.answer();
-            let (end, place) = allowed.unzip();
-            return (answer, end.into_iter().collect(), (None, place));
-        }
-        Request::Ports => Answer::Ports(ports.list().iter().map(|p| describe(p)).collect()),
+    match request {
+        Request::Enter => door.answer(),
+        Request::Ports => Answer::Ports(ports.list().iter().map(|p| describe(p)).collect()).into(),
         Request::Forward { vm: 0, .. }
         | Request::Forward { host: Some(0), .. }
         | Request::ForwardToOthers { vm: 0, .. }
         | Request::ForwardToOthers { host: 0, .. } => {
-            Answer::Refused("there is no port 0".to_owned())
+            Answer::Refused("there is no port 0".to_owned()).into()
         }
-        &Request::Forward { vm, host } => return forwarded(ports.open(vm, host)),
+        &Request::Forward { vm, host } => forwarded(ports.open(vm, host)),
         &Request::ForwardToOthers { vm, host, address } => {
-            return forwarded(ports.open_to_others(vm, host, address));
+            forwarded(ports.open_to_others(vm, host, address))
         }
-    };
-    (answer, Vec::new(), (None, None))
+    }
 }

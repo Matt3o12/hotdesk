@@ -6,13 +6,13 @@ use std::{
     mem,
     os::fd::OwnedFd,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, PoisonError, Weak},
+    sync::{Arc, Mutex, PoisonError},
     thread::sleep,
     time::{Duration, Instant},
 };
 
 use anyhow::{Context, Error, Result, anyhow, bail};
-use hotdesk_control::{Answer, Answered, Editor, Failure, Request};
+use hotdesk_control::{Answer, Answered, Editor, Failure, Reply, Request};
 use hotdesk_notice::notice;
 use hotdesk_relay::Clients;
 use hotdesk_rules::USER;
@@ -34,9 +34,6 @@ const NOTICEABLE: Duration = Duration::from_secs(1);
 /// What the session says about its VM
 #[derive(Default)]
 pub struct Door(Mutex<State>);
-
-/// Belongs to whoever runs another program in the VM.
-pub type Place = Weak<()>;
 
 #[derive(Default)]
 enum State {
@@ -81,11 +78,11 @@ impl Door {
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = state;
     }
 
-    /// The file belongs to the answer. The place has to be kept until whoever asks for it is gone.
-    pub fn answer(&self) -> (Answer, Option<(OwnedFd, Place)>) {
+    /// For whoever wants to run another program in the VM.
+    pub fn answer(&self) -> Reply {
         let state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         match &*state {
-            State::Starting => (Answer::Starting, None),
+            State::Starting => Answer::Starting.into(),
             State::Open {
                 answer,
                 end,
@@ -99,14 +96,18 @@ impl Door {
                 if Arc::weak_count(places).max(programs) >= *max {
                     let reason =
                         format!("already runs {max} other programs, and more are not possible");
-                    return (Answer::Refused(reason), None);
+                    return Answer::Refused(reason).into();
                 }
                 match end.try_clone() {
-                    Ok(end) => (answer.clone(), Some((end.into(), Arc::downgrade(places)))),
-                    Err(error) => (Answer::Refused(error.to_string()), None),
+                    Ok(end) => Reply {
+                        answer: answer.clone(),
+                        file: Some(end.into()),
+                        kept: Some(Box::new(Arc::downgrade(places))),
+                    },
+                    Err(error) => Answer::Refused(error.to_string()).into(),
                 }
             }
-            State::Closed => (Answer::Refused("is already ending".to_owned()), None),
+            State::Closed => Answer::Refused("is already ending".to_owned()).into(),
         }
     }
 }
@@ -205,24 +206,25 @@ mod tests {
     #[test]
     fn a_session_can_only_be_entered_while_it_runs() {
         let door = Door::default();
-        assert_eq!(door.answer().0, Answer::Starting);
+        assert_eq!(door.answer().answer, Answer::Starting);
         let expected = Answer::Entered {
             project: "/project".into(),
             variables: vec![("A".to_owned(), "b".into())],
             editor: None,
         };
         door.open(expected.clone(), Clients::default(), 2).unwrap();
-        let (answer, first) = door.answer();
-        assert_eq!(answer, expected);
+        let first = door.answer();
+        assert_eq!(first.answer, expected);
         // Everybody has their own, until there are too many.
         let second = door.answer();
-        assert_eq!(second.0, expected);
-        assert!(matches!(door.answer(), (Answer::Refused(_), None)));
+        assert_eq!(second.answer, expected);
+        let third = door.answer();
+        assert!(matches!(third.answer, Answer::Refused(_)) && third.file.is_none());
         drop(second);
-        assert_eq!(door.answer().0, expected);
+        assert_eq!(door.answer().answer, expected);
         door.close();
-        assert_eq!(File::from(first.unwrap().0).read(&mut [0]).unwrap(), 0);
-        let (answer, end) = door.answer();
-        assert!(matches!(answer, Answer::Refused(_)) && end.is_none());
+        assert_eq!(File::from(first.file.unwrap()).read(&mut [0]).unwrap(), 0);
+        let late = door.answer();
+        assert!(matches!(late.answer, Answer::Refused(_)) && late.file.is_none());
     }
 }

@@ -10,6 +10,7 @@
 //! that no VM can see.
 
 use std::{
+    any::Any,
     ffi::OsString,
     fmt,
     io::{self, ErrorKind, IoSlice, IoSliceMut, Read, Write},
@@ -171,22 +172,39 @@ impl fmt::Display for Failure {
 
 impl std::error::Error for Failure {}
 
+/// How a session reacts to a request
+pub struct Reply {
+    pub answer: Answer,
+    /// Belongs to the answer.
+    pub file: Option<OwnedFd>,
+    /// Dropped when the other side closes the connection
+    pub kept: Option<Box<dyn Any + Send>>,
+}
+
+impl From<Answer> for Reply {
+    fn from(answer: Answer) -> Self {
+        Self {
+            answer,
+            file: None,
+            kept: None,
+        }
+    }
+}
+
 /// Answers requests on a new socket, in threads of its own, until this process ends. Refuses those that do not mean the
-/// session with this ID. `answer` returns the files of the answer, too. What it returns besides that is dropped when the
-/// other side closes the connection.
-pub fn serve<T: Send + 'static>(
+/// session with this ID.
+pub fn serve(
     socket: &Path,
     id: String,
-    answer: impl Fn(&Request) -> (Answer, Vec<OwnedFd>, T) + Send + Sync + 'static,
+    answer: impl Fn(&Request) -> Reply + Send + Sync + 'static,
 ) -> Result<()> {
     let listener = UnixListener::bind(socket)
         .with_context(|| format!("cannot create the socket {}", socket.display()))?;
     let answer = Arc::new(move |question: &Question| {
         if question.session == id {
-            let (answer, files, value) = answer(&question.request);
-            (answer, files, Some(value))
+            answer(&question.request)
         } else {
-            (Answer::OtherSession, Vec::new(), None)
+            Answer::OtherSession.into()
         }
     });
     let accept = move || {
@@ -217,10 +235,7 @@ pub fn serve<T: Send + 'static>(
     Ok(())
 }
 
-fn handle<T>(
-    client: UnixStream,
-    answer: &impl Fn(&Question) -> (Answer, Vec<OwnedFd>, T),
-) -> io::Result<()> {
+fn handle(client: UnixStream, answer: &impl Fn(&Question) -> Reply) -> io::Result<()> {
     client.set_read_timeout(Some(PATIENCE))?;
     client.set_write_timeout(Some(PATIENCE))?;
     // Older versions can send files with a request that this one does not know.
@@ -233,11 +248,14 @@ fn handle<T>(
     if is_closed(&client) {
         return Ok(());
     }
-    // The value has to live until the end of this function.
-    let (answer, files, _value) = answer(&question);
-    let borrowed: Vec<_> = files.iter().map(AsFd::as_fd).collect();
-    send(&client, answer, &borrowed)?;
-    drop(files);
+    // What is kept has to live until the end of this function.
+    let Reply {
+        answer,
+        file,
+        kept: _kept,
+    } = answer(&question);
+    send(&client, answer, file.as_ref().map(AsFd::as_fd).as_slice())?;
+    drop(file);
     client.set_read_timeout(None)?;
     wait_for_end(client);
     Ok(())
@@ -417,28 +435,26 @@ mod tests {
     }
 
     fn session() -> (TempDir, PathBuf, Receiver<()>) {
-        session_with(Vec::new())
+        session_with(None)
     }
 
-    /// Whoever enters gets these files.
-    fn session_with(files: Vec<OwnedFd>) -> (TempDir, PathBuf, Receiver<()>) {
-        let files = Mutex::new(files);
+    /// Whoever enters first gets this file.
+    fn session_with(file: Option<OwnedFd>) -> (TempDir, PathBuf, Receiver<()>) {
+        let file = Mutex::new(file);
         let folder = tempdir().unwrap();
         let socket = folder.path().join("socket");
         let (sender, dropped) = channel();
-        serve(&socket, ID.to_owned(), move |request| {
-            let answer = match request {
-                Request::Ports => Answer::Ports(vec![PORT]),
-                Request::Forward { vm: 1, .. } => Answer::Refused("no".to_owned()),
-                Request::Forward { .. } | Request::ForwardToOthers { .. } => {
-                    let held = Held(sender.clone());
-                    return (Answer::Forwarded(PORT), Vec::new(), Some(held));
-                }
-                Request::Enter => {
-                    return (long_answer(), files.lock().unwrap().split_off(0), None);
-                }
-            };
-            (answer, Vec::new(), None)
+        serve(&socket, ID.to_owned(), move |request| match request {
+            Request::Ports => Answer::Ports(vec![PORT]).into(),
+            Request::Forward { vm: 1, .. } => Answer::Refused("no".to_owned()).into(),
+            Request::Forward { .. } | Request::ForwardToOthers { .. } => Reply {
+                kept: Some(Box::new(Held(sender.clone()))),
+                ..Answer::Forwarded(PORT).into()
+            },
+            Request::Enter => Reply {
+                file: file.lock().unwrap().take(),
+                ..long_answer().into()
+            },
         })
         .unwrap();
         (folder, socket, dropped)
@@ -474,7 +490,7 @@ mod tests {
     #[test]
     fn files_are_passed_on() {
         let (mut ours, theirs) = UnixStream::pair().unwrap();
-        let (_folder, socket, _) = session_with(vec![theirs.into()]);
+        let (_folder, socket, _) = session_with(Some(theirs.into()));
         let mut answered = ask(&socket, ID, Request::Enter).unwrap();
         // It is the same.
         UnixStream::from(answered.files.pop().unwrap())
@@ -513,7 +529,7 @@ mod tests {
         let failure = ask(&socket, ID, Request::Ports).unwrap_err();
         assert_eq!(failure, Failure::Silent);
         let (client, _) = listener.accept().unwrap();
-        let answer = |_: &Question| -> (Answer, Vec<OwnedFd>, ()) { panic!("too late") };
+        let answer = |_: &Question| -> Reply { panic!("too late") };
         // macOS already refuses to wait for such a connection.
         let _ = handle(client, &answer);
     }
