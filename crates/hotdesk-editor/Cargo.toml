@@ -12,7 +12,6 @@ anyhow.workspace = true
 hotdesk-dialog.workspace = true
 hotdesk-editor-request.workspace = true
 hotdesk-input.workspace = true
-hotdesk-notice.workspace = true
 hotdesk-safe-name.workspace = true
 libc.workspace = true
 rustix.workspace = true
