@@ -6,6 +6,7 @@ use hotdesk_config::Config;
 use hotdesk_editor::Shortcut;
 use hotdesk_rules::Rule;
 use hotdesk_session::Editing;
+use hotdesk_ssh::line;
 
 use crate::settings::Settings;
 
@@ -15,6 +16,9 @@ const PROGRAM: &str = "/usr/lib/hotdesk/hotdesk-editor";
 /// Gets a link to that program for each command that it replaces. This folder comes before the programs of the VM, and
 /// after those of the dev shell.
 const COMMANDS: &str = "/usr/local/bin";
+
+/// What is already there stays, such as wl-paste, and the agent replaces a link with its name later.
+const LINK: &str = "link_editor() { ln -s \"$1\" \"$2\" 2> /dev/null || true; }\n";
 
 /// Where the files are that the user edits. Those stay whose changes were not sent back to the VM.
 pub fn copies(settings: &Settings) -> PathBuf {
@@ -43,12 +47,10 @@ pub fn rules(config: &Config, host: impl Fn(&str) -> Option<OsString>) -> Vec<Ru
     let mut rules = vec![Rule::Variable("EDITOR".to_owned(), PROGRAM.into())];
     let names = &config.editor.replace.value;
     if !names.is_empty() {
-        // No name has a character that means something to the shell. What is already there stays, such as wl-paste, and
-        // the agent replaces a link with its name later.
         let links = names
             .iter()
-            .map(|name| format!("ln -s {PROGRAM} {COMMANDS}/{name} 2> /dev/null || true\n"));
-        rules.push(Rule::Script(links.collect()));
+            .map(|name| line("link_editor", &[PROGRAM, &format!("{COMMANDS}/{name}")]));
+        rules.push(Rule::Script(LINK.to_owned() + &links.collect::<String>()));
     }
     rules
 }
@@ -105,7 +107,7 @@ mod tests {
         };
         let links = |rules: &[Rule]| {
             let scripts = rules.iter().map(|rule| match rule {
-                Rule::Script(script) => script.matches("ln -s").count(),
+                Rule::Script(script) => script.matches("\nlink_editor ").count(),
                 _ => 0,
             });
             scripts.sum::<usize>()
