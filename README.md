@@ -86,6 +86,7 @@ nix flake check  # formatting, lints, unit tests and the specs
 nix run . -- --help
 nix run .#e2e    # end-to-end tests, which start real VMs on this computer
 nix run .#e2e -- --smoke  # only the most important ones
+nix run .#update # newer nixpkgs and Debian packages, only changes files
 ```
 
 The VM's kernel and image need a Linux builder with the architecture of the VM, which is `aarch64-linux` for Macs:

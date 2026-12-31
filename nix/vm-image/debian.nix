@@ -1,13 +1,11 @@
 # A plain Debian as a tar archive, installed from pinned packages without a VM.
 #
-# After changing `date` or `names`, generate the lists of packages again:
+# `nix run .#update` moves it to a newer date. After changing `names`, generate the lists of packages again:
 #
-#   nix build .#packages.aarch64-linux.vm-image.packageList
+#   nix build .#update.packageLists.arm64
 #   install -m 644 result nix/vm-image/packages.nix
-#   nix build .#packages.x86_64-linux.vm-image.packageList
+#   nix build .#update.packageLists.amd64
 #   install -m 644 result nix/vm-image/packages-amd64.nix
-#
-# A new date also needs the new hashes of the package indexes.
 {
   lib,
   dpkg,
@@ -18,10 +16,14 @@
   stdenv,
   util-linux,
   vmTools,
+  # The system of the VM. The lists of packages can be made on any other one.
+  guest ? stdenv.hostPlatform.system,
 }:
 
 let
-  date = "20261225T143819Z";
+  # The date in Debian's archive, and the hashes of its package indexes then
+  pinned = lib.importJSON ./debian-archive.json;
+  inherit (pinned) date;
   archive = "https://snapshot.debian.org/archive";
 
   # What differs between the architectures
@@ -30,32 +32,26 @@ let
       {
         aarch64-linux = {
           architecture = "arm64";
-          releaseHash = "sha256-W5oBDmcw5AGekPy4HJKtWfBhlViQ1pG30RFjfT+NPas=";
-          securityHash = "sha256-BpDur/GZYNxqXiGx6Dqrv3zNXkNIO64o5S/dmWODjGk=";
           list = ./packages.nix;
         };
         x86_64-linux = {
           architecture = "amd64";
-          releaseHash = "sha256-vj19lqBA7aBQXBgIzMxn8YO7wF3/CELFD4jmw5ZVdBI=";
-          securityHash = "sha256-cOgjak1YBWkl9Q4ZD+KE90DIZhlNxAKlr1mRFrgL298=";
           list = ./packages-amd64.nix;
         };
       }
-      .${stdenv.hostPlatform.system}
+      .${guest}
     )
     architecture
-    releaseHash
-    securityHash
     list
     ;
 
   release = fetchurl {
     url = "${archive}/debian/${date}/dists/trixie/main/binary-${architecture}/Packages.xz";
-    hash = releaseHash;
+    hash = pinned.${architecture}.release;
   };
   security = fetchurl {
     url = "${archive}/debian-security/${date}/dists/trixie-security/main/binary-${architecture}/Packages.xz";
-    hash = securityHash;
+    hash = pinned.${architecture}.security;
   };
   index =
     runCommand "Packages.gz"

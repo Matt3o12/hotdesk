@@ -31,7 +31,10 @@ servers and are always current. A browser from `apt` is therefore a recent one, 
 ## Building it
 
 Nix builds the image as a normal package, pinning all Debian packages to a fixed snapshot date for reproducible
-builds. The date advances with new versions of hotdesk, and between them, hotdesk
+builds. In a checkout of hotdesk, `nix run .#update` moves nixpkgs and this date forward. It only accepts packages that
+Debian has signed, leaves the date alone if no package of the image has changed, and says what is new.
+
+The date advances with new versions of hotdesk, and between them, hotdesk
 [installs security updates itself](../updates.md#the-system-of-the-vms). Prepared
 [dev shells](../dev-shells/storing.md) remain usable across image updates.
 

@@ -77,6 +77,10 @@ in
         python3 tests/configuration.py
       '';
 
+  update = check "update" [ pkgs.gnupg pkgs.python3 pkgs.sequoia-sqv ] ''
+    PYTHONPATH=nix python3 -B tests/update_tool.py
+  '';
+
   # lychee does not start without certificates, even though it stays offline.
   links = check "links" [ pkgs.lychee ] ''
     export SSL_CERT_FILE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt

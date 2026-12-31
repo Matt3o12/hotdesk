@@ -1,0 +1,11 @@
+{
+  "date": "20261225T143819Z",
+  "amd64": {
+    "release": "sha256-vj19lqBA7aBQXBgIzMxn8YO7wF3/CELFD4jmw5ZVdBI=",
+    "security": "sha256-cOgjak1YBWkl9Q4ZD+KE90DIZhlNxAKlr1mRFrgL298="
+  },
+  "arm64": {
+    "release": "sha256-W5oBDmcw5AGekPy4HJKtWfBhlViQ1pG30RFjfT+NPas=",
+    "security": "sha256-BpDur/GZYNxqXiGx6Dqrv3zNXkNIO64o5S/dmWODjGk="
+  }
+}

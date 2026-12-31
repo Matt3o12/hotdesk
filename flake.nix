@@ -50,6 +50,10 @@
             # Files that are not committed could be from any time, however old the last commit is.
             date = if self ? rev then self.lastModifiedDate else null;
           };
+          update = pkgs.callPackage ./nix/update.nix {
+            guestPkgs = nixpkgs.legacyPackages.${guests.${system}};
+            linuxPkgs = nixpkgs.legacyPackages.x86_64-linux;
+          };
           e2e = pkgs.callPackage ./nix/e2e.nix {
             hotdesk = self.packages.${system}.default;
             python = python pkgs;

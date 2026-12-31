@@ -144,10 +144,7 @@ runCommand "hotdesk-vm-image"
     # The programs are inside the image, so it does not need them in the store.
     unsafeDiscardReferences.out = true;
 
-    passthru = {
-      inherit bridge;
-      inherit (debian) packageList;
-    };
+    passthru = { inherit bridge; };
   }
   ''
     export bridge=${bridge} debian=${debian} files=${./files} tools=${tools} registry=${registry}
