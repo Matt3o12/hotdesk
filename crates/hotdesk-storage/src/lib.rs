@@ -111,11 +111,11 @@ impl Item {
 impl Shared {
     pub fn image_space(&self) -> u64 {
         let images = self.images.iter().map(|image| image.space);
-        images.sum::<u64>() + space_of(&self.systems)
+        images.sum::<u64>() + hotdesk_prepared::space(&self.systems)
     }
 
     pub fn agent_space(&self) -> u64 {
-        space_of(&self.agents)
+        hotdesk_prepared::space(&self.agents)
     }
 }
 
@@ -244,11 +244,6 @@ fn owners(items: &[Item], kind: Kind) -> Vec<&Owner> {
     owners.sort();
     owners.dedup();
     owners
-}
-
-fn space_of(shared: &[(Owner, Vec<Entry>)]) -> u64 {
-    let entries = shared.iter().flat_map(|(_, entries)| entries);
-    entries.map(Entry::space).sum()
 }
 
 fn space(caches: &[Saved]) -> u64 {

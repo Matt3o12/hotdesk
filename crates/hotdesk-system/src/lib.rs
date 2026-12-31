@@ -346,8 +346,7 @@ impl System {
 /// What the systems of all images take, in bytes
 pub fn space(cache: &Path) -> Result<u64> {
     let all = hotdesk_prepared::all(&store(cache))?;
-    let entries = all.iter().flat_map(|(_, entries)| entries);
-    Ok(entries.map(Entry::space).sum())
+    Ok(hotdesk_prepared::space(&all))
 }
 
 /// What [`clean`] would delete if this was the longest time without use, by image. Never the system that new sessions use.

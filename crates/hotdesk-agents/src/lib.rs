@@ -166,9 +166,8 @@ fn outdated<'a>(entries: &'a [Entry], newest: &[Vec<u8>], limit: Duration) -> Ve
 
 /// How much all installed agents take on the host, in bytes
 pub fn space(all: &Path) -> Result<u64> {
-    let found = hotdesk_prepared::all(&store(all))?;
-    let entries = found.iter().flat_map(|(_, entries)| entries);
-    Ok(entries.map(Entry::space).sum())
+    let installed = hotdesk_prepared::all(&store(all))?;
+    Ok(hotdesk_prepared::space(&installed))
 }
 
 /// What [`clean`] would delete if this was the longest time without use, by source

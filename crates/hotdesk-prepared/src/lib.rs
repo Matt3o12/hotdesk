@@ -323,6 +323,12 @@ pub fn all(store: &Store) -> Result<Vec<(Owner, Vec<Entry>)>> {
     Ok(all)
 }
 
+/// How much these results take on the host, in bytes
+pub fn space(results: &[(Owner, Vec<Entry>)]) -> u64 {
+    let entries = results.iter().flat_map(|(_, entries)| entries);
+    entries.map(Entry::space).sum()
+}
+
 /// When the origin of the owner's results was stored. It can be there without any result.
 pub fn origin_time(store: &Store, owner: &Owner) -> Option<SystemTime> {
     let origin = store.folder_of(owner).join(store.origin);
