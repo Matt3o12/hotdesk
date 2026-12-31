@@ -25,7 +25,7 @@ rustPlatform.buildRustPackage {
       ../Cargo.toml
       ../Cargo.lock
       ../clippy.toml
-      ../crates
+      (lib.fileset.difference ../crates ../crates/README.md)
     ];
   };
 

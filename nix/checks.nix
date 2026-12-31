@@ -98,7 +98,15 @@ in
   # lychee does not start without certificates, even though it stays offline.
   links = check "links" [ pkgs.lychee ] ''
     export SSL_CERT_FILE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt
-    lychee --offline --include-fragments --no-progress README.md specs docs
+    lychee --offline --include-fragments --no-progress README.md crates/README.md specs docs
+  '';
+
+  # The map of the crates is only useful if it has all of them.
+  crates = check "crates" [ ] ''
+    for folder in crates/*/; do
+      name=$(basename "$folder")
+      grep -q "^| \`$name\` " crates/README.md || { echo "crates/README.md does not name $name"; exit 1; }
+    done
   '';
 
   toml-examples = check "toml-examples" [ pkgs.python3 ] ''

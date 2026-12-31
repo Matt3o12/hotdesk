@@ -1,6 +1,7 @@
 # Working on hotdesk
 
-Read `specs/overview.md` first, then the spec for the area you are changing.
+Read `specs/overview.md` first, then the spec for the area you are changing. `crates/README.md` shows which crate is
+responsible for what, and which files on the host decide what the next VM may do.
 
 ## Where things are written down
 
