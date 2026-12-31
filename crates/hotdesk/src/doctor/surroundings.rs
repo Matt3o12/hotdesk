@@ -9,7 +9,7 @@ use hotdesk_disk::free_space;
 use hotdesk_notice::size;
 
 use super::{Report, Status};
-use crate::state::facts;
+use crate::known_agents::facts;
 
 /// The first session of a version copies the system, which is 1.3 GB. A dev shell with two common languages adds 0.6 GB,
 /// larger ones several times that, and what it downloads needs space at the same time. The rest is for the

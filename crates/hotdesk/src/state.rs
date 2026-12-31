@@ -1,138 +1,21 @@
-//! The folders in which the agents keep their state, and which variables belong to which agent.
-//!
-//! This is the place that knows all agents. Each one has a crate of its own for everything else.
+//! The folders in which the agents keep their state.
 
-use std::{
-    ffi::OsString,
-    mem,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Error, Result};
-use hotdesk_agent_account::{Account, Address, Influence};
 use hotdesk_config::{BuiltIn, Instructions, Profiles, State as Named, StateChoice};
 use hotdesk_folders::Folders;
 use hotdesk_notice::notice;
-use hotdesk_rules::Rule;
 use hotdesk_state_files::Kept;
 use hotdesk_states::{Place, States};
 use hotdesk_stored::InUse;
-use hotdesk_variables::{Claims, matches_any, overlaps_any};
 
-use crate::{configuration::Configuration, owners::sharing, settings::Settings};
-
-/// The core does not know which variables belong to a tool.
-pub const CLAIMS: Claims = Claims {
-    reserved: &[
-        hotdesk_git::RESERVED,
-        hotdesk_claude::RESERVED,
-        hotdesk_antigravity::RESERVED,
-    ],
-    decided: &[hotdesk_claude::DECIDED, hotdesk_antigravity::DECIDED],
+use crate::{
+    configuration::Configuration,
+    known_agents::{Located, facts},
+    owners::sharing,
+    settings::Settings,
 };
-
-/// What is always true for an agent
-pub struct Facts {
-    /// The variables that only mean something to it, and may contain a login
-    decided: &'static [&'static str],
-    /// What a variable, with its value, can change about where the conversations and the login go
-    pub influence: fn(&str, &str) -> Option<Influence>,
-    /// The variables that name another server
-    pub server_variables: &'static [&'static str],
-    /// Where it finds its server if nothing names another one
-    pub usual_address: fn() -> Address,
-    /// The files with the user's instructions for all projects, relative to the state
-    pub instructions: &'static [&'static str],
-    /// Whose state it is, for messages
-    pub owner: &'static str,
-}
-
-pub fn facts(agent: BuiltIn) -> Facts {
-    match agent {
-        BuiltIn::Claude => Facts {
-            decided: hotdesk_claude::DECIDED,
-            influence: hotdesk_claude::influence,
-            server_variables: &[hotdesk_claude::BASE_URL],
-            usual_address: hotdesk_claude::usual_address,
-            instructions: hotdesk_claude::INSTRUCTIONS,
-            owner: "Claude's",
-        },
-        BuiltIn::Antigravity => Facts {
-            decided: hotdesk_antigravity::DECIDED,
-            influence: hotdesk_antigravity::influence,
-            server_variables: &[
-                hotdesk_antigravity::BASE_URL,
-                hotdesk_antigravity::GATEWAY_URL,
-            ],
-            usual_address: hotdesk_antigravity::usual_address,
-            instructions: hotdesk_antigravity::INSTRUCTIONS,
-            owner: "Antigravity's",
-        },
-    }
-}
-
-/// Whether a variable only means something to this agent, and may contain a login. Also for a pattern that only matches
-/// such variables
-pub fn decides(agent: BuiltIn, name: &str) -> bool {
-    matches_any(&[facts(agent).decided], name)
-}
-
-/// Whether a pattern with a `*` at the end matches variables that only mean something to this agent.
-pub fn overlaps(agent: BuiltIn, pattern: &str) -> bool {
-    overlaps_any(facts(agent).decided, pattern)
-}
-
-/// Those of the environment that the agent gets because it understands them
-pub fn forwarded(
-    agent: BuiltIn,
-    environment: Vec<(OsString, OsString)>,
-) -> Vec<(String, OsString)> {
-    let environment = environment.into_iter();
-    match agent {
-        BuiltIn::Claude => hotdesk_claude::forwarded(environment).collect(),
-        BuiltIn::Antigravity => hotdesk_antigravity::forwarded(environment).collect(),
-    }
-}
-
-/// The places in the VM that the agent always needs. `is_usual` only matters for Claude, see [`hotdesk_claude::places`].
-pub fn places(agent: BuiltIn, is_usual: bool) -> Vec<Rule> {
-    match agent {
-        BuiltIn::Claude => hotdesk_claude::places(is_usual),
-        BuiltIn::Antigravity => hotdesk_antigravity::places(),
-    }
-}
-
-/// Where an agent keeps its state
-pub enum Located {
-    Claude(hotdesk_claude::State),
-    Antigravity(hotdesk_antigravity::State),
-}
-
-impl Located {
-    /// `uses_host` is whether the environment of the host decides about what the configuration does not name.
-    pub fn new(agent: BuiltIn, home: &Path, named: Option<&Path>, uses_host: bool) -> Result<Self> {
-        Ok(match agent {
-            BuiltIn::Claude => Self::Claude(hotdesk_claude::State::locate(home, named, uses_host)?),
-            BuiltIn::Antigravity => {
-                Self::Antigravity(hotdesk_antigravity::State::locate(home, named)?)
-            }
-        })
-    }
-
-    pub fn agent(&self) -> BuiltIn {
-        match self {
-            Self::Claude(_) => BuiltIn::Claude,
-            Self::Antigravity(_) => BuiltIn::Antigravity,
-        }
-    }
-
-    pub fn folder(&self) -> &Path {
-        match self {
-            Self::Claude(state) => &state.folder,
-            Self::Antigravity(state) => &state.folder,
-        }
-    }
-}
 
 /// Where the state for a session is
 pub struct AgentState {
@@ -241,15 +124,7 @@ impl AgentState {
         let Keeping::ForVms { states, place, .. } = &self.keeping else {
             return Ok(None);
         };
-        let fill = |folder: &Path| match &self.located {
-            Located::Claude(state) => {
-                let has_login = has(hotdesk_claude::TOKEN)?;
-                hotdesk_claude::fill(folder, state, home, has_login)
-            }
-            Located::Antigravity(_) => {
-                hotdesk_antigravity::fill(folder, &self.folder, has(hotdesk_antigravity::KEY)?)
-            }
-        };
+        let fill = |new: &Path| self.located.fill(new, &self.folder, home, has);
         let owner = facts(self.located.agent()).owner;
         let in_use = states
             .open(place, &fill)
@@ -263,80 +138,12 @@ impl AgentState {
         if self.kept() != Kept::WithUser {
             return Ok(());
         }
-        let agent = self.located.agent();
-        let is_new = match agent {
-            BuiltIn::Claude => hotdesk_claude::create(&self.folder)?,
-            BuiltIn::Antigravity => hotdesk_antigravity::create(&self.folder)?,
-        };
-        if is_new {
+        if self.located.create(&self.folder)? {
             let folder = self.folder.display();
-            notice(format!("created {folder} for {} state", facts(agent).owner));
+            let owner = facts(self.located.agent()).owner;
+            notice(format!("created {folder} for {owner} state"));
         }
         Ok(())
-    }
-}
-
-/// What the agent gets and what is known about it
-#[derive(Default)]
-pub struct Section {
-    pub rules: Vec<Rule>,
-    pub warnings: Vec<String>,
-    /// Only certain if all programs of the VM are known
-    pub uncertain_warnings: Vec<String>,
-    /// A script that asks the agent at the end whether the user trusts the project
-    pub trust_question: Option<OsString>,
-    pub login: Login,
-}
-
-/// What is known about the login of the agent
-#[derive(Default)]
-pub enum Login {
-    /// There is no agent.
-    #[default]
-    None,
-    Claude(Box<hotdesk_claude::Section>),
-    Antigravity(hotdesk_antigravity::Section),
-}
-
-impl Login {
-    /// `variables` are all of the session. Nothing if this is not known.
-    pub fn account(&self, variables: &[(String, OsString)]) -> Option<Account> {
-        match self {
-            Self::None => None,
-            Self::Claude(section) => section.account(variables),
-            Self::Antigravity(section) => section.account(variables),
-        }
-    }
-
-    /// Fails if it is certain that the agent would end at once without another login.
-    pub fn check(&self) -> Result<()> {
-        match self {
-            Self::None | Self::Claude(_) => Ok(()),
-            Self::Antigravity(section) => section.check_login(),
-        }
-    }
-}
-
-impl From<hotdesk_claude::Section> for Section {
-    fn from(mut section: hotdesk_claude::Section) -> Self {
-        Self {
-            rules: mem::take(&mut section.rules),
-            warnings: mem::take(&mut section.warnings),
-            uncertain_warnings: mem::take(&mut section.uncertain_warnings),
-            trust_question: section.trust_question.take(),
-            login: Login::Claude(section.into()),
-        }
-    }
-}
-
-impl From<hotdesk_antigravity::Section> for Section {
-    fn from(mut section: hotdesk_antigravity::Section) -> Self {
-        Self {
-            rules: mem::take(&mut section.rules),
-            warnings: mem::take(&mut section.warnings),
-            login: Login::Antigravity(section),
-            ..Self::default()
-        }
     }
 }
 
@@ -348,10 +155,7 @@ pub fn is_used(profiles: &Profiles, name: &str, home: &Path) -> bool {
 
 /// Whether the user has used the agent on this computer, with its usual folder
 fn was_used(agent: BuiltIn, home: &Path) -> bool {
-    Located::new(agent, home, None, true).is_ok_and(|located| match located {
-        Located::Claude(state) => state.folder.exists(),
-        Located::Antigravity(state) => hotdesk_antigravity::was_used(&state.folder),
-    })
+    Located::new(agent, home, None, true).is_ok_and(|located| located.was_used())
 }
 
 /// What to say about a missing login if the session has a dev shell. Nobody knows its variables before it runs.
@@ -377,37 +181,4 @@ pub fn all(configuration: &Configuration, home: &Path) -> Vec<PathBuf> {
     folders.sort();
     folders.dedup();
     folders
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn each_variable_belongs_to_one_agent() {
-        for (agent, names) in [
-            (
-                BuiltIn::Claude,
-                "ANTHROPIC_API_KEY CLAUDECODE CLAUDE_CODE_OAUTH_TOKEN CLAUDE_*",
-            ),
-            (
-                BuiltIn::Antigravity,
-                "AGY_CLI_X ANTIGRAVITY_X GEMINI_API_KEY GOOGLE_GEMINI_BASE_URL GEMINI_API_*",
-            ),
-        ] {
-            for name in names.split(' ') {
-                for other in BuiltIn::ALL {
-                    assert_eq!(decides(other, name), other == agent, "{other} {name}");
-                }
-            }
-        }
-        for agent in BuiltIn::ALL {
-            for name in ["GOOGLE_CLOUD_PROJECT", "A*", "PATH"] {
-                assert!(!decides(agent, name), "{agent} {name}");
-            }
-            assert!(overlaps(agent, "A*") && !overlaps(agent, "RUST_*"));
-        }
-        assert!(overlaps(BuiltIn::Antigravity, "GOOGLE_*"));
-        assert!(!overlaps(BuiltIn::Claude, "GOOGLE_*"));
-    }
 }

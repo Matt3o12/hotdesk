@@ -5,7 +5,7 @@ use std::ffi::OsString;
 use hotdesk_config::{Source, Switch, Variable};
 
 use super::Configuration;
-use crate::state::{decides, overlaps};
+use crate::known_agents::{decides, overlaps};
 
 impl Configuration {
     /// Which variables of the agent a session does not get, although the user may expect them.

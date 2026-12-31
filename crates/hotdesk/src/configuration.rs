@@ -24,8 +24,9 @@ use hotdesk_folders::{Added, real};
 
 use crate::{
     cli::{COMMANDS, Cli},
+    known_agents::{decides, facts},
     project_files::ProjectFiles,
-    state::{decides, facts, is_used},
+    state::is_used,
 };
 use global::{check_names, find_global};
 

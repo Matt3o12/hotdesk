@@ -12,6 +12,7 @@ use tracing::warn;
 use crate::{
     agent,
     configuration::{global_file, read_global},
+    known_agents::facts,
     settings::Settings,
     system::{Fixed, describe, fixed, missing},
 };
@@ -137,7 +138,7 @@ fn update_agent(
         }
         Choice::Version(version) => version,
     };
-    let wanted = agent::parse(agent, version)?;
+    let wanted = (facts(agent).parse)(version)?;
     if let Wanted::Exact(version) = &wanted {
         notice(format!(
             "{agent} is not updated, because you have chosen the version {version}"

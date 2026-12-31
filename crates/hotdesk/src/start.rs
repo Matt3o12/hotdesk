@@ -29,9 +29,10 @@ use crate::{
     editor,
     extensions::{self, extensions},
     inputs::{Inputs, Planned, git},
+    known_agents::{Login, facts, with_open_sandbox},
     projects,
     settings::{self, Settings},
-    state::{self, AgentState, Login, unless_dev_shell},
+    state::{self, AgentState, unless_dev_shell},
     system,
 };
 
@@ -102,7 +103,7 @@ pub fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome>
         };
         // In a shell, nobody knows whether the agent has asked the user.
         let question = planned.trust_question.filter(|_| is_agent);
-        let shortcut = is_agent.then(|| agent::shortcut(configuration.built_in));
+        let shortcut = is_agent.then(|| facts(configuration.built_in).shortcut);
         let tidying = tidy(&configuration, settings);
         let result = hotdesk_session::run(
             &setup,
@@ -163,7 +164,7 @@ fn start_of_agent(
     config: &Config,
     has_dev_shell: bool,
 ) -> Vec<OsString> {
-    let (command, warnings) = agent::with_open_sandbox(
+    let (command, warnings) = with_open_sandbox(
         command,
         &planned.login,
         &planned.plan,

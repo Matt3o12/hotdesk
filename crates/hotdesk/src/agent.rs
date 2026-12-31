@@ -12,15 +12,13 @@ use hotdesk_agent_install::{Installer, Listener, State};
 use hotdesk_agents::{FOLDER, Installed, Reason, SERIAL, Turn, rule};
 use hotdesk_config::{Agent as Choice, BuiltIn, Source};
 use hotdesk_download::Progress;
-use hotdesk_editor::Shortcut;
-use hotdesk_extensions::{docker, nix};
 use hotdesk_notice::notice;
 use hotdesk_release::Wanted;
-use hotdesk_rules::{Plan, Rule};
+use hotdesk_rules::Rule;
 use hotdesk_session::{Programs, Signals};
 use tracing::warn;
 
-use crate::{cli::Program, configuration::Configuration, settings::Settings, state::Login};
+use crate::{cli::Program, configuration::Configuration, known_agents::facts, settings::Settings};
 
 /// How many disks the agent needs, which are not in the plan
 pub fn disks(configuration: &Configuration) -> usize {
@@ -37,65 +35,16 @@ pub struct Agent {
     pub rules: Vec<Rule>,
 }
 
-/// What users and packages call the program of an agent
-pub fn program(agent: BuiltIn) -> &'static str {
-    match agent {
-        BuiltIn::Claude => hotdesk_claude::PROGRAM,
-        BuiltIn::Antigravity => hotdesk_antigravity::PROGRAM,
-    }
-}
-
-/// How the agent opens an editor for the prompt
-pub fn shortcut(agent: BuiltIn) -> Shortcut {
-    match agent {
-        BuiltIn::Claude => Shortcut {
-            agent: "Claude",
-            key: hotdesk_claude::EDITOR_KEY,
-            extension: hotdesk_claude::PROMPT_EXTENSION,
-            name: "hotdesk-claude",
-        },
-        BuiltIn::Antigravity => Shortcut {
-            agent: "Antigravity",
-            key: hotdesk_antigravity::EDITOR_KEY,
-            extension: hotdesk_antigravity::PROMPT_EXTENSION,
-            name: "hotdesk-antigravity",
-        },
-    }
-}
-
 /// Whether an agent runs in the VM, and the command that starts it or the shell
 pub fn command(agent: BuiltIn, wanted: &Program) -> (bool, Vec<OsString>) {
     match wanted {
         Program::Agent(arguments) => {
-            let program = program(agent).into();
+            let program = facts(agent).program.into();
             let words = [program].into_iter().chain(arguments.iter().cloned());
             (true, words.collect())
         }
         Program::Shell(command) => (false, command.clone()),
     }
-}
-
-/// Adds what lets the agent's own sandbox for commands show what the VM shows. Returns what the user should know, too.
-/// `current` is where the agent starts, and `has_docker` whether Docker is on.
-pub fn with_open_sandbox(
-    command: &[OsString],
-    login: &Login,
-    plan: &Plan,
-    current: &Path,
-    has_docker: bool,
-) -> (Vec<OsString>, Vec<String>) {
-    let (Login::Antigravity(section), Some((program, arguments))) = (login, command.split_first())
-    else {
-        return (command.to_vec(), Vec::new());
-    };
-    let mut shown = hotdesk_antigravity::Shown::new(plan, current);
-    shown.readable.insert(nix::FOLDER.into());
-    if has_docker {
-        shown.writable.insert(docker::SOCKET.into());
-    }
-    let (arguments, warnings) = section.open_sandbox(arguments, &shown);
-    let program = [program.clone()].into_iter();
-    (program.chain(arguments).collect(), warnings)
 }
 
 /// The folder with everything that is installed
@@ -124,7 +73,7 @@ pub fn check(configuration: &Configuration) -> Result<()> {
         .map_or(Ok(()), |(choice, source)| {
             let agent = configuration.built_in;
             check_with(&(agent, choice.clone(), source.clone()), |package| {
-                hotdesk_nix_package::check(package, program(agent))
+                hotdesk_nix_package::check(package, facts(agent).program)
             })
         })
 }
@@ -134,18 +83,10 @@ fn check_with(
     check_package: impl FnOnce(&Path) -> Result<()>,
 ) -> Result<()> {
     match choice {
-        Choice::Version(version) => parse(*agent, version).map(drop),
+        Choice::Version(version) => (facts(*agent).parse)(version).map(drop),
         Choice::Package(package) => check_package(package),
     }
     .with_context(|| format!("cannot use the agent in {source}"))
-}
-
-/// Not every vendor offers the same versions.
-pub fn parse(agent: BuiltIn, version: &str) -> Result<Wanted> {
-    match agent {
-        BuiltIn::Claude => hotdesk_claude_release::parse(version),
-        BuiltIn::Antigravity => hotdesk_antigravity_release::parse(version),
-    }
 }
 
 /// What `hotdesk doctor` says about the installed version
@@ -179,7 +120,7 @@ pub fn note(configuration: &Configuration, settings: &Settings) -> Result<Option
 /// Nothing if the agent is a package, or if there is none.
 fn wanted(configuration: &Configuration) -> Option<Result<Wanted>> {
     match &configuration.agent {
-        Some((Choice::Version(version), _)) => Some(parse(configuration.built_in, version)),
+        Some((Choice::Version(version), _)) => Some((facts(configuration.built_in).parse)(version)),
         Some((Choice::Package(_), _)) | None => None,
     }
 }
@@ -208,10 +149,18 @@ pub fn get(
         return Ok(Ok(Agent::default()));
     };
     let stopped = || signals.stop().is_some();
-    let (built_in, name) = (configuration.built_in, program(configuration.built_in));
+    let (built_in, name) = (
+        configuration.built_in,
+        facts(configuration.built_in).program,
+    );
     let result = match choice {
         Choice::Version(version) => {
-            match download(built_in, &parse(built_in, version)?, settings, &stopped) {
+            match download(
+                built_in,
+                &(facts(built_in).parse)(version)?,
+                settings,
+                &stopped,
+            ) {
                 Err(error) if is_shell && !stopped() => {
                     notice(format!("starting without {built_in}: {error:#}"));
                     return Ok(Ok(Agent::default()));
@@ -375,8 +324,8 @@ mod tests {
             let newest = (agent, Choice::default(), Source::Default);
             check_with(&newest, |_| panic!("not a version")).unwrap();
         }
-        parse(BuiltIn::Claude, "stable").unwrap();
-        parse(BuiltIn::Antigravity, "stable").unwrap_err();
+        (facts(BuiltIn::Claude).parse)("stable").unwrap();
+        (facts(BuiltIn::Antigravity).parse)("stable").unwrap_err();
     }
 
     #[test]

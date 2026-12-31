@@ -10,7 +10,7 @@ use hotdesk_config::{Agent, Instructions, Limits, Setting, StateChoice};
 use hotdesk_notice::{notice, printable};
 
 use super::{ADD_DIR, Configuration, Files, global::describe_global};
-use crate::{accept::Described, cli::Cli, dev_shell::origin, state::Located};
+use crate::{accept::Described, cli::Cli, dev_shell::origin, known_agents::Located};
 
 /// Works everywhere, and without anything that a VM needs.
 pub fn command(cli: &Cli, home: &Path) -> Result<()> {

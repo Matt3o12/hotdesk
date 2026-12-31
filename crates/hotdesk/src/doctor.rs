@@ -42,11 +42,12 @@ use crate::{
     extensions::{self, nix},
     files,
     inputs::{Inputs, Planned, git},
+    known_agents::{CLAIMS, facts, places, with_open_sandbox},
     project_files::ProjectFiles,
     projects::{self, Preview},
     settings::Settings,
     start,
-    state::{self, AgentState, CLAIMS},
+    state::{self, AgentState},
     storage,
 };
 
@@ -681,7 +682,7 @@ impl Session<'_> {
             let missing = format!(
                 "the folder {} for {} state does not exist. The first session creates it",
                 state.folder.display(),
-                state::facts(configuration.built_in).owner
+                facts(configuration.built_in).owner
             );
             // Everybody has these profiles, also before the first session.
             let is_expected = configuration
@@ -825,10 +826,10 @@ impl Session<'_> {
         }
         report.warnings(topic, warnings);
         // Without arguments of the user, which can change this
-        let command = [agent::program(self.configuration.built_in).into()];
+        let command = [facts(self.configuration.built_in).program.into()];
         let has_docker = self.configuration.config.docker.enable.value;
         let (_, warnings) =
-            agent::with_open_sandbox(&command, &login, &plan, &folders.current, has_docker);
+            with_open_sandbox(&command, &login, &plan, &folders.current, has_docker);
         report.warnings(topic, warnings);
         if !has_programs {
             report.warnings(topic, uncertain_warnings);
@@ -914,7 +915,7 @@ fn check_contents(cli: &Cli, file: &Path, report: &mut Report) {
                 }
                 let places = match &configuration.profile {
                     // Without a folder for the state, that of the host can decide about it.
-                    Some(profile) => state::places(
+                    Some(profile) => places(
                         configuration.built_in,
                         profile.is_own && profile.state.is_none(),
                     ),
@@ -953,7 +954,7 @@ fn check_folders(configuration: &Configuration, report: &mut Report) {
     if let Some(profile) = &configuration.profile
         && let Some(state) = profile.folder()
         && let Err(error) = check(state).with_context(|| {
-            let owner = state::facts(configuration.built_in).owner;
+            let owner = facts(configuration.built_in).owner;
             format!("cannot use the folder with {owner} state")
         })
     {

@@ -10,7 +10,7 @@ use hotdesk_variables::Wanted;
 use super::{Configuration, Other, leave_out_agents};
 use crate::{
     inputs::from_host,
-    state::{CLAIMS, facts},
+    known_agents::{CLAIMS, facts},
 };
 
 impl Configuration {

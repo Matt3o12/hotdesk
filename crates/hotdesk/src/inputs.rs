@@ -20,11 +20,11 @@ use hotdesk_surroundings::Cache;
 use hotdesk_variables::{Combined, Found, Wanted};
 
 use crate::{
-    agent::program,
     caches,
     files::{Files, Reader},
+    known_agents::{CLAIMS, Located, Login, Section, decides, facts, forwarded, places},
     settings::Settings,
-    state::{AgentState, CLAIMS, Located, Login, Section, decides, facts, forwarded, places},
+    state::AgentState,
     trust::Trust,
 };
 
@@ -143,10 +143,12 @@ impl<'a> Inputs<'a> {
 
     /// Fails if the agent does not have the login that its settings ask for. A dev shell could still set it.
     pub fn check_login(&self) -> Result<()> {
-        match self.host.state.map(|state| state.located.agent()) {
-            None | Some(BuiltIn::Claude) => Ok(()),
-            Some(BuiltIn::Antigravity) => self.plan(&[], &[])?.login.check(),
+        let is_needed =
+            |state: &AgentState| facts(state.located.agent()).needs_early_check_of_login;
+        if self.host.state.is_some_and(is_needed) {
+            self.plan(&[], &[])?.login.check()?;
         }
+        Ok(())
     }
 
     /// Makes the state ready if only VMs use it, see [`AgentState::open`]. Does nothing for one of the user.
@@ -277,7 +279,11 @@ fn agent(
     // An image from somewhere else may not have this list.
     let mut of_image = fs::read_to_string(settings.image.join("programs")).unwrap_or_default();
     if !of_image.is_empty() {
-        let _ = writeln!(of_image, "/usr/local/bin/{}", program(located.agent()));
+        let _ = writeln!(
+            of_image,
+            "/usr/local/bin/{}",
+            facts(located.agent()).program
+        );
     }
     let programs = Programs::new(&format!("{}\n{of_image}", programs.join("\n")));
     let (instructions, warnings) = instructions(state, reader)?;
