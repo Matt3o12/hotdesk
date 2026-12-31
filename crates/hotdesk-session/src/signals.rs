@@ -74,12 +74,13 @@ impl Signals {
     /// Tells what hotdesk does at the end of a session. From the first time on, a signal only shows a message, and
     /// another one forces the exit.
     pub fn begin_step(&self, step: Step) {
-        let is_first = self.ending.set_step(step);
+        self.ending.set_step(step);
         let mut for_ending = self
             .for_ending
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if is_first && let Some((requests, wake)) = for_ending.take() {
+        // Only the first time
+        if let Some((requests, wake)) = for_ending.take() {
             Arc::clone(&self.ending).watch(requests, wake, Arc::clone(&self.stop));
         }
     }

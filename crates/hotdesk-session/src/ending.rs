@@ -147,10 +147,8 @@ impl Ending {
         }
     }
 
-    /// Returns whether this is the first step.
-    pub fn set_step(&self, step: Step) -> bool {
-        let mut current = self.step.lock().unwrap_or_else(PoisonError::into_inner);
-        current.replace(step).is_none()
+    pub fn set_step(&self, step: Step) {
+        *self.step.lock().unwrap_or_else(PoisonError::into_inner) = Some(step);
     }
 
     pub fn set_vm(&self, vm: VmProcess) {
@@ -280,8 +278,8 @@ mod tests {
         // This one has ended the session.
         sender.write_all(&[0]).unwrap();
         let ending = Arc::new(Ending::new());
-        assert!(ending.set_step(Step::storing(None, &[])));
-        assert!(!ending.set_step(Step::saving("the caches")));
+        ending.set_step(Step::storing(None, &[]));
+        ending.set_step(Step::saving("the caches"));
         let (messages, shown) = channel();
         let work = spawn({
             let ending = Arc::clone(&ending);
