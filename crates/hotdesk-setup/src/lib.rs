@@ -88,6 +88,10 @@ fn wait_for_network(file: &str) -> String {
 }
 
 /// The script, and the contents of all files one after the other.
+///
+/// The order matters. Files and links come first, because the plan has none in a folder of the host, and creating them can
+/// not change one that way. What covers something in a folder of the host needs that folder, and a cache can even be in one.
+/// The scripts of the rules find everything else in place.
 fn script(plan: &Plan) -> (OsString, Vec<u8>) {
     // Inside another shared folder, this would create it on the host.
     let is_inside = |target: &Path| {
@@ -121,15 +125,12 @@ fn script(plan: &Plan) -> (OsString, Vec<u8>) {
             0 => ":".to_owned(),
             length => format!("head -c {length}"),
         };
-        script.0.push(format!("{source} > "));
-        script.line(&[target]);
+        script.line(&format!("{source} >"), &[target]);
         if file.executable {
-            script.0.push("chmod +x ");
-            script.line(&[target]);
+            script.line("chmod +x", &[target]);
         }
         if belongs_to_user {
-            script.0.push(format!("chown {USER}: "));
-            script.line(&[target]);
+            script.line(&format!("chown {USER}:"), &[target]);
         }
         contents.extend(&file.content);
     }
@@ -141,13 +142,14 @@ fn script(plan: &Plan) -> (OsString, Vec<u8>) {
             script.0.push(quote(path));
             script.0.push(" ] || ");
         }
-        script.0.push("ln -s -- ");
-        script.line(&[link.destination.as_os_str(), path]);
+        script.line("ln -s --", &[link.destination.as_os_str(), path]);
     }
     script.mount(plan);
     for (file, cover) in covering {
-        script.0.push("mount --bind -- ");
-        script.line(&[cover.as_os_str(), file.target.as_os_str()]);
+        script.line(
+            "mount --bind --",
+            &[cover.as_os_str(), file.target.as_os_str()],
+        );
     }
     script.show_caches(plan);
     for part in &plan.scripts {
@@ -162,14 +164,14 @@ fn script(plan: &Plan) -> (OsString, Vec<u8>) {
 /// The VM's own disk is left out. It is about to be deleted, and could take long. The script also prints which parts of
 /// [`Plan::finishes`] have something to do, for [`needed`].
 pub fn flush(plan: &Plan) -> OsString {
-    let mut script = Script("sync -f -- ".into());
     let targets: Vec<_> = plan
         .mounts
         .iter()
         .filter(|mount| mount.access == Access::Writable)
         .map(|mount| mount.target.as_os_str())
         .collect();
-    script.line(&targets);
+    let mut script = Script(OsString::new());
+    script.line("sync -f --", &targets);
     script.0.push("status=$?\n");
     for (position, finish) in plan.finishes.iter().enumerate() {
         let condition = finish.is_needed;
@@ -202,10 +204,11 @@ pub fn save_caches(plan: &Plan, services: Duration) -> OsString {
     let mut script = Script(format!("limit={limit:.3}\n").into());
     for (position, kept) in plan.kept().into_iter().enumerate() {
         if let Kept::ServiceData(data) = kept {
-            script.0.push(format!("finish_{position}="));
-            script.line(&[data.finish.as_ref()]);
-            script.0.push(format!("kept_{position}="));
-            script.line(&[data.kept.join(" ").as_ref()]);
+            for (name, value) in [("finish", data.finish), ("kept", &data.kept.join(" "))] {
+                script.0.push(format!("{name}_{position}="));
+                script.0.push(quote(value.as_ref()));
+                script.0.push("\n");
+            }
         }
     }
     script.0.push(KEEP_ONLY);
@@ -256,11 +259,12 @@ fn table_field(path: &Path) -> OsString {
 struct Script(OsString);
 
 impl Script {
-    /// Adds words and ends the line.
-    fn line(&mut self, words: &[&OsStr]) {
+    /// The same as [`hotdesk_rules::line`], but the words can be paths that are no text.
+    fn line(&mut self, command: &str, words: &[&OsStr]) {
+        self.0.push(command);
         for word in words {
-            self.0.push(quote(word));
             self.0.push(" ");
+            self.0.push(quote(word));
         }
         self.0.push("\n");
     }
@@ -271,8 +275,7 @@ impl Script {
         if together.peek().is_some() {
             self.0.push(OPEN_TOGETHER);
             for (position, Mount { target, .. }) in together {
-                self.0.push(format!("add_folder {position} "));
-                self.line(&[&table_field(target)]);
+                self.line(&format!("add_folder {position}"), &[&table_field(target)]);
             }
             self.0.push("show_folders\n");
         }
@@ -284,8 +287,8 @@ impl Script {
                 "ro"
             };
             let tag = tag(position);
-            self.0.push(format!("mount -t virtiofs -o {access} {tag} "));
-            self.line(&[mount.target.as_os_str()]);
+            let command = format!("mount -t virtiofs -o {access} {tag}");
+            self.line(&command, &[mount.target.as_os_str()]);
         }
     }
 
@@ -299,19 +302,17 @@ impl Script {
         for (position, kept) in disks.into_iter().enumerate() {
             match kept {
                 Kept::Caches(key) => {
-                    self.0.push(format!("open_caches {position} "));
-                    self.line(&[key.as_ref()]);
+                    self.line(&format!("open_caches {position}"), &[key.as_ref()]);
                     for cache in plan.caches.iter().filter(|cache| cache.key == key) {
                         self.show_cache(&cache.name, &cache.target);
                     }
                 }
                 Kept::ServiceData(data) => {
-                    self.0.push(format!("open_service_data {position} "));
-                    self.line(&[data.title.as_ref(), data.name.as_ref()]);
-                    self.0.push("show_service_data ");
+                    let words = [data.title.as_ref(), data.name.as_ref()];
+                    self.line(&format!("open_service_data {position}"), &words);
                     let kept = data.kept.iter().map(OsStr::new);
                     let words: Vec<_> = iter::once(data.folder.as_os_str()).chain(kept).collect();
-                    self.line(&words);
+                    self.line("show_service_data", &words);
                 }
             }
             self.0.push("start_caches\n");
@@ -319,13 +320,10 @@ impl Script {
     }
 
     fn show_cache(&mut self, name: &str, target: &Path) {
-        let words = [OsStr::new(name), target.as_os_str()];
-        self.0.push("check_place ");
-        self.line(&words);
-        self.0.push("create_place ");
-        self.line(&[target.as_os_str(), USER.as_ref()]);
-        self.0.push("show_cache ");
-        self.line(&[&words[..], &[USER.as_ref()]].concat());
+        let (name, target, user) = (name.as_ref(), target.as_os_str(), USER.as_ref());
+        self.line("check_place", &[name, target]);
+        self.line("create_place", &[target, user]);
+        self.line("show_cache", &[name, target, user]);
     }
 
     /// Creates folders with their parents. Those in the home folder belong to the user.
@@ -334,8 +332,7 @@ impl Script {
             folders.partition(|folder| folder.starts_with(HOME));
         let others: Vec<_> = others.into_iter().map(Path::as_os_str).collect();
         for folders in others.chunks(FOLDERS_AT_ONCE) {
-            self.0.push("mkdir -p -- ");
-            self.line(folders);
+            self.line("mkdir -p --", folders);
         }
         // Each parent has to be named, because the owner is only set for these. In this order,
         // they come first.
@@ -345,9 +342,8 @@ impl Script {
             .filter(|folder| folder.starts_with(HOME) && *folder != Path::new(HOME))
             .collect();
         if !in_home.is_empty() {
-            self.0.push(format!("install -d -o {USER} -g {USER} -- "));
             let folders: Vec<_> = in_home.into_iter().map(Path::as_os_str).collect();
-            self.line(&folders);
+            self.line(&format!("install -d -o {USER} -g {USER} --"), &folders);
         }
     }
 }
@@ -374,12 +370,12 @@ mod tests {
         assert_eq!(
             lines(&plan),
             [
-                r"mkdir -p -- '/it'\''s' ",
-                r"mount -t virtiofs -o ro share-0 '/it'\''s' ",
-                r"mount -t virtiofs -o rw share-1 '/it'\''s/in' ",
+                r"mkdir -p -- '/it'\''s'",
+                r"mount -t virtiofs -o ro share-0 '/it'\''s'",
+                r"mount -t virtiofs -o rw share-1 '/it'\''s/in'",
             ]
         );
-        let sync = "sync -f -- '/it'\\''s/in' \nstatus=$?\n";
+        let sync = "sync -f -- '/it'\\''s/in'\nstatus=$?\n";
         assert_eq!(flush(&plan), format!("{sync}exit \"$status\"\n").as_str());
 
         let finish = |is_needed| Finish {
@@ -414,14 +410,14 @@ mod tests {
             ..Plan::default()
         };
         let lines = lines(&plan);
-        assert_eq!(lines[0], r"mkdir -p -- '/a b\' ");
+        assert_eq!(lines[0], r"mkdir -p -- '/a b\'");
         let end = lines.iter().rposition(|line| line == "}").unwrap() + 1;
         assert_eq!(
             lines[end..],
             [
-                r"add_folder 0 '/a\040b\134' ",
+                r"add_folder 0 '/a\040b\134'",
                 "show_folders",
-                r"mount -t virtiofs -o rw share-1 '/a b\/project' ",
+                r"mount -t virtiofs -o rw share-1 '/a b\/project'",
             ]
         );
     }
@@ -435,9 +431,9 @@ mod tests {
         assert_eq!(
             lines(&plan),
             [
-                "install -d -o agent -g agent -- '/home/agent/.a' '/home/agent/.a/b' ",
-                "head -c 4 > '/home/agent/.a/b/file' ",
-                "chown agent: '/home/agent/.a/b/file' ",
+                "install -d -o agent -g agent -- '/home/agent/.a' '/home/agent/.a/b'",
+                "head -c 4 > '/home/agent/.a/b/file'",
+                "chown agent: '/home/agent/.a/b/file'",
             ]
         );
     }
@@ -463,13 +459,13 @@ mod tests {
         assert_eq!(
             lines(&plan),
             [
-                "mkdir -p -- '/a' '/etc' ",
-                "head -c 3 > '/a/1' ",
-                "chmod +x '/a/1' ",
-                ": > '/a/2' ",
-                "head -c 3 > '/a/3' ",
+                "mkdir -p -- '/a' '/etc'",
+                "head -c 3 > '/a/1'",
+                "chmod +x '/a/1'",
+                ": > '/a/2'",
+                "head -c 3 > '/a/3'",
                 // Only if nothing is there
-                r"[ -e '/etc/it'\''s' ] || [ -L '/etc/it'\''s' ] || ln -s -- '/b' '/etc/it'\''s' ",
+                r"[ -e '/etc/it'\''s' ] || [ -L '/etc/it'\''s' ] || ln -s -- '/b' '/etc/it'\''s'",
             ]
         );
         assert_eq!(script(&plan).1, b"\0\n\nend");
@@ -485,11 +481,11 @@ mod tests {
         assert_eq!(
             lines(&plan),
             [
-                "mkdir -p -- '/a' '/etc/hotdesk/covers' ",
-                "head -c 4 > '/etc/hotdesk/covers/0' ",
-                "chown agent: '/etc/hotdesk/covers/0' ",
-                "mount -t virtiofs -o rw share-0 '/a' ",
-                "mount --bind -- '/etc/hotdesk/covers/0' '/a/file' ",
+                "mkdir -p -- '/a' '/etc/hotdesk/covers'",
+                "head -c 4 > '/etc/hotdesk/covers/0'",
+                "chown agent: '/etc/hotdesk/covers/0'",
+                "mount -t virtiofs -o rw share-0 '/a'",
+                "mount --bind -- '/etc/hotdesk/covers/0' '/a/file'",
             ]
         );
     }
@@ -526,18 +522,18 @@ mod tests {
         assert_eq!(
             lines[calls.unwrap()..],
             [
-                "open_caches 0 ':repo' ",
-                "check_place 'a' '/home/agent/.a/b' ",
-                "create_place '/home/agent/.a/b' 'agent' ",
-                "show_cache 'a' '/home/agent/.a/b' 'agent' ",
-                r"check_place 'c' '/p/it'\''s' ",
-                r"create_place '/p/it'\''s' 'agent' ",
-                r"show_cache 'c' '/p/it'\''s' 'agent' ",
+                "open_caches 0 ':repo'",
+                "check_place 'a' '/home/agent/.a/b'",
+                "create_place '/home/agent/.a/b' 'agent'",
+                "show_cache 'a' '/home/agent/.a/b' 'agent'",
+                r"check_place 'c' '/p/it'\''s'",
+                r"create_place '/p/it'\''s' 'agent'",
+                r"show_cache 'c' '/p/it'\''s' 'agent'",
                 "start_caches",
-                "open_caches 1 'work' ",
-                "check_place 'b' '/p/b' ",
-                "create_place '/p/b' 'agent' ",
-                "show_cache 'b' '/p/b' 'agent' ",
+                "open_caches 1 'work'",
+                "check_place 'b' '/p/b'",
+                "create_place '/p/b' 'agent'",
+                "show_cache 'b' '/p/b' 'agent'",
                 "start_caches",
             ]
         );
@@ -566,8 +562,8 @@ mod tests {
         assert_eq!(
             lines(&plan)[lines(&plan).len() - 3..],
             [
-                "open_service_data 1 'the data' 'it' ",
-                "show_service_data '/var/lib/it' 'one' 'two' ",
+                "open_service_data 1 'the data' 'it'",
+                "show_service_data '/var/lib/it' 'one' 'two'",
                 "start_caches"
             ]
         );
@@ -575,8 +571,8 @@ mod tests {
             .into_string()
             .unwrap();
         let variables = r#"limit=1.500
-finish_1='echo "it'\''s" done' 
-kept_1='one two' 
+finish_1='echo "it'\''s" done'
+kept_1='one two'
 "#;
         assert_eq!(script, [variables, KEEP_ONLY, SAVE_CACHES].concat());
     }
