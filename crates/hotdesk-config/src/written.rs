@@ -213,11 +213,12 @@ mod tests {
     use super::*;
     use crate::{Config, Source};
 
-    /// Every setting, some of them in both forms
+    /// Every setting that a project can have, some of them in both forms
     const ALL: &str = r#"
         memory = "8192M"
         cpus = 3
         dev-shell = "../shells#ci"
+        dev-shell-refresh = "manual"
         [mounts]
         notes = "../notes"
         long = { path = "~/a", read-only = true }
@@ -280,6 +281,21 @@ mod tests {
             config.apply(layer, &Source::Default);
         }
         config
+    }
+
+    /// A new setting needs an example above, because nothing else notices that one of its paths was forgotten. This cannot
+    /// find a new section with entries, which is only shown if it has some.
+    #[test]
+    fn no_setting_is_missing_in_these_tests() {
+        let mut config = Config::default();
+        config.apply(Layer::parse(ALL).unwrap(), &Source::File("/a".into()));
+        let shown = config.show();
+        let (_, dialogs) = shown.split_once("[dialogs]").unwrap();
+        let (before, _) = shown.split_once("[editor]").unwrap();
+        assert!(
+            !format!("{before}{dialogs}").contains("# default"),
+            "{shown}"
+        );
     }
 
     #[test]

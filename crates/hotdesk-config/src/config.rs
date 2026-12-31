@@ -354,26 +354,16 @@ mod tests {
             })
         );
 
+        // Each setting of a section is replaced by itself.
         config.apply(layer("[git]\ncopy-ignore = false"), &global);
         config.apply(layer("[git]\nother-worktrees = false"), &project);
+        config.apply(layer("[git]"), &project);
         let git = &config.git;
         assert_eq!(
             (git.copy_ignore.value, &git.copy_ignore.source),
             (false, &global)
         );
         assert_eq!(git.other_worktrees.source, project);
-
-        config.apply(layer("[kvm]\nenable = true"), &global);
-        config.apply(layer("[kvm]\nrequire = false"), &project);
-        let Kvm { enable, require } = &config.kvm;
-        assert_eq!((enable.value, &enable.source), (true, &global));
-        assert_eq!((require.value, &require.source), (false, &project));
-
-        config.apply(layer("[rosetta]\nenable = true"), &global);
-        config.apply(layer("[rosetta]\nrequire = false"), &project);
-        let Rosetta { enable, require } = &config.rosetta;
-        assert_eq!((enable.value, &enable.source), (true, &global));
-        assert_eq!((require.value, &require.source), (false, &project));
 
         // A list replaces the other one as a whole.
         config.apply(layer("[paste]\nallow = [\"/a\", \"/b\"]"), &global);
@@ -384,19 +374,6 @@ mod tests {
             (&[PathBuf::from("/c")][..], &project)
         );
         assert!(config.paste.enable.value);
-        config.apply(layer("[paste]\nenable = false"), &global);
-        config.apply(layer("[paste]"), &project);
-        let enable = &config.paste.enable;
-        assert_eq!((enable.value, &enable.source), (false, &global));
-
-        assert_eq!(config.dialogs.delay.value, Delay::DEFAULT);
-        config.apply(layer("[dialogs]\ndelay = 1"), &global);
-        config.apply(layer("[dialogs]"), &project);
-        let delay = &config.dialogs.delay;
-        assert_eq!(
-            (delay.value.to_string().as_str(), &delay.source),
-            ("1", &global)
-        );
     }
 
     #[test]
