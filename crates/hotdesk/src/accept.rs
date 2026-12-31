@@ -5,7 +5,6 @@
 
 use std::{
     cmp::Reverse,
-    env,
     path::{Path, PathBuf},
 };
 
@@ -184,7 +183,7 @@ impl Status {
 /// the main one then, and what the user has accepted there.
 fn check_place(project: &Path, state: &Path, home: &Path) -> Result<()> {
     let accepted = accepted(state);
-    let current = real(&env::current_dir().context("cannot use the current folder")?);
+    let current = projects::folder_or_current(None)?;
     if !current.starts_with(project) {
         return Ok(());
     }

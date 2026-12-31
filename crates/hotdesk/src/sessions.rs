@@ -1,20 +1,26 @@
 //! Finds the running session that a command is about.
 
-use std::{env, path::Path};
+use std::path::Path;
 
 use anyhow::{Context, Result, bail};
-use hotdesk_folders::real;
 use hotdesk_session::Contact;
 
 use crate::{projects, question::with_terminal};
 
-/// The session with this name, or that of the current project. Asks if there are several.
-pub fn choose<'a>(sessions: &'a [Contact], name: Option<&str>, home: &Path) -> Result<&'a Contact> {
+/// The session that the user wants to do something with: the one with this name, or that of the current project. Asks if
+/// there are several. From here on, hotdesk writes into the log of that session.
+pub fn join<'a>(sessions: &'a [Contact], name: Option<&str>, home: &Path) -> Result<&'a Contact> {
+    let contact = choose(sessions, name, home)?;
+    if let Some(log) = &contact.session.log {
+        hotdesk_log::join_session(log);
+    }
+    Ok(contact)
+}
+
+fn choose<'a>(sessions: &'a [Contact], name: Option<&str>, home: &Path) -> Result<&'a Contact> {
     let Some(name) = name else {
-        let current = env::current_dir().context("cannot use the current folder")?;
-        let current = real(&current);
-        let project = projects::root(&current, home);
-        return find(sessions, project)?.with_context(|| {
+        let project = projects::current(home)?;
+        return find(sessions, &project)?.with_context(|| {
             format!(
                 "no session of {} is running. 'hotdesk list' shows the others, and --vm chooses one of them. \
                  A session that is still being prepared cannot be joined yet",

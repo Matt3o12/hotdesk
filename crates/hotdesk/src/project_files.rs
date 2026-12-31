@@ -1,16 +1,15 @@
 //! The files with settings that belong to a project. Each is read once, so whatever the user accepts is what counts.
 
 use std::{
-    env, fs,
+    fs,
     io::ErrorKind,
     path::{Path, PathBuf},
 };
 
 use anyhow::{Context, Result};
 use hotdesk_config::{Layer, Source, Written};
-use hotdesk_folders::real;
 
-use crate::{projects::root, settings::named};
+use crate::{projects, settings::named};
 
 const PROJECT: &str = "HOTDESK_PROJECT_CONFIG";
 const LOCAL: &str = "HOTDESK_LOCAL_CONFIG";
@@ -31,8 +30,7 @@ pub struct ProjectFiles {
 impl ProjectFiles {
     /// Those for the current folder. Fails if one of them has a mistake.
     pub fn read(home: &Path) -> Result<Self> {
-        let current = env::current_dir().context("cannot use the current folder")?;
-        let folder = root(&real(&current), home).to_owned();
+        let folder = projects::current(home)?;
         let (project, local) = (named(PROJECT)?, named(LOCAL)?);
         // Whoever names a file for the project wants to see nothing of those in there.
         let is_usual = project.is_none();

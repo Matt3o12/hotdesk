@@ -1,13 +1,18 @@
 //! The command that runs another program in the VM of a running session.
 
-use std::{env, ffi::OsString, path::Path};
+use std::{ffi::OsString, path::Path};
 
 use anyhow::Result;
-use hotdesk_folders::real;
 use hotdesk_repository::Repository;
 use hotdesk_session::{Outcome, running};
 
-use crate::{cli::shell, editor, projects, sessions::choose, settings::Settings};
+use crate::{
+    cli::shell,
+    editor,
+    projects::{self, folder_or_current},
+    sessions::join,
+    settings::Settings,
+};
 
 /// Opens a shell if there is no command. `session` is the name of the session.
 pub fn command(
@@ -16,15 +21,10 @@ pub fn command(
     settings: &Settings,
 ) -> Result<Outcome> {
     let sessions = running(&settings.cache).sessions;
-    let contact = choose(&sessions, session, &settings.home)?;
-    contact
-        .session
-        .log
-        .iter()
-        .for_each(|log| hotdesk_log::join_session(log));
+    let contact = join(&sessions, session, &settings.home)?;
     let entrance = contact.enter(&settings.cache, &settings.tools)?;
     // It may have been deleted, and does not matter then.
-    let current = env::current_dir().ok().map(|current| real(&current));
+    let current = folder_or_current(None).ok();
     let current = current.filter(|current| belongs(current, &entrance.project, &settings.home));
     let folder = current.unwrap_or_else(|| entrance.project.clone());
     let command = if command.is_empty() {
@@ -51,6 +51,7 @@ fn belongs(folder: &Path, project: &Path, home: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hotdesk_folders::real;
     use std::fs;
 
     #[test]

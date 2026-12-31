@@ -11,7 +11,6 @@ use std::{
 };
 
 use anyhow::{Context, Error, Result, anyhow, bail, ensure};
-use hotdesk_folders::real;
 use hotdesk_log_files::{Kind, LogFile, list};
 use hotdesk_log_view::{
     Answer, Line, LogReaders, PATIENCE, Part, Source, ask, last, merge, tagged,
@@ -170,13 +169,9 @@ impl<'a> Shown<'a> {
                 is_tagged: view.all,
             });
         }
-        let project = || -> Result<PathBuf> {
-            let current = env::current_dir().context("cannot use the current folder")?;
-            Ok(projects::root(&real(&current), home).to_owned())
-        };
         let contact = match &view.vm {
             Some(name) => with_name(sessions, name),
-            None => find(sessions, &project()?)?,
+            None => find(sessions, &projects::current(home)?)?,
         };
         if let Some(contact) = contact {
             let log = contact.session.log.as_ref().map(|log| folder.join(log));
@@ -201,7 +196,7 @@ impl<'a> Shown<'a> {
             let has_name = |file: &LogFile| matches!(&file.kind, Kind::Session { name: other, .. } if other == name);
             (ended.find(has_name), format!("named '{name}'"))
         } else {
-            let project = project()?;
+            let project = projects::current(home)?;
             let ended = ended.find(|file| file.is_of(&project));
             (ended, format!("of {}", project.display()))
         };

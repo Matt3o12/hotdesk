@@ -13,7 +13,8 @@ use hotdesk_stored::Owner;
 
 use crate::{
     cli::StateAction,
-    owners::{Lists, describe, folder_or_current, of_folder},
+    owners::{Lists, describe, of_folder},
+    projects::folder_or_current,
     question,
     settings::Settings,
     state,

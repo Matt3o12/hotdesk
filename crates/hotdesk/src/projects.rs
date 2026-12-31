@@ -25,6 +25,20 @@ use crate::{
     settings::Settings,
 };
 
+/// The folder that the user means, without links. Without one, the current folder
+pub fn folder_or_current(folder: Option<&Path>) -> Result<PathBuf> {
+    let folder = match folder {
+        Some(folder) => std::path::absolute(folder)?,
+        None => env::current_dir().context("cannot use the current folder")?,
+    };
+    Ok(real(&folder))
+}
+
+/// The project that contains the current folder
+pub fn current(home: &Path) -> Result<PathBuf> {
+    Ok(root(&folder_or_current(None)?, home).to_owned())
+}
+
 /// Stands for the project that contains this folder in everything that hotdesk keeps for it.
 pub fn identity(folder: &Path, home: &Path) -> Result<PathBuf> {
     let root = root(folder, home);
@@ -367,7 +381,7 @@ pub fn command(action: Option<&ProjectsAction>, settings: &Settings) -> Result<(
                 "there is no project group named '{group}'. Available are: {}",
                 names.join(", ")
             );
-            let folder = absolute(folder.as_deref())?;
+            let folder = folder_or_current(folder.as_deref())?;
             ensure!(folder.is_dir(), "{} is not a folder", folder.display());
             let project = root(&folder, &settings.home);
             refuse_assigned(&groups, project, &assigned.file)?;
@@ -384,7 +398,7 @@ pub fn command(action: Option<&ProjectsAction>, settings: &Settings) -> Result<(
                 is_dry: *dry_run,
             };
             // Also if it does not exist any more
-            let folder = absolute(folder.as_deref())?;
+            let folder = folder_or_current(folder.as_deref())?;
             let project = root(&folder, &settings.home);
             if project != folder && forgetting.lost(&folder)? {
                 return Ok(());
@@ -484,14 +498,6 @@ impl Forgetting<'_> {
         }
         Ok(has_accepted)
     }
-}
-
-fn absolute(folder: Option<&Path>) -> Result<PathBuf> {
-    let folder = match folder {
-        Some(folder) => std::path::absolute(folder)?,
-        None => env::current_dir().context("cannot use the current folder")?,
-    };
-    Ok(real(&folder))
 }
 
 fn refuse_assigned(groups: &Groups, project: &Path, file: &Path) -> Result<()> {

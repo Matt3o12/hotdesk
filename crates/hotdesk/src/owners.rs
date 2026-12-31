@@ -2,12 +2,11 @@
 
 use std::{
     collections::BTreeMap,
-    env,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use hotdesk_config::Key;
 use hotdesk_folders::{Folders, real};
 use hotdesk_notice::printable;
@@ -38,15 +37,6 @@ pub fn sharing(key: &Key, folders: &Folders, profile: &str) -> Owner {
         Key::Profile => Owner::Profile(profile.to_owned()),
         Key::Global | Key::Own(_) => Owner::Key(key.to_string()),
     }
-}
-
-/// The folder that the user means, without links
-pub fn folder_or_current(folder: Option<&Path>) -> Result<PathBuf> {
-    let folder = match folder {
-        Some(folder) => std::path::absolute(folder)?,
-        None => env::current_dir().context("cannot use the current folder")?,
-    };
-    Ok(real(&folder))
 }
 
 pub fn is_worktree(owner: &Owner, folder: &Path) -> bool {

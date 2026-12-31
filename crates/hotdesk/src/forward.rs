@@ -7,17 +7,12 @@ use hotdesk_control::{Answer, Failure, Request};
 use hotdesk_notice::notice;
 use hotdesk_session::{owner, url};
 
-use crate::{cli::Forwarding, sessions::choose};
+use crate::{cli::Forwarding, sessions::join};
 
 /// Returns when the session has ended.
 pub fn command(port: Forwarding, name: Option<&str>, cache: &Path, home: &Path) -> Result<()> {
     let sessions = hotdesk_session::running(cache).sessions;
-    let contact = choose(&sessions, name, home)?;
-    contact
-        .session
-        .log
-        .iter()
-        .for_each(|log| hotdesk_log::join_session(log));
+    let contact = join(&sessions, name, home)?;
     let name = &contact.session.name;
     let chosen = port.host.map(NonZeroU16::get);
     let vm = port.vm.get();
