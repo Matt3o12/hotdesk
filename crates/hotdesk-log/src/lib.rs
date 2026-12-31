@@ -203,6 +203,7 @@ impl Output {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hotdesk_log_files::list;
     use std::fs;
     use tempfile::tempdir;
 
@@ -213,20 +214,25 @@ mod tests {
 
     #[test]
     fn nothing_is_created_before_there_is_a_message() {
+        // It can be midnight at any moment.
+        let text = |log: &Log| -> String {
+            let files = list(&log.folder).unwrap().into_iter();
+            files
+                .map(|file| fs::read_to_string(file.path).unwrap())
+                .collect()
+        };
         let root = tempdir().unwrap();
         let mut log = Log::new(root.path().join("log"));
         assert!(!log.folder.exists());
         log.write("one\n");
         log.write("two\n");
-        let text = fs::read_to_string(background(&log.folder)).unwrap();
-        assert_eq!(text, "one\ntwo\n");
+        assert_eq!(text(&log), "one\ntwo\n");
         // After midnight
         if let Place::Background(Some(output)) = &mut log.place {
             output.path.set_file_name("background-2026-01-01.log");
         }
         log.write("three\n");
-        let text = fs::read_to_string(background(&log.folder)).unwrap();
-        assert_eq!(text, "one\ntwo\nthree\n");
+        assert_eq!(text(&log), "one\ntwo\nthree\n");
     }
 
     #[test]
