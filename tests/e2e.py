@@ -744,7 +744,8 @@ class InTerminal(Test):
 
     def test_ctrl_c_only_reaches_the_program(self):
         terminal = self.shell()
-        terminal.send("echo started; sleep 100\r")
+        # The program itself has to say it. While Bash still starts one, Ctrl+C only reaches Bash, and the program goes on.
+        terminal.send("sh -c 'echo started; exec sleep 100'\r")
         terminal.expect("\nstarted")
         terminal.send("\x03")
         terminal.send("echo status $?\r")
@@ -13047,7 +13048,8 @@ class Exec(SessionTest):
         terminal.resize(40, 120)
         terminal.send("clear; stty size\r")
         terminal.expect("40 120")
-        terminal.send("echo started; sleep 100\r")
+        # The program says it itself, see `test_ctrl_c_only_reaches_the_program`.
+        terminal.send("sh -c 'echo started; exec sleep 100'\r")
         terminal.expect("\nstarted")
         terminal.send("\x03")
         terminal.send("echo status $?\r")
