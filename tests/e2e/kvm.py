@@ -1,8 +1,6 @@
 """VMs inside of a VM."""
 
-import os
 import unittest
-from pathlib import Path
 
 from harness.cases import ConfigurationTest
 from harness.hotdesk import run
@@ -47,18 +45,14 @@ class Kvm(ConfigurationTest):
 
     def without_nesting(self):
         """The tools of hotdesk on a computer that cannot run VMs in a VM."""
-        tools = self.tools_without_hypervisor()
-        original = Path(os.environ["HOTDESK_E2E_TOOLS"]) / HYPERVISOR
         option = "check-nesting" if IS_MAC else "nested=on"
-        (tools / HYPERVISOR).write_text(f"""#!/bin/sh
+        refuse = f"""
             case " $* " in *{option}*)
                 echo "{WITHOUT_NESTING}" >&2
                 exit 1
             esac
-            exec {original} "$@"
-        """)
-        (tools / HYPERVISOR).chmod(0o755)
-        return tools
+        """
+        return self.tools_after({HYPERVISOR: refuse})
 
     @unittest.skipUnless(supports_nesting(), "this computer cannot do it")
     def test_the_agent_can_create_a_vm(self):

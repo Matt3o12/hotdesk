@@ -11,10 +11,9 @@ import struct
 import subprocess
 import time
 import zlib
-from pathlib import Path
 
 from harness.cases import LOGIN, ClaudeTest
-from harness.hotdesk import TIMEOUT, wait_until
+from harness.hotdesk import TIMEOUT, TOOLS, wait_until
 from harness.places import GIT_CONFIG, ROOT
 from harness.system import only_on_macos
 from harness.terminal import Terminal
@@ -40,7 +39,7 @@ class PastingTest(ClaudeTest):
         cls.tools = ROOT / "pasting-tools"
         cls.tools.mkdir()
         cls.addClassCleanup(shutil.rmtree, cls.tools)
-        for tool in Path(os.environ["HOTDESK_E2E_TOOLS"]).iterdir():
+        for tool in TOOLS.iterdir():
             (cls.tools / tool.name).symlink_to(tool)
         # Only the tests can say which pasteboard it is. They already run in a sandbox, which cannot contain another.
         helper = cls.tools / "hotdesk-clipboard"
@@ -150,11 +149,8 @@ class Pasting(PastingTest):
         self.assertRegex(self.fetch("a"), "^61 Nothing is copied")
 
     def test_the_session_works_without_the_clipboard(self):
-        tools = self.root / "tools"
-        tools.mkdir()
-        for tool in self.tools.iterdir():
-            if tool.name != "hotdesk-clipboard":
-                (tools / tool.name).symlink_to(tool.resolve())
+        tools = self.tools_after({})
+        (tools / "hotdesk-clipboard").unlink()
         env = {"HOTDESK_TOOLS": tools, "HOME": self.home}
         command = ("shell", "-c", self.FETCH, "sh", "0")
         with Terminal(*command, cwd=self.project, **env) as terminal:
@@ -165,16 +161,9 @@ class Pasting(PastingTest):
 
     def test_switched_off(self):
         self.copy_image("public.png", self.image("png"))
-        tools, read = self.root / "tools", self.root / "read"
-        tools.mkdir()
-        for tool in self.tools.iterdir():
-            if tool.name != "hotdesk-clipboard":
-                (tools / tool.name).symlink_to(tool.resolve())
-        helper = tools / "hotdesk-clipboard"
-        helper.write_text(
-            f"#!/bin/sh\ntouch {shlex.quote(str(read))}\nexec '{self.tools}/hotdesk-clipboard' \"$1\"\n"
-        )
-        helper.chmod(0o755)
+        read = self.root / "read"
+        helper = f"touch {shlex.quote(str(read))}\nexec '{self.tools}/hotdesk-clipboard' \"$1\""
+        tools = self.tools_after({"hotdesk-clipboard": helper})
         config = self.root / "config.toml"
         script = """
             stty raw -echo; echo READY; dd bs=1 count=1 2> /dev/null | od -An -tx1; stty sane

@@ -7,10 +7,9 @@ import shutil
 import signal
 import subprocess
 import time
-from pathlib import Path
 
 from harness.cases import SessionTest
-from harness.hotdesk import TIMEOUT, run, start, wait_until
+from harness.hotdesk import TIMEOUT, TOOLS, run, start, wait_until
 from harness.system import HYPERVISOR
 from harness.terminal import Terminal
 
@@ -245,7 +244,6 @@ class Log(SessionTest):
 
     def test_updates_that_fail_before_they_start(self):
         """Nobody sees what these programs print."""
-        tools = Path(os.environ["HOTDESK_E2E_TOOLS"])
         nowhere = "/dev/null/folder"
         for name, arguments in (
             ("hotdesk-update-system", [nowhere, "kernel", "image", ""]),
@@ -256,7 +254,7 @@ class Log(SessionTest):
         ):
             with self.subTest(name):
                 env = self.variables() | {"HOTDESK_LOG_FOLDER": str(self.logs)}
-                command = [tools / name, *arguments]
+                command = [TOOLS / name, *arguments]
                 result = subprocess.run(
                     command, check=False, env=env, capture_output=True
                 )

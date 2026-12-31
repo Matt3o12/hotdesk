@@ -8,7 +8,15 @@ from contextlib import suppress
 from pathlib import Path
 
 from harness.cases import ProjectTest, manual
-from harness.hotdesk import TIMEOUT, environment, run, start, vm_processes, wait_until
+from harness.hotdesk import (
+    TIMEOUT,
+    TOOLS,
+    environment,
+    run,
+    start,
+    vm_processes,
+    wait_until,
+)
 from harness.places import CACHE, HOME, ROOT
 from harness.system import IS_MAC, IS_X86_64, only_on_linux
 from harness.virtiofs import ROOT as SHARED
@@ -216,14 +224,14 @@ class Folders(ProjectTest):
         before = outside()
         # Like hotdesk does it, but with another program instead of the hypervisor. The shell takes the place of
         # hotdesk, because the tests have rights in their network that keep others from seeing their files.
-        tools, path = Path(os.environ["HOTDESK_E2E_TOOLS"]), ROOT / f"{access}.sock"
+        path = ROOT / f"{access}.sock"
         script = """
             exec 9< "$3"
             "$1/hotdesk-start-vm" vm $$ "$1/virtiofsd" "$2" /proc/$$/fd/9/. "$4" -- sleep 100 &
             wait
         """
         vm = subprocess.Popen(
-            ["bash", "-c", script, "bash", tools, path, project, access],
+            ["bash", "-c", script, "bash", TOOLS, path, project, access],
             stderr=subprocess.DEVNULL,
         )
         self.addCleanup(vm.wait)
@@ -305,7 +313,7 @@ class Folders(ProjectTest):
             (home / name / "file").write_text(name)
         (home / "secret").write_text("secret")
         before = {p: p.stat().st_mtime_ns for p in home.rglob("*")}
-        tools, path = Path(os.environ["HOTDESK_E2E_TOOLS"]), ROOT / "group.sock"
+        path = ROOT / "group.sock"
         script = """
             exec 7< "$3" 8< "$4"
             "$1/hotdesk-start-vm" vm $$ "$1/virtiofsd" "$2" "$5" group 0 /proc/$$/fd/7 7 /proc/$$/fd/8 \\
@@ -314,7 +322,7 @@ class Folders(ProjectTest):
         """
         folders = home / "0", home / "1", top
         vm = subprocess.Popen(
-            ["bash", "-c", script, "bash", tools, path, *folders],
+            ["bash", "-c", script, "bash", TOOLS, path, *folders],
             stderr=subprocess.DEVNULL,
         )
         self.addCleanup(vm.wait)

@@ -14,6 +14,7 @@ from harness.hotdesk import (
     HOTDESK,
     NO_SERVER,
     TIMEOUT,
+    TOOLS,
     VENDOR,
     popen,
     processes,
@@ -94,7 +95,7 @@ class AgentPackage(AgentTest):
         self.assertIn("from a package", output)
 
     def test_the_vm_only_sees_what_it_needs(self):
-        others = [os.environ["HOTDESK"], os.environ["HOTDESK_E2E_TOOLS"]]
+        others = [os.environ["HOTDESK"], str(TOOLS)]
         script = f"""
             for path in {" ".join(others)}; do [ ! -e "$path" ]; done
             nix path-info -r {self.PACKAGE}
@@ -144,7 +145,7 @@ class AgentPackage(AgentTest):
             (f"{self.PACKAGE}/bin", "is not a package in the Nix store"),
             (missing, "does not exist"),
             # There is no agent in it.
-            (os.environ["HOTDESK_E2E_TOOLS"], "claude"),
+            (str(TOOLS), "claude"),
         ]
         if IS_MAC:
             of_host = os.environ["HOTDESK_E2E_PACKAGE_OF_HOST"]

@@ -149,7 +149,6 @@ class GitTest(ProjectTest):
                 result = run(
                     "shell", "-c", 'cat "$1/file"', "sh", other, cwd=main, env=env
                 )
-                shutil.rmtree(tools)
                 self.assertEqual(result.stdout, output, result.stderr)
                 message = f"cannot open {other}. If it was just removed or replaced"
                 self.assertEqual(message in result.stderr.decode(), name == "before")

@@ -14,7 +14,7 @@ from contextlib import suppress
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from harness.hotdesk import TIMEOUT, VENDOR
+from harness.hotdesk import TIMEOUT, TOOLS, VENDOR
 from harness.places import AGENTS, ROOT
 from harness.system import IS_X86_64, ONLY_LOCAL
 
@@ -77,13 +77,12 @@ def install_claude():
 
 
 def install_from(url, key, prefix=()):
-    tools = Path(os.environ["HOTDESK_E2E_TOOLS"])
     subprocess.run(
         [
-            *(*prefix, tools / "hotdesk-update-agent"),
+            *(*prefix, TOOLS / "hotdesk-update-agent"),
             *("claude", "latest", AGENTS),
-            *(tools / "mke2fs", url, key),
-            *(tools / "curl", tools / "zstd", tools / "sqv"),
+            *(TOOLS / "mke2fs", url, key),
+            *(TOOLS / "curl", TOOLS / "zstd", TOOLS / "sqv"),
         ],
         check=True,
     )
@@ -110,13 +109,12 @@ def install_antigravity():
     server = VendorServer(site)
     version = os.environ["HOTDESK_E2E_ANTIGRAVITY_VERSION"]
     publish_antigravity(site, server.url, version, "cli.tar.gz")
-    tools = Path(os.environ["HOTDESK_E2E_TOOLS"])
     try:
         subprocess.run(
             [
-                *(*ONLY_LOCAL, tools / "hotdesk-update-agent"),
+                *(*ONLY_LOCAL, TOOLS / "hotdesk-update-agent"),
                 *("antigravity", "latest", AGENTS),
-                *(tools / "mke2fs", server.url, tools / "curl", tools / "zstd"),
+                *(TOOLS / "mke2fs", server.url, TOOLS / "curl", TOOLS / "zstd"),
             ],
             check=True,
         )

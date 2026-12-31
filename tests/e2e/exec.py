@@ -569,13 +569,8 @@ class Exec(SessionTest):
 
     def slow_tools(self):
         """Tools whose VMs take a moment before they start."""
-        tools = self.tools_without_hypervisor()
-        original = Path(os.environ["HOTDESK_E2E_TOOLS"]) / HYPERVISOR
-        (tools / HYPERVISOR).write_text(f"""#!/bin/sh
-            case " $* " in *"/runs/"*) sleep 3 ;; esac
-            exec {original} "$@"
-        """)
-        (tools / HYPERVISOR).chmod(0o755)
+        wait = 'case " $* " in *"/runs/"*) sleep 3 ;; esac'
+        tools = self.tools_after({HYPERVISOR: wait})
         return {**self.variables(), "HOTDESK_TOOLS": str(tools)}
 
     WAITING = "hotdesk: waiting for the session 'main', which is still starting\n"

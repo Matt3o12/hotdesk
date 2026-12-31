@@ -27,6 +27,8 @@ OTHERS = (
 )
 # hotdesk mentions that it does not use them.
 PROXIES = ("ALL_PROXY", "HTTPS_PROXY", "HTTP_PROXY")
+# The programs that hotdesk runs on the host
+TOOLS = Path(os.environ["HOTDESK_E2E_TOOLS"])
 # What Claude's vendor has on its server, as far as the tests need it
 VENDOR = Path(os.environ["HOTDESK_E2E_CLAUDE_SERVER"])
 # The image that comes with hotdesk. The tests without a VM have another one.

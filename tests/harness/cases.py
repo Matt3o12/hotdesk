@@ -15,6 +15,7 @@ from pathlib import Path
 
 from harness.hotdesk import (
     TIMEOUT,
+    TOOLS,
     environment,
     processes,
     run,
@@ -134,25 +135,17 @@ class ProjectTest(Test):
             for path in [self.root, *self.root.rglob("*")]
         }
 
-    def tools_without_hypervisor(self):
-        """A folder with the programs that hotdesk runs on the host, for a test that adds its own hypervisor."""
-        tools = self.folder("tools")
-        for tool in Path(os.environ["HOTDESK_E2E_TOOLS"]).iterdir():
-            if tool.name != HYPERVISOR:
-                (tools / tool.name).symlink_to(tool)
-        return tools
-
     def tools_after(self, scripts):
-        """Tools that run a script for the shell first, by the name of the program."""
-        tools = self.tools_without_hypervisor()
-        for name in {HYPERVISOR, *scripts}:
-            original = (Path(os.environ["HOTDESK_E2E_TOOLS"]) / name).resolve()
-            (tools / name).unlink(missing_ok=True)
-            (tools / name).write_text(
-                f'#!/bin/sh\n{scripts.get(name, "")}\nexec {original} "$@"\n'
-            )
-            (tools / name).chmod(0o755)
-        self.addCleanup(shutil.rmtree, tools, ignore_errors=True)
+        """The programs that hotdesk runs on the host. Those with a script for the shell, by their names, run it first."""
+        tools = Path(tempfile.mkdtemp(prefix="tools", dir=self.root))
+        for tool in TOOLS.iterdir():
+            path = tools / tool.name
+            if tool.name in scripts:
+                script = scripts[tool.name]
+                path.write_text(f'#!/bin/sh\n{script}\nexec {tool.resolve()} "$@"\n')
+                path.chmod(0o755)
+            else:
+                path.symlink_to(tool)
         return tools
 
     def tools_with_a_stuck_vm(self):
@@ -160,10 +153,8 @@ class ProjectTest(Test):
 
         No program can resist that, so this leaves a process behind that hotdesk does not know. It holds the VM's lock,
         like a process that the system cannot end."""
-        tools = self.tools_without_hypervisor()
-        original = Path(os.environ["HOTDESK_E2E_TOOLS"]) / HYPERVISOR
         left = self.root / "left"
-        (tools / HYPERVISOR).write_text(f"""#!/bin/sh
+        leave_one = f"""
             case " $* " in *"/runs/"*)
                 # Some shells replace the input of what runs in the background.
                 exec 3<&0
@@ -171,9 +162,7 @@ class ProjectTest(Test):
                 exec 3<&-
                 echo $! >> {shlex.quote(str(left))}
             esac
-            exec {original} "$@"
-        """)
-        (tools / HYPERVISOR).chmod(0o755)
+        """
 
         def end():
             if left.exists():
@@ -182,23 +171,19 @@ class ProjectTest(Test):
                 left.unlink()
 
         self.addCleanup(end)
-        return tools, end
+        return self.tools_after({HYPERVISOR: leave_one}), end
 
     def tools_without_rosetta(self):
         """The tools of hotdesk on a computer without Rosetta, which every Linux computer is."""
         if not IS_MAC:
-            return Path(os.environ["HOTDESK_E2E_TOOLS"])
-        tools = self.tools_without_hypervisor()
-        original = Path(os.environ["HOTDESK_E2E_TOOLS"]) / HYPERVISOR
-        (tools / HYPERVISOR).write_text(f"""#!/bin/sh
+            return TOOLS
+        refuse = f"""
             case "$1" in check-translator)
                 echo {shlex.quote(WITHOUT_ROSETTA)} >&2
                 exit 1
             esac
-            exec {original} "$@"
-        """)
-        (tools / HYPERVISOR).chmod(0o755)
-        return tools
+        """
+        return self.tools_after({HYPERVISOR: refuse})
 
     def git(self, *arguments, cwd):
         """Runs Git on the host."""

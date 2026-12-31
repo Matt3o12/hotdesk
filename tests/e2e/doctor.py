@@ -1,7 +1,6 @@
 """What `hotdesk doctor` finds."""
 
 import json
-import os
 import re
 import socket
 from functools import partial
@@ -716,21 +715,18 @@ class Doctor(ConfigurationTest):
 
     def test_the_hypervisor_and_kvm(self):
         (self.home / ".claude").mkdir()
-        tools = self.tools_without_hypervisor()
+        tools = self.tools_after({})
+        (tools / HYPERVISOR).unlink()
         found = self.doctor("doctor", status=1, HOTDESK_TOOLS=tools)
         self.expect(found["problem"], "hypervisor: cannot run")
         self.expect(found["info"], "profile claude: does not start")
 
-        tools = self.folder("without-nesting")
-        for tool in Path(os.environ["HOTDESK_E2E_TOOLS"]).iterdir():
-            (tools / tool.name).symlink_to(tool)
-        (tools / HYPERVISOR).unlink()
-        (tools / HYPERVISOR).write_text(f"""#!/bin/sh
+        without_nesting = f"""
             case "$1" in --version | check) exit 0 ;; esac
             echo "{WITHOUT_NESTING}" >&2
             exit 1
-        """)
-        (tools / HYPERVISOR).chmod(0o755)
+        """
+        tools = self.tools_after({HYPERVISOR: without_nesting})
         reason = "cannot run VMs inside of a VM"
         for content, counts, status in (
             ("", (0, 0, 1), 0),
