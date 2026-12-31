@@ -758,7 +758,10 @@ class Accounts(ClaudeTest):
             "but this is missing or empty on the host\n",
         )
 
-        # The agent itself gets the same.
+        # The agent itself gets the same. With the address of the real API, it would wait for the internet before its
+        # hook runs. Nothing listens at this one.
+        address = '[env]\nANTHROPIC_BASE_URL = "http://127.0.0.1:9"'
+        self.config.write_text(self.config.read_text().replace("[env]", address, 1))
         hook = {"type": "command", "command": "env > ~/.claude/seen; :"}
         settings = {"hooks": {"SessionStart": [{"hooks": [hook]}]}}
         (self.state / "settings.json").write_text(json.dumps(settings))
