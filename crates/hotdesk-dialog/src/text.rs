@@ -1,6 +1,7 @@
 //! The dialog as lines of text. What it is about can come from an agent, so that must not be able to look like something
 //! else.
 
+use hotdesk_notice::is_blank;
 use unicode_normalization::UnicodeNormalization;
 
 use crate::Dialog;
@@ -143,14 +144,6 @@ fn visible(name: &str, is_unicode: bool) -> String {
 
 fn is_right_to_left(character: char) -> bool {
     matches!(u32::from(character), 0x590..=0x8ff | 0xfb1d..=0xfdff | 0xfe70..=0xfeff | 0x10800..=0x10fff | 0x1e800..=0x1efff)
-}
-
-/// Letters that nobody would see: the fillers for Hangul and Khitan, vowels of Khmer, and blank hieroglyphs
-fn is_blank(character: char) -> bool {
-    matches!(
-        u32::from(character),
-        0x115f | 0x1160 | 0x17b4 | 0x17b5 | 0x3164 | 0xffa0 | 0x13441 | 0x13442 | 0x16fe4
-    )
 }
 
 /// Terminals do not agree on how wide some characters are, so everything that is not ASCII counts as two.

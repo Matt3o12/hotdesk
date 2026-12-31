@@ -100,7 +100,7 @@ pub fn is_visible(c: char) -> bool {
 
 /// Characters that Unicode counts as letters, accents or symbols, but that nobody sees. These are the ones that programs
 /// ignore if they do not know them (`Default_Ignorable_Code_Point`), and some that are only empty space.
-fn is_blank(c: char) -> bool {
+pub fn is_blank(c: char) -> bool {
     matches!(c,
         '\u{34f}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180f}'
         | '\u{2800}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{ffa0}' | '\u{fff0}'..='\u{fff8}'
