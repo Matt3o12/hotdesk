@@ -79,8 +79,15 @@ const MAX_SCRIPTS: usize = 50;
 /// The keys of the user, and what stands for none
 const KEYS: (&str, &str) = ("keybindings.json", "{\"bindings\": []}");
 
+/// The usual folder with the state, below the home folder on the host and in the VM
+const FOLDER: &str = ".claude";
+
 /// Claude's own file, which mixes preferences with logins and what it knows about projects
 const OWN_FILE: &str = ".claude.json";
+
+/// For files that Claude writes itself and that can become large. Without a limit, an agent could fill the memory of the
+/// host.
+const MAX_OWN_FILE: u64 = 64 << 20;
 
 /// The user's instructions for all projects, relative to the state
 pub const INSTRUCTIONS: &[&str] = &["CLAUDE.md"];
@@ -134,7 +141,7 @@ impl State {
             folder: match named {
                 Some(folder) => std::path::absolute(folder)
                     .with_context(|| format!("{VARIABLE} is not a usable path"))?,
-                None => home.join(".claude"),
+                None => home.join(FOLDER),
             },
         })
     }
@@ -234,13 +241,13 @@ fn managed(text: String) -> Vec<Rule> {
 /// certain to be at the usual place there.
 pub fn places(is_usual: bool) -> Vec<Rule> {
     let home = Path::new(HOME);
-    let folder = home.join(".claude");
+    let folder = home.join(FOLDER);
     let mut rules = vec![Rule::Link(Link {
         destination: folder.clone(),
         path: folder,
     })];
     if is_usual {
-        rules.push(Rule::File(File::new(home.join(".claude.json"), EMPTY)));
+        rules.push(Rule::File(File::new(home.join(OWN_FILE), EMPTY)));
     }
     rules
 }
@@ -315,82 +322,89 @@ pub fn rules(
         );
     }
 
-    if host.kept != Kept::WithUser {
-        section.add_other_state(state, host, has_token)?;
-        return Ok(section);
-    }
-
-    if !state.is_named {
-        // The VM only gets a copy, because a single file cannot be shared.
-        let path = host.home.join(OWN_FILE);
-        let content = match read(&path, u64::MAX)? {
-            Content::File(content) => content,
-            Content::Missing | Content::TooLarge => EMPTY.to_owned(),
-            Content::Link => {
-                section.warnings.push(format!(
-                    "Claude does not get {}, because it is a link",
-                    path.display()
-                ));
-                EMPTY.to_owned()
-            }
-        };
-        let has_login = has_token || host.state.join(CREDENTIALS).exists();
-        let target = Path::new(HOME).join(".claude.json");
-        let content = section.adjust_state(content, host.project, trust, &target, has_login);
-        section.rules.push(Rule::File(File::new(target, content)));
-    }
-
-    match fs::metadata(host.state) {
-        Ok(metadata) => ensure!(
-            metadata.is_dir(),
-            "{} is not a folder, but should contain Claude's state",
-            host.state.display()
-        ),
-        // It will be created, and is empty then.
-        Err(error) if error.kind() == ErrorKind::NotFound => {}
-        Err(error) => {
-            return Err(error).with_context(|| format!("cannot use {}", host.state.display()));
-        }
-    }
-    let usual = Path::new(HOME).join(".claude");
-    // Claude stores paths of files in the folder, for example those of plugins. Use the ones that
-    // are right on both sides.
-    let target = if state.is_named {
-        section.set(VARIABLE, host.state);
-        section.link(&usual, host.state);
-        host.state.to_owned()
+    if host.kept == Kept::WithUser {
+        section.add_state_of_user(state, host, trust, has_token)?;
     } else {
-        section.set("CLAUDE_CODE_PLUGIN_CACHE_DIR", &host.state.join("plugins"));
-        section.link(host.state, &usual);
-        usual
-    };
-    // For commands with "~" or "$HOME"
-    if let Ok(path) = host.state.strip_prefix(host.home) {
-        section.link(&Path::new(HOME).join(path), &target);
+        section.add_other_state(state, host, has_token)?;
     }
-    section.rules.push(Rule::Mount(Mount {
-        source: host.state.to_owned(),
-        target: target.clone(),
-        access: Access::Writable,
-    }));
-
-    let mut copies = Copies::new(host.programs);
-    section.add_settings(host, &target, &mut copies)?;
-    let mut broken = copy_links(host.state, &target, host.visible, &LINKS, &mut copies);
-    if host.instructions.is_some() {
-        // Claude gets the others instead. The usual place always leads to the state.
-        let place = Path::new(HOME).join(".claude");
-        let is_same = target == host.state;
-        let rules = hide(host.state, &place, is_same, INSTRUCTIONS, host.visible)?;
-        section.rules.extend(rules);
-        broken.retain(|link| !INSTRUCTIONS.iter().any(|name| link == Path::new(name)));
-    }
-    section.warn_about_links(&broken);
-    section.rules.extend(copies.into_files().map(Rule::File));
     Ok(section)
 }
 
 impl Section {
+    /// For a VM with the same state as Claude on the host
+    fn add_state_of_user(
+        &mut self,
+        state: &State,
+        host: &Host,
+        trust: &Trust,
+        has_token: bool,
+    ) -> Result<()> {
+        if !state.is_named {
+            // The VM only gets a copy, because a single file cannot be shared.
+            let path = host.home.join(OWN_FILE);
+            let content = match read(&path, u64::MAX)? {
+                Content::File(content) => content,
+                Content::Missing | Content::TooLarge => EMPTY.to_owned(),
+                Content::Link => {
+                    self.warnings.push(format!(
+                        "Claude does not get {}, because it is a link",
+                        path.display()
+                    ));
+                    EMPTY.to_owned()
+                }
+            };
+            let has_login = has_token || host.state.join(CREDENTIALS).exists();
+            let target = Path::new(HOME).join(OWN_FILE);
+            let content = self.adjust_state(content, host.project, trust, &target, has_login);
+            self.rules.push(Rule::File(File::new(target, content)));
+        }
+
+        match fs::metadata(host.state) {
+            Ok(metadata) => ensure!(
+                metadata.is_dir(),
+                "{} is not a folder, but should contain Claude's state",
+                host.state.display()
+            ),
+            // It will be created, and is empty then.
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(error).with_context(|| format!("cannot use {}", host.state.display()));
+            }
+        }
+        let usual = Path::new(HOME).join(FOLDER);
+        // Claude stores paths of files in the folder, for example those of plugins. Use the ones that
+        // are right on both sides.
+        let target = if state.is_named {
+            self.set(VARIABLE, host.state);
+            self.link(&usual, host.state);
+            host.state
+        } else {
+            self.set("CLAUDE_CODE_PLUGIN_CACHE_DIR", &host.state.join("plugins"));
+            &usual
+        };
+        self.link_paths_of_host(host, target);
+        self.share(host.state, target);
+
+        let mut copies = Copies::new(host.programs);
+        self.add_settings(host, target, &mut copies)?;
+        let mut broken = copy_links(host.state, target, host.visible, &LINKS, &mut copies);
+        if host.instructions.is_some() {
+            // Claude gets the others instead. The usual place always leads to the state.
+            let rules = hide(
+                host.state,
+                &usual,
+                target == host.state,
+                INSTRUCTIONS,
+                host.visible,
+            )?;
+            self.rules.extend(rules);
+            broken.retain(|link| !INSTRUCTIONS.iter().any(|name| link == Path::new(name)));
+        }
+        self.warn_about_links(&broken);
+        self.rules.extend(copies.into_files().map(Rule::File));
+        Ok(())
+    }
+
     /// Enters answers that the user has given before, because what a VM writes to its copy is lost.
     fn adjust_state(
         &mut self,
@@ -436,6 +450,22 @@ impl Section {
         }
     }
 
+    /// Lets paths of the host lead to the state in the VM, and commands with "~" or "$HOME".
+    fn link_paths_of_host(&mut self, host: &Host, target: &Path) {
+        self.link(host.state, target);
+        if let Ok(path) = host.state.strip_prefix(host.home) {
+            self.link(&Path::new(HOME).join(path), target);
+        }
+    }
+
+    fn share(&mut self, source: &Path, target: &Path) {
+        self.rules.push(Rule::Mount(Mount {
+            source: source.to_owned(),
+            target: target.to_owned(),
+            access: Access::Writable,
+        }));
+    }
+
     /// Finds variables that cannot work in the VM.
     fn check_variables(&mut self, environment: &[(OsString, OsString)], named: &[String]) {
         for (name, value) in environment {
@@ -457,20 +487,13 @@ impl Section {
 
     /// For a VM with another state than Claude on the host. The user's files are copied over it.
     fn add_other_state(&mut self, state: &State, host: &Host, has_login: bool) -> Result<()> {
-        let place = Path::new(HOME).join(".claude");
+        let place = Path::new(HOME).join(FOLDER);
         // Then Claude also keeps its own file there. Without this, it would replace a file next to the folder, which
         // cannot be shared.
         self.set(VARIABLE, &place);
-        self.link(host.state, &place);
-        if let Ok(path) = host.state.strip_prefix(host.home) {
-            self.link(&Path::new(HOME).join(path), &place);
-        }
+        self.link_paths_of_host(host, &place);
         match host.kept {
-            Kept::ForVms(folder) => self.rules.push(Rule::Mount(Mount {
-                source: folder.to_owned(),
-                target: place.clone(),
-                access: Access::Writable,
-            })),
+            Kept::ForVms(folder) => self.share(folder, &place),
             Kept::WithUser | Kept::Lost => {
                 let content = preferences::first(state, host.home, has_login);
                 let file = File::new(place.join(OWN_FILE), content);

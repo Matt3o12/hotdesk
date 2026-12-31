@@ -5,7 +5,7 @@ use std::path::Path;
 use hotdesk_state_files::{Content, read};
 use serde_json::{Map, Value};
 
-use crate::State;
+use crate::{MAX_OWN_FILE, State};
 
 /// How Claude looks and behaves in the terminal. Everything else stays on the host, because the file also contains
 /// logins, answers, and what Claude knows about projects. Servers for MCP can contain keys.
@@ -30,13 +30,10 @@ const PREFERENCES: &[&str] = &[
     "verbose",
 ];
 
-/// Claude keeps a lot there. Without a limit, an agent could fill the memory of the host.
-const MAX_FILE: u64 = 64 << 20;
-
 /// The user's preferences from the host. `has_login` is whether the session gets a login in another way. Claude asks
 /// for one otherwise, together with its other first questions.
 pub fn first(state: &State, home: &Path, has_login: bool) -> Vec<u8> {
-    let content = match read(&state.own_file(home), MAX_FILE) {
+    let content = match read(&state.own_file(home), MAX_OWN_FILE) {
         Ok(Content::File(content)) => content,
         _ => Vec::new(),
     };

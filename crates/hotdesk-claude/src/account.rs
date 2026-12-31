@@ -6,13 +6,10 @@ use hotdesk_agent_account::{Account, Address, Api};
 use hotdesk_state_files::{Content, read};
 use serde_json::Value;
 
-use crate::{Section, TOKEN, variables};
+use crate::{MAX_OWN_FILE, Section, TOKEN, variables};
 
 /// Logins in the environment
 const LOGINS: &[&str] = &[TOKEN, "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"];
-
-/// Of a file with a login. Claude also keeps other things there.
-const MAX_FILE: u64 = 64 << 20;
 
 /// A command that prints a login. Settings only contain it if the VM has the program.
 const HELPER: &str = "apiKeyHelper";
@@ -76,7 +73,7 @@ impl Section {
 /// Whether the file has something at this key. An agent could have written the file, so links do not count, and nothing
 /// else about it is of interest.
 fn contains(file: &Path, key: &str) -> bool {
-    let Ok(Content::File(content)) = read(file, MAX_FILE) else {
+    let Ok(Content::File(content)) = read(file, MAX_OWN_FILE) else {
         return false;
     };
     let content: Option<Value> = serde_json::from_slice(&content).ok();
