@@ -6,7 +6,7 @@ use hotdesk_agent_account::{Account, Address, Api};
 use hotdesk_state_files::{Content, read};
 use serde_json::Value;
 
-use crate::{MAX_OWN_FILE, Section, TOKEN, variables};
+use crate::{BASE_URL, MAX_OWN_FILE, Section, TOKEN, variables};
 
 /// Logins in the environment
 const LOGINS: &[&str] = &[TOKEN, "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"];
@@ -48,23 +48,18 @@ impl Section {
             let helper = settings.get(HELPER).and_then(Value::as_str);
             helper.is_some_and(|helper| !helper.is_empty())
         });
-        let url = all.iter().find(|(name, _)| variables::is_base_url(name));
-        let url = url.map(|(name, value)| (name, value.to_string_lossy()));
+        let url = all.iter().find(|(name, _)| *name == BASE_URL);
+        let is_cloud = all
+            .iter()
+            .any(|(name, value)| variables::is_cloud(name, value));
         Some(Account {
             has_login: self.logins.iter().any(|(file, key)| contains(file, key))
                 || has_helper
                 || all.iter().any(|(name, _)| LOGINS.contains(name)),
-            api: if all
-                .iter()
-                .any(|(name, value)| variables::is_cloud(name, value))
-            {
+            api: if is_cloud {
                 Api::Cloud
             } else {
-                match url {
-                    None => Api::Usual,
-                    Some((name, url)) if variables::is_local_api(name, &url) => Api::InVm,
-                    Some((_, url)) => Api::from_url(&url),
-                }
+                url.map_or(Api::Usual, |(_, url)| Api::from_url(&url.to_string_lossy()))
             },
         })
     }

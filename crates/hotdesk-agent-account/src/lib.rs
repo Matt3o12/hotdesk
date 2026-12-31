@@ -104,9 +104,11 @@ impl Address {
 }
 
 impl Api {
+    /// For the value of a variable that names the server
     pub fn from_url(url: &str) -> Self {
         let host = host_and_port(url).0;
         match Address::from_url(url) {
+            _ if is_local(url) => Self::InVm,
             Some(address) if address.host.eq_ignore_ascii_case(VM) => Self::InVm,
             Some(address) => Self::At(address),
             None if url.contains("://") && !host.is_ascii() => Self::NotAscii,
@@ -193,6 +195,7 @@ mod tests {
     #[test]
     fn some_servers_are_not_looked_for() {
         assert_eq!(Api::from_url("http://HotDesk:9"), Api::InVm);
+        assert_eq!(Api::from_url("http://me@localhost:9/v1"), Api::InVm);
         assert_eq!(Api::from_url("https://münchen.example"), Api::NotAscii);
         assert_eq!(Api::from_url("münchen"), Api::Unusable);
     }

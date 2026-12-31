@@ -140,7 +140,7 @@ const SYSTEM: &[&str] = &[
 const PROXIES: &[&str] = &["ALL_PROXY", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"];
 
 /// Where Claude's API is, if not at the usual place.
-const BASE_URLS: &[&str] = &["ANTHROPIC_BASE_URL"];
+pub const BASE_URL: &str = "ANTHROPIC_BASE_URL";
 
 /// A program of the host that every command would start with.
 pub const SHELL_PREFIX: &str = "CLAUDE_CODE_SHELL_PREFIX";
@@ -171,7 +171,7 @@ pub fn is_cloud(name: &str, value: &OsStr) -> bool {
             .any(|off| value == *off)
 }
 
-/// What names a server besides [`BASE_URLS`] and the usual endings
+/// What names a server besides [`BASE_URL`] and the usual endings
 const SERVERS: &[&str] = &[
     "ANTHROPIC_FOUNDRY_RESOURCE",
     "CLAUDE_LOCAL_OAUTH_API_BASE",
@@ -187,7 +187,7 @@ const PROJECT: &str = "ANTHROPIC_VERTEX_PROJECT_ID";
 /// What a variable can change about where conversations and logins go.
 pub fn influence(name: &str, value: &str) -> Option<Influence> {
     let is_own = PREFIXES.iter().any(|prefix| name.starts_with(prefix));
-    let is_server = is_base_url(name)
+    let is_server = name == BASE_URL
         || SERVERS.contains(&name)
         || name.starts_with(CLOUD_SERVER)
         || is_own && is_address(name, value);
@@ -211,14 +211,9 @@ pub fn text(value: &Value) -> Option<Cow<'_, str>> {
     }
 }
 
-/// Whether the variable names the place of Claude's API.
-pub fn is_base_url(name: &str) -> bool {
-    BASE_URLS.contains(&name)
-}
-
 /// Whether Claude would look for its API in the VM, although it is on the host.
 pub fn is_local_api(name: &str, value: &str) -> bool {
-    is_base_url(name) && hotdesk_agent_account::is_local(value)
+    name == BASE_URL && hotdesk_agent_account::is_local(value)
 }
 
 /// Those that make sense in the VM.
@@ -260,7 +255,7 @@ pub fn fits_settings(name: &str, value: &str) -> bool {
 
 /// Whether a variable from the user's settings is known to contain no login.
 pub fn is_harmless(name: &str, value: &str) -> bool {
-    let is_known = is_base_url(name)
+    let is_known = name == BASE_URL
         || OTHERS.contains(&name)
         || HARMLESS.iter().any(|known| match known.strip_suffix('*') {
             Some(start) => name.starts_with(start),
@@ -314,7 +309,7 @@ mod tests {
                 assert_eq!(influence(name, "1"), expected, "{name}");
             }
         }
-        for name in BASE_URLS.iter().chain(CLOUD) {
+        for name in CLOUD {
             assert!(influence(name, "1").is_some(), "{name}");
         }
         assert_eq!(influence("ANTHROPIC_MODEL", "https://a"), Some(Server));
