@@ -209,13 +209,8 @@ fn rules_of_the_user_still_apply() {
 /// Antigravity cuts off longer rules. This leaves some space for caches and a file of the user.
 #[test]
 fn the_rule_is_short_enough() {
-    let kept = [
-        (OWN_FILES, Kept::WithUser),
-        (OWN_FILES_OF_VMS, Kept::ForVms(Path::new("/"))),
-        (OWN_FILES_OF_VMS, Kept::Lost),
-    ];
-    for (own, kept) in kept {
-        assert!(hotdesk_surroundings::text(own, kept, &[], None).len() < MAX_RULE);
+    for kept in [Kept::WithUser, Kept::ForVms(Path::new("/")), Kept::Lost] {
+        assert!(hotdesk_surroundings::text(&OWN_FILES, kept, true, &[]).len() < MAX_RULE);
     }
 }
 

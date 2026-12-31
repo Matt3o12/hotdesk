@@ -39,7 +39,7 @@ pub use crate::{
 pub use hotdesk_agent_account::{Account, Address, Api, Influence};
 pub use hotdesk_state_files::{Programs, create};
 pub use hotdesk_surroundings::Cache;
-use hotdesk_surroundings::REPLACED;
+use hotdesk_surroundings::{OwnFiles, instructions};
 
 /// For messages
 const NAME: &str = "Claude";
@@ -113,9 +113,10 @@ const MANAGED_SETTINGS: &str = "/etc/claude-code/managed-settings.json";
 const MANAGED_MEMORY: &str = "/etc/claude-code/CLAUDE.md";
 
 /// What is only true for Claude, as a part of what it should know about the VM
-const OWN_FILES: &str = include_str!("own-files.md");
-/// The same if only VMs use the state
-const OWN_FILES_OF_VMS: &str = include_str!("own-files-of-vms.md");
+const OWN_FILES: OwnFiles = OwnFiles {
+    with_user: include_str!("own-files.md"),
+    for_vms: include_str!("own-files-of-vms.md"),
+};
 
 /// Without a file, Claude complains if an earlier VM has left a backup of its own in the folder.
 const EMPTY: &[u8] = b"{}";
@@ -207,10 +208,10 @@ pub struct Section {
 pub fn without_account(caches: &[Cache]) -> Section {
     Section {
         rules: managed(hotdesk_surroundings::text(
-            OWN_FILES,
+            &OWN_FILES,
             Kept::WithUser,
+            false,
             caches,
-            None,
         )),
         ..Section::default()
     }
@@ -277,17 +278,10 @@ pub fn rules(
         logins: logins(state, host),
         ..Section::default()
     };
-    let own_files = match host.kept {
-        Kept::WithUser if host.instructions.is_some() => &[OWN_FILES, REPLACED].concat(),
-        Kept::WithUser => OWN_FILES,
-        Kept::ForVms(_) | Kept::Lost => OWN_FILES_OF_VMS,
-    };
-    section.rules.extend(managed(hotdesk_surroundings::text(
-        own_files,
-        host.kept,
-        host.caches,
-        host.instructions,
-    )));
+    let is_replaced = host.instructions.is_some();
+    let mut text = hotdesk_surroundings::text(&OWN_FILES, host.kept, is_replaced, host.caches);
+    text.push_str(&instructions(host.instructions.unwrap_or_default()));
+    section.rules.extend(managed(text));
     // Nobody can scroll in a pager for Claude.
     for name in ["PAGER", "GIT_PAGER"] {
         section
