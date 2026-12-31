@@ -43,8 +43,13 @@ Claude Code and Google's Antigravity.
 
 ## Installation
 
-hotdesk is installed with Nix. The `stable` branch only gets new features occasionally, but
-[updates of its packages](specs/updates.md#new-versions-of-hotdesk) all the time. Development happens on `main`.
+hotdesk is installed with Nix, with flakes turned on. The `stable` branch only gets new features occasionally, but
+[updates of its packages](specs/updates.md#new-versions-of-hotdesk) all the time. Development happens on `main`, whose README
+can describe more than `stable` has.
+
+Add the [binary cache](specs/vm/image.md#binary-cache) to your Nix configuration first, and activate that. Without it, Nix
+builds the VM's kernel and image itself, which needs an aarch64-linux builder on a Mac. Do not let hotdesk follow another
+nixpkgs: the cache does not help then, and the image is only tested with its own.
 
 With [Home Manager](specs/configuration/home-manager.md), add the flake to your inputs:
 
@@ -52,22 +57,26 @@ With [Home Manager](specs/configuration/home-manager.md), add the flake to your 
 inputs.hotdesk.url = "github:Matt3o12/hotdesk/stable";
 ```
 
-Then import the module and switch hotdesk on:
+Then import the module and switch hotdesk on. Home Manager only knows `inputs` if you pass it on, with
+`extraSpecialArgs = { inherit inputs; };`:
 
 ```nix
 imports = [ inputs.hotdesk.homeModules.default ];
 programs.hotdesk.enable = true;
 ```
 
+If Home Manager also installs Claude Code or Antigravity, sessions use
+[the same version](specs/configuration/home-manager.md#claude-code), for which a Mac needs a Linux builder. With
+`programs.hotdesk.claude.package = null;`, or the same for `antigravity`, hotdesk downloads the agent instead.
+
+Once that is active, `hotdesk doctor` says whether everything is ready. The first session downloads the agent and prepares the
+project's dev shell, which can take minutes.
+
 To try it without installing it:
 
 ```sh
 nix run github:Matt3o12/hotdesk/stable -- claude
 ```
-
-Add the [binary cache](specs/vm/image.md#binary-cache) to your Nix configuration first. Without it, Nix builds the VM's kernel
-and image itself, which needs an aarch64-linux builder on a Mac. Do not let hotdesk follow another nixpkgs: the cache does
-not help then, and the image is only tested with its own.
 
 ## Specs
 

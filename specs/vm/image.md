@@ -60,7 +60,18 @@ nix.settings = {
 };
 ```
 
-Do this before you install hotdesk, because Nix otherwise starts to build.
+Activate this before you add hotdesk to your configuration. If both come in the same step, Nix does not use the cache yet and
+starts to build. On a Mac without a Linux builder, it then fails because it needs an `aarch64-linux` system.
+
+Without NixOS or nix-darwin, add the same to `/etc/nix/nix.conf` and restart the Nix daemon:
+
+```
+extra-substituters = https://hotdesk.cachix.org
+extra-trusted-public-keys = hotdesk.cachix.org-1:5KpeXsWA4+eoxAwQ7vKa3hTHja4mXcK8RhrNiG1LB3o=
+```
+
+In the configuration of a single user, which is also what Home Manager writes, Nix ignores them unless the system trusts that
+user.
 
 - **The cache is for versions of `stable`**, which get there after [all tests](../testing.md) have passed. Do not expect those of
   `main`.
