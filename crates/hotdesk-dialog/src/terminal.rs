@@ -238,8 +238,8 @@ impl Terminal<'_> {
         let mut seen = Proof::default();
         self.print(&format!(
             "{}{text}{}\x1b[c",
-            start.question(),
-            end.question()
+            start.question(""),
+            end.question("")
         ))?;
         let mut deadline = Instant::now() + timeout;
         let mut answers = Vec::new();

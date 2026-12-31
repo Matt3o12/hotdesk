@@ -20,7 +20,19 @@ from harness.places import CACHE, PROJECT
 
 
 class Screen(pyte.Screen):
-    """pyte does not know some sequences for colours and keyboards."""
+    """pyte does not know some sequences for colours and keyboards.
+
+    Text can also be hidden, while everything else goes on, see `Answers`."""
+
+    def __init__(self, *arguments):
+        self.hidden = set()
+        super().__init__(*arguments)
+
+    def draw(self, data):
+        if not self.hidden:
+            super().draw(data)
+        elif self.hidden == {"file"}:
+            super().draw("".join(letter for letter in data if not letter.isascii()))
 
     def select_graphic_rendition(self, *attributes, private=False):
         if not private:
@@ -31,12 +43,15 @@ class Answers:
     """Between a program and a screen: the alternate screen, and answers to what programs ask their terminal."""
 
     ALTERNATE = (47, 1047, 1049)
+    # Until the end of this mode, the user sees what was there before.
+    SYNCHRONIZED = 2026
     ESCAPE = re.compile(
         rb"\x1b\[\?(?P<modes>[\d;]+)(?P<state>[hl])|\x1b\[(?P<asked>\??\d+)\$p"
         rb"|\x1b\[0?(?P<name>c)|\x1b (?P<unknown>F)|\x1b\[(?P<display>[01])\$}"
+        rb"|\x1b\[(?P<print>[45])i|\x1b\]1337;(?P<file>MultipartFile|FileEnd)[^\x07]*\x07"
     )
     # What may become one of them
-    PART = re.compile(rb"\x1b(?: |\[[\d;?$]*)?\Z")
+    PART = re.compile(rb"\x1b(?: |\[[\d;?$]*|\]1337;[^\x07]*)?\Z")
 
     def __init__(self, screen, stream, is_behind=False):
         """With `is_behind`, it cannot say which screen it shows, and an answer about the cursor never comes."""
@@ -44,9 +59,11 @@ class Answers:
         self.stream = stream
         self.is_behind = is_behind
         self.modes = {7, 25}
+        self.before = []
         self.main = None
-        # Text goes to a status line that this terminal does not show, like in Ghostty.
-        self.is_hidden = False
+        self.answer = b""
+        # The position of the cursor
+        screen.write_process_input = self.add
         self.rest = b""
 
     def feed(self, data):
@@ -55,10 +72,10 @@ class Answers:
         part = self.PART.search(data)
         self.rest = part[0] if part else b""
         data = data[: len(data) - len(self.rest)]
-        answer = b""
+        self.answer = b""
         end = 0
         for found in self.ESCAPE.finditer(data):
-            self.show(data[end : found.start()])
+            self.stream.feed(data[end : found.start()])
             end = found.end()
             if found["modes"]:
                 for mode in map(int, found["modes"].split(b";")):
@@ -66,17 +83,29 @@ class Answers:
             elif found["asked"]:
                 asked = found["asked"].decode()
                 state = self.state(int(asked.removeprefix("?"))) if "?" in asked else 2
-                answer += f"\x1b[{asked};{state}$y".encode()
+                self.add(f"\x1b[{asked};{state}$y")
             elif found["name"]:
-                answer += b"\x1b[?62;22c"
+                self.add("\x1b[?62;22c")
+            # Like in Ghostty, which has no status line, and like in iTerm2
             elif found["display"]:
-                self.is_hidden = found["display"] == b"1"
-        self.show(data[end:])
-        return b"" if self.is_behind and b"\x1b[6n" in data else answer
+                self.hide("status line", found["display"] == b"1")
+            elif found["print"]:
+                self.hide("printer", found["print"] == b"5")
+            elif found["file"]:
+                self.hide("file", found["file"] == b"MultipartFile")
+        self.stream.feed(data[end:])
+        return b"" if self.is_behind and b"\x1b[6n" in data else self.answer
 
-    def show(self, data):
-        if not self.is_hidden:
-            self.stream.feed(data)
+    def display(self):
+        is_waiting = self.SYNCHRONIZED in self.modes
+        return self.before if is_waiting else self.screen.display
+
+    def add(self, answer):
+        self.answer += answer.encode()
+
+    def hide(self, reason, is_hidden):
+        hidden = self.screen.hidden
+        (hidden.add if is_hidden else hidden.discard)(reason)
 
     def state(self, mode):
         if mode in self.ALTERNATE and self.is_behind:
@@ -103,6 +132,8 @@ class Answers:
 
     def set(self, mode, is_set):
         screen = self.screen
+        if mode == self.SYNCHRONIZED and is_set and mode not in self.modes:
+            self.before = screen.display
         if mode not in self.ALTERNATE:
             (self.modes.add if is_set else self.modes.discard)(mode)
             (screen.set_mode if is_set else screen.reset_mode)(mode, private=True)
@@ -198,10 +229,13 @@ class Terminal:
         )
 
     def send(self, text):
+        if self.answers:
+            self.catch_up()
         os.write(self.fd, text.encode())
 
     def text(self):
-        return "\n".join(line.rstrip() for line in self.screen.display)
+        display = self.answers.display() if self.answers else self.screen.display
+        return "\n".join(line.rstrip() for line in display)
 
     def wait_for(self, condition, message):
         end = time.monotonic() + TIMEOUT
@@ -211,19 +245,31 @@ class Terminal:
             # The condition may depend on something else than the screen.
             if not select.select([self.fd], [], [], 0.1)[0]:
                 continue
-            try:
-                data = os.read(self.fd, 65536)
-                reason = "nothing more to read"
-            except OSError as error:
-                data, reason = b"", str(error)
-            if not data:
+            if reason := self.read():
                 raise self.failure(f"ended: {message} ({reason}, {self.shell_end()})")
-            self.raw += data
-            if self.answers:
-                if answer := self.answers.feed(data):
-                    os.write(self.fd, answer)
-            else:
-                self.stream.feed(data)
+
+    def read(self):
+        """Shows what has come, and answers. Returns why there is nothing more to read."""
+        try:
+            data = os.read(self.fd, 65536)
+        except OSError as error:
+            return str(error)
+        if not data:
+            return "nothing more to read"
+        self.raw += data
+        if self.answers:
+            if answer := self.answers.feed(data):
+                os.write(self.fd, answer)
+        else:
+            self.stream.feed(data)
+        return None
+
+    def catch_up(self):
+        """Nobody can press a key while a dialog is still drawn. The question to the terminal comes at its end."""
+        end = time.monotonic() + 1
+        while self.fd is not None and time.monotonic() < end:
+            if not select.select([self.fd], [], [], 0.02)[0] or self.read():
+                break
 
     def go_on(self, seconds):
         """Shows what comes, like a terminal that nobody uses."""

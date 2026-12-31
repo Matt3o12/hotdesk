@@ -83,6 +83,10 @@ Some terminals do not tell hotdesk enough to restore the screen afterwards. In t
 without asking and explains why, and programs use the [editor in the VM](../vm/editor.md#the-editor-in-the-vm).
 [`hotdesk doctor`](doctor.md) tells you in advance whether your terminal is one of them.
 
+The same happens if the terminal does not show the text of the dialog. Some terminals have modes in which text goes to a
+printer or into a file instead, and a program in the VM can turn them on. hotdesk therefore checks that the text really
+appears, and until then, no key counts.
+
 If a terminal takes a long time to say which screen it shows, you can press Ctrl+C to stop waiting. Nothing is
 pasted then, and the key does not reach the VM.
 
@@ -90,6 +94,7 @@ pasted then, and the key does not reach the VM.
 
 - While a dialog is open, the terminal shows no new output. A program that prints a lot waits until the dialog closes.
   Everything else in the VM goes on.
+- A program in the VM can make hotdesk decline without asking, with a mode in which the terminal shows no text.
 - A program in the VM can draw something that looks like a dialog. Answering it has no effect on the host.
 - A program in the VM can influence what a dialog is about—for example, by placing a file on the clipboard—and
   it can open an editor dialog on its own. Only confirm actions you just initiated yourself.

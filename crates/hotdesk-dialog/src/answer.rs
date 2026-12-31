@@ -6,7 +6,7 @@ use crate::{
     Choice, END_LIMIT, Reply,
     input::{Answer, Input, Token},
     proof::Proof,
-    screen::report,
+    screen::{View, report},
 };
 
 /// So long nothing may have been typed before a key counts. Somebody who types, and a key that is held down, look
@@ -33,8 +33,11 @@ enum Phase {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
-    /// The user has to see now what the keys do, followed by the question of [`Judge::ask`].
+    /// The user has to see now what the keys do, with the question of [`Judge::ask`].
     ShowKeys,
+    /// The text has not appeared where it should. The window may have become smaller, or the terminal takes the text for
+    /// something else.
+    Misplaced,
     Reply(Reply),
 }
 
@@ -48,6 +51,10 @@ pub struct Judge<'a> {
     owed: usize,
     /// What the terminal has said last
     seen: Proof,
+    /// The positions of the cursor that it has reported since then
+    positions: Vec<Vec<u8>>,
+    /// Those that it has to report if the user can see the dialog
+    expected: Vec<Vec<u8>>,
     /// Pasted text from before the dialog, whose start the program already has. So it also gets the rest.
     is_early_paste: bool,
     /// Not before this
@@ -71,6 +78,8 @@ impl<'a> Judge<'a> {
             asked: Vec::new(),
             owed: 0,
             seen: Proof::default(),
+            positions: Vec::new(),
+            expected: Vec::new(),
             start: now + delay,
             // The dialog may be the consequence of a key.
             typed: now,
@@ -89,15 +98,16 @@ impl<'a> Judge<'a> {
         self.chosen = None;
     }
 
-    /// What has to be written after what the keys do. The terminal answers in order, so keys that come before the answer
-    /// are from somebody who could not see that yet. Writing alone does not say much: the terminal can be slow, or
-    /// behind another connection.
-    pub fn ask(&mut self, now: Instant) -> String {
+    /// What has to be written to show the dialog with its keys. The terminal answers in order, so keys that come before the
+    /// answer are from somebody who could not see that yet. Writing alone does not say much: the terminal can be slow,
+    /// or behind another connection.
+    pub fn ask(&mut self, view: View, now: Instant) -> String {
         self.phase = Phase::Written(now);
         self.owed += 1;
+        self.expected = view.positions;
         self.asked
             .last()
-            .map_or_else(String::new, |proof| proof.question())
+            .map_or_else(String::new, |proof| proof.question(&view.text))
     }
 
     /// When this needs [`Judge::feed`] although nothing has come
@@ -134,15 +144,25 @@ impl<'a> Judge<'a> {
         let mut is_cancelled = false;
         let mut answers = Vec::new();
         while let Some((token, bytes)) = self.input.next(is_late) {
+            if let Token::Csi { content, end: b'R' } = &token
+                && self.owed > 0
+            {
+                self.positions.push(content.clone());
+                continue;
+            }
             if let Token::Csi { content, end } = &token
                 && let Some((mode, _)) = report(content, *end)
             {
+                let positions = std::mem::take(&mut self.positions);
                 self.seen.push(mode);
                 if self.asked.contains(&self.seen) {
                     self.owed = self.owed.saturating_sub(1);
                 }
                 if matches!(self.phase, Phase::Written(_)) && self.asked.last() == Some(&self.seen)
                 {
+                    if positions != self.expected {
+                        return Some(Step::Misplaced);
+                    }
                     self.phase = Phase::Open;
                     answers.clear();
                     was_quiet = now >= self.typed + QUIET;
@@ -242,8 +262,17 @@ mod tests {
 
     /// Asks, and returns what the terminal says.
     fn answer(judge: &mut Judge, now: Instant) -> String {
-        judge.ask(now);
-        judge.asked.last().unwrap().answer()
+        answer_with(judge, now, "\x1b[2;3R\x1b[2;4R")
+    }
+
+    /// The same, but the terminal reports these positions.
+    fn answer_with(judge: &mut Judge, now: Instant, positions: &str) -> String {
+        let view = View {
+            text: String::new(),
+            positions: [&b"2;3"[..], b"2;4"].map(<[u8]>::to_vec).into(),
+        };
+        judge.ask(view, now);
+        judge.asked.last().unwrap().answer(positions)
     }
 
     /// Sends these at these times, in milliseconds. Returns the answer with its time, when the keys appeared, and what is
@@ -280,6 +309,7 @@ mod tests {
                         None
                     );
                 }
+                Some(Step::Misplaced) => panic!("the positions are right"),
                 None => {}
             }
         }
@@ -465,6 +495,35 @@ mod tests {
         assert_eq!(judge.owed, 1);
         judge.feed(Some(shown.as_bytes()), start + QUIET, &mut rest);
         assert_eq!(judge.phase, Phase::Open);
+    }
+
+    /// Text does not move the cursor, so nobody can see it.
+    #[test]
+    fn a_hidden_dialog_has_no_answer() {
+        let start = Instant::now();
+        let prepared = "\x1b[2;3R\x1b[2;4R";
+        for positions in ["\x1b[2;3R\x1b[2;3R", "\x1b[2;3R", ""] {
+            let (mut judge, _) = asked(start);
+            let wrong = answer_with(&mut judge, start, positions);
+            let mut rest = Vec::new();
+            // The VM has asked for positions before, so that the right ones come first.
+            let bytes = format!("y{prepared}{wrong}y");
+            let step = judge.feed(Some(bytes.as_bytes()), start + QUIET, &mut rest);
+            assert_eq!(step, Some(Step::Misplaced), "{positions:?}");
+
+            // If only the window was smaller, everything begins again. The key from before still does not count.
+            judge.restart(&CHOICES, Duration::ZERO, start + QUIET);
+            assert_eq!(judge.feed(None, start + 2 * QUIET, &mut rest), None);
+            let shown = start + 3 * QUIET;
+            assert_eq!(judge.feed(None, shown, &mut rest), Some(Step::ShowKeys));
+            let bytes = answer(&mut judge, shown);
+            assert_eq!(judge.feed(Some(bytes.as_bytes()), shown, &mut rest), None);
+            assert_eq!(judge.phase, Phase::Open);
+            assert_eq!(judge.feed(Some(b"y"), shown + QUIET, &mut rest), None);
+            let step = judge.feed(None, shown + QUIET + ALONE, &mut rest);
+            assert_eq!(step, Some(Step::Reply(Reply::Chosen('y'))));
+            assert_eq!(rest, b"");
+        }
     }
 
     #[test]

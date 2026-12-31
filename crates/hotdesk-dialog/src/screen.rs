@@ -59,6 +59,9 @@ const INSERT: u16 = 4;
 /// status line, where some terminals show nothing at all.
 pub const GROUND: &str = "\x18\x1b\\\x1b<\x1b F\x1b%G\x1b[?2026l\x1b[0$}";
 
+/// No other character set than the usual one, and text replaces what was there.
+const PLAIN_TEXT: &str = "\x1b[4l\x0f\x1b(B";
+
 pub fn queries() -> String {
     let mut text = String::new();
     for mode in ALTERNATE
@@ -164,8 +167,7 @@ impl State {
         if self.is_set(WHEEL) == Some(true) {
             set(&mut text, WHEEL, false);
         }
-        // No other character set than the usual one
-        let _ = write!(text, "\x1b[{INSERT}l\x0f\x1b(B\x1b[0m\x1b[2J");
+        let _ = write!(text, "{PLAIN_TEXT}\x1b[0m\x1b[2J");
         if has_images {
             text.push_str("\x1b_Ga=d,q=2\x1b\\");
         }
@@ -205,7 +207,8 @@ impl State {
 
     /// After this, only a program on the alternate screen has to draw it again.
     pub fn leave(&self) -> String {
-        let mut text = "\x1b[0m\x1b[2J".to_owned();
+        // The end of what the terminal should draw at once may be missing, if it has not taken everything.
+        let mut text = "\x1b[?2026l\x1b[0m\x1b[2J".to_owned();
         for mode in MODES {
             let is_set = self.is_set(mode.number).unwrap_or(mode.usual);
             set(&mut text, mode.number, is_set);
@@ -253,7 +256,53 @@ const UNICODE: Frame = Frame {
 
 const NAME: &str = " hotdesk ";
 
-/// Covers the whole screen, but the place for what the keys do stays empty. With `only_keys`, this only adds them.
+/// The dialog with its keys, and how to find out whether the user sees it
+pub struct View {
+    pub text: String,
+    /// Where the terminal has to say that the cursor is, in this order
+    pub positions: Vec<Vec<u8>>,
+}
+
+/// Some terminals have modes in which text is printed, or belongs to a file, while they do everything else as usual. Nobody
+/// knows all of them, so this looks at what text does: a space has to move the cursor. This is checked before the dialog and
+/// after it, because such a mode can end by itself in between. The space is one that the dialog has anyway.
+///
+/// If the window is too small, there is nothing to agree to, and this checks nothing.
+pub fn show(layout: &Layout, rows: usize, columns: usize, is_unicode: bool) -> View {
+    // The terminal waits until it has everything, because the user already sees most of it.
+    let dialog = format!(
+        "\x1b[?2026h{}\x1b[?2026l",
+        draw(layout, rows, columns, is_unicode, true)
+    );
+    if !layout.fits {
+        return View {
+            text: dialog,
+            positions: Vec::new(),
+        };
+    }
+    let (top, left) = corner(layout, rows, columns);
+    // Next to the frame, in the first line of the dialog. The terminal counts from 1.
+    let (row, column) = (top + 2, left + 2);
+    let check = format!("\x1b[{row};{column}H\x1b[6n \x1b[6n");
+    let place = |column: usize| format!("{row};{column}").into_bytes();
+    let positions = [place(column), place(column + 1)];
+    View {
+        // The last output of the program could have come after the start of the dialog. Positions count from the corner of
+        // the window.
+        text: format!("{PLAIN_TEXT}\x1b[?6l{check}{dialog}{check}"),
+        positions: [positions.clone(), positions].concat(),
+    }
+}
+
+/// The first row and column of the dialog with its frame, from 0
+fn corner(layout: &Layout, rows: usize, columns: usize) -> (usize, usize) {
+    let edge = usize::from(layout.fits);
+    let top = rows.saturating_sub(layout.lines.len() + 2 * edge) / 2;
+    let left = columns.saturating_sub(layout.width + FRAME * edge) / 2;
+    (top, left)
+}
+
+/// Covers the whole screen. Without `has_keys`, the place for what the keys do stays empty.
 ///
 /// The colours are numbers, because a program can change what the usual ones and those with names look like, also to
 /// the same colour for text and background.
@@ -262,22 +311,16 @@ pub fn draw(
     rows: usize,
     columns: usize,
     is_unicode: bool,
-    only_keys: bool,
+    has_keys: bool,
 ) -> String {
     const BACK: &str = "48;2;0;0;0";
     const FRONT: &str = "38;2;130;130;130";
     let frame = if is_unicode { &UNICODE } else { &ASCII };
     let edge = usize::from(layout.fits);
-    let top = rows.saturating_sub(layout.lines.len() + 2 * edge) / 2;
     let whole = layout.width + FRAME * edge;
-    let left = columns.saturating_sub(whole) / 2;
+    let (top, left) = corner(layout, rows, columns);
     let mut text = String::new();
-    let is_keys = |row: usize| {
-        let line = row.checked_sub(top + edge);
-        let line = line.and_then(|line| layout.lines.get(line));
-        line.is_some_and(|(style, _)| *style == Style::Keys)
-    };
-    for row in (0..rows).filter(|&row| !only_keys || is_keys(row)) {
+    for row in 0..rows {
         // Nothing depends on what was there. ESC # 5 is a line of normal size.
         let _ = write!(text, "\x1b[{};1H\x1b#5\x1b[0;{FRONT};{BACK}m", row + 1);
         text.extend(std::iter::repeat_n(' ', columns));
@@ -310,7 +353,7 @@ pub fn draw(
             at(left, &frame.side.to_string());
             at(left + whole - 1, &frame.side.to_string());
         }
-        if *style == Style::Keys && !only_keys {
+        if *style == Style::Keys && !has_keys {
             continue;
         }
         let style = match style {
@@ -352,13 +395,18 @@ mod tests {
         };
         for is_unicode in [true, false] {
             let layout = Layout::new(&dialog, 24, 80, is_unicode);
-            let draw = |only_keys| draw(&layout, 24, 80, is_unicode, only_keys);
-            let (all, keys) = (draw(false), draw(true));
-            assert!(all.contains("Title") && all.contains("Text"));
-            assert!(!all.contains("agree") && !all.contains("cancel"));
-            assert!(keys.contains("y  agree          any other key  cancel"));
-            assert!(!keys.contains("Title") && !keys.contains("Text"));
-            assert_eq!(all.is_ascii(), !is_unicode);
+            let before = draw(&layout, 24, 80, is_unicode, false);
+            let view = show(&layout, 24, 80, is_unicode);
+            assert!(!before.contains("agree") && !before.contains("cancel"));
+            assert!(
+                view.text
+                    .contains("y  agree          any other key  cancel")
+            );
+            for text in [before, view.text] {
+                assert!(text.contains("Title") && text.contains("Text"));
+                assert_eq!(text.is_ascii(), !is_unicode);
+            }
+            assert_eq!(view.positions.len(), 4);
         }
     }
 
@@ -426,7 +474,13 @@ mod tests {
             assert!(enter.contains(part), "{part:?}");
         }
         assert!(!known.enter(false).contains("\x1b_"));
-        for part in ["\x1b[?2004l", "\x1b[?1007h", "\x1b[?7l", "\x1b[?25h"] {
+        for part in [
+            "\x1b[?2026l",
+            "\x1b[?2004l",
+            "\x1b[?1007h",
+            "\x1b[?7l",
+            "\x1b[?25h",
+        ] {
             assert!(known.leave().contains(part), "{part:?}");
         }
         assert!(state(&[(2004, 1)], false).leave().contains("\x1b[?2004h"));

@@ -105,6 +105,31 @@ class Dialogs(PastingTest):
                 )
                 terminal.send("n")
 
+    def test_a_dialog_that_nobody_can_see(self):
+        """The terminal takes text for something else, but answers as usual. Then no key counts."""
+        for name, before, after in (
+            ("printer", r"\033[5i", r"\033[4i"),
+            ("file", r"\033]1337;MultipartFile=inline=1\007", r"\033]1337;FileEnd\007"),
+        ):
+            with self.subTest(name=name):
+                script = f"""
+                    stty raw -echo; echo READY; printf '{before}'
+                    head -c 8 > /dev/null; printf '{after}'; echo AGAIN; ls /tmp/pasted; sleep 100
+                """
+                terminal = self.terminal("shell", "-c", script)
+                terminal.expect("READY")
+                terminal.go_on(0.5)
+                self.assertTrue(terminal.screen.hidden)
+                terminal.send(self.CTRL_V)
+                terminal.wait_for(
+                    lambda terminal=terminal: b"any other key" in terminal.raw,
+                    "no keys",
+                )
+                terminal.send("y")
+                # The program gets the message instead of the file.
+                terminal.expect("AGAIN")
+                terminal.expect("cannot access '/tmp/pasted'")
+
     def test_every_other_key_cancels(self):
         script = "stty raw -echo; echo READY; head -c 4 | od -An -tx1; ls /tmp/pasted; sleep 100"
         terminal = self.terminal("shell", "-c", script)

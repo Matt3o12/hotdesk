@@ -1,6 +1,6 @@
 //! Questions to the terminal whose answers the VM cannot send in advance.
 
-use std::{collections::hash_map::RandomState, fmt::Write, hash::BuildHasher};
+use std::{collections::hash_map::RandomState, hash::BuildHasher};
 
 const COUNT: usize = 3;
 
@@ -17,11 +17,11 @@ impl Proof {
         Self([(); COUNT].map(|()| 20_000 + u16::try_from(random() % 20_000).unwrap_or_default()))
     }
 
-    pub fn question(self) -> String {
-        self.0.iter().fold(String::new(), |mut text, mode| {
-            let _ = write!(text, "\x1b[?{mode}$p");
-            text
-        })
+    /// `content` is before the last number. What the terminal says there, between the others and the last one, is about
+    /// this content.
+    pub fn question(self, content: &str) -> String {
+        let [first, second, last] = self.0;
+        format!("\x1b[?{first}$p\x1b[?{second}$p{content}\x1b[?{last}$p")
     }
 
     pub fn contains(self, mode: u16) -> bool {
@@ -38,8 +38,8 @@ impl Proof {
     }
 
     #[cfg(test)]
-    pub fn answer(self) -> String {
-        self.question().replace("$p", ";0$y")
+    pub fn answer(self, content: &str) -> String {
+        self.question(content).replace("$p", ";0$y")
     }
 }
 

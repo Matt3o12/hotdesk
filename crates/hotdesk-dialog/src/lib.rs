@@ -35,7 +35,7 @@ use crate::{
     answer::{Judge, Step},
     input::Input,
     pause::Paused,
-    screen::{GROUND, State, draw},
+    screen::{GROUND, State, draw, show},
     terminal::{Asked, Terminal, Wait},
     text::Layout,
 };
@@ -90,7 +90,8 @@ pub enum Reply {
     Declined,
     /// Nobody has pressed a key for a long time.
     Expired,
-    /// This terminal does not say what is necessary to bring the screen back, so nobody was asked.
+    /// This terminal does not say what is necessary to bring the screen back, or does not show the dialog, so nobody could
+    /// agree.
     Impossible,
     /// The session ends.
     Stopped,
@@ -234,8 +235,7 @@ fn answer<'a>(
         let size = terminal.size()?;
         let (rows, columns) = (size.ws_row.max(1).into(), size.ws_col.max(1).into());
         let layout = layout(dialog, size, is_unicode);
-        let draw = |only_keys| draw(&layout, rows, columns, is_unicode, only_keys);
-        terminal.print(&draw(false))?;
+        terminal.print(&draw(&layout, rows, columns, is_unicode, false))?;
         let choices: &[_] = if layout.fits { &dialog.choices } else { &[] };
         judge.restart(choices, dialog.delay, Instant::now());
         loop {
@@ -250,9 +250,12 @@ fn answer<'a>(
             match judge.feed(bytes.as_deref(), Instant::now(), rest) {
                 Some(Step::Reply(reply)) => return Ok(reply),
                 Some(Step::ShowKeys) => {
-                    let question = judge.ask(Instant::now());
-                    terminal.print(&(draw(true) + &question))?;
+                    let view = show(&layout, rows, columns, is_unicode);
+                    terminal.print(&judge.ask(view, Instant::now()))?;
                 }
+                // The signal about the new size may still be on its way.
+                Some(Step::Misplaced) if terminal.size()? != size => break,
+                Some(Step::Misplaced) => return Ok(Reply::Impossible),
                 None => {}
             }
         }
