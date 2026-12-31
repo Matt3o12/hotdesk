@@ -128,7 +128,7 @@ Each of these makes rules.
 | Crate                | Responsible for                                                              |
 | -------------------- | ---------------------------------------------------------------------------- |
 | `hotdesk-folders`    | Which folders of the host a VM sees, and what no VM may be able to change    |
-| `hotdesk-files`      | Copies of single files that the user names                                   |
+| `hotdesk-files`      | Copies of single files that the user names, and opening files without links  |
 | `hotdesk-variables`  | Environment variables of the user                                            |
 | `hotdesk-git`        | Git's settings, and what makes Git work in the VM                            |
 | `hotdesk-extensions` | The extensions `[docker]`, `[kvm]`, `[nix]` and `[rosetta]`, one module each |
