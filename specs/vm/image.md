@@ -41,12 +41,38 @@ The date advances with new versions of hotdesk, and between them, hotdesk
 The image does not depend on the computer that builds it. In particular, no file has an access control list (ACL), which
 could keep the agent from starting a program. The build fails if there is one.
 
-macOS cannot build the Linux image natively, and no public binary cache exists yet. Until one is available,
-macOS users need either a Linux remote builder or a private binary cache populated by their own builds or CI.
-The flake exposes the image and [kernel](kernel.md) as separate packages for this purpose.
+macOS cannot build the Linux image natively. Mac users get it from the [binary cache](#binary-cache), or need a Linux
+remote builder. The flake exposes the image and [kernel](kernel.md) as separate packages for this purpose.
 
 Set `HOTDESK_IMAGE` to test or override the VM image. hotdesk does not update such an image.
 
-## Later
+## Binary cache
 
-- A public binary cache for prebuilt images and kernels
+Nobody has to build hotdesk, its kernel, and its image themselves. A public binary cache has them for all supported
+platforms. Nix uses it once it is in your Nix configuration, for example with NixOS or nix-darwin:
+
+```nix
+nix.settings = {
+  extra-substituters = [ "https://hotdesk.cachix.org" ];
+  extra-trusted-public-keys = [
+    "hotdesk.cachix.org-1:5KpeXsWA4+eoxAwQ7vKa3hTHja4mXcK8RhrNiG1LB3o="
+  ];
+};
+```
+
+Do this before you install hotdesk, because Nix otherwise starts to build.
+
+- **The cache is for versions of `stable`**, which get there after [all tests](../testing.md) have passed. Do not expect those of
+  `main`.
+- **Do not set `inputs.nixpkgs.follows`** for hotdesk. With another nixpkgs, the kernel and the image are different ones. The
+  cache is then useless, Nix builds everything itself, and nobody has tested the result.
+- **The space is limited** and enough for about seven versions. After that, those that nobody has used for the longest time
+  disappear. Nix then builds them itself, so update hotdesk now and then.
+
+With the key, you trust everything that is signed with it. Cachix, which hosts the cache, keeps the signing key, and hotdesk's
+repository on GitHub decides what is uploaded. A pull request cannot upload anything by itself. What is uploaded was built for this purpose
+from the source, and is not what the tests have left behind.
+
+A maintainer can also start an upload by hand, without the tests. For any other branch than `stable`, the owner of the repository
+has to approve it first. So the cache can contain a version that was never in `stable`, for example from a trial of the upload. It
+is signed with the same key and stays until the space is needed. You only get it if you install exactly that version.

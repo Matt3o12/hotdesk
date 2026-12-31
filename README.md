@@ -65,8 +65,9 @@ To try it without installing it:
 nix run github:Matt3o12/hotdesk/stable -- claude
 ```
 
-There is no public binary cache yet, so Nix builds the VM's kernel and image itself. On a Mac, this needs an
-aarch64-linux builder. Do not let hotdesk follow another nixpkgs, because the image is only tested with its own.
+Add the [binary cache](specs/vm/image.md#binary-cache) to your Nix configuration first. Without it, Nix builds the VM's kernel
+and image itself, which needs an aarch64-linux builder on a Mac. Do not let hotdesk follow another nixpkgs: the cache does
+not help then, and the image is only tested with its own.
 
 ## Specs
 

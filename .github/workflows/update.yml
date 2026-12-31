@@ -98,3 +98,14 @@ jobs:
           git fetch "$RUNNER_TEMP/update/update.bundle" HEAD
           # Without force, so GitHub refuses it if there are new commits by now.
           git push origin "$COMMIT:refs/heads/$BRANCH"
+
+  cache:
+    needs: [update, push]
+    if: needs.update.outputs.branch == 'stable'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/cache.yml
+    with:
+      commit: ${{ needs.update.outputs.commit }}
+    secrets:
+      CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}

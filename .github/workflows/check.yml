@@ -109,3 +109,12 @@ jobs:
     if: github.ref == 'refs/heads/stable' || github.event_name == 'workflow_dispatch' || inputs.commit
     runs-on: macos-latest
     steps: *steps
+
+  cache:
+    needs: [linux, e2e, mac]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/stable'
+    uses: ./.github/workflows/cache.yml
+    with:
+      commit: ${{ github.sha }}
+    secrets:
+      CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}

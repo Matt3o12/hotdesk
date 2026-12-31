@@ -31,8 +31,9 @@ The module writes the file into `hotdesk/` in `xdg.configHome`, which is `~/.con
 folder there, also set `xdg.enable = true`. Otherwise Home Manager does not set `XDG_CONFIG_HOME`, and hotdesk
 [looks for the file](overview.md#global-file) in `~/.config` without telling you that there is another one.
 
-macOS cannot build the Linux VM image natively and requires a [prebuilt image](../vm/image.md#building-it).
-Nix only fetches it from a binary cache if the builder used the exact same versions of hotdesk and its inputs.
+macOS cannot build the Linux VM image natively and requires a prebuilt image, for example from hotdesk's
+[binary cache](../vm/image.md#binary-cache). Nix only fetches it from a cache if the builder used the exact same versions of
+hotdesk and its inputs.
 
 ## Claude Code
 

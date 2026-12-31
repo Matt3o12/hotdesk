@@ -1,0 +1,100 @@
+name: Cache
+
+# Builds a commit of `stable` and uploads it to the public cache. Other workflows call this once all tests have passed.
+#
+# By hand, it uploads the newest commit of a branch without any test, for example to repeat a failed upload or to try a change
+# of this file. GitHub only offers this if `main` has the file, too.
+#
+#   gh workflow run cache.yml --ref stable
+#   gh workflow run cache.yml --ref BRANCH
+#   gh run list --workflow cache.yml
+#   gh run view RUN --web
+#
+# Except on `stable`, this waits for an approval on the page of the run: once for Linux, and once more for the Mac later. Before
+# that, read what the commit of the run changes, above all in this file, because its own version of it gets the token. The
+# result stays in the public cache, signed like any other, until newer ones need the space.
+#
+# To check the result, get all of it into an empty store. This fails if anything would have to be built:
+#
+#   store=$(realpath "$(mktemp -d)")
+#   nix build github:Matt3o12/hotdesk/BRANCH --refresh --no-link --store "$store" --eval-store auto \
+#     --max-jobs 0 --builders "" --substituters "https://hotdesk.cachix.org https://cache.nixos.org" \
+#     --extra-trusted-public-keys "hotdesk.cachix.org-1:5KpeXsWA4+eoxAwQ7vKa3hTHja4mXcK8RhrNiG1LB3o="
+#   chmod -R u+w "$store" && rm -r "$store"
+#
+# The token is only in two environments on GitHub, and their settings protect it, not this file. `cachix` only allows `main` and
+# `stable`, so GitHub refuses it to every other branch. `cachix-manual` allows all, but needs the approval. The repository
+# itself must not have the token, or every branch could read it. They were created like this:
+#
+#   environments=repos/Matt3o12/hotdesk/environments
+#   echo '{"deployment_branch_policy": {"protected_branches": false, "custom_branch_policies": true}}' |
+#     gh api --method PUT "$environments/cachix" --input -
+#   gh api "$environments/cachix/deployment-branch-policies" -f name=main
+#   gh api "$environments/cachix/deployment-branch-policies" -f name=stable
+#   echo "{\"reviewers\": [{\"type\": \"User\", \"id\": $(gh api user --jq .id)}]}" |
+#     gh api --method PUT "$environments/cachix-manual" --input -
+#   gh secret set CACHIX_AUTH_TOKEN --env cachix
+#   gh secret set CACHIX_AUTH_TOKEN --env cachix-manual
+on:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      commit:
+        type: string
+        required: true
+    secrets:
+      # The caller has to pass it, although only the environment below has it.
+      CACHIX_AUTH_TOKEN:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    # Without an approval only for `stable`, and on `main` if another workflow has tested the commit.
+    environment: &environment >-
+      ${{ (github.ref == 'refs/heads/stable' || github.ref == 'refs/heads/main' && inputs.commit)
+      && 'cachix' || 'cachix-manual' }}
+    steps: &steps
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Empty if started by hand, which means the commit of the branch
+          ref: ${{ inputs.commit }}
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+        with:
+          extra_nix_config: |
+            extra-substituters = https://hotdesk.cachix.org
+            extra-trusted-public-keys = hotdesk.cachix.org-1:5KpeXsWA4+eoxAwQ7vKa3hTHja4mXcK8RhrNiG1LB3o=
+      # Without GitHub's cache: programs in the tests could have written to it, and this is for everybody.
+      - id: build
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            # Building the image needs user namespaces, which Ubuntu only allows for some programs.
+            sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          package=$(nix build --no-link --print-out-paths --print-build-logs .#default)
+          cachix=$(nix build --no-link --print-out-paths --inputs-from . nixpkgs#cachix.bin)
+          {
+            echo "package=$package"
+            echo "cachix=$cachix/bin/cachix"
+          } >> "$GITHUB_OUTPUT"
+      # The only step with the token. Leaves out what cache.nixos.org has.
+      - env:
+          CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+          CACHIX: ${{ steps.build.outputs.cachix }}
+          PACKAGE: ${{ steps.build.outputs.package }}
+        run: |
+          "$CACHIX" push hotdesk "$PACKAGE"
+
+  # Cannot build the kernel and the image, so it takes them from the public cache. That also shows that the cache works.
+  mac:
+    needs: linux
+    runs-on: macos-latest
+    environment: *environment
+    steps: *steps

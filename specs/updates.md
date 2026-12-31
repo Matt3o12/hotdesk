@@ -145,6 +145,10 @@ code that was fine before, and a security fix should not wait for that. GitHub s
 other changes still fail with any warning. After such an update, the next one therefore fails, whatever it is about, until
 somebody has fixed the warnings. Real errors, and what hotdesk's own rules forbid, still stop an update as well.
 
+Each new version of `stable` is then uploaded to the [binary cache](vm/image.md#binary-cache), so that you do not have to build
+it. This takes a while, and nobody repeats it if it fails. Until then, a Mac without a Linux builder cannot install that version:
+keep the one that you have. Whoever maintains hotdesk can start the upload again on GitHub.
+
 ## Noticing an old version
 
 `hotdesk doctor` warns about:
@@ -205,4 +209,4 @@ stay as they are after an update.
   your computer uses Debian's normal servers and does not depend on that.
 - GitHub only tells one person if an update fails, and stops the daily runs if nothing happens in the repository for 60 days.
 - The tests on GitHub reuse what earlier ones on `main` have built. A malicious program in a test could change that, and with it the
-  result of later tests.
+  result of later tests. Nothing of it gets into the binary cache.
