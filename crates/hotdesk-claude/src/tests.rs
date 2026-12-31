@@ -211,7 +211,7 @@ fn other_instructions_replace_those_of_the_state() {
         assert_eq!(text.contains("for the VM"), !instructions.is_empty());
         assert!(section.rules.iter().any(|rule| matches!(
             rule,
-            Rule::Script(script) if script.contains(" /home/agent/.claude/CLAUDE.md")
+            Rule::Script(script) if script.contains(" '/home/agent/.claude/CLAUDE.md'")
         )));
         assert_eq!(section.warnings, [""; 0]);
     }
@@ -232,7 +232,7 @@ fn a_state_for_vms_works_without_anything_on_the_host() {
         _ => None,
     });
     for tree in TREES {
-        assert!(script.unwrap().contains(&format!("/.claude/{tree}\n")));
+        assert!(script.unwrap().contains(&format!("/.claude/{tree}'\n")));
     }
 }
 
@@ -461,4 +461,25 @@ fn an_api_on_the_host_itself_is_mentioned_once() {
         panic!("{:?}", section.warnings);
     };
     assert!(warning.starts_with("ANTHROPIC_BASE_URL names this computer"));
+}
+
+#[test]
+fn only_scripts_with_plain_names_are_copied() {
+    let fixture = Fixture::new();
+    for name in [
+        "a.sh",
+        "status-line.py",
+        ".hidden.sh",
+        "-a.sh",
+        "a b.sh",
+        "a;b.sh",
+        "$a.sh",
+        "ä.sh",
+        "a.txt",
+        "sh",
+    ] {
+        fixture.write(&format!(".claude/{name}"), "");
+    }
+    let found = scripts(&fixture.home.join(".claude"));
+    assert_eq!(found, ["a.sh", "status-line.py"]);
 }

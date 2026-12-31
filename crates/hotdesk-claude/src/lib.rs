@@ -28,8 +28,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use hotdesk_rules::{Access, File, HOME, Link, Mount, Rule};
 use hotdesk_state_files::{
-    Content, Copies, FromHost, Kept, Places, copy_links, hide, is_plain, name_links, read,
-    read_plain,
+    Content, Copies, FromHost, Kept, Places, copy_links, hide, name_links, read, read_plain,
 };
 use serde_json::{Value, json};
 
@@ -594,6 +593,12 @@ fn scripts(state: &Path) -> Vec<String> {
     names.sort();
     names.truncate(MAX_SCRIPTS);
     names
+}
+
+/// Whether a name is not hidden, and has nothing that a command would have to quote.
+fn is_plain(name: &str) -> bool {
+    let is_plain = |c: char| c.is_ascii_alphanumeric() || "-_.".contains(c);
+    !name.is_empty() && !name.starts_with(['-', '.']) && name.chars().all(is_plain)
 }
 
 #[cfg(test)]

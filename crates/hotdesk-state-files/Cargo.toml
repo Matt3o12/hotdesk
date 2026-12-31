@@ -11,6 +11,7 @@ publish.workspace = true
 anyhow.workspace = true
 hotdesk-files.workspace = true
 hotdesk-rules.workspace = true
+hotdesk-ssh.workspace = true
 rustix.workspace = true
 serde_json.workspace = true
 

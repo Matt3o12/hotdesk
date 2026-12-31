@@ -1072,6 +1072,7 @@ dependencies = [
  "anyhow",
  "hotdesk-files",
  "hotdesk-rules",
+ "hotdesk-ssh",
  "rustix",
  "serde_json",
  "tempfile",

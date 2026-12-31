@@ -20,7 +20,7 @@ use std::{
 use anyhow::{Context, Result};
 
 pub use crate::{
-    from_host::{FromHost, Kept, hide, is_plain, read_plain},
+    from_host::{FromHost, Kept, hide, read_plain},
     links::{Places, copy_links, name_links},
     preferences::preferences,
     programs::{Check, Programs},

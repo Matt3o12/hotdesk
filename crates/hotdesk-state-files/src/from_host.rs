@@ -5,7 +5,6 @@
 
 use std::{
     ffi::{OsStr, OsString},
-    fmt::Write,
     fs::{self, File as HostFile},
     io::Read,
     os::{
@@ -17,6 +16,7 @@ use std::{
 
 use hotdesk_files::open_plain;
 use hotdesk_rules::{File, HOME, Link, Rule};
+use hotdesk_ssh::line;
 use rustix::{
     fs::{AtFlags, Dir, FileType, Mode, OFlags, fstat, openat, readlinkat, statat},
     io::Result,
@@ -75,7 +75,7 @@ pub fn read_plain(folder: &Path, name: &Path, max: u64, copies: &Copies) -> Opti
 }
 
 /// Lets files of the state look empty in the VM. `state` is the folder on the host, without links, and `place` leads to it
-/// in the VM, where a shell needs no quotes. `is_same` is whether the VM also has it at the path of the host.
+/// in the VM. `is_same` is whether the VM also has it at the path of the host.
 ///
 /// This fails if the VM sees one of the files in another folder as well, such as the project. It would be empty there, too,
 /// and the agent could add that to a commit.
@@ -87,7 +87,7 @@ pub fn hide(
     visible: &[PathBuf],
 ) -> anyhow::Result<[Rule; 2]> {
     let empty = Path::new(HOME).join(".hotdesk/empty");
-    let mut script = String::new();
+    let mut script = HIDE.to_owned();
     for name in names {
         let file = state.join(name);
         if let Some(folder) = other_folder(state, is_same, &file, visible) {
@@ -98,15 +98,16 @@ pub fn hide(
                 folder.display()
             );
         }
-        let file = place.join(name);
-        let (empty, file) = (empty.display(), file.display());
-        // A link itself is covered, and not the file that it leads to. That can be in the project.
-        let _ = writeln!(
-            script,
-            "[ ! -L {file} ] && [ ! -f {file} ] || mount --no-canonicalize --bind -- {empty} {file}"
-        );
+        script.push_str(&call("hide_file", &[&empty, &place.join(name)]));
     }
     Ok([Rule::File(File::new(empty, [])), Rule::Script(script)])
+}
+
+/// Calls a function of a script for the VM's root. Whatever is in the paths, they stay arguments.
+fn call(function: &'static str, paths: &[&Path]) -> String {
+    let paths: Vec<_> = paths.iter().map(|path| path.to_string_lossy()).collect();
+    let paths: Vec<_> = paths.iter().map(|path| &**path).collect();
+    line(function, &paths)
 }
 
 /// Another folder of the VM that has this place of the state in it
@@ -189,22 +190,21 @@ impl<'a> FromHost<'a> {
         {
             self.copy(&parent.into(), entry, path, 0, &visible, copies);
         }
-        self.cover("folder", name);
+        self.cover("cover_folder", name);
     }
 
     /// Creates a folder in another state if it is missing there. A new one is empty.
     pub fn need_folder(&mut self, name: &str) {
-        debug_assert!(name.split('/').all(is_plain));
         if self.staged.is_some() {
             let place = self.place.join(name);
-            let _ = writeln!(self.script, "need_folder {}", place.display());
+            self.script.push_str(&call("need_folder", &[&place]));
         }
     }
 
-    /// Uses this content for a file, whatever is on the host. The name has to be [plain](is_plain).
+    /// Uses this content for a file, whatever is on the host.
     pub fn add_file(&mut self, name: &str, content: impl Into<Vec<u8>>) {
         self.push(Path::new(name), content.into(), false);
-        self.cover("file", name);
+        self.cover("cover_file", name);
     }
 
     /// Copies something directly in the folder that is no folder. A link can lead into one of the trees.
@@ -217,7 +217,7 @@ impl<'a> FromHost<'a> {
         let (entry, path) = (OsStr::new(name), Path::new(name));
         self.copy(&folder.into(), entry, path, 0, &visible, copies);
         if self.rules.len() > before {
-            self.cover("file", name);
+            self.cover("cover_file", name);
         }
     }
 
@@ -240,16 +240,10 @@ impl<'a> FromHost<'a> {
         }));
     }
 
-    fn cover(&mut self, kind: &str, name: &str) {
-        debug_assert!(name.split('/').all(is_plain));
+    fn cover(&mut self, function: &'static str, name: &str) {
         if self.staged.is_some() {
             let (copy, place) = (self.target(Path::new(name)), self.place.join(name));
-            let _ = writeln!(
-                self.script,
-                "cover_{kind} {} {}",
-                copy.display(),
-                place.display()
-            );
+            self.script.push_str(&call(function, &[&copy, &place]));
         }
     }
 
@@ -343,11 +337,11 @@ fn names(folder: &OwnedFd) -> Result<Vec<Vec<u8>>> {
     Ok(names)
 }
 
-/// Whether a name means itself for a shell, and is not hidden.
-pub fn is_plain(name: &str) -> bool {
-    let is_plain = |c: char| c.is_ascii_alphanumeric() || "-_.".contains(c);
-    !name.is_empty() && !name.starts_with(['-', '.']) && name.chars().all(is_plain)
+/// A function for the VM's root. A link itself is covered, and not the file that it leads to. That can be in the project.
+const HIDE: &str = r#"hide_file() {
+    [ ! -L "$2" ] && [ ! -f "$2" ] || mount --no-canonicalize --bind -- "$1" "$2"
 }
+"#;
 
 /// Functions for the VM's root. The state can contain anything at these places, for example links, but nothing that the
 /// user needs. Another session can do the same at this moment.
@@ -473,10 +467,10 @@ mod tests {
         let calls = script.strip_prefix(COVER).unwrap();
         assert_eq!(
             calls,
-            "need_folder /home/agent/.tool/data\n\
-             cover_folder /home/agent/.hotdesk/from-host/skills /home/agent/.tool/skills\n\
-             cover_folder /home/agent/.hotdesk/from-host/config/rules /home/agent/.tool/config/rules\n\
-             cover_file /home/agent/.hotdesk/from-host/settings.json /home/agent/.tool/settings.json\n"
+            "need_folder '/home/agent/.tool/data'\n\
+             cover_folder '/home/agent/.hotdesk/from-host/skills' '/home/agent/.tool/skills'\n\
+             cover_folder '/home/agent/.hotdesk/from-host/config/rules' '/home/agent/.tool/config/rules'\n\
+             cover_file '/home/agent/.hotdesk/from-host/settings.json' '/home/agent/.tool/settings.json'\n"
         );
     }
 
@@ -587,7 +581,7 @@ mod tests {
         let state = &host.state;
         for is_same in [true, false] {
             let script = hide_in(state, is_same, &[&project, state]).unwrap();
-            assert!(script.contains(" /home/agent/.tool/config/RULES.md\n"));
+            assert!(script.contains(" '/home/agent/.tool/config/RULES.md'\n"));
         }
         // The project contains the state, or is the same folder.
         for other in [&host.root, state] {
@@ -609,23 +603,82 @@ mod tests {
         }
         hide_in(state, true, &[state]).unwrap();
     }
+}
+
+#[cfg(test)]
+mod integration {
+    use super::*;
+    use crate::Programs;
+    use std::process::Command;
+
+    /// Only names what root would do.
+    const STUBS: &str = r#"
+        report() { printf '<%s>' "$@"; echo; }
+        mount() { report mount "$@"; }
+        rm() { report rm "$@"; }
+        runuser() { report runuser "$@"; }
+    "#;
+
+    fn run(script: &str) -> String {
+        let folder = tempfile::tempdir().unwrap();
+        let output = Command::new("sh")
+            .args(["-euc", &format!("{STUBS}{script}")])
+            .current_dir(folder.path())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stderr, b"");
+        assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 0);
+        String::from_utf8(output.stdout).unwrap()
+    }
 
     #[test]
-    fn some_names_need_quotes() {
-        for name in ["a", "status-line.sh", "A_1"] {
-            assert!(is_plain(name));
-        }
+    fn names_stay_arguments_for_root() {
+        let folder = tempfile::tempdir().unwrap();
+        let state = fs::canonicalize(folder.path()).unwrap();
+        let programs = Programs::new("");
         for name in [
-            "",
-            ".credentials.json",
-            "-a",
             "a b",
-            "a;b",
-            "$a",
-            "a/b",
-            "ä",
+            "a; touch b",
+            "it's; touch b; '",
+            "$(touch b)",
+            "`touch b`",
+            "a\ntouch b",
+            "\"$HOME\" *",
+            "-rf",
         ] {
-            assert!(!is_plain(name), "{name}");
+            fs::write(state.join(name), "text").unwrap();
+            // The place in the VM is the same folder, so that the file is there.
+            let rules = hide(&state, &state, true, &[name], &[]).unwrap();
+            let [_, Rule::Script(script)] = rules else {
+                panic!("no script");
+            };
+            let file = state.join(name);
+            let empty = "/home/agent/.hotdesk/empty";
+            let expected = format!(
+                "<mount><--no-canonicalize><--bind><--><{empty}><{}>\n",
+                file.display()
+            );
+            assert_eq!(run(&script), expected);
+
+            let kept = Kept::ForVms(Path::new("/states/a"));
+            let mut from = FromHost::new(&state, &state, kept, &[]);
+            from.need_folder(name);
+            from.add_file(name, "");
+            from.add_tree(name, &mut Copies::new(&programs));
+            let Some(Rule::Script(script)) = from.into_rules().last() else {
+                panic!("no script");
+            };
+            let output = run(&script);
+            let file = file.display();
+            let staged = format!("/home/agent/.hotdesk/from-host/{name}");
+            for expected in [
+                format!("<rm><-rf><--><{file}>\n"),
+                format!("<runuser><-u><agent><--><mkdir><-p><--><{file}>\n"),
+                format!("<mount><--bind><--><{staged}><{file}>\n"),
+            ] {
+                assert!(output.contains(&expected), "{output}");
+            }
         }
     }
 }
