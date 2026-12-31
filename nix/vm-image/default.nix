@@ -43,6 +43,7 @@
 #     It can be used in another VM.
 {
   lib,
+  attr,
   buildEnv,
   callPackage,
   closureInfo,
@@ -132,6 +133,7 @@ in
 runCommand "hotdesk-vm-image"
   {
     nativeBuildInputs = [
+      attr
       e2fsprogs
       fakeroot
       nix.out

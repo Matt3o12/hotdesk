@@ -130,6 +130,16 @@ mask tmp.mount
 
 bash usr/lib/hotdesk/tidy
 
+### Access control lists
+
+# cp gives files one if it does not keep their mode. fakeroot remembers it, but chmod does not change it, so programs could
+# not be started. Whether mkfs.ext4 sees it depends on the version of Nix that builds this. Everything else stays, such as
+# the capabilities of programs. setfattr complains about each file without a list, and the check at the end finds any
+# that is left.
+for kind in access default; do
+  find . -print0 | xargs -0 setfattr --no-dereference --remove="system.posix_acl_$kind" 2> /dev/null || true
+done
+
 ### Description for the host
 
 # The host does not know otherwise which programs a VM has.
@@ -153,11 +163,18 @@ mkfs.ext4 -q -L hotdesk -m 0 -O ^has_journal -U "$id" -E "nodiscard,hash_seed=$i
 find root/nix/store -mindepth 1 -maxdepth 1 -type d -printf 'ea_set /nix/store/%f trusted.overlay.opaque y\n' |
   LC_ALL=C sort > marks
 debugfs -w -f marks "$out/root.img" > debugfs.log 2>&1
-# It succeeds whatever happens.
-marked=$(sed 's/^ea_set \([^ ]*\) .*/ea_list \1/' marks | debugfs -f - "$out/root.img" 2> /dev/null |
-  grep -c '^  trusted.overlay.opaque (1) = "y"')
+# It succeeds whatever happens, so look at the attributes of everything in the image.
+inodes=$(dumpe2fs -h "$out/root.img" 2> /dev/null | awk '/^Inode count:/ { print $3 }')
+seq -f 'ea_list <%.0f>' "$inodes" | debugfs -f - "$out/root.img" > attributes 2> /dev/null
+marked=$(grep -c '^  trusted.overlay.opaque (1) = "y"' attributes || true)
 if [ "$marked" != "$(wc -l < marks)" ]; then
   cat debugfs.log >&2
+  exit 1
+fi
+with_list=$(awk '/^debugfs: / { inode = $3 } /^  system\.posix_acl_/ { print inode }' attributes | tr -d '<>' | sort -nu | tr '\n' ' ')
+if [ -n "$with_list" ]; then
+  echo "These files in the image have an access control list:" >&2
+  debugfs -R "ncheck $with_list" "$out/root.img" >&2
   exit 1
 fi
 printf '%s\n' "$cmdline" > "$out/cmdline"

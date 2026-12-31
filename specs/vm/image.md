@@ -35,6 +35,9 @@ builds. The date advances with new versions of hotdesk, and between them, hotdes
 [installs security updates itself](../updates.md#the-system-of-the-vms). Prepared
 [dev shells](../dev-shells/storing.md) remain usable across image updates.
 
+The image does not depend on the computer that builds it. In particular, no file has an access control list (ACL), which
+could keep the agent from starting a program. The build fails if there is one.
+
 macOS cannot build the Linux image natively, and no public binary cache exists yet. Until one is available,
 macOS users need either a Linux remote builder or a private binary cache populated by their own builds or CI.
 The flake exposes the image and [kernel](kernel.md) as separate packages for this purpose.
