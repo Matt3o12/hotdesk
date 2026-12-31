@@ -448,6 +448,13 @@ class DevShells(DevShellTest):
         (self.project / "flake.nix").write_text("{ outputs = _: { }; }")
         for prepared in True, False:
             self.assertEqual(self.use("echo ok"), ("ok\n", prepared))
+        result = run(
+            *("--dev-shell", "missing", "shell", "-c", "echo started"),
+            cwd=self.project,
+            env=self.environment(),
+        )
+        self.assertEqual((result.returncode, result.stdout), (1, b""))
+        self.assertIn("'missing'. It has none", result.stderr.decode())
 
     def test_a_broken_flake_can_be_skipped(self):
         for text, options, message in (

@@ -66,7 +66,7 @@ if [ "$names" = null ]; then
   echo "The flake only has dev shells for other systems, and none for $system." >&2
   exit 1
 fi
-known="It has: $(jq --raw-output 'join(", ")' <<< "$names")"
+known=$(jq --raw-output 'if . == [] then "It has none" else "It has: " + join(", ") end' <<< "$names")
 if [ -z "$name" ]; then
   # Its own shell for agents, or the usual one
   name=$(jq --raw-output 'map(select(. == "agent" or . == "default")) | first // empty' <<< "$names")
