@@ -100,35 +100,15 @@ pub fn adjust(content: &[u8], host: &Host, copies: &mut Copies) -> Option<(Value
             changes.left_out.push((*name).to_owned());
         }
     }
-    if let Some(events) = settings.get_mut("hooks").and_then(Value::as_object_mut) {
+    if let Some(events) = object(settings, "hooks") {
         adjust_hooks(events, host, copies, &mut changes);
     }
-    if let Some(variables) = settings.get_mut("env").and_then(Value::as_object_mut) {
-        variables.retain(|name, value| {
-            let value = &*variables::text(value).unwrap_or_default();
-            if variables::is_cloud(name, OsStr::new(value)) {
-                changes.cloud.push(name.clone());
-            }
-            if variables::is_local_api(name, value) {
-                changes.local_api.push(name.clone());
-            }
-            let fits = variables::fits_settings(name, value);
-            if !fits {
-                changes.left_out.push(format!("env.{name}"));
-            }
-            let is_secret = fits && is_other_state && !variables::is_harmless(name, value);
-            if is_secret {
-                changes.logins.push(format!("env.{name}"));
-            }
-            fits && !is_secret
-        });
+    if let Some(variables) = object(settings, "env") {
+        adjust_variables(variables, is_other_state, &mut changes);
     }
-    if let Some(permissions) = settings
-        .get_mut("permissions")
-        .and_then(Value::as_object_mut)
-    {
-        for rules in ["allow", "ask", "deny"] {
-            if let Some(rules) = permissions.get_mut(rules).and_then(Value::as_array_mut) {
+    if let Some(permissions) = object(settings, "permissions") {
+        for name in ["allow", "ask", "deny"] {
+            if let Some(rules) = permissions.get_mut(name).and_then(Value::as_array_mut) {
                 adjust_rules(rules, host);
             }
         }
@@ -140,6 +120,45 @@ pub fn adjust(content: &[u8], host: &Host, copies: &mut Copies) -> Option<(Value
     Some((value, changes))
 }
 
+/// The entries of a setting. Nothing if it is missing, or something else.
+fn object<'a>(
+    settings: &'a mut Map<String, Value>,
+    name: &str,
+) -> Option<&'a mut Map<String, Value>> {
+    settings.get_mut(name)?.as_object_mut()
+}
+
+/// The hooks for an event that belong together. Nothing if there is no list of them.
+fn hooks_in(group: &mut Value) -> Option<&mut Vec<Value>> {
+    group.get_mut("hooks")?.as_array_mut()
+}
+
+/// Takes out what would break something in the VM. Another state than the one of the host also gets no logins.
+fn adjust_variables(
+    variables: &mut Map<String, Value>,
+    is_other_state: bool,
+    changes: &mut Changes,
+) {
+    variables.retain(|name, value| {
+        let value = &*variables::text(value).unwrap_or_default();
+        if variables::is_cloud(name, OsStr::new(value)) {
+            changes.cloud.push(name.clone());
+        }
+        if variables::is_local_api(name, value) {
+            changes.local_api.push(name.clone());
+        }
+        let fits = variables::fits_settings(name, value);
+        if !fits {
+            changes.left_out.push(format!("env.{name}"));
+        }
+        let is_secret = fits && is_other_state && !variables::is_harmless(name, value);
+        if is_secret {
+            changes.logins.push(format!("env.{name}"));
+        }
+        fits && !is_secret
+    });
+}
+
 /// Another state than the one of the host has a login of its own. The variables are handled on their own.
 fn remove_logins(settings: &mut Map<String, Value>, removed: &mut Vec<String>) {
     for name in LOGINS {
@@ -147,10 +166,7 @@ fn remove_logins(settings: &mut Map<String, Value>, removed: &mut Vec<String>) {
             removed.push((*name).to_owned());
         }
     }
-    if let Some(plugins) = settings
-        .get_mut(PLUGIN_OPTIONS)
-        .and_then(Value::as_object_mut)
-    {
+    if let Some(plugins) = object(settings, PLUGIN_OPTIONS) {
         let before = plugins.len();
         plugins.retain(|name, _| name.ends_with(BUILT_IN));
         if plugins.len() < before {
@@ -158,18 +174,16 @@ fn remove_logins(settings: &mut Map<String, Value>, removed: &mut Vec<String>) {
         }
     }
     for setting in MARKETPLACES {
-        let Some(all) = settings.get_mut(*setting).and_then(Value::as_object_mut) else {
-            continue;
-        };
-        all.retain(|name, marketplace| {
-            remove_login(marketplace, &format!("{setting}.{name}"), removed)
-        });
+        if let Some(all) = object(settings, setting) {
+            all.retain(|name, marketplace| {
+                remove_login(marketplace, &format!("{setting}.{name}"), removed)
+            });
+        }
     }
-    let events = settings.get_mut("hooks").and_then(Value::as_object_mut);
-    for (event, groups) in events.into_iter().flatten() {
+    for (event, groups) in object(settings, "hooks").into_iter().flatten() {
         let title = format!("hooks.{event}");
         for group in groups.as_array_mut().into_iter().flatten() {
-            if let Some(hooks) = group.get_mut("hooks").and_then(Value::as_array_mut) {
+            if let Some(hooks) = hooks_in(group) {
                 hooks.retain_mut(|hook| remove_login(hook, &title, removed));
             }
         }
@@ -237,7 +251,7 @@ fn adjust_hooks(
         let mut is_blocking = false;
         let mut is_unchecked = false;
         groups.retain_mut(|group| {
-            let Some(hooks) = group.get_mut("hooks").and_then(Value::as_array_mut) else {
+            let Some(hooks) = hooks_in(group) else {
                 return true;
             };
             hooks.retain(|hook| {
@@ -295,7 +309,7 @@ mod tests {
     use super::*;
     use crate::Programs;
     use serde_json::json;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     fn adjusted(settings: &Value) -> (Value, Changes) {
         adjusted_for("/Users/me", settings)
@@ -305,19 +319,28 @@ mod tests {
         adjusted_with(home, Kept::WithUser, settings)
     }
 
-    fn adjusted_with(home: &str, kept: Kept, settings: &Value) -> (Value, Changes) {
-        let programs = Programs::new("/usr/bin/bash\n/usr/bin/jq\n");
-        let visible = ["/Users/me/project".into(), "/Users/me/.claude".into()];
-        let host = Host {
+    fn host<'a>(
+        home: &'a str,
+        kept: Kept<'a>,
+        visible: &'a [PathBuf],
+        programs: &'a Programs,
+    ) -> Host<'a> {
+        Host {
             home: Path::new(home),
             project: Path::new("/Users/me/project"),
             state: Path::new("/Users/me/.claude"),
             kept,
             instructions: None,
-            visible: &visible,
+            visible,
             caches: &[],
-            programs: &programs,
-        };
+            programs,
+        }
+    }
+
+    fn adjusted_with(home: &str, kept: Kept, settings: &Value) -> (Value, Changes) {
+        let programs = Programs::new("/usr/bin/bash\n/usr/bin/jq\n");
+        let visible = ["/Users/me/project".into(), "/Users/me/.claude".into()];
+        let host = host(home, kept, &visible, &programs);
         let content = settings.to_string();
         adjust(content.as_bytes(), &host, &mut Copies::new(&programs)).unwrap()
     }
@@ -380,6 +403,56 @@ mod tests {
         assert_eq!(changes.blocking, ["PreToolUse"]);
         assert_eq!(changes.unchecked, ["Stop"]);
         assert_eq!(changes.cloud, ["CLAUDE_CODE_USE_VERTEX"]);
+    }
+
+    #[test]
+    fn settings_can_have_any_form() {
+        // Claude tells the user about these.
+        for odd in [
+            json!(null),
+            json!(1),
+            json!("x"),
+            json!([[1]]),
+            json!({ "a": 1 }),
+        ] {
+            let settings = json!({
+                "apiKeyHelper": odd,
+                "env": odd,
+                "extraKnownMarketplaces": { "a": odd },
+                "hooks": { "Stop": odd, "PreToolUse": [odd, { "hooks": odd }] },
+                "permissions": { "allow": odd, "deny": [odd] },
+                "sandbox": odd,
+                "statusLine": { "command": odd },
+            });
+            let expected = match &odd {
+                // The one name of a program that the VM does not have
+                Value::String(_) => vec!["apiKeyHelper", "statusLine"],
+                _ => Vec::new(),
+            };
+            let (adjusted, changes) = adjusted(&settings);
+            assert_eq!(changes.left_out, expected);
+            for name in [
+                "env",
+                "extraKnownMarketplaces",
+                "hooks",
+                "permissions",
+                "sandbox",
+            ] {
+                assert_eq!(adjusted[name], settings[name], "{name}");
+            }
+        }
+        let programs = Programs::new("");
+        for content in [
+            "",
+            "[]",
+            "1",
+            "{",
+            &"[".repeat(100_000),
+            &r#"{"hooks":"#.repeat(100_000),
+        ] {
+            let host = host("/Users/me", Kept::Lost, &[], &programs);
+            assert!(adjust(content.as_bytes(), &host, &mut Copies::new(&programs)).is_none());
+        }
     }
 
     #[test]
