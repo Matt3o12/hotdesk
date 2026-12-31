@@ -1,5 +1,8 @@
 //! What hotdesk wants from a VM, without saying how a platform provides it.
 
+#[cfg(test)]
+mod integration;
+
 use std::{
     io::{Read, Write},
     os::{fd::OwnedFd, unix::net::UnixStream},
@@ -272,30 +275,6 @@ mod tests {
         assert!(error(22, 0).contains("at most 21 folders of the host"));
         assert!(error(21, 2).contains("this one needs 21 and 2"));
         assert!(error(1, 22).contains("at most 22 folders"));
-    }
-
-    #[test]
-    fn a_program_has_to_run() {
-        let check = |name: &str| check_program(Path::new(name));
-        let error = check("/missing/program").unwrap_err().to_string();
-        assert_eq!(error, "cannot run /missing/program");
-        // It fails with every argument.
-        assert!(check("false").is_err());
-        assert!(check("true").is_ok());
-    }
-
-    #[test]
-    fn a_program_that_does_not_end_is_given_up() {
-        let script = |script| {
-            let mut command = Command::new("sh");
-            command.args(["-c", script]);
-            output_within(&mut command, Duration::from_millis(300))
-        };
-        assert_eq!(script("echo error >&2").unwrap().stderr, b"error\n");
-        let error = script("exec sleep 60").unwrap_err().to_string();
-        assert!(error.contains("did not end within"), "{error}");
-        // The process that is left keeps the output open.
-        assert!(script("sleep 5 & exec sleep 60").is_err());
     }
 
     #[test]
