@@ -21,16 +21,17 @@
 //! The version, and the names of the origin and of the last two files, are up to the caller, see [`Store`].
 
 use std::{
-    fs::{self, File, FileTimes, TryLockError},
+    fs::{self, File},
     io::{ErrorKind, Write},
     os::unix::{ffi::OsStrExt, fs::MetadataExt},
     path::{Path, PathBuf},
-    thread::sleep,
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, SystemTime},
 };
 
-use anyhow::{Context, Result, ensure};
-use hotdesk_stored::{InUse, Owner, create_folder, is_used, lock, open_lock, read, write};
+use anyhow::{Context, Result};
+use hotdesk_stored::{
+    InUse, Owner, create_folder, is_used, lock, read, try_lock, wait_for_lock, write,
+};
 use tracing::debug;
 
 /// Where results of one kind are
@@ -142,19 +143,13 @@ impl Prepared {
     /// Waits until nobody else prepares something for this project. Calls `waiting` once if that takes
     /// long, and gives up soon after `stopped` returns true.
     pub fn lock(&self, waiting: &dyn Fn(), stopped: &dyn Fn() -> bool) -> Result<Preparing<'_>> {
-        let start = Instant::now();
-        let mut is_mentioned = false;
-        let lock = loop {
-            if let Some(lock) = try_lock(&self.folder)? {
-                break lock;
-            }
-            ensure!(!stopped(), "interrupted");
-            if !is_mentioned && start.elapsed() > SHORT {
-                waiting();
-                is_mentioned = true;
-            }
-            sleep(Duration::from_millis(20));
-        };
+        let lock = wait_for_lock(
+            &self.folder.join(LOCK),
+            File::try_lock,
+            SHORT,
+            waiting,
+            stopped,
+        )?;
         Ok(Preparing {
             prepared: self,
             _lock: lock,
@@ -187,8 +182,7 @@ impl Entry {
 
     /// The same for another time, which decides how long it is kept.
     pub fn set_used(&self, time: SystemTime) -> Result<()> {
-        let times = FileTimes::new().set_modified(time);
-        File::open(&self.info_file)?.set_times(times)?;
+        File::open(&self.info_file)?.set_modified(time)?;
         Ok(())
     }
 
@@ -292,7 +286,7 @@ impl Drop for Preparing<'_> {
 pub fn clean(store: &Store, outdated: &Outdated) -> Result<()> {
     for (project, owner) in store.projects()? {
         let is_old = project != store.folder_of(&owner);
-        let Some(_lock) = try_lock(&project)? else {
+        let Some(_lock) = try_lock(&project.join(LOCK))? else {
             continue;
         };
         if is_old {
@@ -360,7 +354,7 @@ fn delete_and(
     if Owner::read(&project)?.as_ref() != Some(owner) {
         return Ok(Some(0));
     }
-    let Some(_lock) = try_lock(&project)? else {
+    let Some(_lock) = try_lock(&project.join(LOCK))? else {
         return Ok(None);
     };
     let mut space = 0;
@@ -376,19 +370,6 @@ fn delete_and(
         remove_file(&project.join(store.origin))?;
     }
     Ok(Some(space))
-}
-
-/// The lock of a project, unless somebody holds it.
-fn try_lock(project: &Path) -> Result<Option<File>> {
-    let path = project.join(LOCK);
-    let lock = open_lock(&path)?;
-    match lock.try_lock() {
-        Ok(()) => Ok(Some(lock)),
-        Err(TryLockError::WouldBlock) => Ok(None),
-        Err(TryLockError::Error(error)) => {
-            Err(error).with_context(|| format!("cannot lock {}", path.display()))
-        }
-    }
 }
 
 impl Store {
@@ -497,7 +478,7 @@ mod tests {
     use std::{
         os::unix::fs::symlink,
         sync::atomic::{AtomicUsize, Ordering},
-        thread,
+        thread::{self, sleep},
     };
     use tempfile::TempDir;
 

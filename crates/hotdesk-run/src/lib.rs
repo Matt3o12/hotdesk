@@ -33,6 +33,7 @@ use std::{
 
 use anyhow::{Context, Error, Result, anyhow, ensure};
 use hotdesk_notice::notice;
+use hotdesk_stored::{create_folder, try_lock};
 use rustix::process::{Pid, Signal, kill_process, test_kill_process};
 
 const RUN_LOCK: &str = "lock";
@@ -566,41 +567,26 @@ fn lock_all(runs: &Path, stopped: &dyn Fn() -> bool) -> Result<File> {
     })
 }
 
-/// Calls `waiting` once if it takes longer.
+/// Calls `waiting` once if it takes longer. Unlike `hotdesk_stored::wait_for_lock`, it names the lock when it gives up.
 fn lock_and_tell(runs: &Path, stopped: &dyn Fn() -> bool, waiting: &dyn Fn()) -> Result<File> {
-    DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(runs)
-        .with_context(|| format!("cannot create {}", runs.display()))?;
+    create_folder(runs)?;
     let path = runs.join("lock");
-    let file = File::options()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(&path)
-        .with_context(|| format!("cannot open {}", path.display()))?;
     let start = Instant::now();
     let mut is_mentioned = false;
     loop {
-        match file.try_lock() {
-            Ok(()) => return Ok(file),
-            Err(TryLockError::WouldBlock) => {
-                ensure!(
-                    !stopped(),
-                    "another hotdesk does not release {}",
-                    path.display()
-                );
-                if !is_mentioned && start.elapsed() > NOTICEABLE {
-                    is_mentioned = true;
-                    waiting();
-                }
-                sleep(Duration::from_millis(5));
-            }
-            Err(TryLockError::Error(error)) => {
-                return Err(error).with_context(|| format!("cannot lock {}", path.display()));
-            }
+        if let Some(lock) = try_lock(&path)? {
+            return Ok(lock);
         }
+        ensure!(
+            !stopped(),
+            "another hotdesk does not release {}",
+            path.display()
+        );
+        if !is_mentioned && start.elapsed() > NOTICEABLE {
+            is_mentioned = true;
+            waiting();
+        }
+        sleep(Duration::from_millis(5));
     }
 }
 

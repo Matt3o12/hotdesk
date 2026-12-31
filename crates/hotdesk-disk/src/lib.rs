@@ -14,17 +14,17 @@ mod integration;
 mod overlay;
 
 use std::{
-    fs::{self, File, FileTimes, TryLockError},
+    fs::{self, File, TryLockError},
     hash::{DefaultHasher, Hash, Hasher},
     io::{self, ErrorKind, Read, Write},
-    os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt},
+    os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     process::Command,
-    thread::sleep,
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, SystemTime},
 };
 
 use anyhow::{Context, Result, ensure};
+use hotdesk_stored::{create_folder, try_lock, wait_for_lock};
 use rustix::fs::statvfs;
 
 /// Templates of other versions are deleted when nobody used them for this long. The current one always stays, because each
@@ -90,11 +90,7 @@ impl Template<'_> {
     }
 
     fn clone_with(&self, enlarge: &Enlarge, target: &Path, progress: &Progress) -> Result<()> {
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&self.folder)
-            .with_context(|| format!("cannot create {}", self.folder.display()))?;
+        create_folder(&self.folder)?;
         let template = self.path()?;
 
         loop {
@@ -104,7 +100,7 @@ impl Template<'_> {
                 match File::open(&template) {
                     Ok(file) => {
                         // Remember when it was last used.
-                        file.set_times(FileTimes::new().set_modified(SystemTime::now()))?;
+                        file.set_modified(SystemTime::now())?;
                         return clone(&template, target);
                     }
                     Err(error) if error.kind() == ErrorKind::NotFound => {}
@@ -177,11 +173,10 @@ impl Template<'_> {
         if !self.folder.exists() {
             return Ok(());
         }
-        match self.open_lock()?.try_lock() {
-            Ok(()) => self.remove_old(),
-            Err(TryLockError::WouldBlock) => Ok(()),
-            Err(TryLockError::Error(error)) => Err(error.into()),
+        if let Some(_lock) = try_lock(&self.folder.join(LOCK))? {
+            self.remove_old()?;
         }
+        Ok(())
     }
 
     /// Stands for everything that decides about the content.
@@ -208,39 +203,16 @@ impl Template<'_> {
     /// Waits for the lock, but not when the user wants to stop.
     fn lock(
         &self,
-        try_lock: fn(&File) -> Result<(), TryLockError>,
+        how: fn(&File) -> Result<(), TryLockError>,
         progress: &Progress,
     ) -> Result<File> {
-        let file = self.open_lock()?;
-        let start = Instant::now();
-        let mut is_mentioned = false;
-        loop {
-            match try_lock(&file) {
-                Ok(()) => return Ok(file),
-                Err(TryLockError::WouldBlock) => {
-                    progress.check()?;
-                    if !is_mentioned && start.elapsed() > NOTICEABLE {
-                        is_mentioned = true;
-                        (progress.waiting)();
-                    }
-                    sleep(Duration::from_millis(20));
-                }
-                Err(TryLockError::Error(error)) => {
-                    return Err(error)
-                        .with_context(|| format!("cannot lock {}", self.folder.display()));
-                }
-            }
-        }
-    }
-
-    fn open_lock(&self) -> Result<File> {
-        let path = self.folder.join(LOCK);
-        File::options()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(&path)
-            .with_context(|| format!("cannot open {}", path.display()))
+        wait_for_lock(
+            &self.folder.join(LOCK),
+            how,
+            NOTICEABLE,
+            progress.waiting,
+            progress.stopped,
+        )
     }
 
     /// Only for the holder of the exclusive lock.
@@ -425,7 +397,7 @@ mod tests {
     use anyhow::bail;
     use std::{
         sync::atomic::{AtomicUsize, Ordering},
-        thread,
+        thread::{self, sleep},
     };
 
     struct Setup {

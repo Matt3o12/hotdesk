@@ -664,6 +664,7 @@ name = "hotdesk-disk"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "hotdesk-stored",
  "rustix",
  "tempfile",
 ]
@@ -990,6 +991,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "hotdesk-notice",
+ "hotdesk-stored",
  "rustix",
  "tempfile",
 ]
