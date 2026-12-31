@@ -128,6 +128,8 @@ is using it.
 - A Claude plugin installed during a session will be disabled in the next one, because Claude tracks enabled
   plugins in its settings file, which hotdesk recopies from the host on startup. To keep it enabled, add it to
   `enabledPlugins` in your host Claude settings.
+- If two sessions share a state, an agent in one of them can replace a folder of it with a link just while the other VM
+  starts. A copy of your own settings can then end up in another place of that VM, but never outside of it.
 
 ## Later
 
