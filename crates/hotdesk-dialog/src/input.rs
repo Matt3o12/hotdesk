@@ -144,18 +144,10 @@ fn length(bytes: &[u8]) -> Option<usize> {
             }
         }
         b']' | b'P' | b'_' | b'^' | b'X' => {
-            let is_end = |part: &[u8]| part.first() == Some(&7) || part == b"\x1b\\";
-            let start = 2;
-            let position = bytes
-                .get(start..)?
-                .windows(2)
-                .position(is_end)
-                .map(|position| start + position);
-            match position {
-                Some(position) if bytes.get(position) == Some(&7) => Some(position + 1),
-                Some(position) => Some(position + 2),
-                None => (bytes.last() == Some(&7)).then_some(bytes.len()),
-            }
+            let is_end = |pair: &[u8]| pair.ends_with(b"\x07") || pair == b"\x1b\\";
+            // The first pair begins with the second byte.
+            let position = bytes.windows(2).skip(1).position(is_end)?;
+            Some(position + 3)
         }
         b'O' => (bytes.len() >= 3).then_some(3),
         // Escape twice
@@ -174,7 +166,7 @@ fn mouse(bytes: &[u8]) -> Option<usize> {
             _ => 1,
         };
     }
-    (bytes.len() >= length).then_some(length)
+    Some(length)
 }
 
 fn token(bytes: &[u8]) -> Token {
