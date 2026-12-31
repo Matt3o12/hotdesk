@@ -3,9 +3,9 @@
 use std::{
     collections::HashSet,
     fs::File,
-    io::{self, BufReader},
+    io::{BufReader, ErrorKind},
     os::unix::fs::MetadataExt,
-    path::{Path, PathBuf},
+    path::PathBuf,
     time::SystemTime,
 };
 
@@ -33,14 +33,14 @@ impl LogReaders {
     /// Opens those that are new, each with what stands in front of its lines.
     pub fn add_new(&mut self, files: Vec<(Option<String>, PathBuf)>) -> Result<()> {
         for (tag, path) in files {
-            // It may have been deleted at this moment.
-            let Ok(metadata) = path.metadata() else {
-                continue;
+            let file = match File::open(&path) {
+                // It was deleted or got another name a moment ago.
+                Err(error) if error.kind() == ErrorKind::NotFound => continue,
+                file => file.with_context(|| format!("cannot read {}", path.display()))?,
             };
+            let metadata = file.metadata()?;
             if self.known.insert((metadata.dev(), metadata.ino())) {
-                let reader = LogReader::open(&path)
-                    .with_context(|| format!("cannot read {}", path.display()))?;
-                self.readers.push((tag, reader));
+                self.readers.push((tag, LogReader::new(file)));
             }
         }
         Ok(())
@@ -61,11 +61,11 @@ struct LogReader {
 }
 
 impl LogReader {
-    fn open(path: &Path) -> io::Result<Self> {
-        Ok(Self {
-            lines: Lines::new(BufReader::new(File::open(path)?), MAX_LINE),
+    fn new(file: File) -> Self {
+        Self {
+            lines: Lines::new(BufReader::new(file), MAX_LINE),
             time: SystemTime::UNIX_EPOCH,
-        })
+        }
     }
 }
 
@@ -124,7 +124,7 @@ mod tests {
             b"1970-01-01T00:00:07.000Z INFO one\nx\x1b[2J\xff\nha",
         )
         .unwrap();
-        let mut log = LogReader::open(&path).unwrap();
+        let mut log = LogReader::new(File::open(&path).unwrap());
         let first: Vec<_> = log.by_ref().collect();
         let seven = SystemTime::UNIX_EPOCH + Duration::from_secs(7);
         assert!(first.iter().all(|line| line.time == seven));
