@@ -4,6 +4,7 @@
 //! is the Nix store, see [`Copies`]. This does not know which agent it is.
 
 mod from_host;
+mod hide;
 mod links;
 mod preferences;
 mod programs;
@@ -18,13 +19,15 @@ use std::{
 };
 
 use anyhow::{Context, Result};
+use hotdesk_ssh::line;
 
 pub use crate::{
-    from_host::{FromHost, Kept, hide, read_plain},
+    from_host::{FromHost, Kept},
+    hide::hide,
     links::{Places, copy_links, name_links},
     preferences::preferences,
     programs::{Check, Programs},
-    read::{Content, read},
+    read::{Content, read, read_plain},
     store::Copies,
 };
 
@@ -50,4 +53,89 @@ pub fn visible(path: &Path, folders: &[PathBuf]) -> Option<PathBuf> {
         .iter()
         .any(|folder| real.starts_with(folder))
         .then_some(real)
+}
+
+/// Calls a function of a script for the VM's root. Whatever is in the paths, they stay arguments.
+fn call(function: &'static str, paths: &[&Path]) -> String {
+    let paths: Vec<_> = paths.iter().map(|path| path.to_string_lossy()).collect();
+    let paths: Vec<_> = paths.iter().map(|path| &**path).collect();
+    line(function, &paths)
+}
+
+#[cfg(test)]
+mod integration {
+    use super::*;
+    use hotdesk_rules::Rule;
+    use std::process::Command;
+
+    /// Only names what root would do.
+    const STUBS: &str = r#"
+        report() { printf '<%s>' "$@"; echo; }
+        mount() { report mount "$@"; }
+        rm() { report rm "$@"; }
+        runuser() { report runuser "$@"; }
+    "#;
+
+    fn run(script: &str) -> String {
+        let folder = tempfile::tempdir().unwrap();
+        let output = Command::new("sh")
+            .args(["-euc", &format!("{STUBS}{script}")])
+            .current_dir(folder.path())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stderr, b"");
+        assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 0);
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    #[test]
+    fn names_stay_arguments_for_root() {
+        let folder = tempfile::tempdir().unwrap();
+        let state = fs::canonicalize(folder.path()).unwrap();
+        let programs = Programs::new("");
+        for name in [
+            "a b",
+            "a; touch b",
+            "it's; touch b; '",
+            "$(touch b)",
+            "`touch b`",
+            "a\ntouch b",
+            "\"$HOME\" *",
+            "-rf",
+        ] {
+            fs::write(state.join(name), "text").unwrap();
+            // The place in the VM is the same folder, so that the file is there.
+            let rules = hide(&state, &state, true, &[name], &[]).unwrap();
+            let [_, Rule::Script(script)] = rules else {
+                panic!("no script");
+            };
+            let file = state.join(name);
+            let empty = "/home/agent/.hotdesk/empty";
+            let expected = format!(
+                "<mount><--no-canonicalize><--bind><--><{empty}><{}>\n",
+                file.display()
+            );
+            assert_eq!(run(&script), expected);
+
+            let kept = Kept::ForVms(Path::new("/states/a"));
+            let mut from = FromHost::new(&state, &state, kept, &[]);
+            from.need_folder(name);
+            from.add_file(name, "");
+            from.add_tree(name, &mut Copies::new(&programs));
+            let Some(Rule::Script(script)) = from.into_rules().last() else {
+                panic!("no script");
+            };
+            let output = run(&script);
+            let file = file.display();
+            let staged = format!("/home/agent/.hotdesk/from-host/{name}");
+            for expected in [
+                format!("<rm><-rf><--><{file}>\n"),
+                format!("<runuser><-u><agent><--><mkdir><-p><--><{file}>\n"),
+                format!("<mount><--bind><--><{staged}><{file}>\n"),
+            ] {
+                assert!(output.contains(&expected), "{output}");
+            }
+        }
+    }
 }

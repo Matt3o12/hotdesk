@@ -1,13 +1,11 @@
 //! What the start of a file says about the program that runs it.
 
 use std::{
-    fs::OpenOptions,
     io::Read,
-    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
 };
 
-use rustix::fs::OFlags;
+use crate::read::open;
 
 /// Longer first lines are cut off by Linux as well.
 const MAX_START: u64 = 256;
@@ -36,13 +34,7 @@ pub enum Interpreter {
 
 /// The start of a regular file. Returns nothing if there is none, or if it cannot be read.
 pub fn start(path: &Path) -> Option<Vec<u8>> {
-    // Without waiting for the other side of a named pipe
-    let flags = OFlags::NOFOLLOW | OFlags::NONBLOCK;
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(flags.bits().cast_signed())
-        .open(path)
-        .ok()?;
+    let file = open(path).ok()?;
     if !file.metadata().ok()?.is_file() {
         return None;
     }

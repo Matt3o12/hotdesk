@@ -4,25 +4,21 @@
 //! instead, or a copy from the Nix store.
 
 use std::{
-    ffi::{OsStr, OsString},
-    fs::{self, File as HostFile},
+    ffi::OsStr,
+    fs::File as HostFile,
     io::Read,
-    os::{
-        fd::OwnedFd,
-        unix::ffi::{OsStrExt, OsStringExt},
-    },
+    os::{fd::OwnedFd, unix::ffi::OsStrExt},
     path::{Path, PathBuf},
 };
 
 use hotdesk_files::open_plain;
 use hotdesk_rules::{File, HOME, Link, Rule};
-use hotdesk_ssh::line;
 use rustix::{
-    fs::{AtFlags, Dir, FileType, Mode, OFlags, fstat, openat, readlinkat, statat},
+    fs::{AtFlags, Dir, FileType, Mode, OFlags, fstat, openat, statat},
     io::Result,
 };
 
-use crate::{Copies, links};
+use crate::{Copies, call, links, read::OPEN};
 
 /// Below the home folder in the VM. The copies wait there until the state is mounted.
 const STAGED: &str = ".hotdesk/from-host";
@@ -36,11 +32,6 @@ const MAX_STEPS: usize = 10_000;
 /// An agent does not need it, and it can be large.
 const SKIPPED: &str = ".git";
 
-const OPEN: OFlags = OFlags::RDONLY
-    .union(OFlags::NOFOLLOW)
-    .union(OFlags::NONBLOCK)
-    .union(OFlags::CLOEXEC);
-
 /// Where the state of the agent stays after the session
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kept<'a> {
@@ -50,89 +41,6 @@ pub enum Kept<'a> {
     ForVms(&'a Path),
     /// Nowhere
     Lost,
-}
-
-/// Reads a file of the user, or one in the Nix store that a link leads to. Follows no other link, also not on the way.
-/// `name` is relative to the folder, which has to be free of links.
-pub fn read_plain(folder: &Path, name: &Path, max: u64, copies: &Copies) -> Option<Vec<u8>> {
-    let path = folder.join(name);
-    let parent = OwnedFd::from(open_plain(path.parent()?).ok()?);
-    let entry = path.file_name()?;
-    if let Ok(destination) = readlinkat(&parent, entry, Vec::new()) {
-        let destination = PathBuf::from(OsString::from_vec(destination.into_bytes()));
-        return copies
-            .contains(&destination)
-            .then(|| copies.read(&destination))?;
-    }
-    let file = HostFile::from(openat(&parent, entry, OPEN, Mode::empty()).ok()?);
-    let metadata = file.metadata().ok()?;
-    if !metadata.is_file() || metadata.len() > max {
-        return None;
-    }
-    let mut content = Vec::new();
-    file.take(max).read_to_end(&mut content).ok()?;
-    Some(content)
-}
-
-/// Lets files of the state look empty in the VM. `state` is the folder on the host, without links, and `place` leads to it
-/// in the VM. `is_same` is whether the VM also has it at the path of the host.
-///
-/// This fails if the VM sees one of the files in another folder as well, such as the project. It would be empty there, too,
-/// and the agent could add that to a commit.
-pub fn hide(
-    state: &Path,
-    place: &Path,
-    is_same: bool,
-    names: &[&str],
-    visible: &[PathBuf],
-) -> anyhow::Result<[Rule; 2]> {
-    let empty = Path::new(HOME).join(".hotdesk/empty");
-    let mut script = HIDE.to_owned();
-    for name in names {
-        let file = state.join(name);
-        if let Some(folder) = other_folder(state, is_same, &file, visible) {
-            anyhow::bail!(
-                "global-instructions does not work here. It hides {} from the agent, but this file is also in {}, where \
-                 the VM would see it empty as well",
-                file.display(),
-                folder.display()
-            );
-        }
-        script.push_str(&call("hide_file", &[&empty, &place.join(name)]));
-    }
-    Ok([Rule::File(File::new(empty, [])), Rule::Script(script)])
-}
-
-/// Calls a function of a script for the VM's root. Whatever is in the paths, they stay arguments.
-fn call(function: &'static str, paths: &[&Path]) -> String {
-    let paths: Vec<_> = paths.iter().map(|path| path.to_string_lossy()).collect();
-    let paths: Vec<_> = paths.iter().map(|path| &**path).collect();
-    line(function, &paths)
-}
-
-/// Another folder of the VM that has this place of the state in it
-fn other_folder<'a>(
-    state: &Path,
-    is_same: bool,
-    file: &Path,
-    visible: &'a [PathBuf],
-) -> Option<&'a Path> {
-    file.symlink_metadata().ok()?;
-    let usual = file.parent()?;
-    let real = fs::canonicalize(usual).ok()?;
-    // Without a link, the file is only somewhere else if the state has the same path in the VM as on the host.
-    if real == usual && !is_same {
-        return None;
-    }
-    let mut others: Vec<_> = visible
-        .iter()
-        .filter(|other| real.starts_with(other))
-        .collect();
-    // The state itself is one of them, and the project can be the same folder.
-    if let Some(own) = others.iter().position(|other| *other == state) {
-        others.remove(own);
-    }
-    others.first().map(|other| other.as_path())
 }
 
 /// Copies for one VM. They hide what is at the same place in the state, so what an agent has put there has no effect.
@@ -337,42 +245,17 @@ fn names(folder: &OwnedFd) -> Result<Vec<Vec<u8>>> {
     Ok(names)
 }
 
-/// A function for the VM's root. A link itself is covered, and not the file that it leads to. That can be in the project.
-const HIDE: &str = r#"hide_file() {
-    [ ! -L "$2" ] && [ ! -f "$2" ] || mount --no-canonicalize --bind -- "$1" "$2"
-}
-"#;
-
-/// Functions for the VM's root. The state can contain anything at these places, for example links, but nothing that the
-/// user needs. Another session can do the same at this moment.
-const COVER: &str = r#"need_folder() {
-    if [ -L "$1" ] || [ ! -d "$1" ]; then
-        rm -rf -- "$1"
-        runuser -u agent -- mkdir -p -- "$1"
-    fi
-}
-cover_folder() {
-    [ -d "$1" ] || { rm -f -- "$1"; runuser -u agent -- mkdir -p -- "$1"; }
-    # Otherwise, a link there would decide where this ends up.
-    need_folder "$(dirname -- "$2")"
-    need_folder "$2"
-    mount --bind -- "$1" "$2"
-}
-cover_file() {
-    need_folder "$(dirname -- "$2")"
-    if [ -L "$2" ] || [ ! -f "$2" ]; then
-        rm -rf -- "$2"
-        runuser -u agent -- touch -- "$2"
-    fi
-    mount --bind -- "$1" "$2"
-}
-"#;
+/// Functions for the VM's root
+const COVER: &str = include_str!("cover.sh");
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::Programs;
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::{
+        fs,
+        os::unix::fs::{PermissionsExt, symlink},
+    };
 
     const PLACE: &str = "/home/agent/.tool";
 
@@ -556,129 +439,5 @@ mod tests {
         from.add_tree("large", &mut Copies::new(&programs));
         assert_eq!(from.left_out, [Path::new("large/2")]);
         assert_eq!(from.into_rules().count(), 1);
-    }
-
-    #[test]
-    fn only_the_state_itself_is_hidden() {
-        let host = Host::new();
-        for file in [
-            "state/RULES.md",
-            "state/config/RULES.md",
-            "project/a/RULES.md",
-        ] {
-            host.write(file, "text");
-        }
-        let project = host.root.join("project");
-        let hide_in = |state: &Path, is_same, visible: &[&Path]| {
-            let visible: Vec<_> = visible.iter().map(|path| path.to_path_buf()).collect();
-            let names = ["RULES.md", "config/RULES.md"];
-            let rules = hide(state, Path::new(PLACE), is_same, &names, &visible)?;
-            let [_, Rule::Script(script)] = rules else {
-                panic!("no script");
-            };
-            anyhow::Ok(script)
-        };
-        let state = &host.state;
-        for is_same in [true, false] {
-            let script = hide_in(state, is_same, &[&project, state]).unwrap();
-            assert!(script.contains(" '/home/agent/.tool/config/RULES.md'\n"));
-        }
-        // The project contains the state, or is the same folder.
-        for other in [&host.root, state] {
-            let error = hide_in(state, true, &[other, state]).unwrap_err();
-            assert!(error.to_string().contains("state/RULES.md"), "{error}");
-            hide_in(state, false, &[other, state]).unwrap();
-        }
-
-        // Only the link itself is covered then.
-        fs::remove_file(state.join("RULES.md")).unwrap();
-        symlink(project.join("a/RULES.md"), state.join("RULES.md")).unwrap();
-        hide_in(state, false, &[&project, state]).unwrap();
-        // This would be in the project.
-        fs::remove_dir_all(state.join("config")).unwrap();
-        symlink(project.join("a"), state.join("config")).unwrap();
-        for is_same in [true, false] {
-            let error = hide_in(state, is_same, &[&project, state]).unwrap_err();
-            assert!(error.to_string().contains("config/RULES.md"), "{error}");
-        }
-        hide_in(state, true, &[state]).unwrap();
-    }
-}
-
-#[cfg(test)]
-mod integration {
-    use super::*;
-    use crate::Programs;
-    use std::process::Command;
-
-    /// Only names what root would do.
-    const STUBS: &str = r#"
-        report() { printf '<%s>' "$@"; echo; }
-        mount() { report mount "$@"; }
-        rm() { report rm "$@"; }
-        runuser() { report runuser "$@"; }
-    "#;
-
-    fn run(script: &str) -> String {
-        let folder = tempfile::tempdir().unwrap();
-        let output = Command::new("sh")
-            .args(["-euc", &format!("{STUBS}{script}")])
-            .current_dir(folder.path())
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{output:?}");
-        assert_eq!(output.stderr, b"");
-        assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 0);
-        String::from_utf8(output.stdout).unwrap()
-    }
-
-    #[test]
-    fn names_stay_arguments_for_root() {
-        let folder = tempfile::tempdir().unwrap();
-        let state = fs::canonicalize(folder.path()).unwrap();
-        let programs = Programs::new("");
-        for name in [
-            "a b",
-            "a; touch b",
-            "it's; touch b; '",
-            "$(touch b)",
-            "`touch b`",
-            "a\ntouch b",
-            "\"$HOME\" *",
-            "-rf",
-        ] {
-            fs::write(state.join(name), "text").unwrap();
-            // The place in the VM is the same folder, so that the file is there.
-            let rules = hide(&state, &state, true, &[name], &[]).unwrap();
-            let [_, Rule::Script(script)] = rules else {
-                panic!("no script");
-            };
-            let file = state.join(name);
-            let empty = "/home/agent/.hotdesk/empty";
-            let expected = format!(
-                "<mount><--no-canonicalize><--bind><--><{empty}><{}>\n",
-                file.display()
-            );
-            assert_eq!(run(&script), expected);
-
-            let kept = Kept::ForVms(Path::new("/states/a"));
-            let mut from = FromHost::new(&state, &state, kept, &[]);
-            from.need_folder(name);
-            from.add_file(name, "");
-            from.add_tree(name, &mut Copies::new(&programs));
-            let Some(Rule::Script(script)) = from.into_rules().last() else {
-                panic!("no script");
-            };
-            let output = run(&script);
-            let file = file.display();
-            let staged = format!("/home/agent/.hotdesk/from-host/{name}");
-            for expected in [
-                format!("<rm><-rf><--><{file}>\n"),
-                format!("<runuser><-u><agent><--><mkdir><-p><--><{file}>\n"),
-                format!("<mount><--bind><--><{staged}><{file}>\n"),
-            ] {
-                assert!(output.contains(&expected), "{output}");
-            }
-        }
     }
 }
