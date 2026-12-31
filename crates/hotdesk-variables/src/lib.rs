@@ -45,6 +45,8 @@ const RESERVED: &[&str] = &[
     // Programs on the way
     "BASHOPTS",
     "DYLD_*",
+    // On Linux, the C library loads code from there if a locale has a character set of its own.
+    "GCONV_PATH",
     "LD_*",
     "OPENSSL_CONF",
     "OPENSSL_ENGINES",
@@ -455,6 +457,7 @@ mod tests {
             ("HTTPS_PROXY = false", "the session depends on it"),
             ("SSH_AUTH_SOCK = { forward = true }", "the session depends"),
             ("DYLD_INSERT_LIBRARIES = \"x\"", "the session depends on it"),
+            ("GCONV_PATH = \"/project\"", "the session depends on it"),
             ("TOOL_CONFIG_COUNT = \"1\"", "the session depends on it"),
             ("\"A*\" = \"1\"", "can only be passed on"),
             ("\"A*\" = { file = \"/token\" }", "can only be passed on"),

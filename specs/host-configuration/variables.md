@@ -50,4 +50,5 @@ A wildcard entry (`*`) only adds variables that are not already set by another s
 `false` only disables the matching entry from a lower-precedence source.
 
 Reserved variables required for the session to function—such as `PATH`, `HOME`, and networking
-variables—cannot be overridden and fail with an error if named.
+variables—cannot be overridden and fail with an error if named. The same applies to variables that could make programs
+on the host load other code, because the values pass through one of them on the way into the VM.
