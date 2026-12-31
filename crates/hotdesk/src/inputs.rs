@@ -24,7 +24,7 @@ use crate::{
     caches,
     files::{Files, Reader},
     settings::Settings,
-    state::{AgentState, CLAIMS, Located, Login, Section, decides, forwarded, places},
+    state::{AgentState, CLAIMS, Located, Login, Section, decides, facts, forwarded, places},
     trust::Trust,
 };
 
@@ -369,7 +369,7 @@ fn instructions(state: &AgentState, reader: Reader) -> Result<(Option<String>, V
         None => {}
     }
     let (mut texts, mut warnings) = (Vec::new(), Vec::new());
-    for name in state.located.instructions() {
+    for name in facts(state.located.agent()).instructions {
         let path = state.folder.join(name);
         if path.symlink_metadata().is_err() {
             continue;

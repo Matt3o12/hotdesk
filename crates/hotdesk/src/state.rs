@@ -31,23 +31,55 @@ pub const CLAIMS: Claims = Claims {
     decided: &[hotdesk_claude::DECIDED, hotdesk_antigravity::DECIDED],
 };
 
-/// The variables that only mean something to this agent, and may contain a login
-fn decided(agent: BuiltIn) -> &'static [&'static str] {
+/// What is always true for an agent
+pub struct Facts {
+    /// The variables that only mean something to it, and may contain a login
+    decided: &'static [&'static str],
+    /// What a variable, with its value, can change about where the conversations and the login go
+    pub influence: fn(&str, &str) -> Option<Influence>,
+    /// The variables that name another server
+    pub server_variables: &'static [&'static str],
+    /// Where it finds its server if nothing names another one
+    pub usual_address: fn() -> Address,
+    /// The files with the user's instructions for all projects, relative to the state
+    pub instructions: &'static [&'static str],
+    /// Whose state it is, for messages
+    pub owner: &'static str,
+}
+
+pub fn facts(agent: BuiltIn) -> Facts {
     match agent {
-        BuiltIn::Claude => hotdesk_claude::DECIDED,
-        BuiltIn::Antigravity => hotdesk_antigravity::DECIDED,
+        BuiltIn::Claude => Facts {
+            decided: hotdesk_claude::DECIDED,
+            influence: hotdesk_claude::influence,
+            server_variables: &[hotdesk_claude::BASE_URL],
+            usual_address: hotdesk_claude::usual_address,
+            instructions: hotdesk_claude::INSTRUCTIONS,
+            owner: "Claude's",
+        },
+        BuiltIn::Antigravity => Facts {
+            decided: hotdesk_antigravity::DECIDED,
+            influence: hotdesk_antigravity::influence,
+            server_variables: &[
+                hotdesk_antigravity::BASE_URL,
+                hotdesk_antigravity::GATEWAY_URL,
+            ],
+            usual_address: hotdesk_antigravity::usual_address,
+            instructions: hotdesk_antigravity::INSTRUCTIONS,
+            owner: "Antigravity's",
+        },
     }
 }
 
 /// Whether a variable only means something to this agent, and may contain a login. Also for a pattern that only matches
 /// such variables
 pub fn decides(agent: BuiltIn, name: &str) -> bool {
-    matches_any(&[decided(agent)], name)
+    matches_any(&[facts(agent).decided], name)
 }
 
 /// Whether a pattern with a `*` at the end matches variables that only mean something to this agent.
 pub fn overlaps(agent: BuiltIn, pattern: &str) -> bool {
-    overlaps_any(decided(agent), pattern)
+    overlaps_any(facts(agent).decided, pattern)
 }
 
 /// Those of the environment that the agent gets because it understands them
@@ -59,22 +91,6 @@ pub fn forwarded(
     match agent {
         BuiltIn::Claude => hotdesk_claude::forwarded(environment).collect(),
         BuiltIn::Antigravity => hotdesk_antigravity::forwarded(environment).collect(),
-    }
-}
-
-/// What a variable can change about where the conversations and the login of the agent go
-pub fn influence(agent: BuiltIn, name: &str, value: &str) -> Option<Influence> {
-    match agent {
-        BuiltIn::Claude => hotdesk_claude::influence(name, value),
-        BuiltIn::Antigravity => hotdesk_antigravity::influence(name, value),
-    }
-}
-
-/// Whose state it is, for messages
-pub fn owner(agent: BuiltIn) -> &'static str {
-    match agent {
-        BuiltIn::Claude => "Claude's",
-        BuiltIn::Antigravity => "Antigravity's",
     }
 }
 
@@ -107,14 +123,6 @@ impl Located {
         match self {
             Self::Claude(_) => BuiltIn::Claude,
             Self::Antigravity(_) => BuiltIn::Antigravity,
-        }
-    }
-
-    /// The files with the user's instructions for all projects, relative to the folder
-    pub fn instructions(&self) -> &'static [&'static str] {
-        match self {
-            Self::Claude(_) => hotdesk_claude::INSTRUCTIONS,
-            Self::Antigravity(_) => hotdesk_antigravity::INSTRUCTIONS,
         }
     }
 
@@ -173,7 +181,7 @@ impl AgentState {
             configuration.state.as_ref().and_then(StateChoice::folder),
             !configuration.is_own_profile,
         );
-        let owner = owner(agent);
+        let owner = facts(agent).owner;
         let located = Located::new(agent, &settings.home, named, uses_host)?;
         let folder = folders
             .state(located.folder())
@@ -245,7 +253,7 @@ impl AgentState {
                 hotdesk_antigravity::fill(folder, &self.folder, has(hotdesk_antigravity::KEY)?)
             }
         };
-        let owner = owner(self.located.agent());
+        let owner = facts(self.located.agent()).owner;
         let in_use = states
             .open(place, &fill)
             .with_context(|| format!("cannot use {owner} state for VMs"))?;
@@ -265,7 +273,7 @@ impl AgentState {
         };
         if is_new {
             let folder = self.folder.display();
-            notice(format!("created {folder} for {} state", owner(agent)));
+            notice(format!("created {folder} for {} state", facts(agent).owner));
         }
         Ok(())
     }
@@ -352,25 +360,6 @@ fn was_used(agent: BuiltIn, home: &Path) -> bool {
 /// What to say about a missing login if the session has a dev shell. Nobody knows its variables before it runs.
 pub fn unless_dev_shell(error: &Error) -> String {
     format!("the agent only starts if the dev shell sets what is missing: {error:#}")
-}
-
-/// Where the agent finds its server if nothing names another one
-pub fn usual_address(agent: BuiltIn) -> Address {
-    match agent {
-        BuiltIn::Claude => hotdesk_claude::usual_address(),
-        BuiltIn::Antigravity => hotdesk_antigravity::usual_address(),
-    }
-}
-
-/// The variables that name another server
-pub fn server_variables(agent: BuiltIn) -> &'static [&'static str] {
-    match agent {
-        BuiltIn::Claude => &[hotdesk_claude::BASE_URL],
-        BuiltIn::Antigravity => &[
-            hotdesk_antigravity::BASE_URL,
-            hotdesk_antigravity::GATEWAY_URL,
-        ],
-    }
 }
 
 /// The folders of the user with the state of the agents in all profiles. Agents can write to them, also if this session has another

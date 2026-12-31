@@ -657,7 +657,7 @@ impl Session<'_> {
             let missing = format!(
                 "the folder {} for {} state does not exist. The first session creates it",
                 state.folder.display(),
-                state::owner(configuration.built_in)
+                state::facts(configuration.built_in).owner
             );
             // Everybody has these profiles, also before the first session.
             let is_expected = !configuration.is_own_profile && configuration.state.is_none();
@@ -927,7 +927,7 @@ fn check_folders(configuration: &Configuration, report: &mut Report) {
     if let (Some(profile), Some(state)) =
         (&configuration.profile, state.and_then(StateChoice::folder))
         && let Err(error) = check(state).with_context(|| {
-            let owner = state::owner(configuration.built_in);
+            let owner = state::facts(configuration.built_in).owner;
             format!("cannot use the folder with {owner} state")
         })
     {

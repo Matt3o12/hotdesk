@@ -9,7 +9,7 @@ use hotdesk_disk::free_space;
 use hotdesk_notice::size;
 
 use super::{Report, Status};
-use crate::state::{server_variables, usual_address};
+use crate::state::facts;
 
 /// The first session of a version copies the system, which is 1.3 GB. A dev shell with two common languages adds 0.6 GB,
 /// larger ones several times that, and what it downloads needs space at the same time. The rest is for the
@@ -100,9 +100,10 @@ pub fn check_network(profiles: &[(String, BuiltIn, Api)], report: &mut Report) {
     let other = other.flatten();
     let mut servers: Vec<(Address, Vec<&str>)> = Vec::new();
     for (profile, agent, api) in profiles {
-        let variable = server_variables(*agent).join(" or ");
+        let facts = facts(*agent);
+        let variable = facts.server_variables.join(" or ");
         let address = match api {
-            Api::Usual => other.clone().unwrap_or_else(|| usual_address(*agent)),
+            Api::Usual => other.clone().unwrap_or_else(|| (facts.usual_address)()),
             Api::At(address) => address.clone(),
             // Others are responsible for the first. The user is warned about the second if it looks like a mistake.
             Api::Cloud | Api::InVm => continue,

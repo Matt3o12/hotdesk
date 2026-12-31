@@ -28,7 +28,7 @@ use crate::{
     inputs::from_host,
     project_files::ProjectFiles,
     settings::named,
-    state::{CLAIMS, Located, decides, influence, is_used, overlaps, server_variables},
+    state::{CLAIMS, Located, decides, facts, is_used, overlaps},
 };
 
 const GLOBAL: &str = "HOTDESK_CONFIG";
@@ -405,7 +405,7 @@ impl Configuration {
         let names = names.map(String::as_str).filter(|name| !name.contains('*'));
         let names = names.collect();
         let from_host = |config: &Config| from_host(&config.env, agent, &names);
-        let influence = |name: &str, value: &str| influence(agent?.0, name, value);
+        let influence = |name: &str, value: &str| (facts(agent?.0).influence)(name, value);
         let session = |config, from_host| Session {
             config,
             from_host,
@@ -431,7 +431,7 @@ impl Configuration {
 
     /// Whether the files of the project decide which server the agent uses
     pub fn has_server_of_project(&self) -> bool {
-        server_variables(self.built_in).iter().any(|name| {
+        facts(self.built_in).server_variables.iter().any(|name| {
             let setting = self.config.env.0.get(*name);
             setting.is_some_and(|setting| {
                 setting.value.0.is_some() && self.project().contains(&setting.source)
