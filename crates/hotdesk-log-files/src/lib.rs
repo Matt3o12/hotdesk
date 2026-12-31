@@ -9,9 +9,9 @@
 //! the project can be found again.
 
 use std::{
-    fs::{self, DirBuilder, File, OpenOptions},
+    fs::{self, File, OpenOptions},
     io::{BufRead, BufReader, ErrorKind, Read, Write},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     process,
     time::{Duration, SystemTime},
@@ -19,6 +19,7 @@ use std::{
 
 use anyhow::{Context, Result};
 use hotdesk_notice::printable;
+use hotdesk_stored::{create_folder, entries};
 use humantime::{format_rfc3339_millis, format_rfc3339_seconds, parse_rfc3339};
 
 /// How long a file stays after its last message
@@ -99,15 +100,17 @@ pub fn background(folder: &Path) -> PathBuf {
     folder.join(format!("{BACKGROUND}{day}{END}"))
 }
 
-/// Opens a file to add lines. Each of them has to be written at once, because others may do the same.
+/// Opens the file for everything that belongs to no session, see [`background`]. Each line has to be written at once,
+/// because others may do the same.
 pub fn open(path: &Path) -> Result<File> {
-    options().create(true).open(path).with_context(|| {
-        // Usually, the folder is there.
-        format!("cannot open {}", path.display())
-    })
+    if let Some(folder) = path.parent() {
+        create_folder(folder)?;
+    }
+    let file = options().create(true).open(path);
+    file.with_context(|| format!("cannot open {}", path.display()))
 }
 
-/// The same for a file that has to exist
+/// Opens the file of a session that already runs. It has to exist, and each line has to be written at once here, too.
 pub fn open_existing(path: &Path) -> Result<File> {
     let file = options().open(path);
     file.with_context(|| format!("cannot open {}", path.display()))
@@ -119,13 +122,9 @@ fn options() -> OpenOptions {
     options
 }
 
-pub fn create_folder(folder: &Path) -> Result<()> {
-    let created = DirBuilder::new().recursive(true).mode(0o700).create(folder);
-    created.with_context(|| format!("cannot create {}", folder.display()))
-}
-
 /// Creates the file for a session that starts now.
 pub fn create(folder: &Path, name: &str, project: &Path) -> Result<(PathBuf, File)> {
+    create_folder(folder)?;
     let now = SystemTime::now();
     let mut attempt = 0;
     let (path, mut file) = loop {
@@ -168,17 +167,14 @@ pub fn rename(path: PathBuf, name: &str) -> PathBuf {
 
 /// All files, the oldest one first. There are none without the folder.
 pub fn list(folder: &Path) -> Result<Vec<LogFile>> {
-    let entries = match fs::read_dir(folder) {
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-        entries => entries.with_context(|| format!("cannot read {}", folder.display()))?,
-    };
-    let mut files = Vec::new();
-    for entry in entries {
-        let path = entry?.path();
-        if let Some(kind) = kind(&path) {
-            files.push(LogFile { path, kind });
-        }
-    }
+    let paths = entries(folder)?.into_iter().map(|entry| entry.path());
+    let files = paths.filter_map(|path| {
+        Some(LogFile {
+            kind: kind(&path)?,
+            path,
+        })
+    });
+    let mut files: Vec<_> = files.collect();
     // All names start with the time, except for those of the background.
     files.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(files)
@@ -240,7 +236,6 @@ mod tests {
     fn folder() -> (TempDir, PathBuf) {
         let root = tempdir().unwrap();
         let folder = root.path().join("state/log");
-        create_folder(&folder).unwrap();
         (root, folder)
     }
 
@@ -248,9 +243,9 @@ mod tests {
     fn only_the_user_can_read_them() {
         let (root, folder) = folder();
         let mode = |path: &Path| path.metadata().unwrap().permissions().mode() & 0o777;
+        let (session, _) = create(&folder, "a", Path::new("/a")).unwrap();
         assert_eq!(mode(&root.path().join("state")), 0o700);
         assert_eq!(mode(&folder), 0o700);
-        let (session, _) = create(&folder, "a", Path::new("/a")).unwrap();
         assert_eq!(mode(&session), 0o600);
         let background = background(&folder);
         open(&background).unwrap();
@@ -313,6 +308,7 @@ mod tests {
     #[test]
     fn old_files_are_deleted() {
         let (_root, folder) = folder();
+        create_folder(&folder).unwrap();
         let create = |name: &str, days: u64| {
             let path = folder.join(name);
             let old = SystemTime::now() - Duration::from_hours(days * 24 + 1);

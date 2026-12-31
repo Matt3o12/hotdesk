@@ -18,7 +18,7 @@ use std::{
 
 use anyhow::{Error, Result};
 use hotdesk_events::{Lines, filter, terminal};
-use hotdesk_log_files::{background, create, create_folder, line, open, open_existing, rename};
+use hotdesk_log_files::{background, create, line, open, open_existing, rename};
 use hotdesk_notice::notice;
 use tracing::{Metadata, error, metadata::LevelFilter};
 use tracing_subscriber::{Layer, layer::SubscriberExt, registry};
@@ -72,12 +72,9 @@ pub fn pass_on(command: &mut Command) {
 
 /// From now on, everything belongs to a session that is about to start. Another one may take the name before that.
 pub fn begin_session(name: &str, project: &Path) {
-    with(|log| {
-        let created = create_folder(&log.folder).and_then(|()| create(&log.folder, name, project));
-        match created {
-            Ok((path, file)) => log.place = Place::Session(Output::new(path, file)),
-            Err(error) => log.fail(&error),
-        }
+    with(|log| match create(&log.folder, name, project) {
+        Ok((path, file)) => log.place = Place::Session(Output::new(path, file)),
+        Err(error) => log.fail(&error),
     });
 }
 
@@ -162,7 +159,6 @@ impl Log {
                     Some(output) if output.path == path => output,
                     // The first message, or a new day
                     output => {
-                        create_folder(&self.folder)?;
                         let file = open(&path)?;
                         output.insert(Output::new(path, file))
                     }
@@ -211,7 +207,6 @@ mod tests {
     use tempfile::tempdir;
 
     fn session(log: &mut Log, name: &str) {
-        create_folder(&log.folder).unwrap();
         let (path, file) = create(&log.folder, name, Path::new("/a")).unwrap();
         log.place = Place::Session(Output::new(path, file));
     }
