@@ -127,6 +127,14 @@ hotdesk is developed. `stable` therefore gets these updates without unfinished f
   nixpkgs does not say what fixes a security hole, so every change of these three counts.
 - Otherwise, it comes about once a week.
 
+New versions of the Rust libraries, and of the programs that the tests on GitHub use, become proposals for `main` once a week.
+A person decides about them, because they are part of what hotdesk itself does. They are at least a week old by then, so that
+others have had time to find a malicious one. A fix for a known security hole does not wait for that. `stable` gets all of
+these with the next version from `main`.
+
+Nothing proposes a version that needs a change in `Cargo.toml`, such as a new major version. The proposals for security holes only
+come while "Dependabot security updates" is on in the settings of the repository.
+
 An update is only published after all checks, also on macOS, and all normal [end-to-end tests](testing.md#end-to-end-tests) have
 passed with exactly this version. If something fails, the branch stays as it is, and GitHub tries again the next day. It also
 stops if somebody has changed the branch in the meantime, and never overwrites their work. The part that can change the

@@ -1,0 +1,28 @@
+# Only for `main`. nixpkgs and Debian have a workflow of their own, update.yml.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    # Also libraries that only other libraries need. Those named in Cargo.toml would be the only ones otherwise.
+    allow:
+      - dependency-type: all
+    # Only Cargo.lock
+    versioning-strategy: lockfile-only
+    # A new version with something malicious is usually found within days. Does not apply to security updates.
+    cooldown:
+      default-days: 7
+    groups:
+      rust:
+        patterns: ["*"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
