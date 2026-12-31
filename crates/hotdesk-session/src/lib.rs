@@ -44,14 +44,13 @@ use hotdesk_vm::{Backend, Channel, Direction, Disk, Group, Launch, Machine, Shar
 use rustix::termios::tcgetwinsize;
 use tracing::{debug, info, trace, warn};
 
-use crate::door::Door;
 use crate::ending::Step;
 use crate::files::{CLIENTS_PER_PROGRAM, Files};
 use crate::ports::Way;
 use crate::{
     console::Console,
     storing::{Left, Storing, store},
-    vm::{CacheDisk, End, Vm, check_clean, store_disk},
+    vm::{End, Vm, check_clean, login, store_disk},
 };
 pub use hotdesk_control::Editor;
 pub use hotdesk_proxy::Reach;
@@ -99,6 +98,9 @@ const START_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// The VM's disk with its system, in the folder of the image and in that of each run
 const DISK: &str = "root.img";
+
+/// The disk that a VM prepares
+const NEW_DISK: &str = "new.img";
 
 /// Size of the VM's disk. More than the host has is fine, because it only uses space for what
 /// is written.
@@ -535,7 +537,6 @@ struct Prestart<'a> {
     launch: Launch,
     connection: Connection,
     root: Connection,
-    door: Arc<Door>,
 }
 
 impl<'a> Prestart<'a> {
@@ -638,12 +639,26 @@ impl<'a> Prestart<'a> {
             launch,
             connection,
             root,
-            door: Arc::default(),
         })
     }
 
+    /// Starts to pass on the connection of the main program, so that it does not hold up any other, and returns the command
+    /// that uses it. Only possible once, because it creates the socket for that. Fails if the user has asked for something
+    /// that is not possible, which is better known before the slow part.
+    fn relay_main_program(&self, program: &Program) -> Result<Command> {
+        let direct = self.connection.clone();
+        let relayed = Connection {
+            socket: self.run.path().join(MAIN_SOCKET),
+            greeting: None,
+            ..direct.clone()
+        };
+        let command = relayed.command(program, Some(&login(&self.run)))?;
+        hotdesk_relay::listen(&relayed.socket, direct.socket, direct.greeting, 1)?;
+        Ok(command)
+    }
+
     /// Creates the disks, starts the VM and prepares it for programs.
-    fn start<'b>(self, signals: &'b Signals, deadline: &mut Instant) -> Result<Vm<'b>, End> {
+    fn start(self, signals: &Signals) -> Result<Vm<'_>, End> {
         let setup = self.setup;
         let start = Instant::now();
         let folder = self.run.path().to_owned();
@@ -658,6 +673,7 @@ impl<'a> Prestart<'a> {
         let files = Files::new();
         hotdesk_proxy::start(&folder.join("net.sock"), files.proxy, setup.reach.clone())
             .context("cannot provide a network for the VM")?;
+        let door = Arc::default();
         let tunnels = Tunnels::listen(&folder.join(TUNNELS_SOCKET), files.ports)?;
         let ports = match self.session {
             Some(session) => {
@@ -672,7 +688,7 @@ impl<'a> Prestart<'a> {
                     tunnels,
                     way,
                     &session.ports,
-                    self.door,
+                    Arc::clone(&door),
                 );
                 Some(ports?)
             }
@@ -684,20 +700,23 @@ impl<'a> Prestart<'a> {
             setup.cpus, setup.memory_mib
         );
         let start = Instant::now();
-        // Everything before this can take as long as it needs.
-        *deadline = Instant::now() + START_TIMEOUT;
         let mut run = self.run;
         let console = Console::new(run.start_vm(&self.launch.command)?);
         let mut vm = Vm {
             console,
             run,
             signals,
+            connection: self.connection,
+            root: self.root,
+            // Everything before this can take as long as it needs.
+            deadline: start + START_TIMEOUT,
+            door,
             _ports: ports,
             _open: self.launch.open,
         };
-        vm.wait_until_ready(*deadline)?;
+        vm.wait_until_ready()?;
         debug!("the VM has booted after {:.1?}", start.elapsed());
-        vm.set_up(self.plan, &self.root, *deadline)?;
+        vm.set_up(self.plan)?;
         info!("the VM is ready after {:.1?}", start.elapsed());
         Ok(vm)
     }
@@ -738,21 +757,6 @@ fn program_disks(programs: &[Programs]) -> impl Iterator<Item = Extra<'_>> {
     })
 }
 
-/// The connection for the main program, which does not hold up any other. It needs [`relay`].
-fn relayed(connection: &Connection, run: &Path) -> Connection {
-    Connection {
-        socket: run.join(MAIN_SOCKET),
-        greeting: None,
-        ..connection.clone()
-    }
-}
-
-fn relay(relayed: &Connection, connection: &Connection) -> Result<()> {
-    let (socket, greeting) = (connection.socket.clone(), connection.greeting.clone());
-    hotdesk_relay::listen(&relayed.socket, socket, greeting, 1)?;
-    Ok(())
-}
-
 fn run_in_vm(
     setup: &Setup,
     session: &UserSession,
@@ -767,9 +771,7 @@ fn run_in_vm(
         .extra
         .iter()
         .take(kept.len())
-        .map(|extra| CacheDisk {
-            path: prestart.run.path().join(&extra.file),
-        })
+        .map(|extra| prestart.run.path().join(&extra.file))
         .collect();
     let mut program = Program {
         id: String::new(),
@@ -785,31 +787,23 @@ fn run_in_vm(
     program
         .environment
         .extend(desk.as_ref().map(Desk::variable));
-    let login = prestart.run.path().join("connected");
-    let connection = prestart.connection.clone();
-    let root = prestart.root.clone();
-    let door = Arc::clone(&prestart.door);
-    let relayed = relayed(&connection, prestart.run.path());
-    // This can fail because of what the user has asked for. Find out before the slow part.
-    let ssh_command = relayed.command(&program, Some(&login))?;
+    let ssh = prestart.relay_main_program(&program)?;
 
-    let mut deadline = Instant::now();
-    let mut vm = prestart.start(signals, &mut deadline)?;
-    relay(&relayed, &connection)?;
-    let_others_in(setup, session, vm.run.path(), &door)?;
+    let mut vm = prestart.start(signals)?;
+    let_others_in(setup, session, &vm)?;
     let pasted = vm.run.path().join("pasted");
     let paste = session.paste.as_ref().filter(|_| program.terminal);
-    let paste = paste.map(|paste| input::paste(paste, session.plan, pasted, &connection));
-    let (mut client, mut input) = start_program(ssh_command, paste, requests)?;
+    let paste = paste.map(|paste| input::paste(paste, session.plan, pasted, &vm.connection));
+    let (mut client, mut input) = start_program(ssh, paste, requests)?;
     if let Some(desk) = &mut desk {
-        desk.connect(&connection);
+        desk.connect(&vm.connection);
     }
-    let end = vm.wait_for_program(&mut client, (&connection, &program), &login, deadline);
+    let end = vm.wait_for_program(&mut client, &program);
     info!("the program is over");
     let start = Instant::now();
     // Other programs in the VM end before it stores everything.
-    door.close();
-    state.connected = login.exists();
+    vm.door.close();
+    state.connected = vm.is_logged_in();
     let mut storing =
         Storing::new("saving everything takes a moment. Ctrl-C shows what is lost by quitting");
     signals.set_vm(vm.run.vm_process()?);
@@ -846,13 +840,14 @@ fn run_in_vm(
             notice(message);
         },
     };
-    state.answer = store(&left, &mut vm, &root, &mut storing);
+    state.answer = store(&left, &mut vm, &mut storing);
     info!("storing everything took {:.1?}", start.elapsed());
     end
 }
 
 /// From now on, the user can run other programs in the VM.
-fn let_others_in(setup: &Setup, session: &UserSession, folder: &Path, door: &Door) -> Result<()> {
+fn let_others_in(setup: &Setup, session: &UserSession, vm: &Vm) -> Result<()> {
+    let folder = vm.run.path();
     let max = Files::new().programs;
     let clients = hotdesk_relay::listen(
         &folder.join(LATER_SOCKET),
@@ -869,7 +864,7 @@ fn let_others_in(setup: &Setup, session: &UserSession, folder: &Path, door: &Doo
         variables: session.shared_variables.clone(),
         editor,
     };
-    door.open(answer, clients, max)
+    vm.door.open(answer, clients, max)
 }
 
 /// Connects the user's terminal to the program.
@@ -889,7 +884,7 @@ fn start_program(
 fn prepare_in_vm(setup: &Setup, preparation: &Preparation, signals: &Signals) -> Result<u8, End> {
     let mut extra: Vec<_> = program_disks(&preparation.programs).collect();
     extra.push(Extra {
-        file: "new.img".to_owned(),
+        file: NEW_DISK.to_owned(),
         serial: Some(preparation.serial.to_owned()),
         create: Box::new(preparation.create),
     });
@@ -906,25 +901,17 @@ fn prepare_in_vm(setup: &Setup, preparation: &Preparation, signals: &Signals) ->
         // Programs show their progress differently then.
         terminal: preparation.log.is_none() && stderr().is_terminal(),
     };
-    let login = prestart.run.path().join("connected");
-    let connection = prestart.connection.clone();
-    let root = prestart.root.clone();
-    let disk = prestart.run.path().join("new.img");
-    let relayed = relayed(&connection, prestart.run.path());
-    let mut ssh_command = relayed.command(&program, Some(&login))?;
+    let mut ssh = prestart.relay_main_program(&program)?;
     let output = match preparation.log {
         Some(log) => log.as_fd().try_clone_to_owned(),
         None => stderr().as_fd().try_clone_to_owned(),
     };
-    ssh_command
-        .stdin(Stdio::null())
+    ssh.stdin(Stdio::null())
         .stdout(output.map_err(Error::from)?);
 
-    let mut deadline = Instant::now();
-    let mut vm = prestart.start(signals, &mut deadline)?;
-    relay(&relayed, &connection)?;
-    let mut client = Client::start(&mut ssh_command)?;
-    let status = vm.wait_for_program(&mut client, (&connection, &program), &login, deadline);
+    let mut vm = prestart.start(signals)?;
+    let mut client = Client::start(&mut ssh)?;
+    let status = vm.wait_for_program(&mut client, &program);
     drop(client);
     let status = status?;
     if status != 0 {
@@ -932,9 +919,10 @@ fn prepare_in_vm(setup: &Setup, preparation: &Preparation, signals: &Signals) ->
     }
     let mut storing = Storing::new("storing what was prepared takes a moment");
     let read = format!("cat {}", preparation.result);
-    let result = vm.ask(&root, &read, &mut storing)?;
-    vm.ask(&root, preparation.finish, &mut storing)?;
+    let result = vm.ask(&read, &mut storing)?;
+    vm.ask(preparation.finish, &mut storing)?;
     vm.stop(&mut storing)?;
+    let disk = vm.run.path().join(NEW_DISK);
     store_disk(&disk, signals, || {
         storing.check();
         match signals.stop() {
@@ -949,11 +937,9 @@ fn prepare_in_vm(setup: &Setup, preparation: &Preparation, signals: &Signals) ->
 
 fn try_out_in_vm(setup: &Setup, plan: &Plan, script: &str, signals: &Signals) -> Result<u8, End> {
     let prestart = Prestart::new(setup, plan, Vec::new(), None, signals)?;
-    let root = prestart.root.clone();
-    let mut deadline = Instant::now();
-    let mut vm = prestart.start(signals, &mut deadline)?;
+    let mut vm = prestart.start(signals)?;
     let mut storing = Storing::new("checking the new system takes a moment");
-    vm.ask(&root, script, &mut storing)?;
+    vm.ask(script, &mut storing)?;
     Ok(0)
 }
 

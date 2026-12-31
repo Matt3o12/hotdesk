@@ -2,20 +2,19 @@
 //! the disks that later sessions get.
 
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
 use anyhow::{Error, Result, anyhow};
 use hotdesk_notice::notice;
 use hotdesk_rules::{Finish, Plan};
-use hotdesk_ssh::Connection;
 
 use crate::{
     Caches, Question,
     ending::{Step, list},
     summarize, title,
-    vm::{CacheDisk, Vm},
+    vm::Vm,
 };
 
 /// How long the VM may take to store everything, from the moment when the program has ended. Usually this is a matter of
@@ -75,7 +74,7 @@ pub struct Left<'a> {
     pub question: Option<&'a Question<'a>>,
     pub caches: &'a Caches<'a>,
     /// One for each of [`Plan::kept`]
-    pub disks: &'a [CacheDisk],
+    pub disks: &'a [PathBuf],
     /// The VM does not answer any more.
     pub is_lost: bool,
     /// Tells the user what is lost, as soon as that is certain. What follows can hang. The first text is for the log. It
@@ -85,12 +84,7 @@ pub struct Left<'a> {
 
 /// Lets the VM store everything, and stops it if there are disks to keep. No step depends on whether one before it has
 /// succeeded. Returns what the VM says to the question.
-pub fn store(
-    left: &Left,
-    vm: &mut Vm,
-    root: &Connection,
-    storing: &mut Storing,
-) -> Option<Vec<u8>> {
+pub fn store(left: &Left, vm: &mut Vm, storing: &mut Storing) -> Option<Vec<u8>> {
     let signals = vm.signals;
     let kept = left.plan.kept();
     let title = (!kept.is_empty()).then(|| title(&kept));
@@ -99,7 +93,7 @@ pub fn store(
     let flushed = if left.is_lost {
         Err(anyhow!("the VM was lost"))
     } else {
-        vm.flush(left.plan, root, storing)
+        vm.flush(left.plan, storing)
     };
     let (parts, can_go_on) = match flushed {
         Ok(parts) => (parts, Ok(())),
@@ -122,7 +116,7 @@ pub fn store(
         && let Some(question) = left.question
     {
         signals.begin_step(Step::asking(title, &parts));
-        answer = vm.answer(question.script, root, storing);
+        answer = vm.answer(question.script, storing);
     }
     if left.question.is_some() && answer.is_none() && signals.is_over() {
         let message =
@@ -130,7 +124,7 @@ pub fn store(
         (left.tell)(message, message);
     }
     if can_go_on.is_ok() {
-        finish_parts(&parts, title, left, vm, root, storing);
+        finish_parts(&parts, title, left, vm, storing);
     }
 
     // This stops everything in the VM, so it comes last.
@@ -143,7 +137,7 @@ pub fn store(
         let can_save = can_go_on.and_then(|()| signals.check_over());
         let lost = can_save.and_then(|()| {
             signals.begin_step(Step::saving(title));
-            vm.save_caches(left.plan, root, left.disks, storing, &keep)
+            vm.save_caches(left.plan, left.disks, storing, &keep)
         });
         for (what, reason) in summarize(&reasons(lost, kept.len()), &kept) {
             let message = format!("{what} are not saved");
@@ -171,7 +165,6 @@ fn finish_parts(
     title: Option<&str>,
     left: &Left,
     vm: &mut Vm,
-    root: &Connection,
     storing: &mut Storing,
 ) {
     let signals = vm.signals;
@@ -179,7 +172,7 @@ fn finish_parts(
         let others = parts.get(position + 1..).unwrap_or_default();
         let result = signals.check_over().and_then(|()| {
             signals.begin_step(Step::finishing(part, others, title));
-            vm.finish_part(part, root, storing)
+            vm.finish_part(part, storing)
         });
         if let Err(reason) = result {
             let what = format!("{} is not saved completely", part.title);

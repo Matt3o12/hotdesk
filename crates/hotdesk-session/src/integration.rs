@@ -6,6 +6,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -21,7 +22,7 @@ use crate::{
     ending::Step,
     run,
     storing::{Left, Storing, store},
-    vm::{CacheDisk, Vm},
+    vm::Vm,
 };
 
 /// Much more than a step takes that does not hang, even on a busy computer
@@ -118,7 +119,7 @@ esac
 fn end(steps: &Steps, limit: Duration, signals: &Signals) -> Ended {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path();
-    let connection = Connection {
+    let root = Connection {
         ssh: write_ssh(path, steps),
         connect: "connect".into(),
         socket: "socket".into(),
@@ -132,13 +133,17 @@ fn end(steps: &Steps, limit: Duration, signals: &Signals) -> Ended {
         console: Console::new(output),
         run,
         signals,
+        connection: root.clone(),
+        root,
+        deadline: Instant::now(),
+        door: Arc::default(),
         _ports: None,
         _open: Vec::new(),
     };
     let disks = ["0", "1", "2"].map(|name| {
         let path = path.join(name);
         hotdesk_disk::create(&path, 16 << 20, Path::new("mke2fs")).unwrap();
-        CacheDisk { path }
+        path
     });
     let kept = RefCell::default();
     let caches = Caches {
@@ -166,7 +171,7 @@ fn end(steps: &Steps, limit: Duration, signals: &Signals) -> Ended {
     };
     let start = Instant::now();
     let mut storing = Storing::within(limit, "a test takes a moment");
-    let answer = store(&left, &mut vm, &connection, &mut storing);
+    let answer = store(&left, &mut vm, &mut storing);
     let took = start.elapsed();
     let asked = fs::read_to_string(path.join("asked")).unwrap_or_default();
     Ended {

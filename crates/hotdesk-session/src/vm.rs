@@ -7,6 +7,7 @@ use std::{
     os::{fd::OwnedFd, unix::process::CommandExt},
     path::{Path, PathBuf},
     process::Stdio,
+    sync::Arc,
     thread::{JoinHandle, spawn},
     time::{Duration, Instant},
 };
@@ -19,7 +20,9 @@ use hotdesk_setup::Saved;
 use hotdesk_ssh::{Client, Connection, Program, SSH_ERROR, code, silent};
 use tracing::warn;
 
-use crate::{START_TIMEOUT, console::Console, ports::Open, signals::Signals, storing::Storing};
+use crate::{
+    START_TIMEOUT, console::Console, door::Door, ports::Open, signals::Signals, storing::Storing,
+};
 
 /// How long to look for the reason when the connection is lost.
 pub const LOST_TIMEOUT: Duration = Duration::from_secs(2);
@@ -69,16 +72,22 @@ impl From<Error> for End {
     }
 }
 
-/// A disk of this session that later ones get again
-pub struct CacheDisk {
-    pub path: PathBuf,
-}
+/// The name of the file in the folder of the run that [`login`] is about
+const LOGIN: &str = "connected";
 
 /// Everything here returns early if the session cannot go on.
 pub struct Vm<'a> {
     pub console: Console,
     pub run: Run,
     pub signals: &'a Signals,
+    /// For programs of the user
+    pub connection: Connection,
+    /// The same for the VM's root
+    pub root: Connection,
+    /// Until then, the main program has to be logged in.
+    pub deadline: Instant,
+    /// For other programs of the user
+    pub door: Arc<Door>,
     /// Closed when the VM is no longer used
     pub _ports: Option<Open>,
     /// What the VM's process needs to stay open
@@ -119,10 +128,10 @@ impl Vm<'_> {
         Ok(())
     }
 
-    pub fn wait_until_ready(&mut self, deadline: Instant) -> Result<(), End> {
+    pub fn wait_until_ready(&mut self) -> Result<(), End> {
         while !self.console.is_ready() {
-            self.wait(Some(deadline))?;
-            if Instant::now() >= deadline {
+            self.wait(Some(self.deadline))?;
+            if Instant::now() >= self.deadline {
                 return Err(self.timeout("booting"));
             }
         }
@@ -130,7 +139,7 @@ impl Vm<'_> {
     }
 
     /// Writes files and mounts folders in the VM.
-    pub fn set_up(&mut self, plan: &Plan, root: &Connection, deadline: Instant) -> Result<(), End> {
+    pub fn set_up(&mut self, plan: &Plan) -> Result<(), End> {
         let setup = hotdesk_setup::setup(plan);
         // With files instead of pipes, nobody has to wait for the other side.
         let input = self.run.path().join("setup");
@@ -140,7 +149,8 @@ impl Vm<'_> {
         // It can contain secrets, which should not stay behind if hotdesk is killed.
         fs::remove_file(&input).context("cannot store files for the VM")?;
         let mut client = Client::start(
-            root.script(&setup.command)
+            self.root
+                .script(&setup.command)
                 .stdin(opened)
                 .stdout(Stdio::null())
                 .stderr(File::create(&log).context("cannot store files for the VM")?),
@@ -157,22 +167,18 @@ impl Vm<'_> {
                 }
                 return Err(self.lost_because("cannot set up the VM", messages.trim()));
             }
-            self.wait(Some(deadline))?;
-            if Instant::now() >= deadline {
+            self.wait(Some(self.deadline))?;
+            if Instant::now() >= self.deadline {
                 return Err(self.timeout("being set up"));
             }
         }
     }
 
     /// Runs a script as root and returns what it writes. It has to succeed.
-    pub fn ask(
-        &mut self,
-        root: &Connection,
-        script: &str,
-        storing: &mut Storing,
-    ) -> Result<Vec<u8>, End> {
+    pub fn ask(&mut self, script: &str, storing: &mut Storing) -> Result<Vec<u8>, End> {
         let mut client = Client::start(
-            root.script(script.as_ref())
+            self.root
+                .script(script.as_ref())
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped()),
@@ -212,27 +218,17 @@ impl Vm<'_> {
 
     /// Lets the VM finish writing to folders of the host. Fails if it has not confirmed that. Returns what has something
     /// to do after that.
-    pub fn flush<'a>(
-        &mut self,
-        plan: &'a Plan,
-        root: &Connection,
-        storing: &mut Storing,
-    ) -> Result<Vec<&'a Finish>> {
+    pub fn flush<'a>(&mut self, plan: &'a Plan, storing: &mut Storing) -> Result<Vec<&'a Finish>> {
         let script = hotdesk_setup::flush(plan);
-        let result = self.finish(&script, root, storing.half(), storing)?;
+        let result = self.finish(&script, storing.half(), storing)?;
         ensure!(result.status?, "the VM could not store your folders");
         Ok(hotdesk_setup::needed(plan, &result.output))
     }
 
     /// Fails if not everything is done.
-    pub fn finish_part(
-        &mut self,
-        part: &Finish,
-        root: &Connection,
-        storing: &mut Storing,
-    ) -> Result<()> {
+    pub fn finish_part(&mut self, part: &Finish, storing: &mut Storing) -> Result<()> {
         let script = part.script.as_ref();
-        let result = self.finish(script, root, storing.half(), storing)?;
+        let result = self.finish(script, storing.half(), storing)?;
         let is_done = result.status?;
         let output = String::from_utf8_lossy(&result.output);
         if let Some(reason) = output.lines().last() {
@@ -243,13 +239,8 @@ impl Vm<'_> {
     }
 
     /// Runs a script that finds something out at the end, and returns what it prints if it succeeds.
-    pub fn answer(
-        &mut self,
-        script: &OsStr,
-        root: &Connection,
-        storing: &mut Storing,
-    ) -> Option<Vec<u8>> {
-        let result = self.finish(script, root, ANSWER_TIMEOUT.min(storing.half()), storing);
+    pub fn answer(&mut self, script: &OsStr, storing: &mut Storing) -> Option<Vec<u8>> {
+        let result = self.finish(script, ANSWER_TIMEOUT.min(storing.half()), storing);
         if let Ok(Finished {
             status: Ok(true),
             output,
@@ -266,14 +257,13 @@ impl Vm<'_> {
     pub fn save_caches(
         &mut self,
         plan: &Plan,
-        root: &Connection,
-        disks: &[CacheDisk],
+        disks: &[PathBuf],
         storing: &mut Storing,
         keep: &dyn Fn(usize, &Path) -> Result<()>,
     ) -> Result<Vec<(usize, Error)>> {
         // Services come before the disks.
         let script = hotdesk_setup::save_caches(plan, storing.half());
-        let result = self.finish(&script, root, storing.rest(), storing)?;
+        let result = self.finish(&script, storing.rest(), storing)?;
         let output = String::from_utf8_lossy(&result.output);
         let mut ready = Vec::new();
         let mut lost = Vec::new();
@@ -312,13 +302,13 @@ impl Vm<'_> {
             return Ok(lost);
         }
         for (position, disk) in ready {
-            let stored = store_disk(&disk.path, self.signals, || {
+            let stored = store_disk(disk, self.signals, || {
                 storing.check();
                 self.signals.check_over()
             });
             let kept = stored.and_then(|()| {
-                check_clean(&disk.path, "their disk")?;
-                keep(position, &disk.path)
+                check_clean(disk, "their disk")?;
+                keep(position, disk)
             });
             lost.extend(kept.err().map(|error| (position, error)));
         }
@@ -338,13 +328,13 @@ impl Vm<'_> {
     fn finish(
         &mut self,
         script: &OsStr,
-        root: &Connection,
         timeout: Duration,
         storing: &mut Storing,
     ) -> Result<Finished> {
         let end = Instant::now() + timeout;
         let mut client = Client::start(
-            root.script(script)
+            self.root
+                .script(script)
                 // Ctrl-C in the terminal should not end it.
                 .process_group(0)
                 .stdin(Stdio::null())
@@ -374,16 +364,14 @@ impl Vm<'_> {
         Ok(Finished { status, output })
     }
 
-    /// Returns the status of the program. The VM still runs then. The file `login` exists once the login has succeeded,
-    /// which has to happen before the deadline.
-    pub fn wait_for_program(
-        &mut self,
-        client: &mut Client,
-        (connection, program): (&Connection, &Program),
-        login: &Path,
-        deadline: Instant,
-    ) -> Result<u8, End> {
-        let mut deadline = Some(deadline);
+    /// Whether the main program has started, or was about to
+    pub fn is_logged_in(&self) -> bool {
+        login(&self.run).exists()
+    }
+
+    /// Returns the status of the main program. The VM still runs then.
+    pub fn wait_for_program(&mut self, client: &mut Client, program: &Program) -> Result<u8, End> {
+        let mut deadline = Some(self.deadline);
         let status = loop {
             if let Some(status) = client.exit()? {
                 break status;
@@ -391,7 +379,7 @@ impl Vm<'_> {
             self.wait(deadline)?;
             // Whether the login has succeeded only matters when time is up.
             if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-                if !login.exists() {
+                if !self.is_logged_in() {
                     return Err(self.timeout("logging the user in"));
                 }
                 deadline = None;
@@ -402,10 +390,10 @@ impl Vm<'_> {
         if status != SSH_ERROR {
             return Ok(status);
         }
-        if !login.exists() {
+        if !self.is_logged_in() {
             return Err(self.lost("cannot log in to the VM"));
         }
-        if self.has_ended(connection, program)? {
+        if self.has_ended(program)? {
             return Ok(status);
         }
         Err(self.lost("the connection to the VM was lost, which ends the session"))
@@ -413,9 +401,9 @@ impl Vm<'_> {
 
     /// Whether the program has ended by itself with the status that ssh uses for its errors.
     /// Fails with the reason if the VM is about to stop.
-    fn has_ended(&mut self, connection: &Connection, program: &Program) -> Result<bool, End> {
+    fn has_ended(&mut self, program: &Program) -> Result<bool, End> {
         let deadline = Instant::now() + LOST_TIMEOUT;
-        let mut check = Client::start(silent(&mut connection.check_ended(program)))?;
+        let mut check = Client::start(silent(&mut self.connection.check_ended(program)))?;
         while Instant::now() < deadline {
             if check.exit()?.is_some_and(|status| status.success()) {
                 return Ok(true);
@@ -451,6 +439,11 @@ impl Vm<'_> {
             log => anyhow!("{message}. This is what it has written:\n{log}"),
         })
     }
+}
+
+/// Shows whether the user is logged in to the VM of this run: ssh creates this file once that has succeeded.
+pub fn login(run: &Run) -> PathBuf {
+    run.path().join(LOGIN)
 }
 
 /// What a script at the end has done.
