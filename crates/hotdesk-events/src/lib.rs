@@ -10,7 +10,7 @@ use std::{
     io::{IsTerminal, Write as _, stderr},
 };
 
-use hotdesk_notice::printable;
+use hotdesk_notice::{printable, printable_start};
 use tracing::{
     Event, Metadata, Subscriber,
     field::{Field, Visit},
@@ -26,7 +26,7 @@ use tracing_subscriber::{
 const TERMINAL: &str = "HOTDESK_STDERR_LOG";
 
 /// Longer lines are hard to read.
-pub const MAX_LENGTH: usize = 16 << 10;
+const MAX_LENGTH: usize = 16 << 10;
 
 /// Which events the user wants, as the variable says it. `default` counts if it is missing or empty.
 pub fn filter(variable: &str, default: &str) -> Result<EnvFilter, String> {
@@ -99,13 +99,7 @@ struct Text {
 
 impl Text {
     fn line(&self) -> String {
-        let line = printable(&format!("{}{}", self.message, self.values));
-        if line.len() <= MAX_LENGTH {
-            return line;
-        }
-        let end = line.floor_char_boundary(MAX_LENGTH);
-        let (start, rest) = line.split_at(end);
-        format!("{start} [{} more bytes are left out]", rest.len())
+        printable_start(&format!("{}{}", self.message, self.values), MAX_LENGTH)
     }
 }
 

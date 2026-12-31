@@ -9,7 +9,7 @@ use std::{
 };
 
 use hotdesk_log_view::{Line, Lines};
-use hotdesk_notice::printable;
+use hotdesk_notice::printable_start;
 use humantime::format_rfc3339_millis;
 use serde::Deserialize;
 use serde_json::Value;
@@ -106,8 +106,8 @@ impl<R: Read> Journal<R> {
             "{} {:5} {}: {}",
             format_rfc3339_millis(time),
             level(entry.priority),
-            short(&source, 200),
-            short(&entry.message.map_or_default(text), MAX_MESSAGE)
+            printable_start(&source, 200),
+            printable_start(&entry.message.map_or_default(text), MAX_MESSAGE)
         );
         Some(Line { time, text })
     }
@@ -156,16 +156,6 @@ fn text(value: Value) -> String {
         }
         value => value.to_string(),
     }
-}
-
-/// In one line, and safe to print
-fn short(text: &str, max: usize) -> String {
-    let text = printable(text);
-    let (start, rest) = text.split_at(text.floor_char_boundary(max));
-    if rest.is_empty() {
-        return text;
-    }
-    format!("{start} [{} more bytes are left out]", rest.len())
 }
 
 #[cfg(test)]

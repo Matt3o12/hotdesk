@@ -40,6 +40,16 @@ pub fn printable(text: &str) -> String {
     escape(text, |_| false)
 }
 
+/// The same for text that can be very long. Says how much is missing after the first `max` bytes.
+pub fn printable_start(text: &str, max: usize) -> String {
+    let text = printable(text);
+    let (start, rest) = text.split_at(text.floor_char_boundary(max));
+    if rest.is_empty() {
+        return text;
+    }
+    format!("{start} [{} more bytes are left out]", rest.len())
+}
+
 /// A path as a person would write it, with `~` for the home folder.
 pub fn in_home(path: &Path, home: &Path) -> PathBuf {
     match path.strip_prefix(home) {
@@ -166,6 +176,12 @@ mod tests {
             let once = printable(text);
             assert_eq!(printable(&once), once);
         }
+    }
+
+    #[test]
+    fn long_text_is_cut_off() {
+        assert_eq!(printable_start("aä", 3), "aä");
+        assert_eq!(printable_start("aä\n", 2), "a [4 more bytes are left out]");
     }
 
     #[test]
