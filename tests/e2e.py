@@ -9085,6 +9085,28 @@ class AgentDownload(AgentTest):
         self.assertIn("you have chosen the version 1.0.0", update())
         self.assertEqual(self.use(), ("small 1.0.0\n", False))
 
+    def test_a_shell_without_a_profile_that_runs_the_agent(self):
+        look = "command -v claude || echo none"
+        off = "[profiles.claude]\nenable = false\n"
+        self.global_file.write_text(off)
+        self.assertEqual(self.use(look), ("none\n", False))
+        for command in ("doctor", "update"):
+            result = run(command, cwd=self.project, env=self.variables())
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn(b"Claude Code", result.stdout + result.stderr)
+        self.assertFalse(self.is_updating())
+        self.assertEqual((self.server.asked, self.stored()), ([], (0, [])))
+
+        # Another profile runs it. The shell still has the version of the built-in one, and both are updated.
+        work = '[profiles.work]\ninherits = "claude"\nversion = "stable"\n'
+        self.global_file.write_text(off + work)
+        self.publish("1.0.0", "stable")
+        self.assertEqual(self.use(), ("small 1.0.0\n", True))
+        self.publish("1.0.1")
+        result = run("update", cwd=self.project, env=self.variables())
+        self.assertIn(b"new sessions use Claude Code 1.0.1", result.stderr)
+        self.assertEqual(self.use(), ("small 1.0.1\n", False))
+
     def test_an_update_that_fails_changes_nothing(self):
         self.use()
         for version in ("1.0.2", "1.0.3", "9.9.9", "../1.0.1"):

@@ -53,6 +53,13 @@ pub enum Agent {
     Package(PathBuf),
 }
 
+/// Without a choice of the user. Every agent has this version.
+impl Default for Agent {
+    fn default() -> Self {
+        Self::Version("latest".to_owned())
+    }
+}
+
 /// The project groups in which a profile starts.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Limits {
@@ -234,12 +241,19 @@ impl Profiles {
         built_in(&profiles.unwrap_or_default())
     }
 
-    /// Which version the user has chosen for this profile, with the name of the profile that says so. Without a name, it
-    /// is the default agent's, also if that is disabled.
-    pub fn agent(&self, name: Option<&str>) -> Option<(&Agent, &str)> {
-        let name = name.unwrap_or(BuiltIn::default().name());
-        let mut profiles = self.with_ancestors(name).ok()?.into_iter();
-        profiles.find_map(|(name, profile)| Some((profile.agent.as_ref()?, name)))
+    /// What a session with this profile installs, with the name of the profile that chooses it, if one does. Without a
+    /// name, it is the default agent as its built-in profile has it, but only if a profile that can be started runs it.
+    pub fn agent(&self, name: Option<&str>) -> Option<(Agent, Option<&str>)> {
+        let default = BuiltIn::default();
+        let is_needed = |name| self.built_in(Some(name)) == default;
+        if name.is_none() && !self.enabled().any(is_needed) {
+            return None;
+        }
+        let profiles = self.with_ancestors(name.unwrap_or(default.name())).ok()?;
+        let mut profiles = profiles.into_iter();
+        let chosen =
+            profiles.find_map(|(name, profile)| Some((profile.agent.clone()?, Some(name))));
+        Some(chosen.unwrap_or_default())
     }
 
     /// What each profile itself says about this, also if it is disabled, with the agent that it starts and its name
@@ -439,10 +453,10 @@ mod tests {
             ]
         );
         // What one agent says never counts for the other one.
-        assert_eq!(profiles.agent(None), None);
+        assert_eq!(profiles.agent(None), Some((Agent::default(), None)));
         assert_eq!(profiles.choose("work").unwrap().state, None);
         let (_, name) = profiles.agent(Some("grandchild")).unwrap();
-        assert_eq!(name, "antigravity");
+        assert_eq!(name, Some("antigravity"));
     }
 
     #[test]
@@ -542,10 +556,31 @@ mod tests {
         )
         .unwrap();
         let (a, b) = (Agent::Package("/a".into()), Agent::Version("1".into()));
-        assert_eq!(profiles.agent(None), Some((&a, "claude")));
-        assert_eq!(profiles.agent(Some("child")), Some((&a, "claude")));
-        assert_eq!(profiles.agent(Some("own")), Some((&b, "own")));
-        assert_eq!(Profiles::default().agent(None), None);
+        assert_eq!(profiles.agent(None), Some((a.clone(), Some("claude"))));
+        assert_eq!(profiles.agent(Some("child")), Some((a, Some("claude"))));
+        assert_eq!(profiles.agent(Some("own")), Some((b, Some("own"))));
+        let newest = Some((Agent::default(), None));
+        assert_eq!(Profiles::default().agent(None), newest);
+    }
+
+    #[test]
+    fn a_shell_only_has_the_default_agent_if_a_profile_runs_it() {
+        let off = "[claude]\nenable = false\nversion = \"stable\"\n";
+        let other = "[other]\ninherits = \"antigravity\"\n";
+        let child = "[child]\ninherits = \"claude\"\n[work]\ninherits = \"child\"\n";
+        let stable = Agent::Version("stable".to_owned());
+        for (content, expected) in [
+            (format!("{off}{other}"), None),
+            (format!("{off}{child}enable = false"), Some(stable)),
+            (
+                "[antigravity]\nenable = false".to_owned(),
+                Some(Agent::default()),
+            ),
+        ] {
+            let profiles = profiles(&content).unwrap();
+            let agent = profiles.agent(None).map(|(agent, _)| agent);
+            assert_eq!(agent, expected, "{content}");
+        }
     }
 
     #[test]

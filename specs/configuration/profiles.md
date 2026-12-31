@@ -65,7 +65,8 @@ enable = false
 
 A disabled profile cannot be launched, though other profiles can still inherit from it. Disabling a built-in
 profile is useful when you want every session to name an explicit account so you never launch the wrong one by
-accident.
+accident. If all profiles for Claude Code are disabled, hotdesk no longer downloads it, not even for a
+[plain shell](../cli/shell.md).
 
 ## Limiting a profile to projects
 

@@ -10,7 +10,7 @@ use hotdesk_update_system::Updated;
 use tracing::warn;
 
 use crate::{
-    agent::{self, NEWEST},
+    agent,
     configuration::{global_file, read_global},
     settings::Settings,
     system::{Fixed, describe, fixed, missing},
@@ -55,17 +55,15 @@ pub fn command(is_rollback: bool, settings: &Settings) -> Result<Outcome> {
         None => update_system(settings, &signals),
     });
 
-    // Several profiles can use the same version.
+    // Several profiles can use the same version, and so can a shell without a profile.
     let mut known: Vec<(BuiltIn, Choice)> = Vec::new();
-    for name in global.profiles.enabled() {
-        let built_in = global.profiles.built_in(Some(name));
-        let choice = global.profiles.agent(Some(name));
-        let choice = choice.map_or_else(
-            || Choice::Version(NEWEST.to_owned()),
-            |(choice, _)| choice.clone(),
-        );
-        if !known.contains(&(built_in, choice.clone())) {
-            known.push((built_in, choice));
+    for name in global.profiles.enabled().map(Some).chain([None]) {
+        let Some((choice, _)) = global.profiles.agent(name) else {
+            continue;
+        };
+        let agent = (global.profiles.built_in(name), choice);
+        if !known.contains(&agent) {
+            known.push(agent);
         }
     }
     for (agent, choice) in known {

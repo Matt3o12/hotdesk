@@ -61,7 +61,8 @@ pub struct Configuration {
     pub state: Option<StateChoice>,
     /// The same for the global instructions
     pub instructions: Option<Instructions>,
-    /// Which version of the agent the session gets, and where that is written. Nothing if it is the newest version
+    /// Which version of the agent the session gets, and where that is written. Nothing if it starts without one, see
+    /// [`Profiles::agent`]
     pub agent: Option<(Agent, Source)>,
     /// The same for all profiles that say something about it
     pub agents: Vec<(BuiltIn, Agent, Source)>,
@@ -205,7 +206,8 @@ impl Configuration {
             file: file.clone(),
         };
         let agent = profiles.agent(profile.map(|(name, _)| name));
-        configuration.agent = agent.map(|(agent, name)| (agent.clone(), source(name)));
+        configuration.agent =
+            agent.map(|(agent, name)| (agent, name.map_or(Source::Default, source)));
         let agents = profiles.agents();
         configuration.agents = agents
             .map(|(built_in, agent, name)| (built_in, agent.clone(), source(name)))
@@ -687,7 +689,7 @@ impl Configuration {
             Some((Agent::Version(version), source)) => {
                 format!("# Version of the agent: {version} ({source})")
             }
-            None => "# Version of the agent: latest (default)".to_owned(),
+            None => "# Version of the agent: none, because no enabled profile runs it".to_owned(),
         });
         let Setting { value, source } = &self.image_updates;
         let updates = if *value { "daily" } else { "switched off" };

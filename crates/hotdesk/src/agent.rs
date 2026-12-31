@@ -27,9 +27,6 @@ pub const DISKS: usize = 1;
 /// What is installed from the Nix store
 const PACKAGES: &str = "packages";
 
-/// Without a choice of the user
-pub const NEWEST: &str = "latest";
-
 /// What a session needs for the agent. Nothing if it starts without one.
 #[derive(Default)]
 pub struct Agent {
@@ -176,14 +173,12 @@ pub fn note(configuration: &Configuration, settings: &Settings) -> Result<Option
     })
 }
 
-/// Nothing if the agent is a package.
+/// Nothing if the agent is a package, or if there is none.
 fn wanted(configuration: &Configuration) -> Option<Result<Wanted>> {
-    let version = match &configuration.agent {
-        Some((Choice::Package(_), _)) => return None,
-        Some((Choice::Version(version), _)) => version,
-        None => NEWEST,
-    };
-    Some(parse(configuration.built_in, version))
+    match &configuration.agent {
+        Some((Choice::Version(version), _)) => Some(parse(configuration.built_in, version)),
+        Some((Choice::Package(_), _)) | None => None,
+    }
 }
 
 pub fn installer(agent: BuiltIn, settings: &Settings) -> Installer<Box<dyn Releases>> {
@@ -206,25 +201,28 @@ pub fn get(
     signals: &Signals,
     is_shell: bool,
 ) -> Result<Result<Agent, i32>> {
+    let Some((choice, _)) = &configuration.agent else {
+        return Ok(Ok(Agent::default()));
+    };
     let stopped = || signals.stop().is_some();
     let (built_in, name) = (configuration.built_in, program(configuration.built_in));
-    let result = match (&configuration.agent, wanted(configuration)) {
-        (_, Some(wanted)) => match download(built_in, &wanted?, settings, &stopped) {
-            Err(error) if is_shell && !stopped() => {
-                notice(format!("starting without {built_in}: {error:#}"));
-                return Ok(Ok(Agent::default()));
+    let result = match choice {
+        Choice::Version(version) => {
+            match download(built_in, &parse(built_in, version)?, settings, &stopped) {
+                Err(error) if is_shell && !stopped() => {
+                    notice(format!("starting without {built_in}: {error:#}"));
+                    return Ok(Ok(Agent::default()));
+                }
+                result => result.map(|disk| {
+                    let program = Path::new(FOLDER).join("bin").join(name);
+                    (disk, program, String::new())
+                }),
             }
-            result => result.map(|disk| {
-                let program = Path::new(FOLDER).join("bin").join(name);
-                (disk, program, String::new())
-            }),
-        },
-        (Some((Choice::Package(package), _)), None) => install_package(package, settings, &stopped)
-            .map(|disk| {
-                let program = package.join("bin").join(name);
-                (disk, program, hotdesk_nix_package::script(package, FOLDER))
-            }),
-        (_, None) => return Ok(Ok(Agent::default())),
+        }
+        Choice::Package(package) => install_package(package, settings, &stopped).map(|disk| {
+            let program = package.join("bin").join(name);
+            (disk, program, hotdesk_nix_package::script(package, FOLDER))
+        }),
     };
     if let Some(signal) = signals.stop() {
         // Errors are only a consequence.
@@ -371,7 +369,8 @@ mod tests {
         let expected = (false, vec!["bash".into()]);
         assert_eq!(command(BuiltIn::Antigravity, &shell), expected);
         for agent in BuiltIn::ALL {
-            parse(agent, NEWEST).unwrap();
+            let newest = (agent, Choice::default(), Source::Default);
+            check_with(&newest, |_| panic!("not a version")).unwrap();
         }
         parse(BuiltIn::Claude, "stable").unwrap();
         parse(BuiltIn::Antigravity, "stable").unwrap_err();

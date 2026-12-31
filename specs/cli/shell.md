@@ -20,7 +20,8 @@ passes on its exit status. As in a shell, a script in the current folder needs i
 By default, a plain shell receives no agent login, state, or environment variables, preventing accidental use
 of the wrong account. If the configuration sets an agent variable, hotdesk warns that it is omitted. You can
 still log in and start an agent manually inside the shell, and it will still be informed that it is running in
-a VM. Only Claude Code is installed there, in the version of the built-in profile.
+a VM. Only Claude Code is installed there, in the version of the built-in profile, and only if at least one
+enabled [profile](../configuration/profiles.md) runs it. Otherwise, the shell starts without an agent.
 
 ## With a profile
 
