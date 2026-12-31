@@ -52,7 +52,8 @@ constant rebuilds. Interrupted or failed preparations are never reused.
 ## When a shell is prepared again
 
 hotdesk automatically re-prepares a shell when the files defining it change, though you can
-[switch to manual refreshes](refreshing.md) to keep using the previous shell until you are ready. Upgrading
+[switch to manual refreshes](refreshing.md) to keep using the previous shell until you are ready. A file that you
+remove from Git counts as changed even if it stays in the folder, because Nix no longer sees it. Upgrading
 hotdesk normally does not require re-preparing shells, even when the upgrade brings a new VM image. Shells are
 only rebuilt after an upgrade if the VM's CPU architecture changed or the new version uses a different
 [storage format](storing.md).

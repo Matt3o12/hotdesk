@@ -176,6 +176,11 @@ impl Source {
         };
         for (path, part) in paths.into_iter().zip(found) {
             add(&mut hasher, path);
+            // Nix no longer sees what was removed from Git, also if the file is still there. This is no error for a new
+            // shell: where upper and lower case are the same, the VM can report another spelling than Git.
+            if !self.has(path) {
+                hasher.update(b"?");
+            }
             match part {
                 Some(Part::File {
                     is_executable,
@@ -706,6 +711,16 @@ mod tests {
         assert_ne!(second, first);
         fixture.write("a", "new");
         assert_ne!(state(), second);
+    }
+
+    #[test]
+    fn a_file_that_git_no_longer_knows_is_noticed() {
+        let fixture = Fixture::new(&["flake.nix", "a", "b"]);
+        let names = |files: &[&str]| state(&fixture.source(Some(files)), &["flake.nix", "a"], &[]);
+        let first = names(&["flake.nix", "a", "b"]);
+        // It is still there, but Nix would not see it.
+        assert_ne!(names(&["flake.nix", "b"]), first);
+        assert_eq!(names(&["flake.nix", "a"]), first);
     }
 
     #[test]
