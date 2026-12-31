@@ -59,7 +59,8 @@ only rebuilt after an upgrade if the VM's CPU architecture changed or the new ve
 [storage format](storing.md).
 
 hotdesk cannot detect every possible dependency—for example, a flake that only checks whether a file
-exists. Pass [`--refresh-dev-shell`](refreshing.md#refreshing-manually) to prepare it again anyway.
+exists, or one that lists a folder in which a file was replaced by a folder of the same name. Pass
+[`--refresh-dev-shell`](refreshing.md#refreshing-manually) to prepare it again anyway.
 
 If a shell copies the entire project source into its build inputs, nearly every edit will trigger a rebuild;
 hotdesk warns when this happens.
