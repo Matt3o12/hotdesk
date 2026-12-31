@@ -1,0 +1,100 @@
+name: Update
+
+# Updates nixpkgs and Debian on a branch, once everything has passed with them. GitHub always takes this file from `main`
+# for the schedule, also for `stable`. What this pushes starts no other workflow, because it uses GitHub's own token.
+on:
+  schedule:
+    # For `main`
+    - cron: "23 1 * * *"
+    # For `stable`
+    - cron: "23 4 * * *"
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: Branch to update now, even if no update is due
+        type: choice
+        options: [main, stable]
+
+permissions: {}
+
+jobs:
+  # Makes the commit, but cannot push it.
+  update:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      BRANCH: ${{ inputs.branch || (github.event.schedule == '23 4 * * *' && 'stable' || 'main') }}
+    outputs:
+      branch: ${{ env.BRANCH }}
+      base: ${{ steps.update.outputs.base }}
+      # Empty if there is nothing to do. All other jobs are skipped then.
+      commit: ${{ steps.update.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.BRANCH }}
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - id: update
+        env:
+          OPTION: ${{ github.event_name == 'schedule' && '--if-due' || '' }}
+        run: |
+          changes=$RUNNER_TEMP/changes
+          nix run .#update -- ${OPTION:+"$OPTION"} > "$changes"
+          cat "$changes"
+          if git diff --quiet; then exit; fi
+
+          base=$(git rev-parse HEAD)
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          { printf 'Update nixpkgs and Debian\n\n'; cat "$changes"; } | git commit --all --file -
+          git bundle create "$RUNNER_TEMP/update.bundle" "$base..HEAD"
+          {
+            echo "base=$base"
+            echo "commit=$(git rev-parse HEAD)"
+          } >> "$GITHUB_OUTPUT"
+      - if: steps.update.outputs.commit
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: update
+          path: ${{ runner.temp }}/update.bundle
+          retention-days: 1
+
+  check:
+    needs: update
+    if: needs.update.outputs.commit
+    permissions:
+      contents: read
+    uses: ./.github/workflows/check.yml
+    with:
+      base: ${{ needs.update.outputs.base }}
+      commit: ${{ needs.update.outputs.commit }}
+
+  # The only job that can change the repository. It runs nothing but Git.
+  push:
+    needs: [update, check]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      BRANCH: ${{ needs.update.outputs.branch }}
+      BASE: ${{ needs.update.outputs.base }}
+      COMMIT: ${{ needs.update.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.BRANCH }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: update
+          # A folder of its own, because the runner keeps its own files next to it.
+          path: ${{ runner.temp }}/update
+      - run: |
+          if [ "$(git rev-parse HEAD)" != "$BASE" ]; then
+            echo "::error::$BRANCH has new commits, so the update was not pushed. The next run tries again."
+            exit 1
+          fi
+          # Exactly the commit that was tested: the tests ran new programs, which could have changed the file with it.
+          git fetch "$RUNNER_TEMP/update/update.bundle" HEAD
+          # Without force, so GitHub refuses it if there are new commits by now.
+          git push origin "$COMMIT:refs/heads/$BRANCH"

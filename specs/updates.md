@@ -117,6 +117,26 @@ nix flake update hotdesk
 
 If an update causes a problem, go back to the previous version of your flake's lock file.
 
+### How these updates get into hotdesk
+
+GitHub updates everything in this table except for the Rust libraries by itself, so that a new version with security fixes does
+not depend on somebody having time. It does so separately for `stable`, the branch that you install, and for `main`, where
+hotdesk is developed. `stable` therefore gets these updates without unfinished features.
+
+- If there is a new version or patch of the kernel, Cloud Hypervisor, or virtiofsd in nixpkgs, the update comes within a day.
+  nixpkgs does not say what fixes a security hole, so every change of these three counts.
+- Otherwise, it comes about once a week.
+
+An update is only published after all checks, also on macOS, and all normal [end-to-end tests](testing.md#end-to-end-tests) have
+passed with exactly this version. If something fails, the branch stays as it is, and GitHub tries again the next day. It also
+stops if somebody has changed the branch in the meantime, and never overwrites their work. The part that can change the
+repository runs no program from the update.
+
+There is one exception: new warnings of the Rust compiler and its linter do not stop an update. Newer versions often warn about
+code that was fine before, and a security fix should not wait for that. GitHub shows these warnings, but publishes the update. All
+other changes still fail with any warning. After such an update, the next one therefore fails, whatever it is about, until
+somebody has fixed the warnings. Real errors, and what hotdesk's own rules forbid, still stop an update as well.
+
 ## Noticing an old version
 
 `hotdesk doctor` warns about:
@@ -171,3 +191,10 @@ stay as they are after an update.
 - Other bug fixes from Debian only arrive with a new version of hotdesk.
 - Two computers with the same version of hotdesk can have slightly different packages.
 - The kernel of the VMs is only updated with hotdesk itself. An old hotdesk therefore keeps an old kernel.
+- nixpkgs and Debian are updated together. If one package breaks a test, the others wait as well, until somebody has fixed it.
+- The tests on GitHub start VMs only on x86_64 Linux. A mistake that only affects VMs on a Mac or on ARM64 can get into `stable`.
+- If the server with Debian's old packages stands still or hides newer versions, these updates do not notice it. The daily check on
+  your computer uses Debian's normal servers and does not depend on that.
+- GitHub only tells one person if an update fails, and stops the daily runs if nothing happens in the repository for 60 days.
+- The tests on GitHub reuse what earlier ones on `main` have built. A malicious program in a test could change that, and with it the
+  result of later tests.

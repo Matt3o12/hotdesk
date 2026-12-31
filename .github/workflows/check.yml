@@ -5,6 +5,17 @@ on:
     branches: [main, stable]
   pull_request:
   workflow_dispatch:
+  # For update.yml, which tests a commit before it is on any branch
+  workflow_call:
+    inputs:
+      # The commit that the update starts from
+      base:
+        type: string
+        required: true
+      # The commit with the update, in the artifact `update`
+      commit:
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -19,6 +30,22 @@ jobs:
     steps: &steps
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Empty except for an update, which means the usual commit
+          ref: ${{ inputs.base }}
+      - &download-update
+        if: inputs.commit
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: update
+          path: ${{ runner.temp }}/update
+      - &use-update
+        if: inputs.commit
+        env:
+          COMMIT: ${{ inputs.commit }}
+        run: |
+          git fetch "$RUNNER_TEMP/update/update.bundle" HEAD
+          git checkout --detach "$COMMIT"
       - &nix
         uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
       # Keeps what was built for the next run. Without it, everything only takes longer.
@@ -26,9 +53,18 @@ jobs:
         uses: Mic92/hestia@3810628b712e04690a9b526954d6036ed3240410 # v3.2.0
         continue-on-error: true
         with:
+          # Dependabot does not change this one. It belongs to the version above.
           version: v3.2.0
           upstream-cache-filter: true
-      - run: nix flake check --print-build-logs
+      # The same checks for everything, but for an update, warnings of the compiler and of clippy are no errors.
+      - env:
+          HOTDESK_ALLOW_WARNINGS: ${{ inputs.commit }}
+        run: nix flake check ${HOTDESK_ALLOW_WARNINGS:+--impure} --print-build-logs
+      - if: inputs.commit
+        run: |
+          system=$(nix eval --raw --impure --expr builtins.currentSystem)
+          nix build --no-link --print-build-logs ".#checks.$system.clippy" ||
+            echo "::warning::This update brings new warnings, see the log. The next normal check fails until they are fixed."
       # The checks do not need them, so only this shows whether they can still be built.
       - if: runner.os == 'Linux'
         run: |
@@ -48,10 +84,12 @@ jobs:
       matrix:
         # Everything takes too long for each change, and for a single runner.
         tests: >-
-          ${{ fromJSON(github.event_name == 'push' && github.ref == 'refs/heads/main'
+          ${{ fromJSON((github.event_name == 'push' || inputs.commit)
           && '["--part 1/3", "--part 2/3", "--part 3/3"]' || '["--smoke"]') }}
     steps:
       - *checkout
+      - *download-update
+      - *use-update
       # Also lets the user of the runner open /dev/kvm.
       - *nix
       - *cache
@@ -68,6 +106,6 @@ jobs:
   # Takes the longest for the same checks, so only what is about to be used has to pass it. It does find mistakes that the
   # others do not.
   mac:
-    if: github.ref == 'refs/heads/stable' || github.event_name == 'workflow_dispatch'
+    if: github.ref == 'refs/heads/stable' || github.event_name == 'workflow_dispatch' || inputs.commit
     runs-on: macos-latest
     steps: *steps

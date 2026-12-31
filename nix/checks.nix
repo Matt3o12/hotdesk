@@ -16,6 +16,15 @@ let
       ${script}
       touch $out
     '';
+
+  # Newer versions of Rust often warn about more, which must not hold back an update of nixpkgs. So the workflow for these
+  # updates sets the variable. It is always empty without `--impure`.
+  denied =
+    if builtins.getEnv "HOTDESK_ALLOW_WARNINGS" == "" then
+      "warnings"
+    else
+      # Mistakes rather than style. Our Cargo.toml makes them warnings, together with all others.
+      "clippy::correctness";
 in
 {
   # Building the package also runs the unit tests.
@@ -24,7 +33,7 @@ in
   clippy = hotdesk.overrideAttrs (old: {
     pname = "${old.pname}-clippy";
     nativeBuildInputs = old.nativeBuildInputs ++ [ pkgs.clippy ];
-    buildPhase = "cargo clippy --offline --workspace --all-targets -- --deny warnings";
+    buildPhase = "cargo clippy --offline --workspace --all-targets -- --deny ${denied}";
     doCheck = false;
     installPhase = "touch $out";
     # There is no program to sign.
@@ -79,6 +88,10 @@ in
 
   update = check "update" [ pkgs.gnupg pkgs.python3 pkgs.sequoia-sqv ] ''
     PYTHONPATH=nix python3 -B tests/update_tool.py
+  '';
+
+  workflows = check "workflows" [ pkgs.actionlint pkgs.shellcheck ] ''
+    actionlint .github/workflows/*.yml
   '';
 
   # lychee does not start without certificates, even though it stays offline.

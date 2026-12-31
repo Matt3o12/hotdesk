@@ -4,7 +4,7 @@ Most of hotdesk can only be verified with a real VM, so tests are split into two
 
 | Level          | Covers                                                                                                                                       | Command           | Runs                                                                   |
 | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | ----------------- | ---------------------------------------------------------------------- |
-| **Checks**     | Formatting, lints, unit tests, configuration and project groups, shell completion, the Home Manager module, links, and examples in the specs | `nix flake check` | In CI, on Linux, and for `stable` also on macOS                        |
+| **Checks**     | Formatting, lints, unit tests, configuration and project groups, shell completion, the Home Manager module, links, and examples in the specs | `nix flake check` | In CI, on Linux, and for `stable` and automatic updates also on macOS  |
 | **End to end** | The real CLI with real VMs                                                                                                                   | `nix run .#e2e`   | Before a merge, those that a change can affect. In CI, on x86_64 Linux |
 
 New behaviour comes with a test at the lowest level that can verify it.
@@ -18,9 +18,10 @@ CI keeps the results of earlier builds to save time. It also passes without them
 
 These tests drive hotdesk the way a user does, through the CLI and, where relevant, a real terminal. They
 require a host that can run VMs: a [supported](vm/platforms.md) Mac or Linux machine, or a hotdesk VM with
-[KVM](extensions/kvm.md). CI runs them on x86_64 Linux only: the smoke tests for every pull request and every push
-to `stable`, and the normal suite in several parts for every push to `main`. For the other platforms, a developer
-runs them on such a computer.
+[KVM](extensions/kvm.md). CI runs them on x86_64 Linux only: the smoke tests for every pull request, and the normal
+suite in several parts for every push to `main` or `stable` and for every
+[automatic update](updates.md#how-these-updates-get-into-hotdesk). For the other platforms, a developer runs them on
+such a computer.
 
 Which of them run depends on the change:
 

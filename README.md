@@ -43,7 +43,8 @@ Claude Code and Google's Antigravity.
 
 ## Installation
 
-hotdesk is installed with Nix. The `stable` branch is only updated occasionally, while development happens on `main`.
+hotdesk is installed with Nix. The `stable` branch only gets new features occasionally, but
+[updates of its packages](specs/updates.md#new-versions-of-hotdesk) all the time. Development happens on `main`.
 
 With [Home Manager](specs/configuration/home-manager.md), add the flake to your inputs:
 
