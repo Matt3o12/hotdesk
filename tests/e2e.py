@@ -753,7 +753,8 @@ class InTerminal(Test):
         # ssh would end the session here.
         terminal.send("\r~.\r")
         terminal.send("echo still here | tr a-z A-Z\r")
-        terminal.expect("STILL HERE")
+        # Before its next prompt, Bash does not take Ctrl+D for the end of its input.
+        terminal.expect("STILL HERE\nagent@hotdesk")
         terminal.send("\x04")
         terminal.wait_for(lambda: "settings same]" in terminal.text(), "no end")
 
