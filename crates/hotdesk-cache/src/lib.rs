@@ -74,6 +74,20 @@ pub struct Saved {
     pub is_used: bool,
 }
 
+/// A disk that is replaced or deleted while this keeps it open. The system only frees its space afterwards, which can take
+/// many seconds for a large one. All sessions would have to wait for that if somebody still held the lock.
+#[derive(Debug)]
+struct Old(
+    #[cfg_attr(not(test), expect(dead_code, reason = "the space is freed with it"))] Option<File>,
+);
+
+impl Old {
+    /// There does not have to be one.
+    fn of(disk: &Path) -> Self {
+        Self(File::open(disk).ok())
+    }
+}
+
 impl Caches {
     /// The folder does not have to exist.
     pub fn new(folder: PathBuf) -> Self {
@@ -119,15 +133,22 @@ impl Caches {
     /// Replaces what was saved with this disk, and moves it for that. It has to be a plain image, and complete,
     /// also after a power failure. Returns false if the caches were deleted since the ticket was given out.
     pub fn save(&self, ticket: &Ticket, disk: &Path) -> Result<bool> {
+        Ok(self.replace(ticket, disk)?.is_some())
+    }
+
+    /// Returns nothing if the caches were deleted, and otherwise the disk that was there before.
+    fn replace(&self, ticket: &Ticket, disk: &Path) -> Result<Option<Old>> {
         let _lock = self.lock()?;
         if read_generation(&ticket.folder).as_ref() != Some(&ticket.generation) {
-            return Ok(false);
+            return Ok(None);
         }
         // Tells which one was saved last.
         File::open(disk)?.set_modified(SystemTime::now())?;
-        fs::rename(disk, ticket.folder.join(DISK))
+        let saved = ticket.folder.join(DISK);
+        let old = Old::of(&saved);
+        fs::rename(disk, saved)
             .with_context(|| format!("cannot write to {}", ticket.folder.display()))?;
-        Ok(true)
+        Ok(Some(old))
     }
 
     /// The folder that all sessions of this owner share. It does not have to exist.
@@ -186,21 +207,35 @@ impl Caches {
             return Ok(Vec::new());
         }
         let mut deleted = self.delete_builds(&matches)?;
-        let _lock = self.lock()?;
-        // Somebody else may have deleted some in the meantime.
         for (folder, owner) in self.folders()? {
-            if is_shared(&folder) || !matches(&folder, &owner) {
-                continue;
-            }
-            let saved = saved(&folder, owner);
-            // First, so that no session can bring them back, even if this is interrupted. Then what takes space.
-            remove_file(&folder.join(GENERATION))?;
-            remove_file(&folder.join(DISK))?;
-            fs::remove_dir_all(&folder)
-                .with_context(|| format!("cannot delete {}", folder.display()))?;
-            deleted.push(saved);
+            let found = self.delete_disk(&folder, owner, &matches)?;
+            deleted.extend(found.map(|(saved, _)| saved));
         }
         Ok(deleted)
+    }
+
+    /// Returns nothing if there is nothing to delete, and otherwise also the disk that was there.
+    fn delete_disk(
+        &self,
+        folder: &Path,
+        owner: Owner,
+        matches: &impl Fn(&Path, &Owner) -> bool,
+    ) -> Result<Option<(Saved, Old)>> {
+        let _lock = self.lock()?;
+        // Somebody else may have deleted it in the meantime.
+        let is_there = Owner::read(folder)?.as_ref() == Some(&owner);
+        if !is_there || is_shared(folder) || !matches(folder, &owner) {
+            return Ok(None);
+        }
+        let saved = saved(folder, owner);
+        let disk = folder.join(DISK);
+        let old = Old::of(&disk);
+        // First, so that no session can bring them back, even if this is interrupted. Then what takes space.
+        remove_file(&folder.join(GENERATION))?;
+        remove_file(&disk)?;
+        fs::remove_dir_all(folder)
+            .with_context(|| format!("cannot delete {}", folder.display()))?;
+        Ok(Some((saved, old)))
     }
 
     /// Does not hold the lock, because VMs decide how much there is to delete.
@@ -602,6 +637,30 @@ mod tests {
         fs::remove_file(&file).unwrap();
         owner.write(&ticket.folder).unwrap();
         assert_eq!(host.content(PROJECT_A), "one");
+    }
+
+    #[test]
+    fn nobody_waits_until_the_space_of_an_old_disk_is_free() {
+        let host = host();
+        let ticket = host.open(PROJECT_A, "1");
+        assert!(host.save(&ticket, "1", "one"));
+        let is_kept = |old: &Old| {
+            // Another session can start by now.
+            drop(host.caches.lock().unwrap());
+            old.0.as_ref().unwrap().metadata().unwrap().nlink() == 0
+        };
+
+        fs::write(host.path("2"), "two").unwrap();
+        let old = host.caches.replace(&ticket, &host.path("2")).unwrap();
+        assert!(is_kept(&old.unwrap()));
+
+        let owner = Owner::Project(PROJECT_A.into());
+        let deleted = host
+            .caches
+            .delete_disk(&ticket.folder, owner, &|_, _| true)
+            .unwrap();
+        assert!(is_kept(&deleted.unwrap().1));
+        assert!(!ticket.folder.exists());
     }
 
     #[test]
