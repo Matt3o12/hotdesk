@@ -20,6 +20,7 @@ fn main() -> std::io::Result<()> {
     const PROXY: u32 = 1080;
     const TUNNELS: u32 = 1082;
 
+    hotdesk_vm_log::start("hotdesk-bridge");
     // The standard library has no type of its own for vsock, and this one does the same.
     let stream = |socket: Socket| UnixStream::from(OwnedFd::from(socket));
     let connect = |port| {

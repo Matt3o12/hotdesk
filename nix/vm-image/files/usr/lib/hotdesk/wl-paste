@@ -1,6 +1,13 @@
 #!/bin/sh
 # Prints the image that the user has just pasted. Agents run this when they see Ctrl+V. The host only puts something here
 # after that key, and deletes it after a few seconds. The options are those of the program with this name for Wayland.
+log() {
+  logger --tag wl-paste --priority user.info -- "$1" 2> /dev/null
+  case ${HOTDESK_STDERR_LOG-} in
+    *info* | *debug* | *trace*) echo "hotdesk: info: wl-paste: $1" >&2 ;;
+  esac
+}
+
 wanted=
 list=
 while [ $# -gt 0 ]; do
@@ -20,13 +27,16 @@ image=$(ls -t /tmp/.hotdesk-clipboard/*.png /tmp/.hotdesk-clipboard/*.jpeg /tmp/
   /tmp/.hotdesk-clipboard/*.webp 2> /dev/null | head -n 1)
 type=image/${image##*.}
 if [ -z "$image" ]; then
+  log "there is no image to paste"
   echo "Nothing is copied" >&2
   exit 1
 elif [ -n "$list" ]; then
   echo "$type"
 elif [ -z "$wanted" ] || [ "$wanted" = image ] || [ "$wanted" = "$type" ]; then
+  log "pasting an image as $type"
   exec cat "$image"
 else
+  log "the image is only available as $type"
   echo "Clipboard content is not available as requested type \"$wanted\"" >&2
   exit 1
 fi

@@ -1,0 +1,17 @@
+[package]
+name = "hotdesk-vm-log"
+description = "The log of hotdesk's programs in the VM, which goes to the journal"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+hotdesk-events.workspace = true
+hotdesk-notice.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

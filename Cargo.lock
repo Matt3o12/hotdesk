@@ -509,7 +509,9 @@ name = "hotdesk-bridge"
 version = "0.1.0"
 dependencies = [
  "hotdesk-chunks",
+ "hotdesk-vm-log",
  "socket2",
+ "tracing",
 ]
 
 [[package]]
@@ -706,6 +708,8 @@ name = "hotdesk-editor-request"
 version = "0.1.0"
 dependencies = [
  "hotdesk-notice",
+ "hotdesk-vm-log",
+ "tracing",
 ]
 
 [[package]]
@@ -1223,6 +1227,16 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "rustix",
+]
+
+[[package]]
+name = "hotdesk-vm-log"
+version = "0.1.0"
+dependencies = [
+ "hotdesk-events",
+ "hotdesk-notice",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

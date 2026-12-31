@@ -177,6 +177,7 @@ hotdesk-update-system.path = "crates/hotdesk-update-system"
 hotdesk-usage.path = "crates/hotdesk-usage"
 hotdesk-variables.path = "crates/hotdesk-variables"
 hotdesk-virtualization.path = "crates/hotdesk-virtualization"
+hotdesk-vm-log.path = "crates/hotdesk-vm-log"
 hotdesk-vm.path = "crates/hotdesk-vm"
 hotdesk-wake.path = "crates/hotdesk-wake"
 

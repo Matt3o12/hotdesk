@@ -121,6 +121,19 @@ HOTDESK_STDERR_LOG=debug hotdesk shell
 
 During an agent session, it is easier to raise `HOTDESK_LOG` and run `hotdesk log -f` in a second terminal.
 
+## hotdesk's programs in the VM
+
+hotdesk's own programs inside the VM—such as those for pasting and the [editor](../vm/editor.md)—log `info` and above
+to the systemd journal. Errors also go to standard error, never standard output, because other programs read stdout. To
+see more detail from one of them, set `HOTDESK_STDERR_LOG` inside the VM:
+
+```sh
+HOTDESK_STDERR_LOG=debug git commit   # why did my editor not open?
+```
+
+Here, a value that hotdesk cannot parse only causes a message, and the program continues with the default: opening your
+file is more important than the log.
+
 ## What is never logged
 
 Logs are meant to be safe to attach to a bug report after a quick review. At any level, hotdesk never logs:

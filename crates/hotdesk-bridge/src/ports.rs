@@ -16,6 +16,7 @@ use std::{
 };
 
 use hotdesk_chunks::{Reader, pass_on};
+use tracing::warn;
 
 use crate::accept_all;
 
@@ -48,7 +49,9 @@ fn handle(mut host: UnixStream, connect: &impl Fn() -> io::Result<UnixStream>) -
     let Ok(program) = connect_program(u16::from_be_bytes(port)) else {
         return answer(host, 0);
     };
-    let mut tunnel = connect()?;
+    let mut tunnel = connect().inspect_err(|error| {
+        warn!("cannot open a tunnel to the host: {error}");
+    })?;
     tunnel.write_all(&secret)?;
     answer(host, 1)?;
     pass_on(&program, &tunnel, Reader::of(&tunnel))

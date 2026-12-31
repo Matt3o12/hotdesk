@@ -169,11 +169,11 @@ program that wanted the editor. To find out why a file did not open in your own 
 log turned on:
 
 ```sh
-HOTDESK_EDITOR_LOG=debug git commit
+HOTDESK_STDERR_LOG=debug git commit
 ```
 
-It then prints each step and the reason, such as "no file was given". The log names files, but never
-shows what is in them.
+It then prints each step and the reason, such as "no file was given". The reason is also in the
+[log of the session](../cli/logging.md#hotdesks-programs-in-the-vm). The log names files, but never shows what is in them.
 
 ## Limits
 

@@ -11779,8 +11779,8 @@ class Editing(ConfigurationTest):
         """It says why a file is not in the editor of the host, and only if somebody wants to know."""
         script = r"""
             mkdir /tmp/bin folder; ln -s /bin/true /tmp/bin/vi; PATH=/tmp/bin:$PATH; echo content > a
-            $EDITOR -R; $EDITOR folder; HOTDESK_EDITOR_LOG=info $EDITOR -R; echo quiet
-            export HOTDESK_EDITOR_LOG=debug
+            $EDITOR -R; $EDITOR folder; HOTDESK_STDERR_LOG=warn $EDITOR -R; echo quiet
+            export HOTDESK_STDERR_LOG=debug
             $EDITOR; $EDITOR -R; $EDITOR a b; $EDITOR folder; env -u HOTDESK_EDITOR_SOCKET $EDITOR a
             $EDITOR $(printf 'x\033[2Jy'); $EDITOR a; echo status $?
             (cd /tmp; deep=$(printf %200s | tr ' ' d); for i in $(seq 19); do mkdir $deep; cd $deep; done; $EDITOR z)
@@ -11931,7 +11931,7 @@ class Editing(ConfigurationTest):
         script = """
             echo old > file; printf ':%%s/old/changed/\\n:wq\\n' > commands
             vi file < commands > /dev/null 2>&1; cat file
-            HOTDESK_EDITOR_LOG=debug vi file < commands 2>&1 > /dev/null | grep -a debug
+            HOTDESK_STDERR_LOG=debug vi file < commands 2>&1 > /dev/null | grep -a hotdesk_editor
             $EDITOR file < /dev/null; cat file
         """
         terminal = self.run_script(script)
@@ -11990,7 +11990,7 @@ class Editing(ConfigurationTest):
     def test_a_terminal_without_dialogs(self):
         script = """
             mkdir /tmp/bin; ln -s /bin/echo /tmp/bin/vi; PATH=/tmp/bin:$PATH $EDITOR a; echo status $?
-            HOTDESK_EDITOR_LOG=debug PATH=/tmp/bin:$PATH $EDITOR a
+            HOTDESK_STDERR_LOG=debug PATH=/tmp/bin:$PATH $EDITOR a
         """
         terminal = self.enterContext(
             Terminal(
@@ -12000,6 +12000,7 @@ class Editing(ConfigurationTest):
                 HOTDESK_STATE_DIR=self.state,
                 VISUAL=shlex.quote(str(self.editor)),
                 TERM="dumb",
+                columns=200,
             )
         )
         terminal.expect("a\nstatus 0")
@@ -13471,6 +13472,40 @@ class Log(SessionTest):
         self.assertIn("named 'other'", self.refused("--vm", "other"))
         [_, row] = self.log("list", "--all")
         self.assertEqual(re.split("  +", row)[1], "ended")
+
+    def test_programs_of_hotdesk_in_the_vm(self):
+        session = self.begin()
+        # The second one is not usable, but the program is more important.
+        script = """
+            mkdir /tmp/bin; ln -s /bin/echo /tmp/bin/vi; PATH=/tmp/bin:$PATH
+            # Only set in a terminal
+            EDITOR=/usr/lib/hotdesk/hotdesk-editor
+            $EDITOR -R 2>&1; HOTDESK_STDERR_LOG=debgu $EDITOR -R 2>&1
+            wl-paste 2>&1 || HOTDESK_STDERR_LOG=debug wl-paste 2>&1 || true
+            # On GitHub, the shell was once not allowed to start wl-paste. If that comes back, this tells more.
+            { id; echo "$PATH"; ls -ld /usr/local/bin /usr/lib/hotdesk; ls -l /usr/local/bin/wl-paste /usr/lib/hotdesk; } >&2
+        """
+        command = ("exec", "sh", "-c", script)
+        result = run(*command, cwd=self.main, env=self.variables())
+        lines = result.stdout.decode().splitlines()
+        details = result.stderr.decode()
+        self.assertEqual(lines[:1], ["-R"])
+        self.assertRegex(lines[1], "^hotdesk: .*HOTDESK_STDERR_LOG.*debgu")
+        self.assertEqual(lines[2:4], ["-R", "Nothing is copied"], details)
+        self.assertEqual(
+            lines[4:],
+            [
+                "hotdesk: info: wl-paste: there is no image to paste",
+                "Nothing is copied",
+            ],
+        )
+        journal = "\n".join(self.log("--journal"))
+        reason = "not in the editor of the host: the argument is an option and no file"
+        self.assertRegex(journal, rf"INFO  hotdesk-editor\[\d+\]: {reason}")
+        self.assertRegex(
+            journal, r"INFO  wl-paste(\[\d+\])?: there is no image to paste"
+        )
+        self.end(session)
 
     def test_new_messages(self):
         session = self.begin()

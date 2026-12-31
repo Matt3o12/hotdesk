@@ -15,6 +15,7 @@ use std::{
 };
 
 use hotdesk_chunks::{Places, Reader, STACK, pass_on};
+use tracing::warn;
 
 pub use crate::ports::serve_ports;
 
@@ -34,7 +35,10 @@ fn serve_with(
     let accept = || Ok(listener.accept()?.0);
     let handle = |program: TcpStream| {
         // The program only learns that the connection is closed.
-        let _ = connect().and_then(|host| pass_on(&program, &host, Reader::of(&host)));
+        match connect() {
+            Ok(host) => drop(pass_on(&program, &host, Reader::of(&host))),
+            Err(error) => warn!("cannot connect to the proxy on the host: {error}"),
+        }
     };
     accept_all(accept, &handle, max_connections);
 }

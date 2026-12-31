@@ -13,6 +13,8 @@ path = "src/main.rs"
 
 [dependencies]
 hotdesk-notice.workspace = true
+hotdesk-vm-log.workspace = true
+tracing.workspace = true
 
 [lints]
 workspace = true

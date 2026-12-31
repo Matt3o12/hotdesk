@@ -16,12 +16,10 @@ use std::{
 
 use hotdesk_editor_request::{Answer, MAX_SIZE, Request, SOCKET, WRITTEN};
 use hotdesk_notice::notice;
+use tracing::{debug, info, warn};
 
 /// The socket appears shortly after the first program.
 const SOCKET_LIMIT: Duration = Duration::from_secs(5);
-
-/// With the value `debug`, the program says what it does.
-const LOG: &str = "HOTDESK_EDITOR_LOG";
 
 /// What this program is called itself
 const NAME: &str = "hotdesk-editor";
@@ -38,6 +36,7 @@ enum Outcome {
 }
 
 fn main() -> ExitCode {
+    hotdesk_vm_log::start(NAME);
     let mut arguments = env::args_os();
     let started = arguments.next().unwrap_or_default();
     let arguments: Vec<OsString> = arguments.collect();
@@ -59,7 +58,7 @@ fn main() -> ExitCode {
     match outcome {
         Outcome::Done => ExitCode::SUCCESS,
         Outcome::UseOwn(reason) => {
-            log(format!("not in the editor of the host: {reason}"));
+            info!("not in the editor of the host: {reason}");
             if arguments.is_empty() && stderr().is_terminal() {
                 notice(hint(&started));
             }
@@ -91,14 +90,9 @@ fn use_own(reason: impl Into<String>) -> Outcome {
 }
 
 fn fail(message: impl Display) -> ExitCode {
+    warn!("{message}");
     notice(message);
     ExitCode::FAILURE
-}
-
-fn log(message: impl Display) {
-    if env::var_os(LOG).is_some_and(|level| level == "debug") {
-        notice(format!("debug: {message}"));
-    }
 }
 
 /// Replaces this program with the one that somebody wanted to start, or with [`DEFAULT`]. Only returns if that fails.
@@ -113,7 +107,7 @@ fn start(started: &OsStr, arguments: &[OsString]) -> Error {
     let Some(editor) = editor else {
         return ErrorKind::NotFound.into();
     };
-    log(format!("starting {}", editor.display()));
+    debug!("starting {}", editor.display());
     Command::new(editor).args(arguments).exec()
 }
 
@@ -142,17 +136,17 @@ fn edit(file: &Path, socket: &Path) -> Outcome {
         Ok(host) => host,
         Err(error) => return use_own(format!("there is no connection to the host: {error}")),
     };
-    log(format!("asking the host to open {}", path.display()));
+    debug!("asking the host to open {}", path.display());
     match ask(&mut host, path, content.as_deref()) {
         Ok(Answer::Unchanged) => {
-            log("the user has changed nothing");
+            debug!("the user has changed nothing");
             Outcome::Done
         }
         Ok(Answer::Changed(content)) => match fs::write(file, content) {
             Ok(()) => {
                 // Otherwise, the user would get to know about a version that nobody needs.
                 let _ = host.write_all(&[WRITTEN]);
-                log("the new version is saved");
+                debug!("the new version is saved");
                 Outcome::Done
             }
             Err(error) => Outcome::Failed(format!(

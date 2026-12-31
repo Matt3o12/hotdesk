@@ -9,6 +9,8 @@ publish.workspace = true
 
 [dependencies]
 hotdesk-chunks.workspace = true
+hotdesk-vm-log.workspace = true
+tracing.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 socket2 = { workspace = true, features = ["all"] }
