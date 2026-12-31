@@ -253,7 +253,12 @@ def run(*arguments, stdin=b"", env=None, cwd=PROJECT):
 def start(*arguments, cache=CACHE, env=None, cwd=PROJECT, **options):
     """Starts hotdesk without a terminal and returns immediately."""
     env = env or environment(cache)
-    return popen([*HOTDESK, *accepting(env), *arguments], env, cwd, **options)
+    return popen(command_line(env, *arguments), env, cwd, **options)
+
+
+def command_line(env, *arguments):
+    """What starts hotdesk, with and without a terminal."""
+    return [*HOTDESK, *accepting(env), *arguments]
 
 
 def accepting(env):
@@ -519,8 +524,8 @@ class Terminal:
                 fcntl.ioctl(
                     0, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0)
                 )
-                command = ["/bin/sh", "-c", self.SHELL, "sh", *HOTDESK]
-                command += [*accepting(env), *arguments]
+                command = ["/bin/sh", "-c", self.SHELL, "sh"]
+                command += command_line(env, *arguments)
                 os.chdir(cwd)
                 os.execve("/bin/sh", command, env)
             finally:
@@ -5926,6 +5931,15 @@ class CacheTest(ProjectTest):
         lines = [line for line in text.splitlines() if "storage cleanup" in line]
         return result.returncode, lines
 
+    @staticmethod
+    def zstd(script):
+        """Replaces a program that the VM needs to save what Nix has built."""
+        program = shlex.quote(f"#!/bin/sh\n{script}\n")
+        path = "/usr/local/bin/zstd"
+        return (
+            f"printf %s {program} | sudo tee {path} > /dev/null; sudo chmod +x {path}\n"
+        )
+
     def space(self):
         """The space on the host that the caches of the project use."""
         return in_bytes(self.row()["CACHES"])
@@ -6514,7 +6528,7 @@ class NixBuilds(CacheTest):
             *(
                 "shell",
                 "-ec",
-                f"{ForcedExit.zstd('echo no space >&2; exit 1')}{self.BUILD}\nbuild other",
+                f"{self.zstd('echo no space >&2; exit 1')}{self.BUILD}\nbuild other",
             ),
             cwd=self.main,
             env=self.variables(),
@@ -6599,15 +6613,6 @@ class ForcedExit(CacheTest):
         self.assertIn("are not saved: a further signal", self.force(process))
         output = self.use(f"{images}; cat rust/target/file")
         self.assertEqual(output, "small\nold\n")
-
-    @staticmethod
-    def zstd(script):
-        """Replaces a program that the VM needs to save what Nix has built."""
-        program = shlex.quote(f"#!/bin/sh\n{script}\n")
-        path = "/usr/local/bin/zstd"
-        return (
-            f"printf %s {program} | sudo tee {path} > /dev/null; sudo chmod +x {path}\n"
-        )
 
     def test_while_nix_builds_are_saved(self):
         (self.main / "default.nix").write_text(NixBuilds.FILE)
