@@ -274,12 +274,8 @@ fn from_file(mut content: Vec<u8>) -> Result<OsString> {
         }
     }
     let value = OsString::from_vec(content);
-    ensure!(is_possible(&value), "its file contains a zero");
+    ensure!(!value.as_bytes().contains(&0), "its file contains a zero");
     Ok(value)
-}
-
-fn is_possible(value: &OsStr) -> bool {
-    !value.as_bytes().contains(&0)
 }
 
 /// Those of the host's variables that an agent gets without being asked for. `fits` decides about the name and the value,
