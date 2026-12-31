@@ -73,6 +73,38 @@ class Dialogs(PastingTest):
         terminal.send("\r")
         terminal.expect("\nsecret content$")
 
+    def test_the_program_cannot_hide_a_dialog(self):
+        """Whatever it has done to the terminal, the dialog looks as usual."""
+        for name, before in (
+            ("status line", r"\033[1$}"),
+            ("an unfinished title", r"\033]0;title"),
+            ("an unfinished sequence", r"\033[1;2"),
+            ("other letters", r"\033(0"),
+            ("invisible text", r"\033[8m"),
+            ("scrolling", r"\033[3;5r\033[?6h"),
+            ("inserting", r"\033[4h\033[?7l\033[?5h"),
+        ):
+            with self.subTest(name=name):
+                script = f"echo READY; printf '{before}'; sleep 100"
+                terminal = self.terminal("shell", "-c", script)
+                terminal.expect("READY")
+                terminal.go_on(0.5)
+                terminal.send(self.CTRL_V)
+                terminal.expect(self.KEYS)
+                lines = [line for line in terminal.text().split("\n") if line.strip()]
+                self.assertRegex(lines[0], "^ *╭─ hotdesk ─+╮$")
+                self.assertRegex(lines[-1], "^ *╰─+╯$")
+                self.assertEqual({len(line) for line in lines}, {len(lines[0])})
+                box = [line.strip("│ ") for line in lines[1:-1]]
+                self.assertEqual(
+                    [line for line in box if line],
+                    [
+                        *(self.QUESTION, str(self.secret), "14B"),
+                        *("The agent will be able to read it.", self.KEYS),
+                    ],
+                )
+                terminal.send("n")
+
     def test_every_other_key_cancels(self):
         script = "stty raw -echo; echo READY; head -c 4 | od -An -tx1; ls /tmp/pasted; sleep 100"
         terminal = self.terminal("shell", "-c", script)

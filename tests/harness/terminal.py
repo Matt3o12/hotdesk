@@ -33,7 +33,7 @@ class Answers:
     ALTERNATE = (47, 1047, 1049)
     ESCAPE = re.compile(
         rb"\x1b\[\?(?P<modes>[\d;]+)(?P<state>[hl])|\x1b\[(?P<asked>\??\d+)\$p"
-        rb"|\x1b\[0?(?P<name>c)|\x1b (?P<unknown>F)"
+        rb"|\x1b\[0?(?P<name>c)|\x1b (?P<unknown>F)|\x1b\[(?P<display>[01])\$}"
     )
     # What may become one of them
     PART = re.compile(rb"\x1b(?: |\[[\d;?$]*)?\Z")
@@ -45,6 +45,8 @@ class Answers:
         self.is_behind = is_behind
         self.modes = {7, 25}
         self.main = None
+        # Text goes to a status line that this terminal does not show, like in Ghostty.
+        self.is_hidden = False
         self.rest = b""
 
     def feed(self, data):
@@ -56,7 +58,7 @@ class Answers:
         answer = b""
         end = 0
         for found in self.ESCAPE.finditer(data):
-            self.stream.feed(data[end : found.start()])
+            self.show(data[end : found.start()])
             end = found.end()
             if found["modes"]:
                 for mode in map(int, found["modes"].split(b";")):
@@ -67,8 +69,14 @@ class Answers:
                 answer += f"\x1b[{asked};{state}$y".encode()
             elif found["name"]:
                 answer += b"\x1b[?62;22c"
-        self.stream.feed(data[end:])
+            elif found["display"]:
+                self.is_hidden = found["display"] == b"1"
+        self.show(data[end:])
         return b"" if self.is_behind and b"\x1b[6n" in data else answer
+
+    def show(self, data):
+        if not self.is_hidden:
+            self.stream.feed(data)
 
     def state(self, mode):
         if mode in self.ALTERNATE and self.is_behind:
