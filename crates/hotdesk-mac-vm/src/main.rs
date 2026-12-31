@@ -3,7 +3,8 @@
 //!   hotdesk-mac-vm run ARGUMENT...
 //!   hotdesk-mac-vm check | check-nesting | check-translator
 //!
-//! The VM ends with this process, however that ends, and that is how hotdesk ends it. It is not a security boundary: it can do everything that hotdesk can.
+//! The VM ends with this process, however that ends, and that is how hotdesk ends it. It is not a security boundary: it can
+//! do everything that hotdesk can.
 
 #[cfg(target_os = "macos")]
 mod channels;

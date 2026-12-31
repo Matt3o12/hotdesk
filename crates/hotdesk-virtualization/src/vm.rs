@@ -49,9 +49,9 @@ struct Objects {
 }
 
 impl Vm {
-    /// Returns once the VM runs, however long that takes. `console` receives what its system writes, and `doors` the connections that it opens to
-    /// these ports. The result tells once why the VM has ended by itself: an error is one of the framework, not one of the
-    /// system in the VM.
+    /// Returns once the VM runs, however long that takes. `console` receives what its system writes, and `doors` the
+    /// connections that it opens to these ports. The result tells once why the VM has ended by itself: an error is one of
+    /// the framework, not one of the system in the VM.
     ///
     /// The channels and the port for the clock are up to the caller.
     pub fn start(
