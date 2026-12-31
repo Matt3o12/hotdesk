@@ -295,28 +295,6 @@ pub fn remove_old_worktrees(settings: &Settings, folders: &Folders) {
     }
 }
 
-/// The keys of all caches that several projects can share.
-pub fn shared_keys(cache: &Path) -> Result<Vec<String>> {
-    let saved = caches_in(cache).list()?.into_iter();
-    let saved = saved.filter(|saved| saved.space.is_some());
-    let keys = saved.filter_map(|saved| match saved.owner {
-        Owner::Key(key) => Some(key),
-        _ => None,
-    });
-    Ok(keys.collect())
-}
-
-/// The profiles that have caches of their own.
-pub fn profiles(cache: &Path) -> Result<Vec<String>> {
-    let saved = caches_in(cache).list()?.into_iter();
-    let saved = saved.filter(|saved| saved.space.is_some());
-    let names = saved.filter_map(|saved| match saved.owner {
-        Owner::Profile(name) => Some(name),
-        _ => None,
-    });
-    Ok(names.collect())
-}
-
 /// Whether other projects can use the caches with this key.
 pub fn is_shared(key: &str) -> bool {
     matches!(key.parse(), Ok(Key::Profile | Key::Global | Key::Own(_)))

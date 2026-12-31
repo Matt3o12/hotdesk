@@ -1,20 +1,23 @@
 //! Completes the command line for bash, fish and zsh. The shell runs hotdesk for this each time, because only the
 //! configuration says which profiles there are.
 
-use std::{collections::BTreeSet, env, ffi::OsString};
+use std::{collections::BTreeSet, env, ffi::OsString, path::Path};
 
+use anyhow::Result;
 use clap::{Arg, Command, CommandFactory, ValueHint, builder::PossibleValuesParser};
 use clap_complete::{
     CompleteEnv,
     env::{Bash, Fish, Shells, Zsh},
 };
 use hotdesk_config::Global;
+use hotdesk_states::States;
+use hotdesk_stored::Owner;
 
 use crate::{
-    caches,
-    cli::{BASH, Cli, SHELL, is_command, takes_profile},
+    caches::caches_in,
+    cli::{BASH, Cli, SHELL, is_command, shared_state, takes_profile},
     configuration::read_global,
-    log, settings, states,
+    log, settings,
 };
 
 /// Contains the name of the shell that wants to complete something, or to know how that works.
@@ -37,9 +40,8 @@ pub fn answer() -> clap::error::Result<bool> {
         let logs = [log::names(&settings::log(&state)), sessions.clone()].concat();
         Some(Existing {
             logs: BTreeSet::from_iter(logs).into_iter().collect(),
-            states: states::existing(&settings::states(&state)).unwrap_or_default(),
-            keys: caches::shared_keys(&cache).unwrap_or_default(),
-            profiles: caches::profiles(&cache).unwrap_or_default(),
+            states: with_state(&settings::states(&state)).unwrap_or_default(),
+            caches: with_caches(&cache).unwrap_or_default(),
             sessions,
         })
     };
@@ -60,16 +62,52 @@ pub fn answer() -> clap::error::Result<bool> {
 /// What hotdesk has stored, as far as somebody can name it.
 #[derive(Default)]
 struct Existing {
-    /// Those of caches that several projects share
-    keys: Vec<String>,
-    /// Those with caches of their own
-    profiles: Vec<String>,
+    caches: Owners,
     /// The same for the states of agents
-    states: states::Existing,
+    states: Owners,
     /// The names of those that run
     sessions: Vec<String>,
     /// The names of all with a log
     logs: Vec<String>,
+}
+
+/// Who has something of one kind, apart from projects
+#[derive(Default)]
+struct Owners {
+    keys: Vec<String>,
+    profiles: Vec<String>,
+}
+
+impl FromIterator<Owner> for Owners {
+    fn from_iter<T: IntoIterator<Item = Owner>>(owners: T) -> Self {
+        let mut found = Self::default();
+        for owner in owners {
+            match owner {
+                Owner::Key(key) => found.keys.push(key),
+                Owner::Profile(name) => found.profiles.push(name),
+                _ => {}
+            }
+        }
+        // Several agents can have a state with the same one.
+        found.keys.dedup();
+        found
+    }
+}
+
+fn with_caches(cache: &Path) -> Result<Owners> {
+    let saved = caches_in(cache).list()?.into_iter();
+    let saved = saved.filter(|saved| saved.space.is_some());
+    Ok(saved.map(|saved| saved.owner).collect())
+}
+
+/// `folder` is the one with all states.
+fn with_state(folder: &Path) -> Result<Owners> {
+    let places = States::new(folder.to_owned()).places()?;
+    let owners = places.into_iter().map(|place| place.owner);
+    // Only a folder that hotdesk has not written can have another key, and the command refuses that.
+    let is_possible =
+        |owner: &Owner| !matches!(owner, Owner::Key(key) if shared_state(key).is_err());
+    Ok(owners.filter(is_possible).collect())
 }
 
 /// The command line with everything that is possible for this user.
@@ -107,8 +145,8 @@ fn command(global: &Global, existing: &Existing, words: &[OsString]) -> Command 
         .mut_subcommand("storage", |storage| {
             storage.mut_subcommand("delete", |delete| {
                 delete
-                    .mut_args(one_of("key", &existing.keys))
-                    .mut_args(one_of("profile", &existing.profiles))
+                    .mut_args(one_of("key", &existing.caches.keys))
+                    .mut_args(one_of("profile", &existing.caches.profiles))
             })
         })
         .mut_subcommand("state", |state| {
@@ -154,7 +192,7 @@ fn with_arguments(name: String) -> Command {
 mod tests {
     use super::*;
     use clap_complete::engine::complete;
-    use std::{fs, path::Path};
+    use std::fs;
 
     /// What is possible for the last word.
     fn completed(words: &[&str]) -> Vec<String> {
@@ -177,9 +215,11 @@ mod tests {
             .collect();
         let names = |names: [&str; 2]| names.map(ToOwned::to_owned).into();
         let existing = Existing {
-            keys: names([":global", "team"]),
-            profiles: names(["shell", "work"]),
-            states: states::Existing {
+            caches: Owners {
+                keys: names([":global", "team"]),
+                profiles: names(["shell", "work"]),
+            },
+            states: Owners {
                 keys: vec![":global".to_owned()],
                 profiles: names(["private", "work"]),
             },
@@ -203,6 +243,27 @@ mod tests {
         for words in [&[] as &[OsString], &["--profile".into()]] {
             command(&Global::default(), &Existing::default(), words).debug_assert();
         }
+    }
+
+    #[test]
+    fn only_states_that_the_command_accepts_are_offered() {
+        let folder = tempfile::tempdir().unwrap();
+        for owner in [
+            Owner::Key(":global".to_owned()),
+            Owner::Key("team".to_owned()),
+            Owner::Profile("work".to_owned()),
+        ] {
+            let name = hotdesk_stored::name(&[b"claude\0", &owner.text()[..]].concat());
+            let state = folder.path().join(name);
+            fs::create_dir_all(state.join("content")).unwrap();
+            fs::write(state.join("agent"), "claude").unwrap();
+            owner.write(&state).unwrap();
+        }
+        let found = with_state(folder.path()).unwrap();
+        assert_eq!(
+            (found.keys, found.profiles),
+            (vec![":global".to_owned()], vec!["work".to_owned()])
+        );
     }
 
     #[test]

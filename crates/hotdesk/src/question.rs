@@ -5,7 +5,7 @@
 use std::io::{BufRead, IsTerminal, Write, stderr, stdin};
 
 use anyhow::{Context, Result, bail};
-use hotdesk_notice::printable;
+use hotdesk_notice::{notice, printable};
 use rustix::termios::{QueueSelector, tcflush};
 
 /// Where the user reads and types.
@@ -30,6 +30,18 @@ pub fn with_terminal<T>(ask: impl FnOnce(&mut Terminal) -> Result<T>) -> Option<
             let _ = tcflush(stdin(), QueueSelector::IFlush);
         },
     }))
+}
+
+/// Asks before something is deleted, and says so if the user does not want that. `hint` ends the message for somebody who
+/// has no terminal.
+pub fn confirm_deletion(question: &str, hint: &str) -> Result<bool> {
+    let is_sure = with_terminal(|terminal| terminal.confirm(question)).with_context(|| {
+        format!("nothing was deleted, because hotdesk asks before that and needs a terminal{hint}")
+    })??;
+    if !is_sure {
+        notice("nothing was deleted");
+    }
+    Ok(is_sure)
 }
 
 impl Terminal<'_> {

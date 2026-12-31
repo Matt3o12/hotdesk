@@ -43,29 +43,29 @@ pub fn is_worktree(owner: &Owner, folder: &Path) -> bool {
     matches!(owner, Owner::Worktree { folder: worktree, .. } if worktree == folder)
 }
 
-/// Which owners something is about
-type Matches<'a> = &'a dyn Fn(&Owner) -> bool;
-
-/// Takes what belongs to the project that contains this folder, with its worktrees. `contains` is whether there is any
-/// such owner, and `take` returns what it has found.
-pub fn of_folder<T>(
+/// What of `all` belongs to the project that contains this folder, with its worktrees. `owner` says whose each of it is.
+pub fn of_folder<T: Clone>(
+    all: &[T],
+    owner: fn(&T) -> &Owner,
     folder: &Path,
     home: &Path,
-    contains: &dyn Fn(Matches) -> Result<bool>,
-    take: &dyn Fn(Matches) -> Result<Vec<T>>,
 ) -> Result<Vec<T>> {
+    let take = |matches: &dyn Fn(&Owner) -> bool| -> Vec<T> {
+        let found = all.iter().filter(|one| matches(owner(one)));
+        found.cloned().collect()
+    };
     let of_project = |project: &Path| take(&|owner| owner.project() == Some(project));
-    let is_worktree = |owner: &Owner| is_worktree(owner, folder);
+    let of_worktree = take(&|owner| is_worktree(owner, folder));
     // As the list shows it, also if the project does not exist any more
-    let mut found = of_project(folder)?;
+    let mut found = of_project(folder);
     // What is left of a removed worktree can be inside another project, which has nothing to do with this.
-    let is_leftover = !is_root(folder, home) && contains(&is_worktree)?;
+    let is_leftover = !is_root(folder, home) && !of_worktree.is_empty();
     if found.is_empty() && folder.exists() && !is_leftover {
-        found = of_project(&identity(folder, home)?)?;
+        found = of_project(&identity(folder, home)?);
     }
     if found.is_empty() {
         // Nothing leads from there to the project.
-        found = take(&is_worktree)?;
+        found = of_worktree;
     }
     Ok(found)
 }
@@ -158,4 +158,60 @@ fn is_known(owner: &Owner, folder: &Path, lists: &mut Lists) -> Option<bool> {
         .entry(project.to_owned())
         .or_insert_with(|| read().ok());
     list.as_ref().map(|known| known.contains(folder))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn a_folder_stands_for_its_project_or_for_what_is_left_of_a_worktree() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path().canonicalize().unwrap();
+        let path = |name: &str| home.join(name);
+        fs::create_dir_all(path("other/.git")).unwrap();
+        fs::write(path("other/.git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        fs::create_dir_all(path("other/.git/objects")).unwrap();
+        fs::create_dir_all(path("other/.git/refs")).unwrap();
+        fs::create_dir_all(path("other/left")).unwrap();
+        fs::create_dir_all(path("other/src")).unwrap();
+        let worktree = |folder: &str| Owner::Worktree {
+            project: path("gone"),
+            folder: path(folder),
+            is_copied: false,
+        };
+        let gone = Owner::Project(path("gone"));
+        let other = Owner::Project(path("other"));
+        let (removed, left) = (worktree("removed"), worktree("other/left"));
+        let key = Owner::Key(":global".to_owned());
+        let all = [&key, &gone, &removed, &left, &other].map(Clone::clone);
+        for (folder, expected) in [
+            ("gone", vec![&gone, &removed, &left]),
+            ("removed", vec![&removed]),
+            // Whoever names it does not mean the project around it.
+            ("other/left", vec![&left]),
+            ("other", vec![&other]),
+            ("other/src", vec![&other]),
+            ("missing", vec![]),
+        ] {
+            let found = of_folder(&all, |owner| owner, &path(folder), &home).unwrap();
+            assert_eq!(found.iter().collect::<Vec<_>>(), expected, "{folder}");
+        }
+    }
+
+    #[test]
+    fn if_in_doubt_git_still_knows_a_missing_worktree() {
+        let known = KnownWorktrees(vec![KnownWorktrees::name(Path::new(
+            "/missing/Gr\u{f6}\u{df}e",
+        ))]);
+        for (folder, is_known) in [
+            ("/missing/Gr\u{f6}\u{df}e", true),
+            ("/missing/gro\u{308}\u{df}E", true),
+            ("/missing/Grosse", false),
+            ("/missing", false),
+        ] {
+            assert_eq!(known.contains(Path::new(folder)), is_known, "{folder}");
+        }
+    }
 }

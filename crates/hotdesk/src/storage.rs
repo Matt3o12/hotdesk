@@ -8,7 +8,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use hotdesk_dev_shell::Choice;
 use hotdesk_folders::real;
 use hotdesk_notice::{notice, printable, short, size};
@@ -19,12 +19,12 @@ use crate::{
     agent,
     caches::caches_in,
     cli::{Only, Part, SHELL, StorageAction},
-    list::table,
     owners::{Lists, is_worktree, known, of_folder},
     projects::{Leftovers, folder_or_current, identity},
-    question::with_terminal,
+    question::confirm_deletion,
     settings::Settings,
     state,
+    table::table,
 };
 
 /// How long something stays without being used if the user does not say it
@@ -226,19 +226,6 @@ fn is_only(only: Option<Only>, kind: Kind) -> bool {
     })
 }
 
-/// What belongs to the project with this folder, see [`of_folder`]
-fn of_project(items: &[Item], folder: &Path, home: &Path) -> Result<Vec<Item>> {
-    of_folder(
-        folder,
-        home,
-        &|matches| Ok(items.iter().any(|item| matches(&item.owner))),
-        &|matches| {
-            let items = items.iter().filter(|item| matches(&item.owner));
-            Ok(items.cloned().collect())
-        },
-    )
-}
-
 /// The address of a flake that the user has written instead of a folder, with the same rules as for a dev shell
 fn address(project: Option<&Path>) -> Result<Option<Owner>> {
     let choice = project.and_then(Path::to_str).map(str::parse);
@@ -263,7 +250,7 @@ fn delete(part: &Part, owner: Option<&Owner>, settings: &Settings) -> Result<()>
         Group::of(owner).name(&home)
     } else {
         let folder = folder_or_current(part.project.as_deref())?;
-        items = of_project(&items, &folder, &settings.home)?;
+        items = of_folder(&items, |item| &item.owner, &folder, &settings.home)?;
         match items.first() {
             Some(first) if !items.iter().all(|item| is_worktree(&item.owner, &folder)) => {
                 Group::of(&first.owner).name(&home)
@@ -408,7 +395,7 @@ fn cleanup(part: &Part, limit: Duration, is_forced: bool, settings: &Settings) -
         missing = Some(Group::of(address).name(&home));
     } else if let Some(folder) = &part.project {
         let folder = folder_or_current(Some(folder))?;
-        items = of_project(&items, &folder, &settings.home)?;
+        items = of_folder(&items, |item| &item.owner, &folder, &settings.home)?;
         project = Some(if folder.exists() {
             identity(&folder, &settings.home)?
         } else {
@@ -467,12 +454,8 @@ fn cleanup(part: &Part, limit: Duration, is_forced: bool, settings: &Settings) -
     }
     if !is_forced {
         let question = format!("Delete this{freeing}?");
-        let is_sure = with_terminal(|terminal| terminal.confirm(&question)).context(
-            "nothing was deleted, because hotdesk asks before that and needs a terminal. --force deletes this without a \
-             question",
-        )??;
-        if !is_sure {
-            notice("nothing was deleted");
+        let hint = ". --force deletes this without a question";
+        if !confirm_deletion(&question, hint)? {
             return Ok(());
         }
     }

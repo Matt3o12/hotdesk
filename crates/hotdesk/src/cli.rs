@@ -411,7 +411,7 @@ fn shared_key(text: &str) -> Result<String, String> {
 }
 
 /// The same for the state of an agent
-fn shared_state(text: &str) -> Result<String, String> {
+pub fn shared_state(text: &str) -> Result<String, String> {
     match text.parse() {
         Ok(key @ Key::Global) => Ok(key.to_string()),
         Ok(Key::Repo | Key::Worktree) => Err(

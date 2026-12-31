@@ -27,6 +27,7 @@ mod state;
 mod states;
 mod storage;
 mod system;
+mod table;
 mod trust;
 mod update;
 mod version;

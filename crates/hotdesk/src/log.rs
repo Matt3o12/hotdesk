@@ -23,10 +23,10 @@ use signal_hook::consts::SIGINT;
 
 use crate::{
     cli::{LogAction, LogView},
-    list::table,
     projects,
     sessions::{find, with_name},
     settings::{self, Settings},
+    table::table,
 };
 
 /// How often to look for new messages

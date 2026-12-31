@@ -1,12 +1,8 @@
 //! The commands to look after the states of agents that only VMs use.
 
-use std::{
-    io::{Write, stdout},
-    path::Path,
-};
+use std::io::{Write, stdout};
 
-use anyhow::{Context, Result, ensure};
-use hotdesk_config::Key;
+use anyhow::{Result, ensure};
 use hotdesk_notice::{notice, printable, size};
 use hotdesk_states::{Found, States};
 use hotdesk_stored::Owner;
@@ -15,7 +11,7 @@ use crate::{
     cli::StateAction,
     owners::{Lists, describe, of_folder},
     projects::folder_or_current,
-    question,
+    question::confirm_deletion,
     settings::Settings,
     state,
 };
@@ -42,24 +38,19 @@ pub fn command(action: Option<&StateAction>, settings: &Settings) -> Result<()> 
             return print(&all);
         }
         Some(StateAction::Delete { key: Some(key), .. }) => (
-            of(&all, &|owner| *owner == Owner::Key(key.clone())),
+            of(&all, &Owner::Key(key.clone())),
             format!("with the key '{key}'"),
         ),
         Some(StateAction::Delete {
             profile: Some(name),
             ..
         }) => (
-            of(&all, &|owner| *owner == Owner::Profile(name.clone())),
+            of(&all, &Owner::Profile(name.clone())),
             format!("of the profile '{name}'"),
         ),
         Some(StateAction::Delete { project, .. }) => {
             let folder = folder_or_current(project.as_deref())?;
-            let found = of_folder(
-                &folder,
-                &settings.home,
-                &|matches| Ok(all.iter().any(|found| matches(&found.place.owner))),
-                &|matches| Ok(of(&all, matches)),
-            )?;
+            let found = of_folder(&all, |found| &found.place.owner, &folder, &settings.home)?;
             (found, format!("for {}", folder.display()))
         }
     };
@@ -77,8 +68,8 @@ pub fn command(action: Option<&StateAction>, settings: &Settings) -> Result<()> 
     delete(&states, &found, settings)
 }
 
-fn of(all: &[Found], matches: &dyn Fn(&Owner) -> bool) -> Vec<Found> {
-    let found = all.iter().filter(|found| matches(&found.place.owner));
+fn of(all: &[Found], owner: &Owner) -> Vec<Found> {
+    let found = all.iter().filter(|found| found.place.owner == *owner);
     found.cloned().collect()
 }
 
@@ -92,10 +83,7 @@ fn delete(states: &States, found: &[Found], settings: &Settings) -> Result<()> {
     );
     let question =
         "Delete this for ever, with all conversations and the login? Nothing can restore it";
-    let is_sure = question::with_terminal(|terminal| terminal.confirm(question))
-        .context("nothing was deleted, because hotdesk asks before that and needs a terminal")??;
-    if !is_sure {
-        notice("nothing was deleted");
+    if !confirm_deletion(question, "")? {
         return Ok(());
     }
     let places: Vec<_> = found.iter().map(|found| found.place.clone()).collect();
@@ -129,25 +117,4 @@ fn print(all: &[Found]) -> Result<()> {
         )?;
     }
     Ok(())
-}
-
-/// What somebody can name to delete a state
-#[derive(Default)]
-pub struct Existing {
-    pub keys: Vec<String>,
-    pub profiles: Vec<String>,
-}
-
-/// `folder` is the one with all states.
-pub fn existing(folder: &Path) -> Result<Existing> {
-    let mut existing = Existing::default();
-    for place in States::new(folder.to_owned()).places()? {
-        match place.owner {
-            Owner::Key(key) if key == Key::Global.to_string() => existing.keys.push(key),
-            Owner::Profile(name) => existing.profiles.push(name),
-            _ => {}
-        }
-    }
-    existing.keys.dedup();
-    Ok(existing)
 }
