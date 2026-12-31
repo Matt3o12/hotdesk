@@ -25,12 +25,13 @@ use std::{
     io::{ErrorKind, Write},
     os::unix::{ffi::OsStrExt, fs::MetadataExt},
     path::{Path, PathBuf},
-    time::{Duration, SystemTime},
+    thread::sleep,
+    time::{Duration, Instant, SystemTime},
 };
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use hotdesk_stored::{
-    InUse, Owner, create_folder, is_used, lock, read, remove_file, try_lock, wait_for_lock, write,
+    InUse, Owner, create_folder, is_used, read, remove_file, try_lock, wait_for_lock, write,
 };
 use tracing::debug;
 
@@ -92,9 +93,20 @@ impl Prepared {
     pub fn open(store: &Store, owner: &Owner) -> Result<Self> {
         let folder = store.folder_of(owner);
         let is_known = || anyhow::Ok(Owner::read(&folder)?.as_ref() == Some(owner));
-        if !is_known()? {
+        let path = folder.join(LOCK);
+        let start = Instant::now();
+        while !is_known()? {
             create_folder(&folder)?;
-            let _lock = lock(&folder.join(LOCK), CLAIMING)?;
+            let Some(_lock) = try_lock(&path)? else {
+                // Whoever holds it can write the owner at any moment, and then keep it for minutes to prepare something.
+                ensure!(
+                    start.elapsed() < CLAIMING,
+                    "another hotdesk does not release {}",
+                    path.display()
+                );
+                sleep(Duration::from_millis(20));
+                continue;
+            };
             // Another hotdesk may have done this.
             if !is_known()? {
                 for entry in store.entries(&folder)? {
@@ -107,6 +119,7 @@ impl Prepared {
                 }
                 owner.write(&folder)?;
             }
+            break;
         }
         Ok(Self {
             store: store.clone(),
@@ -475,7 +488,7 @@ mod tests {
     use std::{
         os::unix::fs::symlink,
         sync::atomic::{AtomicUsize, Ordering},
-        thread::{self, sleep},
+        thread,
     };
     use tempfile::TempDir;
 
@@ -550,6 +563,23 @@ mod tests {
         entry.delete().unwrap();
         assert_eq!(infos(&project), NONE);
         assert_eq!(entry.disk(), None);
+    }
+
+    #[test]
+    fn a_folder_can_be_opened_while_the_first_one_already_prepares_something() {
+        let all = tempfile::tempdir().unwrap();
+        let owner = Owner::Project("/a".into());
+        let folder = store(&all).folder_of(&owner);
+        create_folder(&folder).unwrap();
+        // The other one has not written yet whom the folder belongs to, and does not release the lock afterwards.
+        let _lock = try_lock(&folder.join(LOCK)).unwrap().unwrap();
+        thread::scope(|scope| {
+            let opened = scope.spawn(|| Prepared::open(&store(&all), &owner));
+            sleep(Duration::from_millis(100));
+            assert!(!opened.is_finished());
+            owner.write(&folder).unwrap();
+            opened.join().unwrap().unwrap();
+        });
     }
 
     #[test]
