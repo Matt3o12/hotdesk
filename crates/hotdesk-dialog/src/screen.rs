@@ -4,7 +4,7 @@
 
 use std::{collections::HashMap, fmt::Write};
 
-use hotdesk_terminal::{INPUT_MODES, SIZE_REPORTS};
+use hotdesk_terminal::{GROUND, INPUT_MODES, SIZE_REPORTS};
 
 use crate::text::{FRAME, Layout, Style};
 
@@ -52,12 +52,10 @@ const WHEEL: u16 = 1007;
 /// Without a question mark
 const INSERT: u16 = 4;
 
-/// Ends whatever the program was in the middle of. CAN drops a sequence. Some terminals do not know it inside of a
-/// string, such as a title, so this also ends one. If the program has told the terminal to wait before it draws
-/// something, that ends too. The rest is about old modes in which the terminal would not understand the queries, or
-/// answer in another form: VT52, 8-bit answers, and no UTF-8. At last, text goes to the screen again, and not to the
-/// status line, where some terminals show nothing at all.
-pub const GROUND: &str = "\x18\x1b\\\x1b<\x1b F\x1b%G\x1b[?2026l\x1b[0$}";
+/// Afterwards, the terminal understands the queries, and answers in the usual form. It can still be in a mode without UTF-8.
+pub fn ground() -> String {
+    format!("{GROUND}\x1b%G")
+}
 
 /// No other character set than the usual one, and text replaces what was there.
 const PLAIN_TEXT: &str = "\x1b[4l\x0f\x1b(B";

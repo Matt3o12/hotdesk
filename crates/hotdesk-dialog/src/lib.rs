@@ -35,7 +35,7 @@ use crate::{
     answer::{Judge, Step},
     input::Input,
     pause::Paused,
-    screen::{GROUND, State, draw, show},
+    screen::{State, draw, ground, show},
     terminal::{Asked, Terminal, Wait},
     text::Layout,
 };
@@ -183,7 +183,7 @@ fn use_screen(
     rest: &mut Vec<u8>,
     to_redraw: &mut Option<State>,
 ) -> Result<Reply> {
-    terminal.print(GROUND)?;
+    terminal.print(&ground())?;
     let state = match terminal.state(rest)? {
         Asked::Known(state) => state,
         Asked::Unknown => return Ok(Reply::Impossible),
@@ -213,7 +213,7 @@ fn use_screen(
         terminal.print(&state.lend())?;
         (work.run)();
         // It can have ended in the middle of something, and on the other screen.
-        terminal.print(GROUND)?;
+        terminal.print(&ground())?;
         let now = terminal.state(rest);
         let is_same = matches!(now, Ok(Asked::Known(state)) if state.is_alternate);
         terminal.print(&state.take_back(is_same))?;

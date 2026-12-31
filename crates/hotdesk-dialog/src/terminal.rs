@@ -8,6 +8,7 @@ use std::{
 };
 
 use anyhow::{Result, bail};
+use hotdesk_terminal::is_apple_terminal;
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     fs::{Mode, OFlags, open},
@@ -44,10 +45,7 @@ pub fn output() -> Result<OwnedFd> {
 /// Terminals that would show the questions as text, or that cannot show a dialog at all. This does not ask them.
 pub fn cannot_work() -> bool {
     let is = |name, value: &str| var_os(name).is_some_and(|found| found == value);
-    var_os("TERM").is_none()
-        || is("TERM", "dumb")
-        || is("TERM", "")
-        || is("TERM_PROGRAM", "Apple_Terminal")
+    var_os("TERM").is_none() || is("TERM", "dumb") || is("TERM", "") || is_apple_terminal()
 }
 
 /// Whether the terminal may understand the sequences of kitty for images. All others ignore them, except these two.

@@ -12,6 +12,7 @@ from harness.cases import LOGIN, TRUST_QUESTION, Test
 from harness.hotdesk import run
 from harness.places import ROOT
 from harness.terminal import Terminal
+from pyte import modes as mode
 
 
 class Pipes(Test):
@@ -169,6 +170,26 @@ class InTerminal(Test):
                 (b"\x1b[?2048h", b"\x1b[?2048l"),
             ):
                 self.assertGreater(terminal.raw.rfind(off), terminal.raw.rfind(on))
+
+    def test_a_killed_session_leaves_a_usable_screen(self):
+        """Later text is visible, wraps, and scrolls in the whole window. What was there stays."""
+        modes = r"\033[4h\033(0\033[?7l\033[2;5r\033[8;1H\033]1337;MultipartFile=\007\033[1$}"
+        script = f"clear; echo BEFORE; printf '{modes}'; sleep 100"
+        with Terminal("shell", "-c", script, answers=True) as terminal:
+            terminal.expect("BEFORE")
+            terminal.wait_for(lambda: len(terminal.screen.hidden) == 2, "still visible")
+            os.kill(terminal.hotdesk_pid(), signal.SIGTERM)
+            terminal.expect_end(128 + signal.SIGTERM)
+            screen = terminal.screen
+            self.assertIn(mode.DECAWM, screen.mode)
+            self.assertNotIn(mode.IRM, screen.mode)
+            self.assertIsNone(screen.margins)
+            lines = terminal.text().split("\n")
+            self.assertEqual(lines[0], "BEFORE")
+            # The cursor was in the line before that. The shell first names the signal.
+            # pyte shows the last letter of a sequence for keyboards.
+            self.assertEqual("".join(lines[1:8]).strip("u"), "")
+            self.assertTrue(lines[8])
 
     def test_claude_shows_its_screen(self):
         # Without a login, Claude ends when it does not reach its servers.
