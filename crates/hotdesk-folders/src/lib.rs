@@ -1,44 +1,23 @@
 //! Decides which folders of the host a session sees.
 
+mod limits;
+mod links;
+
 use std::{
-    ffi::OsString,
     fmt, fs,
-    os::unix::{ffi::OsStrExt, fs::MetadataExt},
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
 };
 
 use anyhow::{Context, Error, Result, anyhow, bail, ensure};
-use hotdesk_files::open_plain;
 use hotdesk_notice::printable;
 use hotdesk_repository::{Alias, Git, Lost, Repository, project};
-use hotdesk_rules::{Access, HOME, Link, Mount, Rule};
+use hotdesk_rules::{Access, Link, Mount, Rule};
 
-/// Folders that belong to the system in the VM, or to that of the host. On macOS, `/System` also
-/// contains a second path to every file.
-const SYSTEM: &[&str] = &[
-    "/Applications",
-    "/Library",
-    "/System",
-    "/bin",
-    "/boot",
-    "/dev",
-    "/etc",
-    "/lib",
-    "/nix",
-    "/private/etc",
-    "/private/var",
-    "/proc",
-    "/root",
-    "/run",
-    "/sbin",
-    "/sys",
-    "/tmp",
-    "/usr",
-    "/var",
-];
-
-/// Exceptions, where macOS keeps temporary files.
-const TEMPORARY: &[&str] = &["/private/var/folders", "/private/var/tmp"];
+pub use crate::{limits::check_anywhere, links::real};
+use crate::{
+    limits::{Limits, SYSTEM},
+    links::{follow_in, links, number, usual_name},
+};
 
 /// Where Nix keeps what it has built. Every user of the host can read it, and nothing in it changes.
 const STORE: &str = "/nix/store";
@@ -150,67 +129,6 @@ fn writable(rules: &[Rule]) -> Vec<&Path> {
     sources.collect()
 }
 
-/// Resolves the links. Fails if one of them is in a folder that a VM can write to, or if this cannot be found
-/// out. A host that ignores upper and lower case can call the result something else, see [`usual_name`].
-fn follow_in(path: &Path, writable: &[&Path]) -> Result<PathBuf> {
-    let (links, end) = links(path)?;
-    for place in links.iter().chain([&real(&end)]) {
-        ensure!(
-            !is_second_path(place),
-            "{} cannot be compared with the folders that an agent can change. Use the usual path instead",
-            path.display()
-        );
-    }
-    let is_writable = |link: &Path| writable.iter().any(|folder| link.starts_with(folder));
-    if let Some(link) = links.into_iter().find(|link| is_writable(link)) {
-        bail!(
-            "{} leads through the link {}, which an agent can change, because the VM can write to \
-             that folder. Use the real path instead",
-            path.display(),
-            link.display()
-        );
-    }
-    Ok(end)
-}
-
-/// The path that the host itself uses for a path without links. On a host that ignores upper and lower case, only this
-/// one can be compared with others. Neither has to exist. A VM can put a link there at any moment, and resolving that
-/// one would let it choose the folder. So this fails unless both are the same without that.
-fn usual_name(path: PathBuf) -> Result<PathBuf> {
-    for parent in path.ancestors() {
-        // Whatever the reason is, it stays a path without links.
-        let Ok(usual) = fs::canonicalize(parent) else {
-            continue;
-        };
-        if usual == parent {
-            break;
-        }
-        let is_same = match (number(parent), number(&usual)) {
-            (Ok(number), Ok(other)) => number == other,
-            _ => false,
-        };
-        ensure!(is_same, "{} is changing at the moment", path.display());
-        let rest = path.strip_prefix(parent)?;
-        return Ok(usual.components().chain(rest.components()).collect());
-    }
-    Ok(path)
-}
-
-/// Stands for a file or folder on this host. Fails if any part of the path is a link.
-fn number(path: &Path) -> Result<(u64, u64)> {
-    let metadata = open_plain(path)?.metadata()?;
-    Ok((metadata.dev(), metadata.ino()))
-}
-
-/// Whether this is a place where macOS shows every file a second time. Links to it stay as they are when they
-/// are resolved, so the same file has two real paths.
-fn is_second_path(path: &Path) -> bool {
-    let is_hidden = |name: &std::ffi::OsStr| name.as_bytes().starts_with(b".");
-    // `~` can stand for the home folder.
-    path.is_absolute()
-        && (path.starts_with("/System/Volumes") || path.iter().nth(1).is_some_and(is_hidden))
-}
-
 /// Finds everything that has to be mounted so that the project and the added folders work.
 pub fn find(request: &Request, git: &Git) -> Result<Folders> {
     find_outside(SYSTEM, request, git)
@@ -246,22 +164,6 @@ pub fn check_git(current: &Path, home: &Path, git: &Git) -> Result<()> {
         Some(repository) => check_lost(&repository, &current, git),
         None => Ok(()),
     }
-}
-
-/// Fails if no VM on any computer may see this folder. Looks at nothing, so this is only certain for some folders.
-/// `home` stands for the home folder.
-pub fn check_anywhere(folder: &Path, home: &Path) -> Result<()> {
-    // Could be a link to a folder that is possible. On macOS, /tmp itself is one.
-    let may_be_link = |system: &&str| folder != Path::new(system) && folder.starts_with(system);
-    if folder == Path::new("/tmp") || SYSTEM.iter().any(may_be_link) {
-        return Ok(());
-    }
-    let limits = Limits {
-        system: SYSTEM,
-        home: home.to_owned(),
-        own: Vec::new(),
-    };
-    limits.check(folder)
 }
 
 fn find_outside(system: &'static [&str], request: &Request, git: &Git) -> Result<Folders> {
@@ -660,119 +562,6 @@ fn needs_git_dir(
     Ok(true)
 }
 
-/// What no VM may see.
-#[derive(Debug, Clone)]
-struct Limits {
-    system: &'static [&'static str],
-    home: PathBuf,
-    own: Vec<PathBuf>,
-}
-
-impl Limits {
-    fn new(system: &'static [&'static str], home: &Path, own: &[&Path]) -> Self {
-        Self {
-            system,
-            home: real(home),
-            own: own.iter().map(|folder| real(folder)).collect(),
-        }
-    }
-
-    /// Fails for hotdesk's own folders, and everything in them or around them.
-    fn check_own(&self, path: &Path) -> Result<()> {
-        for own in &self.own {
-            ensure!(
-                !own.starts_with(path) && !path.starts_with(own),
-                "{} cannot be used in a VM, because hotdesk keeps its own data in {}",
-                path.display(),
-                own.display()
-            );
-        }
-        Ok(())
-    }
-
-    fn check(&self, folder: &Path) -> Result<()> {
-        let name = folder.display();
-        ensure!(
-            !self.home.starts_with(folder),
-            "{name} contains the whole home folder, with passwords and keys. Choose a folder in it"
-        );
-        self.check_own(folder)?;
-        ensure!(
-            !is_second_path(folder),
-            "{name} cannot be used in a VM. Use the usual path of this folder"
-        );
-        // A folder in it does not get in the way, and the user of a Linux host can have the same home folder.
-        // That is so if the host itself is one of hotdesk's VMs.
-        ensure!(
-            !Path::new(HOME).starts_with(folder),
-            "{name} cannot be used in a VM, because {HOME} belongs to the system"
-        );
-        let is_temporary = TEMPORARY
-            .iter()
-            .any(|parent| folder.starts_with(parent) && folder != Path::new(parent));
-        for system in self.system.iter().map(Path::new) {
-            ensure!(
-                is_temporary || (!system.starts_with(folder) && !folder.starts_with(system)),
-                "{name} cannot be used in a VM, because {} belongs to the system",
-                system.display()
-            );
-        }
-        Ok(())
-    }
-}
-
-/// Resolves links in the part of the path that exists.
-pub fn real(path: &Path) -> PathBuf {
-    let mut missing = Vec::<OsString>::new();
-    for parent in path.ancestors() {
-        if let Ok(mut real) = fs::canonicalize(parent) {
-            real.extend(missing.iter().rev());
-            return real;
-        }
-        missing.extend(parent.file_name().map(ToOwned::to_owned));
-    }
-    path.to_owned()
-}
-
-/// Every link on the way to an absolute path, also those that other links lead to, and where the path leads
-/// in the end. Each link is where it really is. Fails for a circle, because that leads nowhere.
-fn links(path: &Path) -> Result<(Vec<PathBuf>, PathBuf)> {
-    // As in the system. More only happen in a circle.
-    const MAX: usize = 40;
-    let mut links = Vec::new();
-    let mut real = PathBuf::new();
-    let mut rest = path.to_owned();
-    loop {
-        let mut parts = rest.components();
-        let Some(part) = parts.next() else {
-            return Ok((links, real));
-        };
-        ensure!(
-            links.len() <= MAX,
-            "{} leads through too many links",
-            path.display()
-        );
-        let after = parts.as_path().to_owned();
-        if part == Component::ParentDir {
-            real.pop();
-        } else {
-            // An absolute path replaces the one before.
-            real.push(part);
-        }
-        let link = real.clone();
-        rest = match fs::read_link(&link) {
-            Ok(destination) => {
-                real.pop();
-                // A host that ignores upper and lower case could make it look like another folder.
-                let folder = fs::canonicalize(&real).unwrap_or_else(|_| real.clone());
-                links.push(folder.join(link.file_name().unwrap_or_default()));
-                destination.join(after)
-            }
-            Err(_) => after,
-        };
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -856,75 +645,6 @@ mod tests {
 
         fn error(&self, current: &str, added: &[&str]) -> String {
             self.mounts(current, added).unwrap_err().to_string()
-        }
-    }
-
-    #[test]
-    fn a_folder_that_does_not_exist_can_be_checked() {
-        let folder = tempfile::tempdir().unwrap();
-        let root = fs::canonicalize(folder.path()).unwrap();
-        fs::create_dir(root.join("home")).unwrap();
-        symlink("home", root.join("link")).unwrap();
-        let home = root.join("home");
-        let limits = Limits {
-            system: &[],
-            home: home.clone(),
-            own: vec![root.join("cache")],
-        };
-        let missing = real(&root.join("link/a/b"));
-        assert_eq!(missing, home.join("a/b"));
-        assert!(limits.check(&missing).is_ok());
-        assert!(limits.check(&real(&root.join("link"))).is_err());
-    }
-
-    #[test]
-    fn links_that_an_agent_can_change_are_refused() {
-        let folder = tempfile::tempdir().unwrap();
-        let root = fs::canonicalize(folder.path()).unwrap();
-        for path in ["project", "read-only", "real/state"] {
-            fs::create_dir_all(root.join(path)).unwrap();
-        }
-        for (link, destination) in [
-            ("direct", "real/state"),
-            ("read-only/link", "../real/state"),
-            ("project/link", "../real/state"),
-            ("project/parent", "../real"),
-            ("chain", "project/link"),
-            ("to-project", "project"),
-            ("circle", "circle"),
-        ] {
-            symlink(destination, root.join(link)).unwrap();
-        }
-        symlink(root.join("project/link"), root.join("absolute")).unwrap();
-        let rules = [
-            Rule::Mount(Mount::same_path(&root.join("project"), Access::Writable)),
-            Rule::Mount(Mount::same_path(&root.join("read-only"), Access::ReadOnly)),
-        ];
-        let check = |path: &str| follow_in(&root.join(path), &writable(&rules));
-        for path in [
-            "real/state",
-            "direct",
-            "read-only/link",
-            "to-project",
-            "to-project/state",
-            "missing/state",
-        ] {
-            assert!(check(path).is_ok(), "{path}");
-        }
-        for path in ["circle", "circle/state"] {
-            let error = check(path).unwrap_err().to_string();
-            assert!(error.contains("too many links"), "{path}: {error}");
-        }
-        for path in [
-            "project/link",
-            "project/parent/state",
-            "chain",
-            "absolute",
-            "to-project/link",
-            "real/../project/link",
-        ] {
-            let error = check(path).unwrap_err().to_string();
-            assert!(error.contains("project/"), "{path}: {error}");
         }
     }
 
@@ -1545,43 +1265,6 @@ mod tests {
         fs::create_dir_all(host.path(".local/state")).unwrap();
         for folder in [".cache", ".cache/hotdesk/runs:ro", ".local/state:ro"] {
             assert!(host.error("data", &[folder]).contains("its own data"));
-        }
-
-        let limits = Limits {
-            system: SYSTEM,
-            home: "/Users/me".into(),
-            own: vec!["/Users/me/.cache/hotdesk".into()],
-        };
-        for folder in [
-            "/",
-            "/Users",
-            "/usr/share",
-            "/home",
-            "/home/agent",
-            "/private",
-            "/private/etc/ssh",
-            "/private/var/db",
-            "/private/var/folders",
-            "/Library/Fonts",
-            "/nix",
-            "/System/Volumes/Data/Users/me/a",
-            "/.nofollow/Users/me",
-            "/.vol/1/2",
-        ] {
-            assert!(limits.check(Path::new(folder)).is_err(), "{folder}");
-        }
-        for folder in [
-            "/Users/me/a",
-            "/Users/other",
-            "/private/tmp/a",
-            "/private/var/folders/ab/cd/T/a",
-            "/Users/me/Library/a",
-            "/Volumes/a",
-            "/opt/a",
-            "/home/agent/a",
-            "/home/me/a",
-        ] {
-            assert!(limits.check(Path::new(folder)).is_ok(), "{folder}");
         }
     }
 
