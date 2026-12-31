@@ -212,7 +212,7 @@ it here.**
 | The environment of the command                                | Where all of this is, and what is forwarded                                        | It belongs to the user's terminal                                                                                                                                                      |
 
 All of these checks know every folder that a VM of any project could write to: those of this session, the other worktrees
-of the repository, and the state folders of all agents, which `state::all` in the command finds.
+of the repository, and the state folders of all agents, which `agent_state::all` in the command finds.
 
 ### What VMs hand back, and later ones get
 

@@ -6,8 +6,8 @@
 //! The way to a session is [`start::run`], from top to bottom:
 //!
 //! 1. [`configuration`] combines the settings of all sources, and [`accept`] asks about those of the project.
-//! 2. `hotdesk-folders` decides which folders the VM gets, and [`state`] where the agent keeps its state. [`projects`] says
-//!    whether the profile may start here.
+//! 2. `hotdesk-folders` decides which folders the VM gets, and [`agent_state`] where the agent keeps its state.
+//!    [`projects`] says whether the profile may start here.
 //! 3. [`inputs`] collects everything else from the host, and [`extensions`] what they need. Mistakes show here, before
 //!    anything takes long.
 //! 4. [`system`], [`agent`] and [`dev_shell`] find or create the disks with programs.
@@ -18,6 +18,7 @@
 
 mod accept;
 mod agent;
+mod agent_state;
 mod caches;
 mod cli;
 mod completion;
@@ -42,7 +43,6 @@ mod question;
 mod sessions;
 mod settings;
 mod start;
-mod state;
 mod states;
 mod storage;
 mod system;

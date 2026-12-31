@@ -16,14 +16,13 @@ use hotdesk_storage::{Deleted, Item, Kind, Reason, Stale, Storage};
 use hotdesk_stored::{Owner, is_gone};
 
 use crate::{
-    agent,
+    agent, agent_state,
     caches::caches_in,
     cli::{Only, Part, SHELL, StorageAction},
     owners::{Lists, is_worktree, known, of_folder},
     projects::{Leftovers, folder_or_current, identity},
     question::confirm_deletion,
     settings::Settings,
-    state,
     table::table,
 };
 
@@ -140,7 +139,7 @@ fn list(settings: &Settings) -> Result<()> {
         *row.space.entry(item.kind).or_default() += item.space;
         row.used = row.used.max(Some(item.used));
     }
-    for found in state::states(settings).list()? {
+    for found in agent_state::states(settings).list()? {
         let row = rows.entry(Group::of(&found.place.owner)).or_default();
         *row.states.get_or_insert(0) += found.size.bytes;
         row.is_used |= found.is_used;
@@ -468,7 +467,7 @@ fn cleanup(part: &Part, limit: Duration, is_forced: bool, settings: &Settings) -
 
 /// The user could believe that nothing is left.
 fn mention_states(settings: &Settings) -> Result<()> {
-    let places = state::states(settings).places()?.into_iter();
+    let places = agent_state::states(settings).places()?.into_iter();
     let owners = places.map(|place| place.owner);
     let gone = owners
         .filter(|owner| owner.missing().is_some())

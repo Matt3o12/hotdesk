@@ -16,6 +16,7 @@ use hotdesk_vm::{Backend, check_devices};
 use super::{Abilities, KVM, ROSETTA, Report, Status, surroundings};
 use crate::{
     agent::{self, Note},
+    agent_state::{self, AgentState},
     caches,
     configuration::{Configuration, GROUPS},
     dev_shell::WITHOUT,
@@ -25,7 +26,6 @@ use crate::{
     projects::{self, Preview},
     settings::Settings,
     start,
-    state::{self, AgentState},
 };
 
 pub const RESOURCES: &str = "memory and CPUs";
@@ -349,7 +349,11 @@ impl Attempt<'_> {
         state?;
         if let Err(error) = login.check() {
             if has_programs {
-                report.add(Status::Warning, topic, state::unless_dev_shell(&error));
+                report.add(
+                    Status::Warning,
+                    topic,
+                    agent_state::unless_dev_shell(&error),
+                );
             } else {
                 report.problem(topic, &error);
             }

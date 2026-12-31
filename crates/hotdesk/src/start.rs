@@ -22,7 +22,9 @@ use hotdesk_vm::Backend;
 use tracing::{info, warn};
 
 use crate::{
-    accept, agent, caches,
+    accept, agent,
+    agent_state::{self, AgentState, unless_dev_shell},
+    caches,
     cli::{Cli, Program, SHELL},
     configuration::Configuration,
     dev_shell::{self, Wish},
@@ -32,7 +34,6 @@ use crate::{
     known_agents::{Login, facts, with_open_sandbox},
     projects,
     settings::{self, Settings},
-    state::{self, AgentState, unless_dev_shell},
     system,
 };
 
@@ -347,7 +348,7 @@ pub fn folders(
         other_worktrees: configuration.config.git.other_worktrees.value,
         home: &settings.home,
         own: &settings.own(),
-        states: &state::all(configuration, &settings.home),
+        states: &agent_state::all(configuration, &settings.home),
         own_states: &settings.states(),
     };
     let mut folders = if has_project {

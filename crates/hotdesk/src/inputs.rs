@@ -20,11 +20,11 @@ use hotdesk_surroundings::Cache;
 use hotdesk_variables::{Combined, Found, Wanted};
 
 use crate::{
+    agent_state::AgentState,
     caches,
     files::{Files, Reader},
     known_agents::{CLAIMS, Located, Login, Section, decides, facts, forwarded, places},
     settings::Settings,
-    state::AgentState,
     trust::Trust,
 };
 

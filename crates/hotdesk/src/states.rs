@@ -8,17 +8,17 @@ use hotdesk_states::{Found, States};
 use hotdesk_stored::Owner;
 
 use crate::{
+    agent_state,
     cli::StateAction,
     owners::{Lists, describe, of_folder},
     projects::folder_or_current,
     question::confirm_deletion,
     settings::Settings,
-    state,
 };
 
 /// Runs a command that shows or deletes states. Without one, shows them.
 pub fn command(action: Option<&StateAction>, settings: &Settings) -> Result<()> {
-    let states = state::states(settings);
+    let states = agent_state::states(settings);
     let is_dry = matches!(action, Some(StateAction::Delete { dry_run: true, .. }));
     if !is_dry && let Err(error) = states.finish_deletions() {
         notice(format!("{error:#}"));

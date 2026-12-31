@@ -23,10 +23,10 @@ use hotdesk_dev_shell::Choice;
 use hotdesk_folders::{Added, real};
 
 use crate::{
+    agent_state::is_used,
     cli::{COMMANDS, Cli},
     known_agents::{decides, facts},
     project_files::ProjectFiles,
-    state::is_used,
 };
 use global::{check_names, find_global};
 

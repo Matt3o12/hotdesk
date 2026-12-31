@@ -24,12 +24,13 @@ use hotdesk_vm::Backend;
 
 use crate::{
     accept::Described,
+    agent_state,
     cli::Cli,
     configuration::{Configuration, check_global},
     editor,
     project_files::ProjectFiles,
     settings::Settings,
-    start, state, storage,
+    start, storage,
 };
 use attempt::Attempt;
 use report::{Report, Status};
@@ -271,7 +272,7 @@ fn configurations(cli: &Cli, home: &Path, report: &mut Report) -> Vec<(Configura
         return Vec::new();
     };
     // One that nobody uses would only be noise. New users should still see the default one.
-    let is_used = |name: &str| state::is_used(&global.profiles, name, home);
+    let is_used = |name: &str| agent_state::is_used(&global.profiles, name, home);
     let is_new = !global.profiles.enabled().any(is_used);
     let is_shown = |name: &&str| is_used(name) || is_new && *name == BuiltIn::default().name();
     let profiles = global.profiles.enabled().filter(is_shown);
