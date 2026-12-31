@@ -7,7 +7,7 @@ use std::{
     path::Path,
 };
 
-use crate::{Progress, Template, create, finish, is_clean};
+use crate::{QUIET, Template, create, finish, is_clean};
 
 /// A number in the superblock of a file system
 fn superblock(disk: &Path, place: u64) -> io::Result<u32> {
@@ -48,12 +48,7 @@ fn a_template_is_as_large_as_its_disk() {
             size: 64 << 20,
             resize2fs: Path::new("resize2fs"),
         };
-        let progress = Progress {
-            preparing: &|| {},
-            waiting: &|| {},
-            stopped: &|| false,
-        };
-        template.clone_to(&path(target), &progress)
+        template.clone_to(&path(target), &QUIET)
     };
     create(&path("image"), 16 << 20, Path::new("mke2fs")).unwrap();
     finish(&path("image")).unwrap();

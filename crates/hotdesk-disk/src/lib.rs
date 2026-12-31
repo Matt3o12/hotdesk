@@ -73,6 +73,13 @@ pub struct Progress<'a> {
     pub stopped: &'a dyn Fn() -> bool,
 }
 
+/// For whoever only wants to wait
+const QUIET: Progress = Progress {
+    preparing: &|| {},
+    waiting: &|| {},
+    stopped: &|| false,
+};
+
 /// Makes a file system as large as its disk.
 type Enlarge<'a> = dyn Fn(&Path) -> Result<()> + 'a;
 
@@ -153,12 +160,7 @@ impl Template<'_> {
         if wanted.is_empty() {
             return Ok(0);
         }
-        let progress = Progress {
-            preparing: &|| {},
-            waiting: &|| {},
-            stopped: &|| false,
-        };
-        let _lock = self.lock(File::try_lock, &progress)?;
+        let _lock = self.lock(File::try_lock, &QUIET)?;
         let stored = self.stored()?.into_iter();
         let mut space = 0;
         for stored in stored.filter(|stored| wanted.contains(stored)) {
@@ -442,12 +444,6 @@ mod tests {
         }
     }
 
-    const QUIET: Progress = Progress {
-        preparing: &|| {},
-        waiting: &|| {},
-        stopped: &|| false,
-    };
-
     #[test]
     fn concurrent_starts_prepare_the_template_once() {
         let setup = setup();
@@ -460,8 +456,7 @@ mod tests {
                         preparing: &|| {
                             prepared.fetch_add(1, Ordering::Relaxed);
                         },
-                        waiting: &|| {},
-                        stopped: &|| false,
+                        ..QUIET
                     };
                     let target = setup.root.path().join(format!("disk{i}"));
                     let template = setup.template();
@@ -526,9 +521,9 @@ mod tests {
         // The other one never finishes, so this only ends because of the message.
         let is_told = std::cell::Cell::new(false);
         let progress = Progress {
-            preparing: &|| {},
             waiting: &|| is_told.set(true),
             stopped: &|| is_told.get(),
+            ..QUIET
         };
         let target = setup.root.path().join("disk");
         assert!(template.clone_to(&target, &progress).is_err());
@@ -539,9 +534,8 @@ mod tests {
     fn stops_when_asked() {
         let setup = setup();
         let progress = Progress {
-            preparing: &|| {},
-            waiting: &|| {},
             stopped: &|| true,
+            ..QUIET
         };
         let target = setup.root.path().join("disk");
         let template = setup.template();
