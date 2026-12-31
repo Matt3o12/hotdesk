@@ -6,30 +6,11 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use serde::Deserialize;
 
 use crate::{
-    BuiltIn, Layer,
-    instructions::{Instructions, InstructionsText},
-    layer::table,
-    state::{StateChoice, StateText},
+    BuiltIn, Instructions, Layer, StateChoice,
+    config::{ProfileOnly, ProfileTable},
 };
-
-table!(Table {
-    inherits: Option<String>,
-    enable: Option<bool>,
-    state: Option<StateText>,
-    global_instructions: Option<InstructionsText>,
-    allowed_in: Option<Vec<String>>,
-    ask_in: Option<Vec<String>>,
-    version: Option<String>,
-    package: Option<PathBuf>,
-});
-
-/// A profile as it is in the file
-#[derive(Deserialize)]
-#[serde(transparent)]
-pub struct ProfileTable(Table);
 
 #[derive(Debug, Default, PartialEq)]
 struct Profile {
@@ -115,19 +96,19 @@ impl Profiles {
         home: &Path,
     ) -> Result<Self> {
         let mut profiles = Self::default();
-        for (name, ProfileTable(table)) in tables {
+        for (name, table) in tables {
             check_name("profile", &name)?;
-            let (
-                layer,
+            let (layer, only) = table.split(folder, home);
+            let ProfileOnly {
                 inherits,
                 enable,
                 state,
-                instructions,
+                global_instructions,
                 allowed_in,
                 ask_in,
                 version,
                 package,
-            ) = table.split(folder, home);
+            } = only;
             if BuiltIn::from_name(&name).is_some() {
                 ensure!(
                     inherits.is_none(),
@@ -152,7 +133,7 @@ impl Profiles {
                 inherits,
                 is_disabled: enable == Some(false),
                 state: state.map(|state| state.resolve(folder, home)),
-                instructions: instructions.map(|file| file.resolve(folder, home)),
+                instructions: global_instructions.map(|file| file.resolve(folder, home)),
                 allowed_in,
                 ask_in,
                 agent,

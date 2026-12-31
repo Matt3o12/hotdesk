@@ -14,9 +14,8 @@ use rustix::fs::OFlags;
 
 use crate::{
     Layer, Written,
-    host_path::HostPath,
-    layer::{Editor, table},
-    profile::{ProfileTable, Profiles, check_name},
+    config::{EditorLayer, FileTable, GlobalOnly},
+    profile::{Profiles, check_name},
 };
 
 /// More than anybody writes by hand.
@@ -24,12 +23,6 @@ const MAX_SIZE: u64 = 1 << 20;
 
 /// The user has to read what is in the file of a project.
 const MAX_PROJECT_SIZE: u64 = 1 << 16;
-
-table!(Table {
-    profiles: Option<BTreeMap<String, ProfileTable>>,
-    project_groups: Option<BTreeMap<String, Vec<HostPath>>>,
-    image_updates: Option<bool>,
-});
 
 /// What the global file says.
 #[derive(Debug, Default)]
@@ -46,23 +39,27 @@ impl Global {
     /// Relative paths start at `folder`, usually the one that contains the file.
     pub fn read(path: &Path, folder: &Path, home: &Path) -> Result<Self> {
         read(path, MAX_SIZE, |content| {
-            let table: Table = toml::from_str(content).map_err(|error| explain(&error))?;
-            let (layer, profiles, groups, image_updates) = table.split(folder, home);
-            let mut resolved = BTreeMap::new();
-            for (name, folders) in groups.unwrap_or_default() {
+            let (layer, only) = parse(content)?.split(folder, home);
+            let GlobalOnly {
+                profiles,
+                project_groups,
+                image_updates,
+            } = only;
+            let mut groups = BTreeMap::new();
+            for (name, folders) in project_groups.unwrap_or_default() {
                 check_name("project group", &name)?;
                 let folders = folders.iter().map(|path| path.resolve_plain(folder, home));
                 let folders: Result<_, _> = folders.collect();
                 let folders = folders
                     .map_err(|error| anyhow!("cannot use the project group '{name}': {error}"))?;
-                resolved.insert(name, folders);
+                groups.insert(name, folders);
             }
             let profiles = Profiles::new(profiles.unwrap_or_default(), folder, home)?;
-            profiles.check_groups(|group| resolved.contains_key(group))?;
+            profiles.check_groups(|group| groups.contains_key(group))?;
             Ok(Self {
                 layer,
                 profiles,
-                groups: resolved,
+                groups,
                 image_updates,
             })
         })
@@ -75,10 +72,14 @@ impl Written {
         read(path, MAX_PROJECT_SIZE, |content| {
             let folder = path.parent().unwrap_or(path);
             // This finds mistakes and says where they are.
-            let table: Table = toml::from_str(content).map_err(|error| explain(&error))?;
-            let (layer, profiles, groups, image_updates) = table.split(folder, home);
+            let (layer, only) = parse(content)?.split(folder, home);
+            let GlobalOnly {
+                profiles,
+                project_groups,
+                image_updates,
+            } = only;
             ensure!(
-                profiles.is_none() && groups.is_none(),
+                profiles.is_none() && project_groups.is_none(),
                 "profiles and project groups are only possible in the global file"
             );
             ensure!(
@@ -87,12 +88,16 @@ impl Written {
             );
             // An agent can change this file, and the command would run on the host.
             ensure!(
-                layer.editor == Editor::default(),
+                layer.editor == EditorLayer::default(),
                 "[editor] is only possible in the global file"
             );
             Self::parse(content, folder, home)
         })
     }
+}
+
+fn parse(content: &str) -> Result<FileTable> {
+    toml::from_str(content).map_err(|error| explain(&error))
 }
 
 /// The message can contain a name from the file with a line break, and must not look like more than one message then. The part
@@ -304,6 +309,8 @@ mod tests {
                 "expected the number of a port, a table with a port, or false",
             ),
             ("[ports]\na = true", "only false is possible"),
+            ("git = 1", "expected struct Git"),
+            ("profiles.claude = 1", "expected struct Table"),
             ("[git]\nignore = true", "unknown field `ignore`"),
             ("[git]\ncopy-ignore = 1", "expected a boolean"),
             ("[kvm]\nhypervisor = \"a\"", "unknown field `hypervisor`"),

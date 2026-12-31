@@ -59,7 +59,8 @@ pub fn command(config: &Config, host: impl Fn(&str) -> Option<OsString>) -> Opti
     if !config.editor.enable.value {
         return None;
     }
-    let own = config.editor.command.value.clone();
+    let own = config.editor.command.as_ref();
+    let own = own.map(|command| command.value.clone());
     own.or_else(|| {
         let mut commands = ["VISUAL", "EDITOR"]
             .into_iter()

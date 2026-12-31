@@ -1,164 +1,14 @@
+//! What one source says: its paths, and values that need more than their type.
+
 use std::{
     collections::BTreeMap,
-    num::NonZeroU32,
     path::{Component, Path, PathBuf},
 };
 
 use anyhow::Result;
 use serde::{Deserialize, Deserializer, de::Error};
 
-use crate::{
-    BinaryCache, Cache, Delay, File, Memory, Mount, Port, Refresh, Switch, Variable, host_path,
-};
-
-/// What one source says. Everything is optional.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
-pub struct Layer {
-    pub memory: Option<Memory>,
-    pub cpus: Option<NonZeroU32>,
-    pub dev_shell: Option<String>,
-    pub dev_shell_refresh: Option<Refresh>,
-    pub mounts: BTreeMap<String, Switch<Mount>>,
-    pub files: BTreeMap<String, Switch<File>>,
-    pub env: BTreeMap<String, Switch<Variable>>,
-    pub caches: BTreeMap<String, Switch<Cache>>,
-    pub ports: BTreeMap<String, Switch<Port>>,
-    pub git: Git,
-    pub kvm: Kvm,
-    pub rosetta: Rosetta,
-    pub docker: Docker,
-    pub cargo: Cargo,
-    pub nix: Nix,
-    pub paste: Paste,
-    pub editor: Editor,
-    pub dialogs: Dialogs,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
-pub struct Git {
-    pub copy_ignore: Option<bool>,
-    pub other_worktrees: Option<bool>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
-pub struct Kvm {
-    pub enable: Option<bool>,
-    pub require: Option<bool>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
-pub struct Rosetta {
-    pub enable: Option<bool>,
-    pub require: Option<bool>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
-pub struct Docker {
-    pub enable: Option<bool>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
-pub struct Cargo {
-    pub enable: Option<bool>,
-    #[serde(deserialize_with = "folder_in_project")]
-    pub target: Option<String>,
-    pub copy_target: Option<bool>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct Nix {
-    pub caches: BTreeMap<String, Switch<BinaryCache>>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct Paste {
-    pub enable: Option<bool>,
-    #[serde(deserialize_with = "plain_folders")]
-    pub allow: Option<Vec<PathBuf>>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct Editor {
-    pub enable: Option<bool>,
-    #[serde(deserialize_with = "command")]
-    pub command: Option<String>,
-    #[serde(deserialize_with = "command_names")]
-    pub replace: Option<Vec<String>>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct Dialogs {
-    pub delay: Option<Delay>,
-}
-
-/// A table of a file with all settings of a [`Layer`] and some more. Serde can combine two structs by itself, but
-/// then it does not say in which line a mistake is.
-macro_rules! table {
-    ($name:ident { $($field:ident: $type:ty,)* }) => {
-        #[derive(Default, serde::Deserialize)]
-        #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
-        struct $name {
-            memory: Option<$crate::Memory>,
-            cpus: Option<std::num::NonZeroU32>,
-            dev_shell: Option<String>,
-            dev_shell_refresh: Option<$crate::Refresh>,
-            mounts: std::collections::BTreeMap<String, $crate::Switch<$crate::Mount>>,
-            files: std::collections::BTreeMap<String, $crate::Switch<$crate::File>>,
-            env: std::collections::BTreeMap<String, $crate::Switch<$crate::Variable>>,
-            caches: std::collections::BTreeMap<String, $crate::Switch<$crate::Cache>>,
-            ports: std::collections::BTreeMap<String, $crate::Switch<$crate::Port>>,
-            git: $crate::layer::Git,
-            kvm: $crate::layer::Kvm,
-            rosetta: $crate::layer::Rosetta,
-            docker: $crate::layer::Docker,
-            cargo: $crate::layer::Cargo,
-            nix: $crate::layer::Nix,
-            paste: $crate::layer::Paste,
-            editor: $crate::layer::Editor,
-            dialogs: $crate::layer::Dialogs,
-            $($field: $type,)*
-        }
-
-        impl $name {
-            /// Separates the settings from the rest. Paths of the host become absolute.
-            fn split(self, folder: &std::path::Path, home: &std::path::Path) -> ($crate::Layer, $($type,)*) {
-                let mut layer = $crate::Layer {
-                    memory: self.memory,
-                    cpus: self.cpus,
-                    dev_shell: self.dev_shell,
-                    dev_shell_refresh: self.dev_shell_refresh,
-                    mounts: self.mounts,
-                    files: self.files,
-                    env: self.env,
-                    caches: self.caches,
-                    ports: self.ports,
-                    git: self.git,
-                    kvm: self.kvm,
-                    rosetta: self.rosetta,
-                    docker: self.docker,
-                    cargo: self.cargo,
-                    nix: self.nix,
-                    paste: self.paste,
-                    editor: self.editor,
-                    dialogs: self.dialogs,
-                };
-                layer.resolve(folder, home);
-                (layer, $(self.$field,)*)
-            }
-        }
-    };
-}
-pub(crate) use table;
+use crate::{File, Layer, Mount, Switch, Variable, host_path};
 
 impl Layer {
     pub(crate) fn resolve(&mut self, folder: &Path, home: &Path) {
@@ -184,7 +34,7 @@ impl Layer {
     }
 }
 
-fn command<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+pub fn command<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
     let command = String::deserialize(deserializer)?;
     if command.trim().is_empty() || command.contains('\0') {
         return Err(D::Error::custom("this is no command"));
@@ -193,7 +43,7 @@ fn command<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>,
 }
 
 /// Each one becomes the name of a file in the VM.
-fn command_names<'de, D: Deserializer<'de>>(
+pub fn command_names<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<Vec<String>>, D::Error> {
     let names = Vec::<String>::deserialize(deserializer)?;
@@ -210,7 +60,7 @@ fn command_names<'de, D: Deserializer<'de>>(
 }
 
 /// These have to name the same folder as for other programs, which follow links before `..`.
-fn plain_folders<'de, D: Deserializer<'de>>(
+pub fn plain_folders<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<Vec<PathBuf>>, D::Error> {
     let paths = Vec::<String>::deserialize(deserializer)?;
@@ -226,7 +76,7 @@ fn plain_folders<'de, D: Deserializer<'de>>(
 }
 
 /// Everything else about it is checked with the cache that is there.
-fn folder_in_project<'de, D: Deserializer<'de>>(
+pub fn folder_in_project<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<String>, D::Error> {
     let path = String::deserialize(deserializer)?;
@@ -250,7 +100,7 @@ fn active<T>(entries: &mut BTreeMap<String, Switch<T>>) -> impl Iterator<Item = 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Kind;
+    use crate::{Kind, Port};
 
     #[test]
     fn caches_have_a_short_and_a_long_form() {

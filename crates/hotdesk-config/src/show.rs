@@ -39,7 +39,7 @@ impl Config {
         shown.setting("memory", memory, quoted);
         shown.setting("cpus", cpus, plain);
         let missing = "that of the project, if it has one";
-        shown.optional("dev-shell", dev_shell, missing);
+        shown.optional("dev-shell", dev_shell.as_ref(), missing);
         shown.setting("dev-shell-refresh", dev_shell_refresh, quoted);
         shown.entries("mounts", mounts, mount);
         shown.entries("files", files, file);
@@ -90,7 +90,7 @@ impl Config {
         shown.setting("enable", enable, plain);
         shown.setting("replace", replace, |names| list(names));
         let missing = "VISUAL or EDITOR of the host, if it has one";
-        shown.optional("command", command, missing);
+        shown.optional("command", command.as_ref(), missing);
         let Dialogs { delay } = dialogs;
         shown.section("dialogs");
         shown.setting("delay", delay, plain);
@@ -149,10 +149,10 @@ impl Shown {
         self.line(name, &show(&setting.value), &setting.source);
     }
 
-    /// Without a value, a comment says what counts instead.
-    fn optional(&mut self, name: &str, setting: &Setting<Option<String>>, missing: &str) {
-        match &setting.value {
-            Some(value) => self.line(name, &quote(value), &setting.source),
+    /// If it is missing, a comment says what counts instead.
+    fn optional(&mut self, name: &str, setting: Option<&Setting<String>>, missing: &str) {
+        match setting {
+            Some(setting) => self.setting(name, setting, quoted),
             None => {
                 let _ = writeln!(self.0, "# {name}: {missing}");
             }
@@ -374,7 +374,8 @@ delay = 1.5  # /x.toml
             assert_eq!(second.paste.enable.value, first.paste.enable.value);
             assert_eq!(second.paste.allow.value, first.paste.allow.value);
             assert_eq!(second.editor.enable.value, first.editor.enable.value);
-            assert_eq!(second.editor.command.value, first.editor.command.value);
+            let command = |config: &Config| config.editor.command.clone().map(|one| one.value);
+            assert_eq!(command(&second), command(&first));
             assert_eq!(second.editor.replace.value, first.editor.replace.value);
             assert_eq!(second.dialogs.delay.value, first.dialogs.delay.value);
             assert_eq!(second.show().lines().count(), shown.lines().count());

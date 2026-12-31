@@ -14,7 +14,7 @@ use std::{
 use hotdesk_agent_account::{Address, Influence};
 use hotdesk_config::{
     BinaryCache, Cache, Cargo, Choice, Config, Dialogs, Docker, File, Git, Key, Kvm, Mount, Nix,
-    Paste, Port, Query, Rosetta, Source, Variable, quote,
+    Paste, Port, Query, Rosetta, Setting, Source, Variable, quote,
 };
 use hotdesk_notice::{in_home, is_visible};
 
@@ -238,7 +238,7 @@ fn all(session: &Session, project: &Path) -> Vec<Access> {
     let Nix {
         caches: binary_caches,
     } = nix;
-    let mut all: Vec<_> = dev_shell_elsewhere(dev_shell.value.as_deref(), project)
+    let mut all: Vec<_> = dev_shell_elsewhere(dev_shell.as_ref(), project)
         .into_iter()
         .chain(
             mounts
@@ -279,8 +279,8 @@ fn access(topic: Topic, what: What, level: u64, how: impl Into<String>) -> Acces
 }
 
 /// That of the project is nothing new for the VM.
-fn dev_shell_elsewhere(choice: Option<&str>, project: &Path) -> Option<Access> {
-    let (folder, query) = match choice?.parse().ok()? {
+fn dev_shell_elsewhere(choice: Option<&Setting<String>>, project: &Path) -> Option<Access> {
+    let (folder, query) = match choice?.value.parse().ok()? {
         Choice::Named {
             folder: Some(folder),
             name: _,

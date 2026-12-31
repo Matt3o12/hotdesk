@@ -1565,7 +1565,7 @@ mod tests {
             configuration(folder.path(), "dev-shell = \"./shells#ci\"", options)
                 .config
                 .dev_shell
-                .value
+                .map(|shell| shell.value)
         };
         let expected = format!("{}/shells#ci", folder.path().display());
         assert_eq!(shell(&[]), Some(expected));
