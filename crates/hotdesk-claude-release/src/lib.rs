@@ -15,12 +15,11 @@ use std::{
     io,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    time::Duration,
 };
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use hotdesk_archive::Size;
-use hotdesk_download::{Missing, Programs, Progress};
+use hotdesk_download::{Fetch, Missing, Programs, Progress};
 use hotdesk_release::{Channel, Releases, Version, Wanted};
 use sha2::{Digest, Sha256};
 
@@ -32,13 +31,6 @@ const KEY: &str = include_str!("claude-code.asc");
 
 /// Starts the program in the VM.
 const START: &str = include_str!("claude.sh");
-
-/// Descriptions and signatures have a few kilobytes.
-const MAX_TEXT: u64 = 1 << 20;
-const MAX_TEXT_TIME: Duration = Duration::from_secs(60);
-
-/// Even a slow connection is done then.
-const MAX_TIME: Duration = Duration::from_hours(3);
 
 /// No program is that large. Its signed checksum says nothing about its size when it is unpacked.
 const MAX_UNPACKED: u64 = 4 << 30;
@@ -88,11 +80,8 @@ impl Vendor {
     }
 }
 
-/// What the programs on the host do for this
-pub trait Tools {
-    fn text(&self, url: &str, stopped: &dyn Fn() -> bool) -> Result<Vec<u8>>;
-    /// Fails if there are more than `size` bytes.
-    fn fetch(&self, url: &str, target: &Path, size: u64, progress: Progress) -> Result<()>;
+/// What the programs on the host do for this, apart from fetching files
+pub trait Tools: Fetch {
     /// Fails if there are more than `limit` bytes.
     fn unpack(
         &self,
@@ -102,8 +91,6 @@ pub trait Tools {
         stopped: &dyn Fn() -> bool,
     ) -> Result<()>;
     fn is_signed(&self, file: &Path, signature: &Path, key: &Path) -> Result<bool>;
-    /// Where the programs are
-    fn paths(&self) -> [&Path; 3];
 }
 
 impl<T: Tools> Releases for Vendor<T> {
@@ -142,7 +129,7 @@ impl<T: Tools> Releases for Vendor<T> {
             self.server.clone().into(),
             self.key.clone().unwrap_or_default().into(),
         ];
-        arguments.extend(self.tools.paths().map(Into::into));
+        arguments.extend(self.tools.paths().into_iter().map(Into::into));
         arguments
     }
 }
@@ -178,7 +165,7 @@ impl<T: Tools> Vendor<T> {
         started(Some(binary.size));
         let packed = folder.join("packed");
         let url = format!("{}/{version}/{platform}/{}", self.server, binary.name);
-        self.tools.fetch(&url, &packed, binary.size, progress)?;
+        self.tools.file(&url, &packed, binary.size, progress)?;
         let mut hash = Sha256::new();
         io::copy(&mut File::open(&packed)?, &mut hash)?;
         ensure!(
@@ -221,16 +208,23 @@ impl<T: Tools> Vendor<T> {
     }
 }
 
-impl Tools for Host {
+impl Fetch for Host {
     fn text(&self, url: &str, stopped: &dyn Fn() -> bool) -> Result<Vec<u8>> {
-        self.programs
-            .fetch_text(url, MAX_TEXT, MAX_TEXT_TIME, stopped)
+        self.programs.text(url, stopped)
     }
 
-    fn fetch(&self, url: &str, target: &Path, size: u64, progress: Progress) -> Result<()> {
-        self.programs.fetch(url, target, size, MAX_TIME, progress)
+    fn file(&self, url: &str, target: &Path, limit: u64, progress: Progress) -> Result<()> {
+        self.programs.file(url, target, limit, progress)
     }
 
+    fn paths(&self) -> Vec<&Path> {
+        let mut paths = self.programs.paths();
+        paths.push(&self.sqv);
+        paths
+    }
+}
+
+impl Tools for Host {
     fn unpack(
         &self,
         packed: &Path,
@@ -247,10 +241,6 @@ impl Tools for Host {
             .output()
             .with_context(|| format!("cannot run {}", self.sqv.display()))?;
         Ok(output.status.success())
-    }
-
-    fn paths(&self) -> [&Path; 3] {
-        [&self.programs.curl, &self.programs.zstd, &self.sqv]
     }
 }
 
@@ -312,7 +302,7 @@ mod tests {
         key: RefCell<String>,
     }
 
-    impl Tools for Site {
+    impl Fetch for Site {
         fn text(&self, url: &str, _: &dyn Fn() -> bool) -> Result<Vec<u8>> {
             let name = url.strip_prefix("https://site/").unwrap();
             let file = self
@@ -322,12 +312,18 @@ mod tests {
             Ok(file.clone().into())
         }
 
-        fn fetch(&self, url: &str, target: &Path, size: u64, progress: Progress) -> Result<()> {
+        fn file(&self, url: &str, target: &Path, size: u64, progress: Progress) -> Result<()> {
             let content = self.text(url, progress.stopped)?;
             ensure!(content.len() as u64 <= size, "larger than {size}");
             Ok(fs::write(target, content)?)
         }
 
+        fn paths(&self) -> Vec<&Path> {
+            Vec::new()
+        }
+    }
+
+    impl Tools for Site {
         fn unpack(
             &self,
             packed: &Path,
@@ -345,10 +341,6 @@ mod tests {
         fn is_signed(&self, file: &Path, signature: &Path, key: &Path) -> Result<bool> {
             *self.key.borrow_mut() = fs::read_to_string(key)?;
             Ok(fs::read(file)? == fs::read(signature)?)
-        }
-
-        fn paths(&self) -> [&Path; 3] {
-            ["curl", "zstd", "sqv"].map(Path::new)
         }
     }
 

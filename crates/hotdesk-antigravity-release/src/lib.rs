@@ -17,12 +17,11 @@ use std::{
     fs::{self, File},
     io,
     path::{Path, PathBuf},
-    time::Duration,
 };
 
 use anyhow::{Context, Result, bail, ensure};
 use hotdesk_archive::Size;
-use hotdesk_download::{Programs, Progress};
+use hotdesk_download::{Fetch, Programs, Progress};
 use hotdesk_release::{Channel, Releases, Version, Wanted};
 use sha2::{Digest, Sha512};
 
@@ -37,15 +36,8 @@ const DOWNLOADS: &str = "https://storage.googleapis.com/antigravity-public/";
 /// Starts the program in the VM.
 const START: &str = include_str!("agy.sh");
 
-/// The description has a few hundred bytes.
-const MAX_TEXT: u64 = 1 << 20;
-const MAX_TEXT_TIME: Duration = Duration::from_secs(60);
-
 /// The archive is far smaller. More is a mistake, or somebody wants to fill the disk.
 const MAX_PACKED: u64 = 1 << 30;
-
-/// Even a slow connection is done then.
-const MAX_TIME: Duration = Duration::from_hours(3);
 
 /// The place where versions come from
 #[derive(Debug, Clone)]
@@ -53,15 +45,6 @@ pub struct Vendor<T = Programs> {
     /// Usually [`SERVER`]. Any other one also has to have the archives.
     pub server: String,
     pub tools: T,
-}
-
-/// What the programs on the host do for this
-pub trait Tools {
-    fn text(&self, url: &str, stopped: &dyn Fn() -> bool) -> Result<Vec<u8>>;
-    /// Fails if there are more than `limit` bytes.
-    fn fetch(&self, url: &str, target: &Path, limit: u64, progress: Progress) -> Result<()>;
-    /// Where the programs are
-    fn paths(&self) -> [&Path; 2];
 }
 
 /// Reads what the user has written as the version.
@@ -88,7 +71,7 @@ impl Vendor {
     }
 }
 
-impl<T: Tools> Releases for Vendor<T> {
+impl<T: Fetch> Releases for Vendor<T> {
     fn source(&self) -> &'static str {
         "antigravity"
     }
@@ -122,12 +105,12 @@ impl<T: Tools> Releases for Vendor<T> {
 
     fn arguments(&self) -> Vec<OsString> {
         let mut arguments = vec![self.server.clone().into()];
-        arguments.extend(self.tools.paths().map(Into::into));
+        arguments.extend(self.tools.paths().into_iter().map(Into::into));
         arguments
     }
 }
 
-impl<T: Tools> Vendor<T> {
+impl<T: Fetch> Vendor<T> {
     fn description(&self, stopped: &dyn Fn() -> bool) -> Result<Newest> {
         let platform = match ARCH {
             // VMs have the processor of the host.
@@ -162,7 +145,7 @@ impl<T: Tools> Vendor<T> {
         started(None);
         let packed = folder.join("packed");
         let url = &newest.url;
-        self.tools.fetch(url, &packed, MAX_PACKED, progress)?;
+        self.tools.file(url, &packed, MAX_PACKED, progress)?;
         let mut hash = Sha512::new();
         io::copy(&mut File::open(&packed)?, &mut hash)?;
         ensure!(
@@ -170,20 +153,6 @@ impl<T: Tools> Vendor<T> {
             "{url} is damaged: it does not have the checksum that Google has published"
         );
         Ok(packed)
-    }
-}
-
-impl Tools for Programs {
-    fn text(&self, url: &str, stopped: &dyn Fn() -> bool) -> Result<Vec<u8>> {
-        self.fetch_text(url, MAX_TEXT, MAX_TEXT_TIME, stopped)
-    }
-
-    fn fetch(&self, url: &str, target: &Path, limit: u64, progress: Progress) -> Result<()> {
-        Programs::fetch(self, url, target, limit, MAX_TIME, progress)
-    }
-
-    fn paths(&self) -> [&Path; 2] {
-        [&self.curl, &self.zstd]
     }
 }
 
@@ -227,20 +196,20 @@ mod tests {
         limit: Cell<u64>,
     }
 
-    impl Tools for Site {
+    impl Fetch for Site {
         fn text(&self, url: &str, _: &dyn Fn() -> bool) -> Result<Vec<u8>> {
             self.requests.borrow_mut().push(url.to_owned());
             let file = self.files.get(url).context("no such file")?;
             Ok(file.clone().into())
         }
 
-        fn fetch(&self, url: &str, target: &Path, limit: u64, progress: Progress) -> Result<()> {
+        fn file(&self, url: &str, target: &Path, limit: u64, progress: Progress) -> Result<()> {
             self.limit.set(limit);
             Ok(fs::write(target, self.text(url, progress.stopped)?)?)
         }
 
-        fn paths(&self) -> [&Path; 2] {
-            ["/curl", "/zstd"].map(Path::new)
+        fn paths(&self) -> Vec<&Path> {
+            Vec::new()
         }
     }
 

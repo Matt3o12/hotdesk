@@ -4,17 +4,17 @@ use std::{fs, path::Path, process::Command};
 
 use anyhow::Result;
 use flate2::{Compression, write::GzEncoder};
-use hotdesk_download::Progress;
+use hotdesk_download::{Fetch, Progress};
 use hotdesk_release::{Channel, Releases};
 use sha2::{Digest, Sha512};
 use tar::{Builder, Header};
 
-use crate::{Tools, Vendor};
+use crate::Vendor;
 
 /// A server with this archive as the newest version
 struct Site(Vec<u8>);
 
-impl Tools for Site {
+impl Fetch for Site {
     fn text(&self, _: &str, _: &dyn Fn() -> bool) -> Result<Vec<u8>> {
         let checksum = format!("{:x}", Sha512::digest(&self.0));
         Ok(
@@ -23,12 +23,12 @@ impl Tools for Site {
         )
     }
 
-    fn fetch(&self, _: &str, target: &Path, _: u64, _: Progress) -> Result<()> {
+    fn file(&self, _: &str, target: &Path, _: u64, _: Progress) -> Result<()> {
         Ok(fs::write(target, &self.0)?)
     }
 
-    fn paths(&self) -> [&Path; 2] {
-        ["/curl", "/zstd"].map(Path::new)
+    fn paths(&self) -> Vec<&Path> {
+        Vec::new()
     }
 }
 

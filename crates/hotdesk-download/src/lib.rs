@@ -20,8 +20,25 @@ use rustix::{
     io::Errno,
 };
 
+/// Texts have a few kilobytes at most.
+const MAX_TEXT: u64 = 1 << 20;
+const MAX_TEXT_TIME: Duration = Duration::from_secs(60);
+
+/// Even a slow connection is done then.
+const MAX_TIME: Duration = Duration::from_hours(3);
+
 /// How often the progress is shown, and how long a signal can take
 const INTERVAL: Duration = Duration::from_millis(50);
+
+/// Fetches files from the web. Tests have a server of their own instead of [`Programs`].
+pub trait Fetch {
+    /// Something short, such as the description of a version
+    fn text(&self, url: &str, stopped: &dyn Fn() -> bool) -> Result<Vec<u8>>;
+    /// Fails if there are more than `limit` bytes.
+    fn file(&self, url: &str, target: &Path, limit: u64, progress: Progress) -> Result<()>;
+    /// Where the programs for this are, so that another process can use the same ones
+    fn paths(&self) -> Vec<&Path>;
+}
 
 /// The programs on the host
 #[derive(Debug, Clone)]
@@ -63,37 +80,29 @@ impl Display for TooLong {
 
 impl std::error::Error for TooLong {}
 
-impl Programs {
-    /// Fetches a file of at most `limit` bytes. `max_time` is for everything together.
-    pub fn fetch(
-        &self,
-        url: &str,
-        target: &Path,
-        limit: u64,
-        max_time: Duration,
-        progress: Progress,
-    ) -> Result<()> {
-        self.fetch_to(url, &mut create(target)?, limit, max_time, progress)
-    }
-
-    /// The same for something short, which does not need a file.
-    pub fn fetch_text(
-        &self,
-        url: &str,
-        limit: u64,
-        max_time: Duration,
-        stopped: &dyn Fn() -> bool,
-    ) -> Result<Vec<u8>> {
+impl Fetch for Programs {
+    fn text(&self, url: &str, stopped: &dyn Fn() -> bool) -> Result<Vec<u8>> {
         let progress = Progress {
             done: &|_| {},
             stopped,
         };
         let mut text = Vec::new();
-        self.fetch_to(url, &mut text, limit, max_time, progress)?;
+        self.fetch(url, &mut text, MAX_TEXT, MAX_TEXT_TIME, progress)?;
         Ok(text)
     }
 
-    fn fetch_to(
+    fn file(&self, url: &str, target: &Path, limit: u64, progress: Progress) -> Result<()> {
+        self.fetch(url, &mut create(target)?, limit, MAX_TIME, progress)
+    }
+
+    fn paths(&self) -> Vec<&Path> {
+        vec![&self.curl, &self.zstd]
+    }
+}
+
+impl Programs {
+    /// `max_time` is for everything together.
+    fn fetch(
         &self,
         url: &str,
         target: &mut dyn Write,
@@ -239,8 +248,7 @@ mod tests {
             zstd: "/missing/zstd".into(),
         };
         for url in ["file:///etc/passwd", "--help", ""] {
-            let time = Duration::from_secs(1);
-            let error = programs.fetch_text(url, 1, time, &|| false).unwrap_err();
+            let error = programs.text(url, &|| false).unwrap_err();
             assert!(error.to_string().contains("not an address"), "{error}");
         }
     }
@@ -315,10 +323,9 @@ mod integration {
             curl: "echo".into(),
             zstd: "/missing/zstd".into(),
         };
-        let time = Duration::from_secs(1);
         for protocol in ["http", "https"] {
             let url = format!("{protocol}://site/file");
-            let asked = programs.fetch_text(&url, 1000, time, &|| false).unwrap();
+            let asked = programs.text(&url, &|| false).unwrap();
             let asked = String::from_utf8(asked).unwrap();
             // curl only ignores the user's settings if this comes first.
             assert!(asked.starts_with("--disable "), "{asked}");
