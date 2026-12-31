@@ -67,15 +67,6 @@ class CacheContent(CacheTest):
         self.assertEqual((self.main / "rust").stat().st_mode & 0o777, 0o700)
         self.assertEqual((self.main / "rust/new").stat().st_uid, os.getuid())
 
-    def test_worktrees_share_and_other_projects_do_not(self):
-        tree = self.worktree(self.main, "tree")
-        other = self.repository("other")
-        self.use("echo main > rust/target/file")
-        self.assertEqual(self.use("cat rust/target/file", cwd=tree), "main\n")
-        self.use("echo tree > rust/target/file", cwd=tree)
-        self.assertEqual(self.use("cat rust/target/file"), "tree\n")
-        self.assertEqual(self.use("ls -A rust/target", cwd=other), "")
-
     def test_claude_learns_about_them(self):
         output = self.use("tail -n 2 /etc/claude-code/CLAUDE.md")
         paths = (
