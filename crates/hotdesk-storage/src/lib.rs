@@ -263,18 +263,27 @@ mod tests {
         fs::{self, File},
         os::unix::fs::symlink,
         path::Path,
-        thread::sleep,
+        sync::{Mutex, MutexGuard, PoisonError},
     };
     use tempfile::TempDir;
 
     const DAY: Duration = Duration::from_hours(24);
     const LIMIT: Duration = Duration::from_hours(90 * 24);
 
-    struct Host(TempDir);
+    /// Only one test at a time has a host. Creating a disk starts a program, which inherits every lock of this process
+    /// for a moment. What another test has just released would still be in use.
+    struct Host(
+        TempDir,
+        #[expect(dead_code, reason = "the turn ends with it")] MutexGuard<'static, ()>,
+    );
+
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
     impl Host {
         fn new() -> Self {
-            let host = Self(tempfile::tempdir().unwrap());
+            // The failure of one test says nothing about the others.
+            let turn = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+            let host = Self(tempfile::tempdir().unwrap(), turn);
             fs::create_dir(host.path("project")).unwrap();
             host
         }
@@ -346,17 +355,6 @@ mod tests {
             let items = self.storage().list().unwrap().into_iter();
             items.map(|item| (item.kind, item.owner)).collect()
         }
-    }
-
-    /// Other tests start programs, which inherit every lock for a moment.
-    fn eventually(is_done: impl Fn() -> bool) {
-        for _ in 0..500 {
-            if is_done() {
-                return;
-            }
-            sleep(Duration::from_millis(10));
-        }
-        panic!("something still has a lock");
     }
 
     fn service(project: &Path, name: &str) -> Owner {
@@ -573,17 +571,13 @@ mod tests {
         let stale = host.stale(LIMIT).into_iter().map(|(item, _)| item);
         let stale: Vec<_> = stale.collect();
         assert_eq!(stale.len(), 1);
-        eventually(|| {
-            storage.delete_unused(&stale, &Shared::default()).unwrap();
-            host.stale(Duration::ZERO).is_empty()
-        });
+        storage.delete_unused(&stale, &Shared::default()).unwrap();
+        assert_eq!(host.stale(Duration::ZERO), []);
         assert_eq!(host.left(), [(Kind::DevShells, owner)]);
         assert_eq!(prepared.origin().unwrap().unwrap(), b"commit");
 
-        eventually(|| {
-            storage.delete(&storage.list().unwrap()).unwrap();
-            host.left().is_empty()
-        });
+        storage.delete(&storage.list().unwrap()).unwrap();
+        assert_eq!(host.left(), []);
         assert_eq!(prepared.origin().unwrap(), None);
     }
 }
