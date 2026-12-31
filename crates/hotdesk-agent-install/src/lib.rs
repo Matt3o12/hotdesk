@@ -11,8 +11,7 @@ use std::{
 };
 
 use anyhow::Result;
-use hotdesk_agents::Progress as Turn;
-use hotdesk_agents::{Channel as Memory, Installed, Reason};
+use hotdesk_agents::{Installed, Memory, Reason, Turn};
 use hotdesk_background::run_in_background;
 use hotdesk_download::Progress;
 use hotdesk_release::{Channel, Releases, Version, Wanted};

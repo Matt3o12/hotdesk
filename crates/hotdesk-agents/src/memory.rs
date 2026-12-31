@@ -24,11 +24,11 @@ const NEW: &str = ".";
 /// This is a small file next to the installed agents, which only the host sees. An exact version can have one as well,
 /// which only says why it could not be installed.
 #[derive(Debug)]
-pub struct Channel {
+pub struct Memory {
     file: PathBuf,
 }
 
-/// What is known about a channel
+/// What is known about a channel or a version
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Checked {
     /// The newest version at that time. It was installed.
@@ -39,7 +39,7 @@ pub struct Checked {
     next: u64,
 }
 
-impl Channel {
+impl Memory {
     /// `all` is the same folder as for [`crate::Installed`]. The name has to be one for a file.
     pub fn new(all: &Path, name: &str) -> Self {
         Self {
@@ -104,28 +104,28 @@ impl Checked {
 pub fn newest(all: &Path) -> Result<Vec<String>> {
     let files = files(all)?.into_iter().filter(|file| !file.is_new);
     Ok(files
-        .filter_map(|file| file.channel.read().version)
+        .filter_map(|file| file.memory.read().version)
         .collect())
 }
 
 /// Deletes files that nobody needs any more.
 pub fn clean(all: &Path) -> Result<()> {
     for File {
-        channel,
+        memory,
         is_new,
         age,
     } in files(all)?
     {
         let limit = if is_new { FORGOTTEN } else { UNUSED };
-        if age > limit && (is_new || channel.read().version.is_none()) {
-            channel.forget()?;
+        if age > limit && (is_new || memory.read().version.is_none()) {
+            memory.forget()?;
         }
     }
     Ok(())
 }
 
 struct File {
-    channel: Channel,
+    memory: Memory,
     /// Whether somebody has not finished it
     is_new: bool,
     age: Duration,
@@ -150,7 +150,7 @@ fn files(all: &Path) -> Result<Vec<File>> {
         files.push(File {
             is_new: name.as_encoded_bytes().starts_with(NEW.as_bytes()),
             age: metadata.modified()?.elapsed().unwrap_or_default(),
-            channel: Channel { file: entry.path() },
+            memory: Memory { file: entry.path() },
         });
     }
     Ok(files)
@@ -168,15 +168,15 @@ mod tests {
     #[test]
     fn a_failure_keeps_the_version() {
         let folder = tempfile::tempdir().unwrap();
-        let channel = Channel::new(folder.path(), "latest");
-        assert_eq!(channel.read(), Checked::default());
-        assert!(channel.read().is_due());
-        channel.begin().unwrap();
-        assert!(!channel.read().is_due());
-        assert_eq!(channel.read().version, None);
-        channel.succeed("1").unwrap();
-        channel.fail("no\ninternet").unwrap();
-        let found = channel.read();
+        let memory = Memory::new(folder.path(), "latest");
+        assert_eq!(memory.read(), Checked::default());
+        assert!(memory.read().is_due());
+        memory.begin().unwrap();
+        assert!(!memory.read().is_due());
+        assert_eq!(memory.read().version, None);
+        memory.succeed("1").unwrap();
+        memory.fail("no\ninternet").unwrap();
+        let found = memory.read();
         assert_eq!(found.version.as_deref(), Some("1"));
         assert_eq!(found.error.as_deref(), Some("no internet"));
         assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
@@ -185,27 +185,27 @@ mod tests {
     #[test]
     fn it_is_due_once_a_day() {
         let folder = tempfile::tempdir().unwrap();
-        let channel = Channel::new(folder.path(), "latest");
+        let memory = Memory::new(folder.path(), "latest");
         let now = seconds(SystemTime::now());
         let hour = 3600;
-        channel.succeed("1").unwrap();
-        let found = channel.read();
+        memory.succeed("1").unwrap();
+        let found = memory.read();
         assert!(!found.is_due_at(now + 23 * hour));
         assert!(found.is_due_at(now + 25 * hour));
         // The clock was wrong when it was written.
         assert!(found.is_due_at(now - 2 * hour));
-        channel.fail("x").unwrap();
-        assert!(!channel.read().is_due_at(now + hour / 2));
-        assert!(channel.read().is_due_at(now + 2 * hour));
+        memory.fail("x").unwrap();
+        assert!(!memory.read().is_due_at(now + hour / 2));
+        assert!(memory.read().is_due_at(now + 2 * hour));
     }
 
     #[test]
     fn a_damaged_file_does_not_matter() {
         let folder = tempfile::tempdir().unwrap();
-        let channel = Channel::new(folder.path(), "latest");
+        let memory = Memory::new(folder.path(), "latest");
         for content in ["", "x", "\n\n\n", "99999999999999999999999\n"] {
             fs::write(folder.path().join("latest"), content).unwrap();
-            assert_eq!(channel.read(), Checked::default(), "{content}");
+            assert_eq!(memory.read(), Checked::default(), "{content}");
         }
     }
 
@@ -215,8 +215,8 @@ mod tests {
         let missing = folder.path().join("missing");
         clean(&missing).unwrap();
         assert_eq!(newest(&missing).unwrap(), [""; 0]);
-        Channel::new(folder.path(), "latest").succeed("1").unwrap();
-        Channel::new(folder.path(), "2.0.0").fail("gone").unwrap();
+        Memory::new(folder.path(), "latest").succeed("1").unwrap();
+        Memory::new(folder.path(), "2.0.0").fail("gone").unwrap();
         fs::write(folder.path().join(".latest.123"), "5\n3\n\n").unwrap();
         let count = || fs::read_dir(folder.path()).unwrap().count();
         clean(folder.path()).unwrap();

@@ -9,9 +9,9 @@ use std::{
 
 use anyhow::{Context, Result};
 use hotdesk_agent_install::{Installer, Listener, State};
-use hotdesk_agents::{FOLDER, Installed, Progress, Reason, SERIAL, rule};
+use hotdesk_agents::{FOLDER, Installed, Reason, SERIAL, Turn, rule};
 use hotdesk_config::{Agent as Choice, BuiltIn, Source};
-use hotdesk_download::Progress as Download;
+use hotdesk_download::Progress;
 use hotdesk_editor::Shortcut;
 use hotdesk_extensions::{docker, nix};
 use hotdesk_notice::notice;
@@ -286,7 +286,7 @@ pub fn install(
                 ));
                 display.total.set(bytes);
             },
-            progress: Download {
+            progress: Progress {
                 done: &|bytes| display.show(bytes),
                 stopped,
             },
@@ -340,12 +340,12 @@ fn install_package(
     stopped: &dyn Fn() -> bool,
 ) -> Result<PathBuf> {
     let installed = Installed::open(&all(&settings.cache), PACKAGES)?;
-    let progress = Progress {
+    let turn = Turn {
         waiting: &waiting,
         stopped,
     };
     let id = package.display().to_string();
-    installed.find_or_create(&id, Reason::Chosen, &progress, |disk| {
+    installed.find_or_create(&id, Reason::Chosen, &turn, |disk| {
         notice(format!(
             "preparing {} for VMs, once per version",
             package.display()

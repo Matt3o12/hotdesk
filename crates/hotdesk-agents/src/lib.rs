@@ -5,7 +5,7 @@
 //!
 //! This does not know where an agent comes from or what is on its disk.
 
-mod channel;
+mod memory;
 
 use std::{
     cell::Cell,
@@ -19,7 +19,7 @@ use hotdesk_prepared::{Entry, Prepared, Store};
 use hotdesk_rules::{Rule, line};
 use hotdesk_stored::Owner;
 
-pub use channel::{Channel, Checked};
+pub use memory::{Checked, Memory};
 
 /// How the VM recognises the disk. The platform has to pass this on as its serial number.
 pub const SERIAL: &str = "hotdesk-agent";
@@ -42,8 +42,8 @@ const FORGOTTEN: Duration = Duration::from_hours(1);
 /// Change this when disks are written differently.
 const FORMAT: u32 = 1;
 
-/// How the caller takes part in work that can last for minutes
-pub struct Progress<'a> {
+/// How the caller waits for its turn, and for the work after that
+pub struct Turn<'a> {
     /// Called if another hotdesk installs something from the same source at the moment
     pub waiting: &'a dyn Fn(),
     /// Work ends with an error soon after this returns true.
@@ -55,7 +55,7 @@ pub struct Progress<'a> {
 pub enum Reason {
     /// The user has chosen exactly this one.
     Chosen,
-    /// It is the newest one of a channel, see [`Channel`]. There are many of them, and nobody goes back to an old one.
+    /// It is the newest one of a channel, see [`Memory`]. There are many of them, and nobody goes back to an old one.
     Newest,
 }
 
@@ -110,13 +110,13 @@ impl Installed {
         &self,
         id: &str,
         reason: Reason,
-        progress: &Progress,
+        turn: &Turn,
         create: impl FnOnce(&Path) -> Result<()>,
     ) -> Result<PathBuf> {
         if let Some(disk) = self.find(id, reason)? {
             return Ok(disk);
         }
-        let lock = self.0.lock(progress.waiting, progress.stopped)?;
+        let lock = self.0.lock(turn.waiting, turn.stopped)?;
         if let Some(disk) = self.find(id, reason)? {
             return Ok(disk);
         }
@@ -152,13 +152,13 @@ fn store(all: &Path) -> Store {
 /// The version that a channel names now always stays. The last one that somebody has used stays too, because there may be
 /// no internet when it is needed again.
 pub fn clean(all: &Path) -> Result<()> {
-    channel::clean(all)?;
+    memory::clean(all)?;
     let newest = newest(all)?;
     hotdesk_prepared::clean(&store(all), &|entries| outdated(entries, &newest, UNUSED))
 }
 
 fn newest(all: &Path) -> Result<Vec<Vec<u8>>> {
-    let versions = channel::newest(all)?;
+    let versions = memory::newest(all)?;
     Ok(versions.iter().map(|version| info(version)).collect())
 }
 
@@ -216,7 +216,7 @@ mod tests {
     use anyhow::bail;
     use std::fs;
 
-    const PROGRESS: Progress = Progress {
+    const TURN: Turn = Turn {
         waiting: &|| {},
         stopped: &|| false,
     };
@@ -233,11 +233,11 @@ mod tests {
             }
         };
         let disk = installed
-            .find_or_create("1", Reason::Chosen, &PROGRESS, create("one"))
+            .find_or_create("1", Reason::Chosen, &TURN, create("one"))
             .unwrap();
         assert_eq!(fs::read(&disk).unwrap(), b"one");
         let again = installed
-            .find_or_create("1", Reason::Chosen, &PROGRESS, |_| bail!("again"))
+            .find_or_create("1", Reason::Chosen, &TURN, |_| bail!("again"))
             .unwrap();
         assert_eq!(again, disk);
         assert_eq!(installed.find("1", Reason::Chosen).unwrap(), Some(disk));
@@ -250,7 +250,7 @@ mod tests {
     fn a_failure_leaves_nothing() {
         let all = tempfile::tempdir().unwrap();
         let installed = Installed::open(all.path(), "a").unwrap();
-        let result = installed.find_or_create("1", Reason::Chosen, &PROGRESS, |disk| {
+        let result = installed.find_or_create("1", Reason::Chosen, &TURN, |disk| {
             fs::write(disk, "half")?;
             bail!("the connection was lost")
         });
@@ -273,9 +273,7 @@ mod tests {
 
     fn install(installed: &Installed, id: &str, reason: Reason) {
         let create = |disk: &Path| Ok(fs::write(disk, "")?);
-        installed
-            .find_or_create(id, reason, &PROGRESS, create)
-            .unwrap();
+        installed.find_or_create(id, reason, &TURN, create).unwrap();
     }
 
     /// As if this much time has passed for all versions
@@ -294,8 +292,8 @@ mod tests {
         let all = tempfile::tempdir().unwrap();
         let installed = Installed::open(all.path(), "a").unwrap();
         let (latest, stable) = (
-            Channel::new(all.path(), "a-latest"),
-            Channel::new(all.path(), "a-stable"),
+            Memory::new(all.path(), "a-latest"),
+            Memory::new(all.path(), "a-stable"),
         );
         install(&installed, "stable", Reason::Newest);
         stable.succeed("stable").unwrap();
@@ -328,7 +326,7 @@ mod tests {
     fn a_session_can_still_start_with_a_version_that_was_just_replaced() {
         let all = tempfile::tempdir().unwrap();
         let installed = Installed::open(all.path(), "a").unwrap();
-        let latest = Channel::new(all.path(), "a-latest");
+        let latest = Memory::new(all.path(), "a-latest");
         install(&installed, "1", Reason::Newest);
         latest.succeed("1").unwrap();
         wait(&installed, 10 * DAY);
@@ -367,7 +365,7 @@ mod tests {
         for version in versions {
             install(&installed, version, Reason::Chosen);
         }
-        Channel::new(all.path(), "a-latest")
+        Memory::new(all.path(), "a-latest")
             .succeed("channel")
             .unwrap();
         wait(&installed, 3 * DAY);
