@@ -571,7 +571,8 @@ mod tests {
 
     struct Host {
         _folder: TempDir,
-        root: PathBuf,
+        home: PathBuf,
+        main: PathBuf,
     }
 
     impl Host {
@@ -591,7 +592,8 @@ mod tests {
             }
             let host = Self {
                 _folder: folder,
-                root,
+                home: root.join("home"),
+                main: root.join("home/main"),
             };
             let git_dir = host.path("main/.git");
             fs::write(git_dir.join("HEAD"), "").unwrap();
@@ -604,7 +606,20 @@ mod tests {
         }
 
         fn path(&self, path: &str) -> PathBuf {
-            self.root.join("home").join(path)
+            self.home.join(path)
+        }
+
+        /// A session in the main worktree with nothing else
+        fn request(&self) -> Request<'_> {
+            Request {
+                current: &self.main,
+                added: &[],
+                other_worktrees: true,
+                home: &self.home,
+                own: &[],
+                states: &[],
+                own_states: Path::new(NOWHERE),
+            }
         }
 
         /// The folders that are mounted, relative to the home folder. Writable ones are marked.
@@ -631,21 +646,23 @@ mod tests {
                 current: &self.path(current),
                 added: &added,
                 other_worktrees,
-                home: &self.path(""),
                 own: &[
                     &self.path(".cache/hotdesk"),
                     &self.path(".local/state/hotdesk"),
                 ],
-                states: &[],
-                own_states: Path::new(NOWHERE),
+                ..self.request()
             };
-            // Nix runs these tests in a folder that belongs to the system.
-            find_outside(&[], &request, &Git::new("false".into()))
+            open(&request)
         }
 
         fn error(&self, current: &str, added: &[&str]) -> String {
             self.mounts(current, added).unwrap_err().to_string()
         }
+    }
+
+    fn open(request: &Request) -> Result<Folders> {
+        // Nix runs these tests in a folder that belongs to the system.
+        find_outside(&[], request, &Git::new("false".into()))
     }
 
     #[test]
@@ -803,15 +820,11 @@ mod tests {
         let find_with = |own: &str, states: &[&str]| {
             let states: Vec<_> = states.iter().map(|state| host.path(state)).collect();
             let request = Request {
-                current: &host.path("main"),
-                added: &[],
-                other_worktrees: true,
-                home: &host.path(""),
                 own: &[&host.path(own)],
                 states: &states,
-                own_states: Path::new(NOWHERE),
+                ..host.request()
             };
-            find_outside(&[], &request, &Git::new("false".into()))
+            open(&request)
         };
         let find = |own: &str| find_with(own, &[]);
         find("own").unwrap().state(&host.path("state")).unwrap();
@@ -838,15 +851,12 @@ mod tests {
         let find = |states: &[&str]| {
             let states: Vec<_> = states.iter().map(|state| host.path(state)).collect();
             let request = Request {
-                current: &host.path("main"),
-                added: &[],
-                other_worktrees: true,
-                home: &host.path(""),
                 own: &[&host.path(".cache/hotdesk")],
                 states: &states,
                 own_states: &host.path(".cache/hotdesk/states"),
+                ..host.request()
             };
-            find_outside(&[], &request, &Git::new("false".into())).unwrap()
+            open(&request).unwrap()
         };
         for state in ["claude", "moved"] {
             // The home folder and one that does not exist change nothing.
@@ -1033,15 +1043,10 @@ mod tests {
                 origin: origin.map(ToOwned::to_owned),
             }];
             let request = Request {
-                current: &host.path("main"),
                 added: &added,
-                other_worktrees: true,
-                home: &host.path(""),
-                own: &[],
-                states: &[],
-                own_states: Path::new(NOWHERE),
+                ..host.request()
             };
-            let folders = find_outside(&[], &request, &Git::new("false".into())).unwrap();
+            let folders = open(&request).unwrap();
             folders.check_added(&added, Some(&host.path("state")))
         };
         check("main/data", None).unwrap();
@@ -1069,7 +1074,6 @@ mod tests {
             read_only: false,
             origin: Some("the mount 'a'".to_owned()),
         }];
-        let git = Git::new("false".into());
         let has_ended = AtomicBool::new(false);
         let (mut reached, mut wrong) = (0, 0);
         std::thread::scope(|scope| {
@@ -1084,15 +1088,10 @@ mod tests {
             });
             // The folder of a dev shell is not mounted, so nothing else would notice this.
             let request = Request {
-                current: &host.path("main"),
-                added: &[],
                 other_worktrees: false,
-                home: &host.path(""),
-                own: &[],
-                states: &[],
-                own_states: Path::new(NOWHERE),
+                ..host.request()
             };
-            let folders = find_outside(&[], &request, &git).unwrap();
+            let folders = open(&request).unwrap();
             for _ in 0..20_000 {
                 // It can also have the name that the other thread gives it in between.
                 let found = folders.usable(&data, None);
@@ -1101,15 +1100,11 @@ mod tests {
             let start = std::time::Instant::now();
             while reached < 50 && start.elapsed().as_secs() < 20 {
                 let request = Request {
-                    current: &host.path("main"),
                     added: &added,
                     other_worktrees: false,
-                    home: &host.path(""),
-                    own: &[],
-                    states: &[],
-                    own_states: Path::new(NOWHERE),
+                    ..host.request()
                 };
-                let Ok(folders) = find_outside(&[], &request, &git) else {
+                let Ok(folders) = open(&request) else {
                     continue;
                 };
                 let is_secret =
@@ -1178,15 +1173,10 @@ mod tests {
             added("own", false, Some("the mount 'b'")),
         ];
         let request = Request {
-            current: &host.path("main"),
             added: &added,
-            other_worktrees: true,
-            home: &host.path(""),
-            own: &[],
-            states: &[],
-            own_states: Path::new(NOWHERE),
+            ..host.request()
         };
-        let error = find_outside(&[], &request, &Git::new("false".into())).unwrap_err();
+        let error = open(&request).unwrap_err();
         let error = format!("{error:#}");
         assert!(
             error.contains("has to be writable for the mount 'b'"),
@@ -1200,7 +1190,7 @@ mod tests {
             added: &added,
             ..request
         };
-        let error = find_outside(&[], &request, &Git::new("false".into())).unwrap_err();
+        let error = open(&request).unwrap_err();
         assert!(
             format!("{error:#}").ends_with("main has to be writable"),
             "{error:#}"
@@ -1220,15 +1210,10 @@ mod tests {
                 origin: Some("the mount 'a'".to_owned()),
             }];
             let request = Request {
-                current: &host.path("main"),
                 added: &added,
-                other_worktrees: true,
-                home: &host.path(""),
-                own: &[],
-                states: &[],
-                own_states: Path::new(NOWHERE),
+                ..host.request()
             };
-            let error = find_outside(&[], &request, &Git::new("false".into())).unwrap_err();
+            let error = open(&request).unwrap_err();
             let error = format!("{error:#}");
             assert!(error.contains("cannot use the mount 'a': "), "{error}");
             assert!(error.contains(reason), "{error}");
@@ -1295,13 +1280,10 @@ mod tests {
             let request = Request {
                 current: &host.path(current),
                 added: &added,
-                other_worktrees: true,
-                home: &host.path(""),
                 own: &[&host.path(".cache/hotdesk")],
-                states: &[],
-                own_states: Path::new(NOWHERE),
+                ..host.request()
             };
-            let folders = find_outside(&[], &request, &Git::new("false".into())).unwrap();
+            let folders = open(&request).unwrap();
             folders.check_out_of_reach(&host.path(file), Some(&host.path("state")))
         };
         for current in ["main", "tree"] {

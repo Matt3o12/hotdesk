@@ -359,6 +359,17 @@ mod tests {
     use super::*;
     use std::os::unix::ffi::OsStrExt;
 
+    fn command(program: &Program) -> Result<Command> {
+        let connection = Connection {
+            ssh: "ssh".into(),
+            connect: "connect".into(),
+            socket: "/50% off/it's.sock".into(),
+            greeting: Some("HELLO 1".into()),
+            user: "agent".into(),
+        };
+        connection.command(program, Some(Path::new("/connected")))
+    }
+
     #[test]
     fn arguments_survive_the_shell() {
         let arguments: Vec<OsString> = [
@@ -409,7 +420,7 @@ mod tests {
             Command::new("sh")
                 .arg("-c")
                 .arg(remote_script(&program))
-                .stderr(std::process::Stdio::null())
+                .stderr(Stdio::null())
                 .status()
                 .unwrap()
                 .code()
@@ -422,21 +433,12 @@ mod tests {
 
     #[test]
     fn values_are_not_part_of_the_arguments() {
-        let connection = Connection {
-            ssh: "ssh".into(),
-            connect: "connect".into(),
-            socket: "/50% off/it's.sock".into(),
-            greeting: Some("HELLO 1".into()),
-            user: "agent".into(),
-        };
         let program = Program {
             command: vec!["true".into()],
             environment: vec![("TOKEN".into(), "secret".into())],
             ..Program::default()
         };
-        let command = connection
-            .command(&program, Some(Path::new("/connected")))
-            .unwrap();
+        let command = command(&program).unwrap();
         let arguments: Vec<_> = command.get_args().filter_map(OsStr::to_str).collect();
         assert!(arguments.contains(&"SendEnv=FOR_THE_VM_TOKEN"));
         assert!(!arguments.iter().any(|a| a.contains("secret")));
@@ -446,20 +448,12 @@ mod tests {
 
     #[test]
     fn variables_that_would_be_lost_are_refused() {
-        let connection = Connection {
-            ssh: "ssh".into(),
-            connect: "connect".into(),
-            socket: "/ssh.sock".into(),
-            greeting: None,
-            user: "agent".into(),
-        };
         let error = |environment| {
             let program = Program {
                 environment,
                 ..Program::default()
             };
-            let result = connection.command(&program, Some(Path::new("/connected")));
-            result.err().map(|error| error.to_string())
+            command(&program).err().map(|error| error.to_string())
         };
         let many = |count| (0..count).map(|n| (format!("A{n}"), "1".into())).collect();
         assert_eq!(error(many(128)), None);
@@ -478,19 +472,11 @@ mod tests {
 
     #[test]
     fn too_long_arguments_are_refused() {
-        let connection = Connection {
-            ssh: "ssh".into(),
-            connect: "connect".into(),
-            socket: "/ssh.sock".into(),
-            greeting: None,
-            user: "agent".into(),
-        };
         let result = |length| {
-            let program = Program {
+            command(&Program {
                 command: vec!["echo".into(), "a".repeat(length).into()],
                 ..Program::default()
-            };
-            connection.command(&program, Some(Path::new("/connected")))
+            })
         };
         assert!(result(120 << 10).is_ok());
         let error = result(128 << 10).unwrap_err().to_string();
