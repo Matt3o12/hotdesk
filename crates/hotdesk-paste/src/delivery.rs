@@ -186,20 +186,15 @@ impl<P: Programs> Delivery<P> {
                     job.close_input();
                     job.ignore_output();
                     self.late = Some(job);
-                    if is_secret {
-                        return Ok(refusal(
-                            "this cannot be read yet. Paste it again when it is downloaded and macOS does not ask for \
-                             permission any more",
-                        ));
-                    }
-                    // Otherwise, it could be text, and there is nothing to say.
-                    return Ok(reading.map_or(Reaction::PassOn, |name| {
-                        refusal(&format!(
-                            "{} is not ready yet. Paste it again when it is downloaded and macOS does not ask for \
-                             permission any more",
-                            safe(&name)
-                        ))
-                    }));
+                    let what = match reading {
+                        _ if is_secret => "this cannot be read yet".to_owned(),
+                        Some(name) => format!("{} is not ready yet", safe(&name)),
+                        // It could be text, and there is nothing to say.
+                        None => return Ok(Reaction::PassOn),
+                    };
+                    return Ok(refusal(&format!(
+                        "{what}. Paste it again when it is downloaded and macOS does not ask for permission any more"
+                    )));
                 }
                 Line::End if is_found => {
                     return Ok(refusal(
