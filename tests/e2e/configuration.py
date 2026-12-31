@@ -33,7 +33,7 @@ class AcceptedFiles(ProjectTest):
             if answer:
                 terminal.expect(self.QUESTION)
                 terminal.send(answer)
-            terminal.wait_for(lambda: "settings same]" in terminal.text(), "no end")
+            terminal.expect_end()
             text = terminal.text()
             self.assertEqual(self.QUESTION in text, answer is not None, text)
             return text

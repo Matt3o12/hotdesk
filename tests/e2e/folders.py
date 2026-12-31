@@ -28,7 +28,7 @@ class SharingProcesses(ProjectTest):
 
     def start(self):
         session = start("shell", "-c", "echo started; sleep 100", cwd=self.main)
-        self.assertEqual(session.stdout.readline(), b"started\n")
+        session.expect("started")
         return session
 
     @only_on_linux
@@ -457,7 +457,7 @@ class Folders(ProjectTest):
                     f"sleep 0.3; {end}" if isinstance(end, str) else "sleep 100"
                 )
                 process = start("shell", "-c", script, "sh", name, cwd=project)
-                self.assertEqual(process.stdout.readline(), b"written\n")
+                process.expect("written")
                 if not isinstance(end, str):
                     process.send_signal(end)
                 _, stderr = process.communicate(timeout=TIMEOUT)
@@ -473,7 +473,7 @@ class Folders(ProjectTest):
         """
         # A second signal ends the wait, but not the first one, and not closing a window.
         process = start("shell", "-c", f"({script}); echo done")
-        self.assertEqual(process.stdout.readline(), b"done\n")
+        process.expect("done")
         for number in signal.SIGINT, signal.SIGHUP:
             time.sleep(0.7)
             process.send_signal(number)

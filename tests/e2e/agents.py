@@ -132,7 +132,7 @@ class AgentPackage(AgentTest):
         process = start(
             *("shell", "-c", script), cwd=self.project, env=self.variables()
         )
-        self.assertEqual(process.stdout.readline(), b"started\n")
+        process.expect("started")
         shutil.rmtree(self.agents)
         stdout, _ = process.communicate(b"\n", timeout=TIMEOUT)
         self.assertIn(b"from a package", stdout)

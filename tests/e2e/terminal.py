@@ -123,7 +123,7 @@ class InTerminal(Test):
         # Before its next prompt, Bash does not take Ctrl+D for the end of its input.
         terminal.expect("STILL HERE\nagent@hotdesk")
         terminal.send("\x04")
-        terminal.wait_for(lambda: "settings same]" in terminal.text(), "no end")
+        terminal.expect_end()
 
     def test_ctrl_c_ends_a_single_command(self):
         with Terminal("shell", "-c", "echo started; sleep 100") as terminal:

@@ -215,7 +215,7 @@ class Log(SessionTest):
         output, errors = self.with_warning()
         self.assertIn("starting a VM", output)
         self.assertIn("it is not ready yet", errors)
-        self.assertEqual(session.stdout.readline(), b"ready\n")
+        session.expect("ready")
         self.end(session)
 
     def names(self):

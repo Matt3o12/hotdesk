@@ -317,7 +317,7 @@ class DevShellCache(WithUpdates, DevShellTest):
             cwd=self.project,
             env=self.environment(),
         )
-        self.assertEqual(process.stdout.readline(), b"started\n")
+        process.expect("started")
         shutil.rmtree(self.cache / "dev-shells")
         stdout, _ = process.communicate(b"\n", timeout=TIMEOUT)
         self.assertEqual((process.returncode, stdout), (0, b"version 1\n"))

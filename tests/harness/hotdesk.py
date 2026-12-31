@@ -141,8 +141,22 @@ class Process(subprocess.Popen):
             stderr = stderr and re.sub(message.encode(), b"", stderr, count=1)
         return stdout, stderr
 
+    def enter(self, text=""):
+        """Sends a line, for example to a script that waits for one."""
+        self.stdin.write(f"{text}\n".encode())
+        self.stdin.flush()
+
+    def expect(self, text):
+        """Reads the next line of the output, which has to be this one."""
+        line = self.stdout.readline().decode()
+        if line != f"{text}\n":
+            # hotdesk may have said why.
+            self.terminate()
+            rest = self.communicate(timeout=TIMEOUT)
+            raise AssertionError(f"{line!r} instead of {text!r}, then {rest}")
+
     def line(self):
-        """The next line, but not that the project is new."""
+        """The next line of the messages, but not that the project is new."""
         line = self.stderr.readline().decode()
         return self.line() if re.fullmatch(NEW_PROJECT, line) else line
 

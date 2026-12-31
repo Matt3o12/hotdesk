@@ -54,7 +54,7 @@ class Sessions(SessionTest):
             for _ in range(3)
         ]
         for session in sessions:
-            self.assertEqual(session.stdout.readline(), b"ready\n")
+            session.expect("ready")
         self.assertEqual({row[0] for row in self.list()}, {"main", "main-2", "main-3"})
         for session in sessions:
             self.end(session)
@@ -116,9 +116,8 @@ class Sessions(SessionTest):
         """
         command = ("--docker", "shell", "-ec", script)
         process = start(*command, cwd=self.main, env=self.variables())
-        self.assertEqual(process.stdout.readline(), b"ready\n")
-        process.stdin.write(b"\n")
-        process.stdin.flush()
+        process.expect("ready")
+        process.enter()
         self.assertRegex(process.line(), SAVING)
         self.assertEqual(self.list(), [["main", str(self.main), "shell"]])
         self.assertEqual(self.sessions_in_doctor(), [])
@@ -170,7 +169,7 @@ class Sessions(SessionTest):
                     process.send_signal(signal.SIGINT)
                     status = -signal.SIGINT
                 else:
-                    self.assertEqual(process.stdout.readline(), b"ready\n")
+                    process.expect("ready")
                     begin = time.monotonic()
                     if case == "crash":
                         process.kill()
@@ -240,13 +239,7 @@ class Sessions(SessionTest):
         options = {"busy": (), "idle": ("--memory", "1536M")}
         sessions = {}
         for name, more in options.items():
-            process = start(
-                *("--name", name, *more, "shell", "-c", script),
-                cwd=self.main,
-                env=self.variables(),
-            )
-            self.assertEqual(process.stdout.readline(), b"ready\n", process.stderr)
-            sessions[name] = process
+            sessions[name] = self.begin("--name", name, *more, script=script)
 
         def cpu(name):
             return self.list_for_scripts()[name]["cpu_percent"]
@@ -257,8 +250,7 @@ class Sessions(SessionTest):
         # What the system does at its start takes a moment.
         wait_until(lambda: max(cpu("busy"), cpu("idle")) < 40, "never idle")
         before = memory(self.list_for_scripts())
-        sessions["busy"].stdin.write(b"\n")
-        sessions["busy"].stdin.flush()
+        sessions["busy"].enter()
 
         def has_grown():
             return memory(self.list_for_scripts())["busy"] >= before["busy"] + 350
@@ -277,7 +269,7 @@ class Sessions(SessionTest):
         shown = run("list", cwd=ROOT, env=self.variables()).stdout.decode()
         self.assertRegex(shown, r"\nbusy .*% +[\d.]+[MG]B / 2GB ")
         self.assertRegex(shown, r"\nidle .*% +[\d.]+[MG]B / 1.5GB ")
-        sessions["busy"].stdin.write(b"\n")
+        sessions["busy"].enter()
         for session in sessions.values():
             # The other one has two lines to read.
             _, errors = session.communicate(b"\n\n", timeout=TIMEOUT)
@@ -366,11 +358,7 @@ class Sessions(SessionTest):
         self.end(session)
 
     def test_arguments_are_never_shown(self):
-        script = "echo ready; read -r _"
-        process = start(
-            *("shell", "-c", script, "the-secret"), cwd=self.main, env=self.variables()
-        )
-        self.assertEqual(process.stdout.readline(), b"ready\n")
+        process = self.begin(arguments=("the-secret",))
         self.assertNotIn("the-secret", str(self.list()))
         for file in runs(self.cache)[0].glob("*.json"):
             self.assertNotIn("the-secret", file.read_text())

@@ -112,9 +112,7 @@ class Doctor(ConfigurationTest):
                     {"rows": 40, "columns": 200, "cwd": self.main} | variables | options
                 )
                 with Terminal("doctor", **options) as terminal:
-                    terminal.wait_for(
-                        lambda: "settings same]" in terminal.text(), "no end"
-                    )
+                    terminal.expect_end()
                     text = terminal.text()
                     if options.get("answers") == "behind":
                         # Nobody knows where the cursor was, so this starts at the end.
@@ -136,7 +134,7 @@ class Doctor(ConfigurationTest):
         }
         options = {"rows": 40, "columns": 200, "cwd": self.main, "answers": True}
         with Terminal("doctor", **options, **variables) as terminal:
-            terminal.wait_for(lambda: "settings same]" in terminal.text(), "no end")
+            terminal.expect_end()
             self.assertRegex(terminal.text(), r"\nok +profile claude")
             self.assertNotIn("dialogs", terminal.text())
 

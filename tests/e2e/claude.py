@@ -608,7 +608,7 @@ class Variables(ClaudeTest):
             env=self.environment(),
             cwd=self.project,
         )
-        self.assertEqual(process.stdout.readline(), b"started\n")
+        process.expect("started")
         listed = "\n".join(
             line.decode()
             for line in subprocess.check_output(

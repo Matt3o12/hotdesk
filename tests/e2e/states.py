@@ -59,9 +59,7 @@ class OwnStates:
             cwd=cwd or self.project,
             env=self.environment(),
         )
-        line = process.stdout.readline()
-        if line != b"ready\n":
-            self.fail(f"{line!r}, {process.communicate(timeout=TIMEOUT)}")
+        process.expect("ready")
         return process
 
     def states(self, *arguments, status=0, cwd=None):

@@ -13,6 +13,7 @@ from harness.hotdesk import (
     SAVING,
     STARTED,
     TIMEOUT,
+    Process,
     processes,
     runs,
     start,
@@ -70,8 +71,7 @@ class ForcedExit(CacheTest):
             with self.subTest(has_ended=has_ended):
                 process = self.start(self.HANG)
                 if has_ended:
-                    process.stdin.write(b"\n")
-                    process.stdin.flush()
+                    process.enter()
                 else:
                     # This ends the session, and does not count.
                     process.send_signal(signal.SIGTERM)
@@ -88,8 +88,7 @@ class ForcedExit(CacheTest):
         images = DockerImages.IMAGES
         self.assertEqual(self.use(f"{Docker.PREPARE}{images}"), "small\n")
         process = self.start(f"docker tag small new\n{self.HANG}")
-        process.stdin.write(b"\n")
-        process.stdin.flush()
+        process.enter()
         doing = "saving the caches and the Docker images"
         self.assertRegex(process.line(), SAVING)
         self.interrupt(process, doing, "stay as they were")
@@ -105,8 +104,7 @@ class ForcedExit(CacheTest):
             echo ready; read -r _
         """
         process = self.start(script)
-        process.stdin.write(b"\n")
-        process.stdin.flush()
+        process.enter()
         doing = "saving what Nix has built"
         self.assertRegex(process.line(), SAVING)
         self.interrupt(process, doing, "the caches of this session are lost")
@@ -122,8 +120,7 @@ class ForcedExit(CacheTest):
         """
         loss = "Nix has to build again what is not saved yet"
         process = self.start(script)
-        process.stdin.write(b"\n")
-        process.stdin.flush()
+        process.enter()
         self.assertRegex(process.line(), SAVING)
         doing = "making sure that your folders contain everything"
         self.interrupt(process, doing, loss)
@@ -156,7 +153,7 @@ class ForcedExit(CacheTest):
             while True:
                 os.write(writer, b"x")
         os.set_blocking(writer, True)
-        process = subprocess.Popen(
+        process = Process(
             [*HOTDESK, "--accept-project-files", "shell", "-ec", self.HANG],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -166,9 +163,8 @@ class ForcedExit(CacheTest):
         )
         os.close(writer)
         STARTED.append(process)
-        self.assertEqual(process.stdout.readline(), b"ready\n")
-        process.stdin.write(b"\n")
-        process.stdin.flush()
+        process.expect("ready")
+        process.enter()
         # Until it wants to say that saving takes long
         time.sleep(2)
         process.send_signal(signal.SIGINT)
@@ -192,10 +188,9 @@ class ForcedExit(CacheTest):
         for case in "stuck", "forced", "slow":
             with self.subTest(case):
                 process = start("shell", "-ec", script, cwd=self.main, env=env)
-                self.assertEqual(process.stdout.readline(), b"ready\n")
+                process.expect("ready")
                 begin = time.monotonic()
-                process.stdin.write(b"\n")
-                process.stdin.flush()
+                process.enter()
                 self.assertRegex(process.line(), SAVING)
                 if case == "forced":
                     self.interrupt(process, "saving the caches", "stay as they were")
@@ -234,8 +229,7 @@ class ForcedExit(CacheTest):
                 # Another hotdesk could be busy with the caches.
                 with (CACHE / "caches/lock").open("w") as lock:
                     fcntl.flock(lock, fcntl.LOCK_EX)
-                    process.stdin.write(b"\n")
-                    process.stdin.flush()
+                    process.enter()
                     wait_until(lambda: not runs(), "the session has not ended")
                     self.interrupt(process, "cleaning up", "at once\n")
                     if is_forced:

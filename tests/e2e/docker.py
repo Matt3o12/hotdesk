@@ -371,10 +371,9 @@ class DockerImages(CacheTest):
                 cwd=self.main,
                 env=self.variables(HOTDESK_TOOLS=tools),
             )
-            self.assertEqual(started[lost].stdout.readline(), b"ready\n")
+            started[lost].expect("ready")
         for process in started.values():
-            process.stdin.write(b"\n")
-            process.stdin.flush()
+            process.enter()
         for lost, process in started.items():
             with self.subTest(lost):
                 message = process.communicate(timeout=TIMEOUT)[1].decode()

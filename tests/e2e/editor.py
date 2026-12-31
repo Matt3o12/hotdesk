@@ -561,7 +561,7 @@ class Editing(ConfigurationTest):
                 terminal.go_on(5)
                 self.assertIn("hotdesk is waiting", terminal.text())
                 (self.desk / "done").touch()
-                terminal.wait_for(lambda: "settings same]" in terminal.text(), "no end")  # noqa: B023
+                terminal.expect_end()
                 (self.desk / "done").unlink()
                 copies = self.copies()
                 if is_kept or copies:
@@ -800,7 +800,7 @@ print("end")
         self.assertNotIn("─ hotdesk ─", terminal.text())
         self.assertEqual(self.count(), 4)
         terminal.send("q")
-        terminal.wait_for(lambda: "settings same]" in terminal.text(), "no end")
+        terminal.expect_end()
 
     def test_an_own_editor_in_the_vm(self):
         self.global_file.write_text("[env]\nEDITOR = 'emacs'\n")

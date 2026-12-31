@@ -55,15 +55,7 @@ END
     def serve(self, script, *ports, options=()):
         """A session that runs a script with these arguments, and waits for a line."""
         script = f"{self.SERVER}\n{script}\necho ready; read -r _"
-        process = start(
-            *(*options, "shell", "-c", script, "sh", *map(str, ports)),
-            cwd=self.main,
-            env=self.variables(),
-        )
-        line = process.stdout.readline()
-        if line != b"ready\n":
-            self.fail(process.communicate(b"\n", timeout=TIMEOUT))
-        return process
+        return self.begin(*options, script=script, arguments=("sh", *map(str, ports)))
 
     def connect(self, port, address="127.0.0.1"):
         try:
@@ -148,9 +140,8 @@ class PortsWithServers(ServerTest):
             with self.assertRaises(ConnectionResetError):
                 self.connect(port).recv(100)
         self.assertLess(time.monotonic() - begin, 5)
-        session.stdin.write(b"\n")
-        session.stdin.flush()
-        self.assertEqual(session.stdout.readline(), b"ready\n")
+        session.enter()
+        session.expect("ready")
         self.assertEqual(self.ask(port, "echo", b"hi"), b"hi")
         self.end(session)
 
@@ -252,13 +243,12 @@ class PortsWithServers(ServerTest):
                 begin = time.monotonic()
                 self.assertEqual(self.ask(port, "echo", b"hi"), b"hi")
                 # The proxy, and SSH
-                session.stdin.write(b"\n")
-                session.stdin.flush()
+                session.enter()
                 with here.accept()[0] as client:
                     client.recv(1000)
                     client.sendall(b"HTTP/1.0 200 OK\r\n\r\nfrom the host\n")
-                self.assertEqual(session.stdout.readline(), b"from the host\n")
-                self.assertEqual(session.stdout.readline(), b"ready\n")
+                session.expect("from the host")
+                session.expect("ready")
                 self.assertLess(time.monotonic() - begin, 5)
             # It continues where it stopped. If much more than 60 are paused, macOS can take a while until it passes on
             # their data again.
@@ -289,13 +279,11 @@ class PortsWithServers(ServerTest):
         client = self.connect(port)
         client.sendall(b"endless\n")
         client.recv(100)
-        session.stdin.write(b"\n")
-        session.stdin.flush()
-        self.assertEqual(session.stdout.readline(), b"ready\n")
+        session.enter()
+        session.expect("ready")
         client.close()
-        session.stdin.write(b"\n")
-        session.stdin.flush()
-        self.assertEqual(session.stdout.readline(), b"ready\n")
+        session.enter()
+        session.expect("ready")
         self.end(session)
 
     def test_a_long_connection(self):
@@ -349,14 +337,13 @@ class PortsWithServers(ServerTest):
         further.settimeout(0.5)
         with self.assertRaises(TimeoutError):
             further.recv(100)
-        session.stdin.write(b"\n")
-        session.stdin.flush()
+        session.enter()
         here.settimeout(TIMEOUT)
         with here.accept()[0] as client:
             client.recv(1000)
             client.sendall(b"HTTP/1.0 200 OK\r\n\r\nfrom the host\n")
-        self.assertEqual(session.stdout.readline(), b"from the host\n")
-        self.assertEqual(session.stdout.readline(), b"ready\n")
+        session.expect("from the host")
+        session.expect("ready")
         clients.pop().close()
         further.settimeout(TIMEOUT)
         self.assertEqual(further.recv(100), b"hi")
@@ -380,13 +367,11 @@ class PortsWithServers(ServerTest):
             echo ready; read -r _
         """
         limit = (1024, 1024)
-        session = start(
-            *("shell", "-c", script, "sh", str(port), str(host.getsockname()[1])),
-            cwd=self.main,
-            env=self.variables(),
+        session = self.begin(
+            script=script,
+            arguments=("sh", str(port), str(host.getsockname()[1])),
             preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_NOFILE, limit),
         )
-        self.assertEqual(session.stdout.readline(), b"ready\n")
         for _ in range(50):
             self.addCleanup(host.accept()[0].close)
         # The other direction has places of its own.
@@ -461,9 +446,8 @@ class PortsWithServers(ServerTest):
         )
         self.assertEqual(self.ask(port, "echo", b"hi"), b"hi")
         for _ in range(2):
-            session.stdin.write(b"\n")
-            session.stdin.flush()
-            self.assertEqual(session.stdout.readline(), b"ready\n")
+            session.enter()
+            session.expect("ready")
             for _ in range(3):
                 with self.assertRaises(ConnectionResetError):
                     self.connect(port).recv(100)

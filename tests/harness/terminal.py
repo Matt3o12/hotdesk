@@ -242,8 +242,10 @@ class Terminal:
         """Waits until the screen shows this text."""
         self.wait_for(lambda: text in self.text(), f"no {text!r}")
 
-    def expect_end(self, status):
-        self.expect(f"[exit {status}, settings same]")
+    def expect_end(self, status=None):
+        """Without a status, any is fine."""
+        exit_status = "" if status is None else f"[exit {status}, "
+        self.expect(f"{exit_status}settings same]")
 
     def hotdesk_pid(self):
         """The process ID of hotdesk itself, the only child of the shell."""

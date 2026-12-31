@@ -58,7 +58,7 @@ class Exec(SessionTest):
             env=self.variables(),
             **options,
         )
-        self.assertEqual(process.stdout.readline(), b"started\n")
+        process.expect("started")
         return process
 
     def terminal(self, *arguments, **options):
@@ -71,12 +71,7 @@ class Exec(SessionTest):
         return self.enterContext(terminal)
 
     def test_it_is_the_same_vm(self):
-        process = start(
-            *("shell", "-c", "echo ready; read -r _; cat /tmp/trace"),
-            cwd=self.main,
-            env=self.variables(),
-        )
-        self.assertEqual(process.stdout.readline(), b"ready\n")
+        process = self.begin(script="echo ready; read -r _; cat /tmp/trace")
         self.exec("sh", "-c", "echo from exec > /tmp/trace")
         self.assertEqual(self.exec("cat", "/tmp/trace"), b"from exec\n")
         # It does not count as a session.
@@ -429,9 +424,7 @@ class Exec(SessionTest):
     def ticking(self):
         """A session that prints something all the time until it gets a line."""
         script = "echo ready; while sleep 0.01; do echo tick; done & read -r _; kill $!"
-        session = start("shell", "-c", script, cwd=self.main, env=self.variables())
-        self.assertEqual(session.stdout.readline(), b"ready\n")
-        return session
+        return self.begin(script=script)
 
     def check_nothing_is_stuck(self, session):
         """While an exec does not go on"""
@@ -511,15 +504,12 @@ class Exec(SessionTest):
         script = "echo saved > ~/target/file; echo ready; read -r _"
         # Few files leave little room. On Linux, virtiofsd needs more than 600.
         files, most = (256, 3) if IS_MAC else (640, 9)
-        session = start(
-            *("shell", "-c", script),
-            cwd=self.main,
-            env=self.variables(),
+        session = self.begin(
+            script=script,
             preexec_fn=lambda: resource.setrlimit(
                 resource.RLIMIT_NOFILE, (files, files)
             ),
         )
-        self.assertEqual(session.stdout.readline(), b"ready\n")
         running = [self.start_exec("read -r _") for _ in range(most)]
         message = (
             f"hotdesk: the session 'main' already runs {most} other programs, and more are "
@@ -650,18 +640,16 @@ class Exec(SessionTest):
                     session.communicate(timeout=TIMEOUT)
                 else:
                     self.assertEqual((output, errors), (b"hi\n", b""))
-                    self.assertEqual(session.stdout.readline(), b"ready\n")
+                    session.expect("ready")
                     self.end(session)
 
     def test_a_session_that_ends_accepts_nothing(self):
         (self.main / "target").mkdir()
         self.file.write_text('[caches]\ntarget = "target"')
         script = f"echo new > target/file\n{ForcedExit.HANG.replace('rust/', '')}"
-        session = start("shell", "-c", script, cwd=self.main, env=self.variables())
-        self.assertEqual(session.stdout.readline(), b"ready\n")
+        session = self.begin(script=script)
         process = self.start_exec("sleep 100")
-        session.stdin.write(b"\n")
-        session.stdin.flush()
+        session.enter()
         # It does not wait for the caches.
         _, errors = process.communicate(timeout=TIMEOUT)
         self.assertEqual(errors.decode(), f"{self.ENDED}\n")

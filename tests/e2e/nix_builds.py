@@ -106,9 +106,9 @@ class NixBuilds(CacheTest):
 
         script = f"{self.BUILD}\nbuild whole; echo ready; read -r _; build other"
         running = start("shell", "-ec", script, cwd=project, env=self.variables())
-        self.assertEqual(running.stdout.readline(), b"built\n")
+        running.expect("built")
         result = running.stdout.readline().decode()
-        self.assertEqual(running.stdout.readline(), b"ready\n")
+        running.expect("ready")
         wait_until(
             lambda: len([*self.folder_on_host(project).glob("*.narinfo")]) == 2,
             "not everything was saved",

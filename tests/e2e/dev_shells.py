@@ -40,7 +40,7 @@ class DevShells(DevShellTest):
         self.assertEqual((result.returncode, result.stdout), (0, b""))
         found = run("doctor", cwd=self.project, env=env).stdout.decode()
         self.assertNotIn("sessions  ", found)
-        self.assertEqual(process.stdout.readline(), b"ready\n")
+        process.expect("ready")
         self.assertIn(b"project  ", run("list", env=env).stdout)
         process.communicate(b"\n", timeout=TIMEOUT)
         self.assertEqual(process.returncode, 0)
@@ -146,7 +146,7 @@ class DevShells(DevShellTest):
             cwd=self.project,
             env=env,
         )
-        self.assertEqual(process.stdout.readline(), b"ready\n")
+        process.expect("ready")
         # Only sessions that start later would notice.
         (self.project / "flake.nix").write_text("broken")
         script = "tool; echo $NAME $HOOK"

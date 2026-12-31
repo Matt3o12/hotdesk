@@ -56,7 +56,7 @@ class Ending(Test):
     def test_ctrl_c_with_a_pipe(self):
         # Everything in the terminal gets this signal, not only hotdesk.
         process = start("shell", "-c", "echo started; sleep 100", process_group=0)
-        self.assertEqual(process.stdout.readline(), b"started\n")
+        process.expect("started")
         os.killpg(process.pid, signal.SIGINT)
         process.communicate(timeout=TIMEOUT)
         self.assertEqual(process.returncode, -signal.SIGINT)
@@ -70,11 +70,10 @@ class Ending(Test):
     def test_killed_hotdesk_is_cleaned_up_by_the_next(self):
         live = start("shell")
         self.addCleanup(live.communicate)
-        live.stdin.write(b"echo ready\n")
-        live.stdin.flush()
-        self.assertEqual(live.stdout.readline(), b"ready\n")
+        live.enter("echo ready")
+        live.expect("ready")
         killed = start("shell", "-c", "echo started; sleep 100")
-        self.assertEqual(killed.stdout.readline(), b"started\n")
+        killed.expect("started")
         killed.kill()
         killed.wait()
         self.assertEqual(len(runs()), 2)
@@ -85,9 +84,8 @@ class Ending(Test):
         self.assertEqual(len(vms), 1)
         killed.communicate(timeout=TIMEOUT)
 
-        live.stdin.write(b"echo alive\n")
-        live.stdin.flush()
-        self.assertEqual(live.stdout.readline(), b"alive\n")
+        live.enter("echo alive")
+        live.expect("alive")
         live.stdin.write(b"exit\n")
         live.stdin.close()
         self.assertEqual(live.wait(timeout=TIMEOUT), 0)
@@ -95,7 +93,7 @@ class Ending(Test):
     @only_on_macos
     def test_no_vm_survives_a_killed_hotdesk(self):
         killed = start("shell", "-c", "echo started; sleep 100")
-        self.assertEqual(killed.stdout.readline(), b"started\n")
+        killed.expect("started")
         (folder,) = runs()
         # A part of macOS runs the VM, and it locks the disk. hotdesk relies on that to know when it can use the disk.
         with (folder / "root.img").open() as disk:
@@ -193,7 +191,7 @@ class Ending(Test):
             ["/bin/sh", "-c", script, *HOTDESK, "shell", "-c", program],
             environment(),
         )
-        self.assertEqual(process.stdout.readline(), b"started\n")
+        process.expect("started")
         process.send_signal(signal.SIGHUP)
         time.sleep(0.2)
         process.communicate(b"\n", timeout=TIMEOUT)

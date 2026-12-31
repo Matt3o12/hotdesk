@@ -298,7 +298,7 @@ class Updates(WithUpdates, ConfigurationTest):
             cwd=self.project,
             env=self.variables(),
         )
-        self.assertEqual(process.stdout.readline(), b"started\n")
+        process.expect("started")
         self.assertNotIn("another system or kernel", self.hotdesk("doctor"))
         self.hotdesk("update", "--rollback")
         self.assertEqual(self.stored(), [])

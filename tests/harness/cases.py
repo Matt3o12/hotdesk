@@ -346,9 +346,6 @@ class AntigravityTest(ProjectTest):
     SETTINGS = "antigravity-cli/settings.json"
     # Print what Antigravity sends to the stand-in for the API, one request per line. Its own output goes to stderr.
     ASK = ClaudeTest.ASK.replace("claude ", "agy --dangerously-skip-permissions ")
-    LISTED = (
-        "find ~/.gemini/ -maxdepth 1 -mindepth 1 -printf '%f %l\\n' | LC_ALL=C sort"
-    )
 
     def setUp(self):
         super().setUp()
@@ -421,9 +418,7 @@ class CacheTest(ProjectTest):
         """Starts a session, and returns once the script has printed a line."""
         cwd = cwd or self.main
         process = start("shell", "-ec", script, cwd=cwd, env=self.variables())
-        line = process.stdout.readline()
-        if line != b"ready\n":
-            self.fail(f"{line!r}, {process.communicate(timeout=TIMEOUT)}")
+        process.expect("ready")
         return process
 
     def end(self, process, status=0):
@@ -643,13 +638,17 @@ class SessionTest(ConfigurationTest):
     def variables(self):
         return {**super().variables(), "HOTDESK_CACHE_DIR": str(self.cache)}
 
-    def begin(self, *options, cwd=None, command=("shell",)):
+    def begin(
+        self, *options, script="echo ready; read -r _", arguments=(), cwd=None, **more
+    ):
         """Returns a session whose program runs, and that waits for a line."""
-        script = "echo ready; read -r _"
         process = start(
-            *options, *command, "-c", script, cwd=cwd or self.main, env=self.variables()
+            *(*options, "shell", "-c", script, *arguments),
+            cwd=cwd or self.main,
+            env=self.variables(),
+            **more,
         )
-        self.assertEqual(process.stdout.readline(), b"ready\n", process.stderr)
+        process.expect("ready")
         return process
 
     def end(self, process):

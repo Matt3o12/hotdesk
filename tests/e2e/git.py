@@ -250,7 +250,7 @@ class GitTest(ProjectTest):
             )
             sessions.append(process)
         for process in sessions:
-            self.assertEqual(process.stdout.readline(), b"ready\n")
+            process.expect("ready")
         outputs = [process.communicate(b"\n", timeout=TIMEOUT) for process in sessions]
         self.assertEqual(outputs, [(b"two\n", b""), (b"one\n", b"")])
         self.assertEqual(len(self.git("worktree", "list", cwd=main).splitlines()), 3)
