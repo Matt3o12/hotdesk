@@ -118,6 +118,11 @@ mod tests {
         );
         assert_eq!(script.to_str().unwrap(), expected);
     }
+}
+
+#[cfg(test)]
+mod integration {
+    use super::*;
 
     #[test]
     fn the_question_finds_the_answer() {
