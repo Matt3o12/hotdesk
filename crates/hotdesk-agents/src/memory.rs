@@ -1,12 +1,11 @@
 use std::{
     fs,
-    io::ErrorKind,
     path::{Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context, Result};
-use hotdesk_stored::remove_file;
+use hotdesk_stored::{entries, remove_file};
 
 use crate::{FORGOTTEN, UNUSED};
 
@@ -132,13 +131,8 @@ struct File {
 }
 
 fn files(all: &Path) -> Result<Vec<File>> {
-    let entries = match fs::read_dir(all) {
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-        entries => entries?,
-    };
     let mut files = Vec::new();
-    for entry in entries {
-        let entry = entry?;
+    for entry in entries(all)? {
         // Somebody may just have replaced it.
         let Ok(metadata) = entry.metadata() else {
             continue;
