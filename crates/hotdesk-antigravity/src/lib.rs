@@ -24,7 +24,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use hotdesk_agent_account::is_local;
+use hotdesk_agent_account::{is_local, warn_about_local};
 use hotdesk_rules::{Access, File, HOME, Link, Mount, Rule};
 use hotdesk_state_files::{
     Content, Copies, FromHost, Kept, Places, copy_links, hide, read, read_managed, read_plain,
@@ -35,7 +35,7 @@ use serde_json::{Map, Value};
 pub use crate::{
     account::usual_address,
     sandbox::Shown,
-    variables::{forwarded, influence},
+    variables::{BASE_URL, GATEWAY_URL, KEY, forwarded, influence},
 };
 pub use hotdesk_agent_account::{Account, Address, Api, Influence};
 pub use hotdesk_state_files::Programs;
@@ -234,9 +234,6 @@ pub fn fill(folder: &Path, host: &Path, has_key: bool) -> Result<()> {
     fs::write(&file, preferences::first(host, has_key))
         .with_context(|| format!("cannot write to {}", file.display()))
 }
-
-/// The variable with the key for the Gemini API
-pub const KEY: &str = variables::KEY;
 
 /// Whether the command line of Antigravity has ever used this folder. The desktop app and older programs of Google have
 /// the same one.
@@ -513,10 +510,7 @@ impl Section {
         ];
         for (name, is_used) in urls {
             if is_used && get(name).is_some_and(|url| is_local(&url.to_string_lossy())) {
-                self.warnings.push(format!(
-                    "{name} names this computer itself, but in the VM it means the VM. Antigravity can only reach a \
-                     server on this computer through another address of it"
-                ));
+                self.warnings.push(warn_about_local(NAME, name));
             }
         }
     }

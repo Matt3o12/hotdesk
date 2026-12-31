@@ -14,6 +14,7 @@ hotdesk-rules.workspace = true
 hotdesk-ssh.workspace = true
 hotdesk-state-files.workspace = true
 hotdesk-surroundings.workspace = true
+hotdesk-variables.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]

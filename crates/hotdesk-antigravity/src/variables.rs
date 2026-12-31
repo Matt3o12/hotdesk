@@ -1,9 +1,6 @@
 //! Which environment variables Antigravity receives.
 
-use std::{
-    ffi::{OsStr, OsString},
-    os::unix::ffi::OsStrExt,
-};
+use std::ffi::{OsStr, OsString};
 
 use hotdesk_agent_account::{Influence, influence_on_all, is_address};
 
@@ -75,23 +72,16 @@ pub fn is_on(value: &OsStr) -> bool {
         .any(|off| value.eq_ignore_ascii_case(off))
 }
 
-/// Those that make sense in the VM. Paths of the host do not: they lead to files that only exist there.
+/// Those that make sense in the VM.
 pub fn forwarded(
     variables: impl Iterator<Item = (OsString, OsString)>,
 ) -> impl Iterator<Item = (String, OsString)> {
-    variables.filter_map(|(name, value)| {
-        let name = name.into_string().ok()?;
-        let is_wanted = OTHERS.contains(&name.as_str()) || name.starts_with(PREFIX);
-        // ssh gets the name as a part of an option.
-        let is_plain = name
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_');
-        let fits = name != NO_UPDATES
+    hotdesk_variables::forwarded(variables, |name, value| {
+        (OTHERS.contains(&name) || name.starts_with(PREFIX))
+            && name != NO_UPDATES
             // An empty key is the same as none, but it would replace that of a dev shell.
             && (name != KEY || !value.is_empty())
-            && !SURROUNDINGS.contains(&name.as_str())
-            && !matches!(value.as_bytes().first(), Some(b'/' | b'~'));
-        (is_wanted && is_plain && fits).then_some((name, value))
+            && !SURROUNDINGS.contains(&name)
     })
 }
 

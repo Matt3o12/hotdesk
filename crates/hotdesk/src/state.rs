@@ -366,7 +366,10 @@ pub fn usual_address(agent: BuiltIn) -> Address {
 pub fn server_variables(agent: BuiltIn) -> &'static [&'static str] {
     match agent {
         BuiltIn::Claude => &[hotdesk_claude::BASE_URL],
-        BuiltIn::Antigravity => &["GOOGLE_GEMINI_BASE_URL", "AGY_LLM_GATEWAY_URL"],
+        BuiltIn::Antigravity => &[
+            hotdesk_antigravity::BASE_URL,
+            hotdesk_antigravity::GATEWAY_URL,
+        ],
     }
 }
 

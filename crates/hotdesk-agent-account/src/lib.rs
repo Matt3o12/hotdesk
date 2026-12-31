@@ -74,6 +74,14 @@ pub fn is_address(name: &str, value: &str) -> bool {
     name.ends_with("_URL") || name.ends_with("_ENDPOINT") || value.contains("://")
 }
 
+/// What to say about a variable whose value [is local](is_local)
+pub fn warn_about_local(agent: &str, name: &str) -> String {
+    format!(
+        "{name} names this computer itself, but in the VM it means the VM. {agent} can only reach a server on this \
+         computer through another address of it"
+    )
+}
+
 impl Address {
     /// The server in a URL. The rest of the URL can contain a password, so it is left out. Nothing if programs do not agree
     /// on the server: browsers and JavaScript take `\` for `/`, and ignore line breaks.

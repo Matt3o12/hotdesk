@@ -25,6 +25,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
+use hotdesk_agent_account::warn_about_local;
 use hotdesk_rules::{Access, File, HOME, Link, Mount, Rule};
 use hotdesk_state_files::{
     Content, Copies, FromHost, Kept, Places, copy_links, hide, read, read_plain, warn_about_links,
@@ -520,10 +521,7 @@ impl Section {
     }
 
     fn warn_about_local_api(&mut self, name: &str) {
-        self.warn_once(format!(
-            "{name} names this computer itself, but in the VM it means the VM. Claude can only reach a \
-             server on this computer through another address of it"
-        ));
+        self.warn_once(warn_about_local(NAME, name));
     }
 
     /// The same can be in the environment and in the settings.

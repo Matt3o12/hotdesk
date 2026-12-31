@@ -2,7 +2,7 @@
 
 use std::ffi::OsString;
 
-use hotdesk_agent_account::{Account, Address, Api, is_local};
+use hotdesk_agent_account::{Account, Address, Api};
 
 use crate::{Provider, Section, variables};
 
@@ -30,25 +30,18 @@ impl Section {
             let found = variables.find(|(other, value)| other == name && !value.is_empty());
             found.map(|(_, value)| value.to_string_lossy())
         };
-        let at = |url: &str| {
-            if is_local(url) {
-                Api::InVm
-            } else {
-                Api::from_url(url)
-            }
-        };
         let account = |has_login, api| Some(Account { has_login, api });
         match self.provider {
             Provider::Unknown => None,
             Provider::Key => account(
                 get(variables::KEY).is_some(),
                 get(variables::BASE_URL)
-                    .map_or_else(|| Api::At(address(KEY_SERVER)), |url| at(&url)),
+                    .map_or_else(|| Api::At(address(KEY_SERVER)), |url| Api::from_url(&url)),
             ),
             Provider::Usual => {
                 if let Some(url) = get(variables::GATEWAY_URL) {
                     // Some need no key.
-                    account(true, at(&url))
+                    account(true, Api::from_url(&url))
                 } else if get(variables::CLOUD)
                     .is_some_and(|value| variables::is_on(value.as_ref().as_ref()))
                 {

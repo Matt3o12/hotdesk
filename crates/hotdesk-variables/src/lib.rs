@@ -282,6 +282,24 @@ fn is_possible(value: &OsStr) -> bool {
     !value.as_bytes().contains(&0)
 }
 
+/// Those of the host's variables that an agent gets without being asked for. `fits` decides about the name and the value,
+/// and does not have to know what never makes sense in a VM.
+pub fn forwarded(
+    variables: impl Iterator<Item = (OsString, OsString)>,
+    fits: impl Fn(&str, &OsStr) -> bool,
+) -> impl Iterator<Item = (String, OsString)> {
+    variables.filter_map(move |(name, value)| {
+        let name = name.into_string().ok()?;
+        (is_plain(&name) && !is_host_path(&value) && fits(&name, &value)).then_some((name, value))
+    })
+}
+
+/// Whether the value of a variable is a path of the host. It leads to a program, socket, certificate or folder that only
+/// exists there.
+pub fn is_host_path(value: &OsStr) -> bool {
+    matches!(value.as_bytes().first(), Some(b'/' | b'~'))
+}
+
 /// Whether one of these names and patterns stands for the variable.
 pub fn matches_any(patterns: &[&[&str]], name: &str) -> bool {
     patterns
@@ -351,6 +369,36 @@ mod tests {
             .collect();
         variables.sort();
         variables
+    }
+
+    #[test]
+    fn only_plain_names_without_paths_are_passed_on() {
+        let names = |variables: &[(&str, &str)]| -> Vec<_> {
+            let variables = variables.iter();
+            let variables = variables.map(|(name, value)| (name.into(), value.into()));
+            let found = forwarded(variables, |name, value| name != "NO" && value != "no");
+            found.map(|(name, _)| name).collect()
+        };
+        let kept = [("A_1", "x"), ("a", ""), ("B", "a/b"), ("C", "https://a")];
+        assert_eq!(names(&kept), ["A_1", "a", "B", "C"]);
+        let dropped = [
+            ("NO", "x"),
+            ("A", "no"),
+            ("A", "/etc/x"),
+            ("A", "~/x"),
+            ("A*", "x"),
+            ("A B", "x"),
+            ("A,B", "x"),
+            ("A\nB", "x"),
+            ("-A", "x"),
+            ("Ä", "x"),
+            ("1A", "x"),
+            ("", "x"),
+        ];
+        assert_eq!(names(&dropped), [""; 0]);
+        let broken = OsString::from_vec(b"A\xff".to_vec());
+        let mut found = forwarded([(broken, "x".into())].into_iter(), |_, _| true);
+        assert_eq!(found.next(), None);
     }
 
     #[test]

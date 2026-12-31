@@ -3,10 +3,10 @@
 use std::{
     borrow::Cow,
     ffi::{OsStr, OsString},
-    os::unix::ffi::OsStrExt,
 };
 
 use hotdesk_agent_account::{Influence, influence_on_all, is_address};
+use hotdesk_variables::is_host_path;
 use serde_json::Value;
 
 const PREFIXES: &[&str] = &["ANTHROPIC_", "CLAUDE_CODE_"];
@@ -220,28 +220,20 @@ pub fn is_local_api(name: &str, value: &str) -> bool {
 pub fn forwarded(
     variables: impl Iterator<Item = (OsString, OsString)>,
 ) -> impl Iterator<Item = (String, OsString)> {
-    variables.filter_map(|(name, value)| {
-        let name = name.into_string().ok()?;
-        let is_wanted = OTHERS.contains(&name.as_str())
-            || PREFIXES.iter().any(|prefix| name.starts_with(prefix));
-        // ssh gets the name as a part of an option.
-        let is_plain = name
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_');
-        (is_wanted && is_plain && fits(&name, &value)).then_some((name, value))
+    hotdesk_variables::forwarded(variables, |name, _| {
+        let is_wanted =
+            OTHERS.contains(&name) || PREFIXES.iter().any(|prefix| name.starts_with(prefix));
+        is_wanted && fits(name)
     })
 }
 
-/// Whether a variable of Claude means the same in the VM. Paths of the host do not: they lead to
-/// programs, sockets, certificates and folders that only exist there.
-fn fits(name: &str, value: &OsStr) -> bool {
+/// Whether a variable of Claude can mean the same in the VM
+fn fits(name: &str) -> bool {
     let is_about_the_host = name.strip_prefix("CLAUDE_CODE_").is_some_and(|rest| {
         rest.ends_with("_FILE_DESCRIPTOR")
             || SURROUNDINGS.iter().any(|start| rest.starts_with(start))
     });
-    name != SHELL_PREFIX
-        && !is_about_the_host
-        && !matches!(value.as_bytes().first(), Some(b'/' | b'~'))
+    name != SHELL_PREFIX && !is_about_the_host
 }
 
 /// Whether a variable from the user's settings can stay. Unlike the environment, somebody has
@@ -250,7 +242,7 @@ pub fn fits_settings(name: &str, value: &str) -> bool {
     !SYSTEM.contains(&name)
         && !PROXIES.iter().any(|proxy| name.eq_ignore_ascii_case(proxy))
         && (!PREFIXES.iter().any(|prefix| name.starts_with(prefix))
-            || fits(name, OsStr::new(value)))
+            || fits(name) && !is_host_path(OsStr::new(value)))
 }
 
 /// Whether a variable from the user's settings is known to contain no login.
