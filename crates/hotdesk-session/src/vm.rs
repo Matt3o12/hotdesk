@@ -60,11 +60,14 @@ pub enum End {
     Stopped,
     /// The VM has stopped, was restarted, or cannot be reached.
     VmLost(Error),
+    /// Something on the host has failed. Whether the VM still works is not known. The log gets this error, so it must
+    /// never contain anything that the VM has written. Every `?` on an error of the host leads here.
+    Failed(Error),
 }
 
 impl From<Error> for End {
     fn from(error: Error) -> Self {
-        Self::VmLost(error)
+        Self::Failed(error)
     }
 }
 
@@ -191,7 +194,8 @@ impl Vm<'_> {
         let answer = answer.join().unwrap_or_default();
         let errors = errors.join().unwrap_or_default();
         if answer.len() as u64 > MAX_RESULT {
-            return Err(anyhow!("the VM has too much to say about its disk").into());
+            let error = anyhow!("the VM has too much to say about its disk");
+            return Err(End::VmLost(error));
         }
         if !status.success() {
             let errors = String::from_utf8_lossy(&errors);

@@ -163,12 +163,22 @@ mod tests {
             }
         }
 
+        /// As if this signal had asked hotdesk to end
+        pub fn receive(&self, signal: usize) {
+            self.stop.store(signal, Ordering::SeqCst);
+        }
+
         pub fn force_exit(&self) {
             self.ending.force();
         }
 
         pub fn step(&self) -> Step {
             self.ending.step()
+        }
+
+        /// Whether a signal already means that the user does not want to wait for the end.
+        pub fn is_ending(&self) -> bool {
+            self.ending.has_begun()
         }
     }
 }

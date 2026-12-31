@@ -310,12 +310,13 @@ pub fn run(setup: &Setup, session: &UserSession, signals: &Signals) -> Result<Ou
     let terminal = Terminal::save();
     let mut state = State::default();
     let result = run_in_vm(setup, session, signals, &terminal, &mut state);
-
-    log_end(&result, signals);
+    let is_disk_gone = matches!(&result, Ok(End::Failed(error)) if error.is::<DiskGone>());
     let ended_by_itself = matches!(result, Ok(End::Program(_))) && signals.stop().is_none();
     state.leave(&terminal, ended_by_itself);
-    // Otherwise, there is another start.
-    if !matches!(&result, Err(error) if error.is::<DiskGone>()) {
+    // Then there is another start.
+    let is_repeated = is_disk_gone && signals.stop().is_none();
+    if !is_repeated {
+        log_end(&result, signals);
         signals.begin_step(Step::CLEANING_UP);
     }
     if let (Some(question), Some(answer)) = (&session.question, state.answer) {
@@ -383,7 +384,9 @@ fn log_end(result: &Result<End>, signals: &Signals) {
         (_, Some(signal)) => info!("the session has ended after signal {signal}"),
         (Ok(End::Program(status)), None) => info!("the session has ended with status {status}"),
         (Ok(End::VmLost(_) | End::Stopped), None) => warn!("the session has ended early"),
-        (Err(error), None) => warn!("the session has failed: {error:#}"),
+        (Ok(End::Failed(error)) | Err(error), None) => {
+            warn!("the session has failed: {error:#}");
+        }
     }
 }
 
@@ -394,7 +397,7 @@ fn outcome(result: Result<End>, signals: &Signals) -> Result<Outcome> {
     }
     match result? {
         End::Program(status) => Ok(Outcome::Exited(status)),
-        End::VmLost(error) => Err(error),
+        End::VmLost(error) | End::Failed(error) => Err(error),
         End::Stopped => Err(anyhow!("interrupted")),
     }
 }
@@ -840,7 +843,7 @@ fn run_in_vm(
         question: session.question.as_ref(),
         caches: &session.caches,
         disks: &cache_disks,
-        is_lost: matches!(end, End::VmLost(_)),
+        is_lost: matches!(end, End::VmLost(_) | End::Failed(_)),
         tell: &|loss, message| {
             warn!("{loss}");
             notice(message);

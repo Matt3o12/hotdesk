@@ -162,6 +162,11 @@ impl Ending {
         self.is_over.store(true, Ordering::SeqCst);
     }
 
+    #[cfg(test)]
+    pub fn has_begun(&self) -> bool {
+        self.step.lock().unwrap().is_some()
+    }
+
     pub fn is_over(&self) -> bool {
         self.is_over.load(Ordering::SeqCst)
     }

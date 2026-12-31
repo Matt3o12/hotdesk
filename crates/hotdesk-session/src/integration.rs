@@ -1,5 +1,5 @@
-//! The end of a session with a real process instead of the VM, and a shell script instead of ssh. The script does what
-//! the test wants for each step, and only touches a temporary folder.
+//! A start that fails before there is a VM, and the end of a session with a real process instead of the VM, and a shell
+//! script instead of ssh. The script does what the test wants for each step, and only touches a temporary folder.
 
 use std::{
     cell::RefCell,
@@ -11,12 +11,15 @@ use std::{
 
 use hotdesk_rules::{Access, COPIED, Cache, Finish, Kept, Mount, Plan, ServiceData};
 use hotdesk_run::Run;
+use hotdesk_running::Newcomer;
 use hotdesk_ssh::Connection;
+use hotdesk_vm::{Backend, Launch, Machine};
 
 use crate::{
-    Caches, Question, Signals,
+    Caches, DiskGone, Outcome, Question, Reach, Setup, Signals, Tools, UserSession,
     console::Console,
     ending::Step,
+    run,
     storing::{Left, Storing, store},
     vm::{CacheDisk, Vm},
 };
@@ -282,4 +285,98 @@ fn nothing_new_begins_once_the_user_has_quit() {
     }
     // The last message is about this.
     assert_eq!(signals.step(), before);
+}
+
+/// Never starts a VM.
+struct NoVm;
+
+impl Backend for NoVm {
+    fn command(&self, _: &Machine) -> anyhow::Result<Launch> {
+        Ok(Launch {
+            command: Command::new("false"),
+            open: Vec::new(),
+        })
+    }
+
+    fn check(&self) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    fn check_resources(&self, _: u32, _: u64) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    fn check_nesting(&self) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    fn check_translator(&self) -> anyhow::Result<()> {
+        Ok(())
+    }
+}
+
+/// Starts a session whose disk with the system does not exist.
+fn start_without_disk(folder: &Path, signals: &Signals) -> anyhow::Result<Outcome> {
+    let setup = Setup {
+        backend: &NoVm,
+        tools: Tools {
+            ssh: "ssh".into(),
+            connect: "connect".into(),
+            resize2fs: "resize2fs".into(),
+        },
+        cache: folder.join("cache"),
+        kernel: "kernel".into(),
+        image: folder.to_owned(),
+        system: Some(folder.join("deleted")),
+        reach: Reach::Only(Vec::new()),
+        cpus: 1,
+        memory_mib: 512,
+    };
+    let session = UserSession {
+        newcomer: Newcomer {
+            name: None,
+            project: "/project".into(),
+            runs: "shell".to_owned(),
+            system: String::new(),
+            log: None,
+        },
+        command: vec!["true".into()],
+        current: "/project".into(),
+        plan: &Plan::default(),
+        shared_variables: Vec::new(),
+        programs: Vec::new(),
+        nested: false,
+        translator: None,
+        ports: Vec::new(),
+        paste: None,
+        editor: None,
+        caches: Caches {
+            open: &|_, _| Ok(()),
+            keep: &|_, _| Ok(()),
+        },
+        question: None,
+    };
+    run(&setup, &session, signals)
+}
+
+#[test]
+fn a_signal_still_ends_the_next_start_if_a_disk_was_deleted() {
+    let folder = tempfile::tempdir().unwrap();
+    let signals = Signals::for_tests();
+    // Without this file, the start fails for good.
+    let error = start_without_disk(folder.path(), &signals).unwrap_err();
+    assert!(!error.is::<DiskGone>());
+    assert!(signals.is_ending());
+
+    fs::write(folder.path().join("cmdline"), "").unwrap();
+    let signals = Signals::for_tests();
+    let error = start_without_disk(folder.path(), &signals).unwrap_err();
+    assert!(error.is::<DiskGone>());
+    assert!(!signals.is_ending());
+
+    // Nobody starts again after a signal, so this is the end.
+    signals.receive(2);
+    let outcome = start_without_disk(folder.path(), &signals).unwrap();
+    assert_eq!(outcome, Outcome::Stopped(2));
+    assert!(signals.is_ending());
 }
