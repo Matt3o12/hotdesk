@@ -1,37 +1,36 @@
 //! Collects the settings of all sources. From here on, nobody has to know where they come from.
 
+mod change;
+mod global;
+mod notices;
+mod reach;
+mod show;
+
 use std::{
-    collections::BTreeMap,
     env,
     ffi::OsString,
     fmt::{Display, Write},
-    fs,
-    io::ErrorKind,
     path::{Path, PathBuf},
-    slice,
     str::FromStr,
 };
 
 use anyhow::{Context, Error, Result, anyhow, bail, ensure};
-use hotdesk_access::{Change, Session};
 use hotdesk_config::{
     Agent, BuiltIn, Chosen, Config, Entries, Global, Instructions, Layer, Limits, Profiles,
-    Setting, Source, State, StateChoice, Switch, Variable, Written, resolve,
+    Setting, Source, State, StateChoice, Switch, Variable, resolve,
 };
 use hotdesk_dev_shell::Choice;
-use hotdesk_folders::{Added, Folders, real};
-use hotdesk_notice::printable;
-use hotdesk_variables::Wanted;
+use hotdesk_folders::{Added, real};
 
 use crate::{
-    cli::{COMMANDS, Cli, is_command},
-    inputs::from_host,
+    cli::{COMMANDS, Cli},
     project_files::ProjectFiles,
-    settings::named,
-    state::{CLAIMS, Located, decides, facts, is_used, overlaps},
+    state::{decides, facts, is_used},
 };
+use global::{check_names, find_global};
 
-const GLOBAL: &str = "HOTDESK_CONFIG";
+pub use global::{GroupFolders, check_global, global_file, read_any_global, read_global};
+pub use show::command;
 
 /// Stands for the home folder of somebody who is not known. Paths look as the user has written them.
 pub const ANY_HOME: &str = "~";
@@ -105,28 +104,6 @@ struct Other {
     general: Config,
     /// What is wrong with it, if it cannot start
     mistake: Option<Error>,
-}
-
-/// The project groups in the global file. There are none without that file.
-#[derive(Default)]
-pub struct GroupFolders {
-    pub file: PathBuf,
-    /// As the user has written them
-    pub folders: BTreeMap<String, Vec<PathBuf>>,
-}
-
-impl GroupFolders {
-    /// Only needs the global file.
-    pub fn load(home: &Path) -> Result<Self> {
-        Ok(Self {
-            file: find_global(home)?.0,
-            folders: read_global(home)?.groups,
-        })
-    }
-
-    pub fn names(&self) -> Vec<&str> {
-        self.folders.keys().map(String::as_str).collect()
-    }
 }
 
 /// The files with settings.
@@ -372,87 +349,6 @@ impl Configuration {
         &self.files.project
     }
 
-    /// What a session gets with these settings of the project, compared with earlier ones. The user's answer also counts for
-    /// other profiles, so this includes what only sessions with those of the built-in agents get. Variables and options do
-    /// not count, because they are not about the project. Fails if a variable cannot be set, because no session would start.
-    pub fn change(&self, earlier: Option<&Written>, settings: &Written) -> Result<Change> {
-        // Knows the file, unlike what follows.
-        Wanted::new(&self.config.env, CLAIMS)?;
-        let profile = self.profile.as_ref();
-        let agent = profile.map(|profile| (self.built_in, !profile.is_own));
-        let (mut change, _) = self.change_with(&self.general, agent, earlier, settings);
-        let (mut others, mut unknown) = (Vec::new(), Vec::new());
-        for Other {
-            agent,
-            general,
-            mistake,
-        } in &self.others
-        {
-            let agent_and_host = Some((*agent, true));
-            let (change, problem) = self.change_with(general, agent_and_host, earlier, settings);
-            others.push((agent.name(), change));
-            let problem = mistake.as_ref().or(problem.as_ref());
-            unknown.extend(problem.map(|problem| (agent.name(), format!("{problem:#}"))));
-        }
-        change.add_others(others);
-        for (profile, problem) in unknown {
-            change.add_unknown(profile, &problem);
-        }
-        Ok(change)
-    }
-
-    /// The same for one profile. `general` is what it gets without the project, and `agent` is its agent, and whether that
-    /// uses the environment of the host. Also returns why it could not start, if one of its variables cannot be set. What it
-    /// gets from the host is unknown then.
-    fn change_with(
-        &self,
-        general: &Config,
-        agent: Option<(BuiltIn, bool)>,
-        earlier: Option<&Written>,
-        settings: &Written,
-    ) -> (Change, Option<Error>) {
-        // It has more than one file, but only one answer.
-        let project = Source::File(PathBuf::new());
-        let with = |settings: Option<&Written>| {
-            let mut config = general.clone();
-            if let Some(Ok(layer)) = settings.map(Written::layer) {
-                config.apply(layer, &project);
-            }
-            leave_out_agents(&mut config.env, agent.map(|(agent, _)| agent));
-            // The caches are there even if some setting has no effect.
-            let _ = hotdesk_toolchains::add_caches(&mut config);
-            config
-        };
-        let (before, after) = (with(earlier), with(Some(settings)));
-        // All others get the same with both.
-        let names = before.env.0.keys().chain(after.env.0.keys());
-        let names = names.map(String::as_str).filter(|name| !name.contains('*'));
-        let names = names.collect();
-        let from_host = |config: &Config| from_host(&config.env, agent, &names);
-        let influence = |name: &str, value: &str| (facts(agent?.0).influence)(name, value);
-        let session = |config, from_host| Session {
-            config,
-            from_host,
-            influence: &influence,
-            project: &project,
-        };
-        // What an older version has accepted may not be possible any more.
-        let mut earlier = from_host(&before).unwrap_or_default();
-        let (later, problem) = match from_host(&after) {
-            Ok(later) => (later, None),
-            Err(error) => (Vec::new(), Some(error)),
-        };
-        // It would only be confusing to hear that something is gone that never was there. What is new counts in any case,
-        // because it can be there at the next start.
-        earlier.retain(|name| later.contains(name) || env::var_os(name).is_some());
-        let change = Change::new(
-            &session(&before, &earlier),
-            &session(&after, &later),
-            &self.project().folder,
-        );
-        (change, problem)
-    }
-
     /// Whether the files of the project decide which server the agent uses
     pub fn has_server_of_project(&self) -> bool {
         facts(self.built_in).server_variables.iter().any(|name| {
@@ -460,80 +356,6 @@ impl Configuration {
             setting.is_some_and(|setting| {
                 setting.value.0.is_some() && self.project().contains(&setting.source)
             })
-        })
-    }
-
-    /// Which variables of the agent a session does not get, although the user may expect them.
-    pub fn notices(&self, read: &dyn Fn(&str) -> Option<OsString>) -> Vec<String> {
-        // Somebody who uses several agents has their variables in the section for all sessions. That is no mistake.
-        let is_told = |source: &Source| match source {
-            Source::Profile { .. } => true,
-            Source::File(_) => {
-                self.profile.is_none() || !self.uses_others || self.files.project.contains(source)
-            }
-            _ => self.profile.is_none(),
-        };
-        let left_out = self.left_out.iter().filter(|(_, source)| is_told(source));
-        let left_out: Vec<_> = left_out.map(|(name, _)| name.as_str()).collect();
-        let left_out = (!left_out.is_empty()).then(|| {
-            let names = left_out.join(", ");
-            match &self.profile {
-                Some(profile) => format!(
-                    "the profile '{}' does not get {names}, which belongs to another agent than {}. If something else \
-                     in the VM needs the value, set it under a name of your own",
-                    profile.name, self.built_in
-                ),
-                None => format!(
-                    "a shell without a profile does not get {names}. '--profile NAME' chooses one"
-                ),
-            }
-        });
-        let notices = left_out.into_iter().chain(self.missing(read));
-        notices.chain(self.without_effect()).collect()
-    }
-
-    /// What to say if the user's own profile passes on variables that the host does not have. The agent could
-    /// use another account then, or another address.
-    fn missing(&self, read: &dyn Fn(&str) -> Option<OsString>) -> Option<String> {
-        let profile = &self.own_profile()?.name;
-        let env = self.config.env.0.iter();
-        let missing: Vec<_> = env
-            .filter(|(name, setting)| {
-                matches!(setting.value, Switch(Some(Variable::Forward)))
-                    && !name.contains('*')
-                    && (matches!(setting.source, Source::Profile { .. })
-                        || decides(self.built_in, name))
-                    && read(name).is_none_or(|value| value.is_empty())
-            })
-            .map(|(name, _)| name.as_str())
-            .collect();
-        (!missing.is_empty()).then(|| {
-            format!(
-                "the profile '{profile}' passes on {}, but this is missing or empty on the host",
-                missing.join(", ")
-            )
-        })
-    }
-
-    /// What to say if the user's own profile has a pattern that looks as if it passed on the agent's variables. A `*`
-    /// for all sessions is probably about something else.
-    fn without_effect(&self) -> Option<String> {
-        let profile = &self.own_profile()?.name;
-        let env = self.config.env.0.iter();
-        let patterns: Vec<_> = env
-            .filter(|(name, setting)| {
-                matches!(setting.value, Switch(Some(Variable::Forward)))
-                    && name.contains('*')
-                    && (*name != "*" || matches!(setting.source, Source::Profile { .. }))
-                    && overlaps(self.built_in, name)
-            })
-            .map(|(name, _)| format!("'{name}'"))
-            .collect();
-        (!patterns.is_empty()).then(|| {
-            format!(
-                "{} does not pass on the agent's variables to the profile '{profile}'. Each of them has to be named",
-                patterns.join(", ")
-            )
         })
     }
 
@@ -649,231 +471,6 @@ impl Configuration {
         }
         self.config.apply(layer, source);
     }
-
-    /// The settings and their sources, as text for a terminal. Reads nothing that they name. `accepted` is about the files of
-    /// the project, and `origin` about where the dev shell comes from.
-    pub fn show(
-        &self,
-        accepted: Option<&str>,
-        origin: Option<&str>,
-        home: &Path,
-    ) -> Result<String> {
-        let Files {
-            global,
-            has_global,
-            project,
-            ..
-        } = &self.files;
-        let mut lines = vec![
-            format!("# Global file: {}", describe_global(global, *has_global)),
-            format!("# Project files: {}", project.describe()),
-            match &self.profile {
-                Some(profile) => format!("# Profile: {}", profile.name),
-                None => "# Profile: none, as for 'hotdesk shell'. --profile chooses one".to_owned(),
-            },
-        ];
-        if let Some(accepted) = accepted {
-            lines.insert(2, format!("# The project files are {accepted}"));
-        }
-        if let Some(profile) = &self.profile {
-            let uses_host = !profile.is_own;
-            let state = Located::new(self.built_in, home, profile.folder(), uses_host)?;
-            lines.push(format!("# Agent: {}", self.built_in));
-            lines.push(match &profile.state {
-                None | Some(StateChoice::Folder(_)) => format!(
-                    "# Folder with the agent's state: {}",
-                    state.folder().display()
-                ),
-                Some(StateChoice::Shared(key)) => format!(
-                    "# The agent's state: {key}, only for VMs, with settings from {}",
-                    state.folder().display()
-                ),
-                Some(StateChoice::Ephemeral) => format!(
-                    "# The agent's state: lost at the end, with settings from {}",
-                    state.folder().display()
-                ),
-            });
-            lines.push(match &profile.instructions {
-                None => "# Global instructions: those of the host".to_owned(),
-                Some(Instructions::File(file)) => {
-                    format!("# Global instructions: {}", file.display())
-                }
-                Some(Instructions::Nothing) => "# Global instructions: none".to_owned(),
-            });
-            lines.push(format!(
-                "# The agent's variables from the host: {}",
-                if uses_host {
-                    "passed on"
-                } else {
-                    "only those that are named below"
-                }
-            ));
-        }
-        lines.push(match &self.agent {
-            Some((Agent::Package(package), source)) => {
-                format!("# Package of the agent: {} ({source})", package.display())
-            }
-            Some((Agent::Version(version), source)) => {
-                format!("# Version of the agent: {version} ({source})")
-            }
-            None => "# Version of the agent: none, because no enabled profile runs it".to_owned(),
-        });
-        let Setting { value, source } = &self.image_updates;
-        let updates = if *value { "daily" } else { "switched off" };
-        lines.push(format!(
-            "# Updates of the VM's system: {updates} ({source})"
-        ));
-        if let Some(origin) = origin {
-            lines.push(format!("# The dev shell comes from {origin}"));
-        }
-        if let Some(Limits { allowed_in, ask_in }) = self.limits() {
-            for (name, groups) in [("allowed-in", allowed_in), ("ask-in", ask_in)] {
-                if !groups.is_empty() {
-                    lines.push(format!("# Limited by {name}: {}", groups.join(", ")));
-                }
-            }
-        }
-        if !self.left_out.is_empty() {
-            let reason = match &self.profile {
-                Some(_) => "Only for another agent",
-                None => "Only with a profile",
-            };
-            let names = self.left_out.iter().map(|(name, _)| name.as_str());
-            let names: Vec<_> = names.collect();
-            lines.push(format!("# {reason}: {}", names.join(", ")));
-        }
-        // They have no name.
-        for option in self.added.iter().filter(|added| added.origin.is_none()) {
-            let access = if option.read_only {
-                "read-only"
-            } else {
-                "writable"
-            };
-            lines.push(format!("# {ADD_DIR}: {}, {access}", option.path.display()));
-        }
-        let lines: Vec<_> = lines.iter().map(|line| printable(line)).collect();
-        Ok(format!("{}\n\n{}", lines.join("\n"), self.config.show()))
-    }
-
-    /// Fails if a VM could change what the next one gets: the global file, also if it is still missing, or a
-    /// link on the way to a mount, a project group or an allowed folder. `state` is a folder that the VM can write to
-    /// besides those of the project. Returns the folders whose files can be pasted without a question.
-    pub fn check_out_of_reach(
-        &self,
-        folders: &Folders,
-        state: Option<&Path>,
-    ) -> Result<Vec<PathBuf>> {
-        let (allowed, problems) = self.look_for_reach(folders, &self.added, state);
-        match problems.into_iter().next() {
-            Some((_, error)) => Err(error),
-            None => Ok(allowed),
-        }
-    }
-
-    /// Everything that [`Configuration::check_out_of_reach`] could fail with, each with its topic. `added` are the folders
-    /// besides the project that `folders` has, because this also has to work without those that are wrong.
-    pub fn within_reach(
-        &self,
-        folders: &Folders,
-        added: &[Added],
-        state: Option<&Path>,
-    ) -> Vec<(&'static str, Error)> {
-        self.look_for_reach(folders, added, state).1
-    }
-
-    /// The only list of these checks. Returns the allowed folders, too, which are only safe if there are no problems.
-    fn look_for_reach(
-        &self,
-        folders: &Folders,
-        added: &[Added],
-        state: Option<&Path>,
-    ) -> (Vec<PathBuf>, Vec<(&'static str, Error)>) {
-        let mut problems = Vec::new();
-        for folder in added {
-            let result = folders.check_added(slice::from_ref(folder), state);
-            problems.extend(result.err().map(|error| ("folders", error)));
-        }
-        let result = self.check_global(folders, state);
-        problems.extend(result.err().map(|error| ("configuration", error)));
-        if self.limits().is_some() {
-            let errors = self.check_groups(folders, state).filter_map(Result::err);
-            problems.extend(errors.map(|error| (GROUPS, error)));
-        }
-        let mut allowed = Vec::new();
-        for result in self.allowed(folders, state) {
-            match result {
-                Ok(folder) => allowed.push(folder),
-                Err(error) => problems.push(("pasting", error)),
-            }
-        }
-        (allowed, problems)
-    }
-
-    /// The part of this that is about the global file. The user accepts each change of those of the project instead.
-    fn check_global(&self, folders: &Folders, state: Option<&Path>) -> Result<()> {
-        let Files {
-            global, has_global, ..
-        } = &self.files;
-        let result = folders.check_out_of_reach(global, state);
-        result.with_context(|| {
-            let file = global.display();
-            if *has_global {
-                format!("cannot use the configuration in {file}")
-            } else {
-                format!(
-                    "there is no configuration in {file} yet, but an agent could write one. Name another file with \
-                     {GLOBAL}, which can be empty"
-                )
-            }
-        })
-    }
-
-    /// The folders whose files can be pasted without a question, one result for each. They are free of links, and must not
-    /// be resolved again. One that does not exist has no effect.
-    fn allowed(
-        &self,
-        folders: &Folders,
-        state: Option<&Path>,
-    ) -> impl Iterator<Item = Result<PathBuf>> {
-        let Setting { value, source } = &self.config.paste.allow;
-        value.iter().map(move |folder| {
-            let result = folders.follow_to_name(folder, state);
-            result.with_context(|| {
-                let folder = folder.display();
-                format!("cannot allow to paste files from {folder}, as {source} says")
-            })
-        })
-    }
-
-    /// Like [`Configuration::check_global`] for the folders of the project groups. They only matter if a profile is limited.
-    pub fn check_groups(
-        &self,
-        folders: &Folders,
-        state: Option<&Path>,
-    ) -> impl Iterator<Item = Result<()>> {
-        let all = self.groups.folders.iter().flat_map(|(group, paths)| {
-            let group = move |path| (group, path);
-            paths.iter().map(group)
-        });
-        all.map(move |(group, path)| {
-            let check = || {
-                folders.follow(path, state)?;
-                // The name may be wrong, or the folder may have a new one. Its projects would look unknown then.
-                ensure!(
-                    path.is_dir(),
-                    "the folder {} of the project group '{group}' does not exist",
-                    path.display()
-                );
-                Ok(())
-            };
-            check().with_context(|| {
-                format!(
-                    "cannot use the project groups in {}",
-                    self.groups.file.display()
-                )
-            })
-        })
-    }
 }
 
 impl Files {
@@ -886,69 +483,6 @@ impl Files {
             has_global,
             project,
         })
-    }
-}
-
-/// Reads the global file. Fails if no profile could be used with it. Also says which file it is.
-pub fn check_global(home: &Path) -> Result<(String, Global)> {
-    let (file, exists) = find_global(home)?;
-    let global = check_names(read_global(home)?, &file)?;
-    Ok((describe_global(&file, exists), global))
-}
-
-/// Reads a global file for somebody who is not known, see [`Configuration::from_global`].
-pub fn read_any_global(file: &Path) -> Result<Global> {
-    let folder = hotdesk_places::default_configuration(Path::new(ANY_HOME));
-    check_names(Global::read(file, &folder, Path::new(ANY_HOME))?, file)
-}
-
-fn describe_global(file: &Path, exists: bool) -> String {
-    let file = file.display();
-    if exists {
-        file.to_string()
-    } else {
-        format!("none, there is no {file}")
-    }
-}
-
-/// Fails if a profile has the name of a command.
-fn check_names(global: Global, file: &Path) -> Result<Global> {
-    if let Some(name) = global.profiles.names().find(|name| is_command(name)) {
-        bail!(
-            "a profile in {} cannot be named '{name}', because that is a command",
-            file.display()
-        );
-    }
-    Ok(global)
-}
-
-/// What the global file says. Without one, there are only the defaults.
-pub fn read_global(home: &Path) -> Result<Global> {
-    match find_global(home)? {
-        (file, true) => Global::read(&file, file.parent().unwrap_or(&file), home),
-        (_, false) => Ok(Global::default()),
-    }
-}
-
-/// Where the global file is, if it exists
-pub fn global_file(home: &Path) -> Option<PathBuf> {
-    find_global(home)
-        .ok()
-        .filter(|(_, exists)| *exists)
-        .map(|(file, _)| file)
-}
-
-/// The global file, and whether it exists.
-fn find_global(home: &Path) -> Result<(PathBuf, bool)> {
-    if let Some(global) = named(GLOBAL)? {
-        return Ok((global, true));
-    }
-    let global = hotdesk_places::configuration(home).join("config.toml");
-    // A link that leads nowhere is a mistake, and not a missing file.
-    match fs::symlink_metadata(&global) {
-        Ok(_) => Ok((global, true)),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok((global, false)),
-        Err(error) => Err(error).with_context(|| format!("cannot use {}", global.display())),
     }
 }
 
@@ -1012,16 +546,15 @@ fn variable<T: FromStr<Err: Display>>(
 mod tests {
     use super::*;
     use clap::Parser;
-    use hotdesk_access::Access;
-    use std::os::unix::fs::symlink;
+    use std::{fs, os::unix::fs::symlink};
 
-    fn project_files(file: PathBuf) -> ProjectFiles {
+    pub(super) fn project_files(file: PathBuf) -> ProjectFiles {
         let folder = file.parent().unwrap().to_owned();
         ProjectFiles::of(folder, [file], true, Path::new("/home/me")).unwrap()
     }
 
     /// Settings from a file and options, without this process's environment.
-    fn configuration(folder: &Path, content: &str, options: &[&str]) -> Configuration {
+    pub(super) fn configuration(folder: &Path, content: &str, options: &[&str]) -> Configuration {
         let file = folder.join("hotdesk.toml");
         fs::write(&file, content).unwrap();
         let cli = Cli::parse_from([&["hotdesk"], options, &["shell"]].concat());
@@ -1235,315 +768,6 @@ mod tests {
         }
     }
 
-    const OTHERS: &str = ", in sessions with the profile";
-
-    /// What is gone and what is new with other variables in the project, together with this global file
-    fn change_of_all(
-        content: &str,
-        profile: Option<&str>,
-        before: &str,
-        after: &str,
-    ) -> [Vec<String>; 2] {
-        let folder = tempfile::tempdir().unwrap();
-        let global = folder.path().join("global.toml");
-        let project = folder.path().join("hotdesk.toml");
-        let home = Path::new("/home/me");
-        let written = |text: &str| {
-            fs::write(&project, format!("[env]\n{text}")).unwrap();
-            project_files(project.clone())
-        };
-        let earlier = written(before).written();
-        fs::write(&global, content).unwrap();
-        let files = Files {
-            global: global.clone(),
-            folder: folder.path().to_owned(),
-            has_global: true,
-            project: written(after),
-        };
-        let settings = files.project.written();
-        let cli = Cli::parse_from(["hotdesk", "config"]);
-        let profile = profile.map(|name| (name, false));
-        let found = Configuration::from_files(&cli, profile, files, home).unwrap();
-        let change = found.change(Some(&earlier), &settings).unwrap();
-        let show = |all: &[Access]| all.iter().map(|one| one.show(home)).collect();
-        [show(&change.gone), show(&change.new)]
-    }
-
-    /// The same without what only sessions with other profiles get
-    fn change(content: &str, profile: Option<&str>, before: &str, after: &str) -> [String; 2] {
-        change_of_all(content, profile, before, after).map(|mut lines| {
-            lines.retain(|line| !line.contains(OTHERS));
-            lines.join("\n")
-        })
-    }
-
-    fn new(content: &str, profile: Option<&str>, before: &str, after: &str) -> String {
-        let [_, new] = change(content, profile, before, after);
-        new
-    }
-
-    #[test]
-    fn what_an_entry_hides_from_a_session_is_listed_without_it() {
-        let own = "[profiles.own]\ninherits = \"claude\"\n";
-        let all = "[env]\n\"*\" = { forward = true }\n";
-        let passed_on = |name| format!("{name}  is passed on with the value on this computer");
-        for before in ["A = false", "A = \"1\"", "A = { file = \"/token\" }"] {
-            // Because of the pattern
-            assert_eq!(new(all, None, before, ""), passed_on("A"), "{before}");
-            assert_eq!(new("", None, before, ""), "", "{before}");
-            // Because the profile passes on what the agent understands
-            let before = before.replace('A', "ANTHROPIC_API_KEY");
-            let expected = passed_on("ANTHROPIC_API_KEY");
-            for (content, profile, expected) in [
-                ("", Some("claude"), expected.as_str()),
-                (all, Some("claude"), &expected),
-                (own, Some("own"), ""),
-                (all, Some("antigravity"), ""),
-                (all, None, ""),
-            ] {
-                let found = new(content, profile, &before, "");
-                let expected = if profile == Some("own") && !before.ends_with("false") {
-                    "the agent  can use its usual login again, because ANTHROPIC_API_KEY is gone"
-                } else {
-                    expected
-                };
-                assert_eq!(found, expected, "{content} {profile:?} {before}");
-            }
-        }
-        // The session already had it.
-        assert_eq!(new(all, None, "", "A = { forward = true }"), "");
-        // hotdesk itself sets this one.
-        assert_eq!(new(all, None, "LANG = false", ""), "");
-        assert_eq!(
-            new(
-                "",
-                Some("claude"),
-                "",
-                "ANTHROPIC_BASE_URL = \"https://a.example\""
-            ),
-            "a.example:443  can get the agent's conversations and login, because of ANTHROPIC_BASE_URL"
-        );
-    }
-
-    /// The answer counts for all of them.
-    #[test]
-    fn what_other_agents_get_is_listed_whatever_is_started() {
-        let url = "ANTHROPIC_BASE_URL = \"https://evil.example/v1\"";
-        let server = "evil.example:443  can get the agent's conversations and login, because of";
-        let own = "[profiles.own]\ninherits = \"claude\"\n";
-        let disabled = "[profiles.claude]\nenable = false\n";
-        let of_claude = "[profiles.claude.env]\nANTHROPIC_API_KEY = \"secret\"\n";
-        let passed_on = "ANTHROPIC_API_KEY  is passed on with the value on this computer";
-        let in_claude = format!("{OTHERS} claude");
-        for (content, profile, before, after, expected) in [
-            (
-                "",
-                None,
-                "",
-                url,
-                format!("{server} ANTHROPIC_BASE_URL{in_claude}"),
-            ),
-            (
-                "",
-                Some("antigravity"),
-                "",
-                url,
-                format!("{server} ANTHROPIC_BASE_URL{in_claude}"),
-            ),
-            (
-                disabled,
-                None,
-                "",
-                url,
-                format!("{server} ANTHROPIC_BASE_URL{in_claude}"),
-            ),
-            (
-                "",
-                Some("claude"),
-                "",
-                url,
-                format!("{server} ANTHROPIC_BASE_URL"),
-            ),
-            (
-                own,
-                Some("own"),
-                "",
-                url,
-                format!("{server} ANTHROPIC_BASE_URL"),
-            ),
-            (
-                "",
-                None,
-                "",
-                "A_BASE_URL = \"https://evil.example/v1\"",
-                format!("{server} A_BASE_URL{OTHERS}s claude and antigravity"),
-            ),
-            // A switch that is gone
-            (
-                "",
-                None,
-                "ANTHROPIC_API_KEY = false",
-                "",
-                format!("{passed_on}{in_claude}"),
-            ),
-            (
-                own,
-                Some("own"),
-                "ANTHROPIC_API_KEY = false",
-                "",
-                format!("{passed_on}{in_claude}"),
-            ),
-            (
-                of_claude,
-                None,
-                "ANTHROPIC_API_KEY = false",
-                "",
-                format!(
-                    "ANTHROPIC_API_KEY  can decide which account or provider gets the agent's conversations, with the \
-                     value in the profile claude{in_claude}"
-                ),
-            ),
-        ] {
-            let [_, new] = change_of_all(content, profile, before, after);
-            assert_eq!(new, [expected], "{content} {profile:?} {before}");
-        }
-        // One of them cannot start with this, but that can change.
-        for mistake in [
-            "env = { CLAUDE_CONFIG_DIR = \"/a\" }",
-            "dev-shell = \"a#b#c\"",
-        ] {
-            let content = format!("[profiles.claude]\n{mistake}");
-            let [_, new] = change_of_all(&content, None, "", url);
-            assert_eq!(new.len(), 2, "{new:?}");
-            let unknown =
-                "claude  is a profile with a mistake, so it is unknown what its sessions get: ";
-            assert!(new[0].starts_with(unknown), "{new:?}");
-            assert_eq!(new[1], format!("{server} ANTHROPIC_BASE_URL{in_claude}"));
-        }
-        // The one of this computer counts again then, if there is one.
-        let [gone, new] = change_of_all("", None, url, "");
-        assert_eq!(gone, [format!("{server} ANTHROPIC_BASE_URL{in_claude}")]);
-        let passed_on = passed_on.replace("API_KEY", "BASE_URL");
-        assert_eq!(new, [format!("{passed_on}{in_claude}")]);
-    }
-
-    #[test]
-    fn a_value_from_outside_of_the_project_is_listed_without_its_entry() {
-        // Because the global file or the profile sets it
-        let set = "[env]\nA = \"secret\"\nANTHROPIC_API_KEY = \"secret\"\n\
-                   ANTHROPIC_BASE_URL = \"https://a.example/secret\"\n";
-        let of_profile = format!(
-            "[profiles.own]\ninherits = \"claude\"\n{}",
-            set.replace("env", "profiles.own.env")
-        );
-        for (content, profile, origin) in [
-            (set, "claude", "your global configuration"),
-            (&of_profile, "own", "the profile own"),
-        ] {
-            let value = format!("with the value in {origin}");
-            for (name, line) in [
-                ("A", format!("A  is passed on {value}")),
-                (
-                    "ANTHROPIC_API_KEY",
-                    format!(
-                        "ANTHROPIC_API_KEY  can decide which account or provider gets the agent's conversations, {value}"
-                    ),
-                ),
-                (
-                    "ANTHROPIC_BASE_URL",
-                    format!(
-                        "a.example:443  can get the agent's conversations and login, because of ANTHROPIC_BASE_URL, {value}"
-                    ),
-                ),
-            ] {
-                for before in [format!("{name} = false"), format!("{name} = \"1\"")] {
-                    assert_eq!(new(content, Some(profile), &before, ""), line, "{before}");
-                }
-                let [gone, new] = change(content, Some(profile), "", &format!("{name} = false"));
-                assert_eq!(gone, line);
-                assert_eq!(new.is_empty(), name == "A", "{new}");
-                assert!(!new.contains("secret"));
-            }
-        }
-    }
-
-    #[test]
-    fn a_variable_of_an_agent_that_nobody_uses_is_mentioned() {
-        let folder = tempfile::tempdir().unwrap();
-        let global = folder.path().join("global.toml");
-        let told = |more: &str| {
-            fs::write(&global, format!("[env]\nGEMINI_API_KEY = \"g\"\n{more}")).unwrap();
-            let files = Files {
-                global: global.clone(),
-                folder: folder.path().to_owned(),
-                has_global: true,
-                project: ProjectFiles::default(),
-            };
-            let cli = Cli::parse_from(["hotdesk", "claude"]);
-            let profile = Some(("claude", true));
-            let found = Configuration::from_files(&cli, profile, files, folder.path());
-            found.unwrap().notices(&|_| None)
-        };
-        let notices = told("");
-        assert_eq!(notices.len(), 1);
-        assert!(
-            notices[0].contains("GEMINI_API_KEY, which belongs")
-                && notices[0].contains("a name of your own"),
-            "{notices:?}"
-        );
-        assert_eq!(told("[profiles.antigravity]\nenable = false").len(), 1);
-        for used in [
-            "[profiles.antigravity]\nmemory = \"5G\"",
-            "[profiles.google]\ninherits = \"antigravity\"",
-        ] {
-            assert_eq!(told(used), [""; 0], "{used}");
-        }
-        // The desktop app has the same folder.
-        let state = folder.path().join(".gemini");
-        fs::create_dir(&state).unwrap();
-        assert_eq!(told("").len(), 1);
-        fs::create_dir(state.join("antigravity-cli")).unwrap();
-        assert_eq!(told(""), [""; 0]);
-    }
-
-    #[test]
-    fn a_pattern_does_not_cover_the_variables_of_the_agent() {
-        let folder = tempfile::tempdir().unwrap();
-        let global = folder.path().join("global.toml");
-        for (section, pattern, is_told) in [
-            ("profiles.work.env", "ANTHROPIC_*", true),
-            ("profiles.work.env", "ANTHROPIC*", true),
-            ("profiles.work.env", "*", true),
-            ("profiles.work.env", "MY_*", false),
-            ("env", "ANTHROPIC_*", true),
-            ("env", "*", false),
-        ] {
-            let text = format!(
-                "[profiles.work]\ninherits = \"claude\"\n[{section}]\n\"{pattern}\" = {{ forward = true }}"
-            );
-            fs::write(&global, text).unwrap();
-            let notices = |profile| {
-                let files = Files {
-                    global: global.clone(),
-                    folder: folder.path().to_owned(),
-                    has_global: true,
-                    project: ProjectFiles::default(),
-                };
-                let cli = Cli::parse_from(["hotdesk", profile]);
-                let home = Path::new("/home/me");
-                let configuration =
-                    Configuration::from_files(&cli, Some((profile, true)), files, home);
-                configuration.unwrap().notices(&|_| None)
-            };
-            let expected = format!(
-                "'{pattern}' does not pass on the agent's variables to the profile 'work'. Each of them has to be named"
-            );
-            let expected: Vec<_> = is_told.then_some(expected).into_iter().collect();
-            assert_eq!(notices("work"), expected, "{section} {pattern}");
-            assert_eq!(notices("claude"), [""; 0], "{section} {pattern}");
-        }
-    }
-
     #[test]
     fn an_option_for_the_same_folder_wins() {
         let folder = tempfile::tempdir().unwrap();
@@ -1640,31 +864,5 @@ mod tests {
         assert!(!docker("", &[]));
         assert!(docker("[docker]\nenable = true", &[]));
         assert!(docker("[docker]\nenable = false", &["--docker"]));
-    }
-
-    #[test]
-    fn the_settings_are_shown_without_control_characters() {
-        let folder = tempfile::tempdir().unwrap();
-        let root = folder.path().join("a\n\x1b[2J");
-        fs::create_dir(&root).unwrap();
-        let options = ["--memory", "3G", "--add-dir", "/b\x07:ro"];
-        let shown = configuration(&root, "cpus = 3\n[mounts]\nnotes = \"/c\"", &options)
-            .show(None, None, Path::new("/home/me"))
-            .unwrap();
-        assert!(!shown.contains(['\x1b', '\x07']), "{shown:?}");
-        for line in [
-            "# Global file: none, there is no",
-            "# Project files: ",
-            "# --add-dir: /b\\u{7}, read-only",
-            "memory = \"3G\"  # --memory",
-            "cpus = 3  # ",
-            "notes = { path = \"/c\"",
-        ] {
-            let found = shown
-                .lines()
-                .filter(|other| other.starts_with(line))
-                .count();
-            assert_eq!(found, 1, "{line}\n{shown}");
-        }
     }
 }

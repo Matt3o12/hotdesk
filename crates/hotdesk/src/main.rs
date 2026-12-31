@@ -3,7 +3,6 @@ mod agent;
 mod caches;
 mod cli;
 mod completion;
-mod config;
 mod configuration;
 mod date;
 mod dev_shell;
@@ -85,7 +84,7 @@ fn start(cli: &Cli) -> Result<Outcome> {
             return exec::command(command, vm.as_deref(), &Settings::from_environment()?);
         }
         // These work without anything that a VM needs.
-        Task::Config => config::command(cli, &home)?,
+        Task::Config => configuration::command(cli, &home)?,
         Task::List { json } => list::command(*json, &hotdesk_places::cache(&home)?, &home)?,
         Task::Forward { port, vm } => {
             forward::command(*port, vm.as_deref(), &hotdesk_places::cache(&home)?, &home)?;
