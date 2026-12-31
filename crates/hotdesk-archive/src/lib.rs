@@ -12,10 +12,11 @@ use std::{
         fs::{OpenOptionsExt, PermissionsExt},
     },
     path::Path,
-    process::{ChildStdin, Command, Stdio},
+    process::{ChildStdin, Stdio},
 };
 
 use anyhow::{Context, Result, ensure};
+use hotdesk_disk::file_system;
 use tar::{Builder, EntryType, Header};
 
 /// The blocks of the file system. Each file needs whole ones.
@@ -191,14 +192,9 @@ pub fn create_disk(
             .mode(0o600)
             .open(target)?
             .set_len(size.disk())?;
-        let mut child = Command::new(mke2fs)
-            // The user may have a configuration of their own.
-            .env_remove("MKE2FS_CONFIG")
-            .args(["-q", "-F", "-t", "ext4", "-m", "0"])
-            .args(["-O", "^has_journal,^resize_inode"])
+        let mut child = file_system(mke2fs)
             // Some more for what the file system creates itself
             .args(["-N", &(size.entries + 64).to_string()])
-            .args(["-E", "lazy_itable_init=1,nodiscard,root_owner=0:0"])
             .args(["-d", "-"])
             .arg(target)
             .stdin(Stdio::piped())
@@ -243,7 +239,7 @@ pub fn create_disk(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::symlink;
+    use std::{os::unix::fs::symlink, process::Command};
 
     fn never() -> bool {
         false

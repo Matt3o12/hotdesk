@@ -285,15 +285,22 @@ fn remove(file: &Path) -> Result<()> {
 }
 
 fn enlarge(disk: &Path, resize2fs: &Path) -> Result<()> {
-    let output = Command::new(resize2fs)
-        // Otherwise it writes a gigabyte of zeros. The kernel does not need them.
-        .env("RESIZE2FS_FORCE_LAZY_ITABLE_INIT", "1")
-        .arg(disk)
+    run(
+        "resize2fs",
+        Command::new(resize2fs)
+            // Otherwise it writes a gigabyte of zeros. The kernel does not need them.
+            .env("RESIZE2FS_FORCE_LAZY_ITABLE_INIT", "1")
+            .arg(disk),
+    )
+}
+
+fn run(name: &str, command: &mut Command) -> Result<()> {
+    let output = command
         .output()
-        .with_context(|| format!("cannot run {}", resize2fs.display()))?;
+        .with_context(|| format!("cannot run {}", command.get_program().display()))?;
     ensure!(
         output.status.success(),
-        "resize2fs failed: {}",
+        "{name} failed: {}",
         String::from_utf8_lossy(&output.stderr).trim()
     );
     Ok(())
@@ -305,40 +312,39 @@ pub fn free_space(folder: &Path) -> io::Result<u64> {
     Ok(stat.f_bavail * stat.f_frsize)
 }
 
-/// Creates an empty disk for data, for a VM. It only uses space for what is written, and cannot grow later.
+/// The command that creates a file system for a VM in a file. The file comes last, after what is special about this one.
 ///
-/// Its file system has no journal, because a disk that was in use during a crash is thrown away. That is also
-/// what [`is_clean`] relies on.
+/// There is no journal, because a disk that was in use during a crash is thrown away. That is also what [`is_clean`]
+/// relies on.
+pub fn file_system(mke2fs: &Path) -> Command {
+    let mut command = Command::new(mke2fs);
+    command
+        // The user may have a configuration of their own.
+        .env_remove("MKE2FS_CONFIG")
+        .args(["-q", "-F", "-t", "ext4"])
+        // Nobody else needs the blocks that are usually reserved for root.
+        .args(["-m", "0"])
+        .args(["-O", "^has_journal,^resize_inode"])
+        // Otherwise it writes gigabytes of zeros.
+        .args(["-E", "lazy_itable_init=1,nodiscard,root_owner=0:0"]);
+    command
+}
+
+/// Creates an empty disk for data, for a VM. It only uses space for what is written, and cannot grow later.
 pub fn create(target: &Path, size: u64, mke2fs: &Path) -> Result<()> {
     // The part that never changes
     #[cfg(target_os = "linux")]
     let image = &overlay::base(target);
     #[cfg(not(target_os = "linux"))]
     let image = target;
-    let create = || {
+    let create = || -> Result<()> {
         File::options()
             .create_new(true)
             .write(true)
             .mode(0o600)
             .open(image)?
             .set_len(size)?;
-        let output = Command::new(mke2fs)
-            // The user may have a configuration of their own.
-            .env_remove("MKE2FS_CONFIG")
-            .args(["-q", "-F", "-t", "ext4"])
-            // Nobody else needs the blocks that are usually reserved for root.
-            .args(["-m", "0"])
-            .args(["-O", "^has_journal,^resize_inode"])
-            // Otherwise it writes gigabytes of zeros.
-            .args(["-E", "lazy_itable_init=1,nodiscard,root_owner=0:0"])
-            .arg(image)
-            .output()
-            .with_context(|| format!("cannot run {}", mke2fs.display()))?;
-        ensure!(
-            output.status.success(),
-            "mke2fs failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
+        run("mke2fs", file_system(mke2fs).arg(image))?;
         #[cfg(target_os = "linux")]
         overlay::create(target)?;
         Ok(())

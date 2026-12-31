@@ -484,6 +484,7 @@ name = "hotdesk-archive"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "hotdesk-disk",
  "tar",
  "tempfile",
 ]
