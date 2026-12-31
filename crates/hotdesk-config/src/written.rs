@@ -7,6 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
+use hotdesk_notice::in_home;
 use serde::{Deserialize, Serialize};
 use toml::{Table, Value};
 
@@ -65,11 +66,7 @@ impl Written {
     pub fn lines(&self, home: &Path) -> Vec<String> {
         let mut shown = self.clone();
         // A complete path never starts with it otherwise.
-        let shorten = |path: &Path| match path.strip_prefix(home) {
-            Ok(rest) if rest.as_os_str().is_empty() => "~".into(),
-            Ok(rest) => Path::new("~").join(rest),
-            Err(_) => path.to_owned(),
-        };
+        let shorten = |path: &Path| in_home(path, home);
         // Every path was text before, so a part of it is, too.
         let _ = shown.change_paths(&shorten);
         let mut lines = Vec::new();

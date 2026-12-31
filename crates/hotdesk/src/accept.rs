@@ -14,7 +14,7 @@ use hotdesk_accepted::{Accepted, Answer, ago, now};
 use hotdesk_access::Change;
 use hotdesk_config::Written;
 use hotdesk_folders::real;
-use hotdesk_notice::{notice, notice_with, printable};
+use hotdesk_notice::{notice, notice_with, short};
 use hotdesk_repository::Repository;
 use similar::{Algorithm, ChangeTag, capture_diff_slices};
 
@@ -414,16 +414,6 @@ fn in_sections(entries: impl Iterator<Item = (char, Entry)>) -> Vec<String> {
     lines
 }
 
-/// With `~` for the home folder
-pub fn short(path: &Path, home: &Path) -> String {
-    let path = match path.strip_prefix(home) {
-        Ok(rest) if rest.as_os_str().is_empty() => "~".into(),
-        Ok(rest) => Path::new("~").join(rest),
-        Err(_) => path.to_owned(),
-    };
-    printable(&path.display().to_string())
-}
-
 /// Nothing if the clock was wrong
 fn when(answer: &Answer) -> String {
     let ago = ago(answer.accepted, now());
@@ -466,18 +456,5 @@ mod tests {
             all(lines(text)),
             ["    memory = \"8G\"", "    [env]", "    \"[a]\" = \"x\""]
         );
-    }
-
-    #[test]
-    fn paths_are_short_and_visible() {
-        let home = Path::new("/home/me");
-        for (path, expected) in [
-            ("/home/me", "~"),
-            ("/home/me/a", "~/a"),
-            ("/home/meyer", "/home/meyer"),
-            ("/a\x1b", "/a\\u{1b}"),
-        ] {
-            assert_eq!(short(Path::new(path), home), expected);
-        }
     }
 }

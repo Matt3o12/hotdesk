@@ -6,6 +6,7 @@
 use std::{
     fmt::Display,
     io::{Write, stderr},
+    path::{Path, PathBuf},
 };
 
 use unicode_normalization::char::is_combining_mark;
@@ -34,9 +35,24 @@ fn indented(message: &str) -> String {
     escape(message, |c| matches!(c, '\n' | '\t')).replace('\n', "\n  ")
 }
 
-/// Text for one line of output, for example the name of a file.
+/// Text for one line of output, for example the name of a file. Text that has gone through this stays the same.
 pub fn printable(text: &str) -> String {
     escape(text, |_| false)
+}
+
+/// A path as a person would write it, with `~` for the home folder.
+pub fn in_home(path: &Path, home: &Path) -> PathBuf {
+    match path.strip_prefix(home) {
+        // Without this, there would be a slash at the end.
+        Ok(rest) if rest.as_os_str().is_empty() => "~".into(),
+        Ok(rest) => Path::new("~").join(rest),
+        Err(_) => path.to_owned(),
+    }
+}
+
+/// The same for one line of output
+pub fn short(path: &Path, home: &Path) -> String {
+    printable(&in_home(path, home).display().to_string())
 }
 
 /// A size as the Finder counts it, but without a space, so that tables are narrow. It is never more than the real one.
@@ -128,6 +144,27 @@ mod tests {
             (u64::MAX, "16777215.9TB"),
         ] {
             assert_eq!(memory_size(bytes), expected);
+        }
+    }
+
+    #[test]
+    fn paths_are_short_and_visible() {
+        let home = Path::new("/home/me");
+        for (path, expected) in [
+            ("/home/me", "~"),
+            ("/home/me/a", "~/a"),
+            ("/home/meyer", "/home/meyer"),
+            ("/a\x1b", "/a\\u{1b}"),
+        ] {
+            assert_eq!(short(Path::new(path), home), expected);
+        }
+    }
+
+    #[test]
+    fn nothing_is_escaped_twice() {
+        for text in ["a\x1b[2J\n\u{202e}", "\\u{1b}", "'a' \"b\""] {
+            let once = printable(text);
+            assert_eq!(printable(&once), once);
         }
     }
 

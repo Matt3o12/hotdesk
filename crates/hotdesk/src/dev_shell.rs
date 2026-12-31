@@ -14,7 +14,7 @@ use hotdesk_dev_shell::{
 };
 use hotdesk_disk::free_space;
 use hotdesk_folders::real;
-use hotdesk_notice::{notice, printable};
+use hotdesk_notice::{notice, printable, short};
 use hotdesk_prepared::{Entry, Prepared};
 use hotdesk_rules::{Plan, Rule};
 use hotdesk_session::{Outcome, Preparation, Programs, Setup, Signals, prepare};
@@ -23,7 +23,7 @@ use hotdesk_ssh::quote;
 use hotdesk_stored::{InUse, Owner};
 use tracing::{debug, info};
 
-use crate::{accept::short, settings::Settings};
+use crate::settings::Settings;
 
 /// Evaluating a flake alone can need more than a session has.
 const MEMORY_MIB: u64 = 4096;

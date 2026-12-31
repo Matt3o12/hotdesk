@@ -16,7 +16,7 @@ use hotdesk_config::{
     BinaryCache, Cache, Cargo, Choice, Config, Dialogs, Docker, File, Git, Key, Kvm, Mount, Nix,
     Paste, Port, Query, Rosetta, Source, Variable, quote,
 };
-use hotdesk_notice::is_visible;
+use hotdesk_notice::{in_home, is_visible};
 
 /// Something that a session gets, or that hotdesk does not ask about any more.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -180,11 +180,7 @@ impl Access {
     /// On one line. Paths in the home folder start with `~`.
     pub fn show(&self, home: &Path) -> String {
         let what = match &self.what {
-            What::Path(path) => match path.strip_prefix(home) {
-                Ok(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
-                Ok(rest) => plain(&Path::new("~").join(rest).display().to_string()),
-                Err(_) => plain(&path.display().to_string()),
-            },
+            What::Path(path) => plain(&in_home(path, home).display().to_string()),
             What::Name(name) => plain(name),
             What::Text(text) => (*text).to_owned(),
         };

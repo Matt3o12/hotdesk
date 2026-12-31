@@ -11,12 +11,11 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use hotdesk_dev_shell::Choice;
 use hotdesk_folders::real;
-use hotdesk_notice::{notice, printable, size};
+use hotdesk_notice::{notice, printable, short, size};
 use hotdesk_storage::{Deleted, Item, Kind, Reason, Shared, Storage};
 use hotdesk_stored::{Owner, is_gone};
 
 use crate::{
-    accept::short,
     agent,
     caches::caches_in,
     cli::{Only, Part, SHELL, StorageAction},
@@ -477,7 +476,7 @@ fn cleanup(part: &Part, limit: Duration, is_forced: bool, settings: &Settings) -
         answers
             .groups
             .iter()
-            .map(|(folder, group)| answer(folder, format!("project group {}", printable(group)))),
+            .map(|(folder, group)| answer(folder, format!("project group {group}"))),
     );
     let files = answers.files.iter();
     lines.extend(files.map(|folder| answer(folder, "accepted project files".to_owned())));

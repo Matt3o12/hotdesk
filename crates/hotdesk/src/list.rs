@@ -13,7 +13,7 @@ use std::{
 use anyhow::Result;
 use hotdesk_control::{Failure, Port};
 use hotdesk_folders::real;
-use hotdesk_notice::{memory_size, notice, printable};
+use hotdesk_notice::{memory_size, notice, printable, short};
 use hotdesk_running::Session;
 use hotdesk_session::{Contact, Running, ports, url, usage};
 use hotdesk_usage::Usage;
@@ -115,9 +115,9 @@ fn lines(entry: &Entry, home: &Path) -> Vec<[String; TITLES.len()]> {
     .into_iter();
     let [port, browser] = places.next().unwrap_or_default();
     let first = [
-        printable(&session.name),
-        printable(&short(&session.project, home)),
-        printable(&session.runs),
+        session.name.clone(),
+        short(Path::new(&session.project), home),
+        session.runs.clone(),
         or_unknown(usage.cpu, percent),
         format!(
             "{} / {}",
@@ -224,24 +224,21 @@ fn in_command(Port { vm, host, address }: Port) -> String {
     }
 }
 
-/// The path as a person would write it.
-fn short(path: &str, home: &Path) -> String {
-    match Path::new(path).strip_prefix(home) {
-        Ok(rest) => Path::new("~").join(rest).display().to_string(),
-        Err(_) => path.to_owned(),
-    }
-}
-
-/// What is in the columns of `right` ends at the same place, so that numbers are easy to compare.
+/// Makes the text in the cells safe to print. What is in the columns of `right` ends at the same place, so that numbers are
+/// easy to compare.
 pub fn table<const COLUMNS: usize>(rows: &[[String; COLUMNS]], right: Range<usize>) -> String {
+    let rows = rows
+        .iter()
+        .map(|row| row.each_ref().map(|cell| printable(cell)));
+    let rows: Vec<_> = rows.collect();
     let mut widths = [0; COLUMNS];
-    for row in rows {
+    for row in &rows {
         for (width, cell) in widths.iter_mut().zip(row) {
             *width = cell.chars().count().max(*width);
         }
     }
     let mut shown = String::new();
-    for row in rows {
+    for row in &rows {
         let cells = row.iter().zip(widths);
         let cells: Vec<_> = cells
             .enumerate()
@@ -444,16 +441,15 @@ old        /work     claude     ?          ? / ?  1 second    ?                ?
     }
 
     #[test]
-    fn the_home_folder_is_short() {
-        let home = Path::new("/home/me");
-        assert_eq!(short("/home/me/dev/a", home), "~/dev/a");
-        assert_eq!(short("/home/me2/a", home), "/home/me2/a");
-    }
-
-    #[test]
     fn columns_are_as_wide_as_needed() {
         let rows = [["A", "B"], ["größer", "b"]].map(|row| row.map(ToOwned::to_owned));
         assert_eq!(table(&rows, 0..0), "A       B\ngrößer  b\n");
         assert_eq!(table(&rows, 0..1), "     A  B\ngrößer  b\n");
+    }
+
+    #[test]
+    fn no_cell_can_look_like_another_line() {
+        let rows = [["A", "B"], ["a\nb\x1b", "b"]].map(|row| row.map(ToOwned::to_owned));
+        assert_eq!(table(&rows, 0..0), "A           B\na\\nb\\u{1b}  b\n");
     }
 }
