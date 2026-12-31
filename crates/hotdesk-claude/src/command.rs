@@ -14,67 +14,10 @@ use hotdesk_state_files::{
 use crate::Host;
 
 /// The shell itself understands these.
-const BUILTIN: &[&str] = &[
-    ".",
-    ":",
-    "[",
-    "[[",
-    "alias",
-    "bg",
-    "bind",
-    "break",
-    "builtin",
-    "caller",
-    "cd",
-    "compgen",
-    "complete",
-    "compopt",
-    "continue",
-    "declare",
-    "dirs",
-    "disown",
-    "echo",
-    "enable",
-    "exit",
-    "export",
-    "false",
-    "fc",
-    "fg",
-    "getopts",
-    "hash",
-    "help",
-    "history",
-    "jobs",
-    "kill",
-    "let",
-    "local",
-    "logout",
-    "mapfile",
-    "popd",
-    "printf",
-    "pushd",
-    "pwd",
-    "read",
-    "readarray",
-    "readonly",
-    "return",
-    "set",
-    "shift",
-    "shopt",
-    "source",
-    "suspend",
-    "test",
-    "times",
-    "trap",
-    "true",
-    "type",
-    "typeset",
-    "ulimit",
-    "umask",
-    "unalias",
-    "unset",
-    "wait",
-];
+const BUILTIN: &str = ". : [ [[ alias bg bind break builtin caller cd compgen complete compopt continue declare \
+    dirs disown echo enable exit export false fc fg getopts hash help history jobs kill let \
+    local logout mapfile popd printf pushd pwd read readarray readonly return set shift shopt \
+    source suspend test times trap true type typeset ulimit umask unalias unset wait";
 
 /// With these, it depends on more than the next word what runs.
 const KEYWORDS: &[&str] = &[
@@ -120,6 +63,31 @@ impl Word {
     fn is_nested(&self) -> bool {
         self.is_unknown && self.text.contains(['(', '`'])
     }
+
+    /// Something like `A=1`, or a program that starts the one in the next word
+    fn comes_before_program(&self) -> bool {
+        let is_name = |name: &str| {
+            !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        };
+        let assigned = self.text.split_once('=');
+        !self.is_nested() && assigned.is_some_and(|(name, _)| is_name(name))
+            || !self.is_unknown && PREFIXES.contains(&self.text.as_str())
+    }
+
+    fn is_shell(&self) -> bool {
+        let name = Path::new(&self.text).file_name();
+        name.is_some_and(|name| SHELLS.iter().any(|shell| name == *shell))
+    }
+
+    /// As a path of the host. Nothing for one in the home folder that the VM does not have.
+    fn path(&self, host: &Host) -> Option<PathBuf> {
+        let path = Path::new(&self.text);
+        if self.in_home {
+            host.in_home(path)
+        } else {
+            Some(path.to_owned())
+        }
+    }
 }
 
 /// Whether the VM can run a shell command. Scripts from the Nix store that it needs are copied.
@@ -155,59 +123,47 @@ pub fn works_directly(
 }
 
 fn check(commands: &[Vec<Word>], host: &Host, copies: &mut Copies) -> Check {
-    let is_assignment = |word: &Word| {
-        !word.is_nested()
-            && word.text.split_once('=').is_some_and(|(name, _)| {
-                !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-            })
-    };
     let mut result = None;
-    let mut is_program = true;
-    let mut is_shell = false;
     let mut needed = Vec::new();
-    for (position, word) in commands.iter().flat_map(|words| words.iter().enumerate()) {
-        is_program |= position == 0;
-        let found = if word.is_redirected {
-            if word.is_nested() {
-                Check::Unknown
-            } else {
-                continue;
-            }
-        } else if is_program {
-            if is_assignment(word) || !word.is_unknown && PREFIXES.contains(&word.text.as_str()) {
-                continue;
-            }
-            is_program = false;
-            is_shell = Path::new(&word.text)
-                .file_name()
-                .is_some_and(|name| SHELLS.iter().any(|shell| name == *shell));
-            match program_works(word, host, copies, &mut needed) {
-                // Without a later program, the rest may still make sense. That does not apply to
-                // files of the user.
-                Check::Missing if result.is_some() => {
-                    if argument_works(word, host, copies, &mut needed) {
-                        Check::Unknown
-                    } else {
-                        Check::Missing
-                    }
+    for words in commands {
+        let mut program: Option<&Word> = None;
+        for word in words {
+            let found = if word.is_redirected {
+                if !word.is_nested() {
+                    continue;
                 }
-                found => found,
+                Check::Unknown
+            } else if let Some(program) = program {
+                let has_commands = word.is_nested()
+                    || program.is_shell() && word.text.starts_with('-') && word.text.ends_with('c');
+                if !argument_works(word, host, copies, &mut needed) {
+                    Check::Missing
+                } else if has_commands {
+                    Check::Unknown
+                } else {
+                    Check::Works
+                }
+            } else if word.comes_before_program() {
+                continue;
+            } else {
+                program = Some(word);
+                match program_works(word, host, copies, &mut needed) {
+                    // Without a later program, the rest may still make sense. That does not apply to
+                    // files of the user.
+                    Check::Missing
+                        if result.is_some() && argument_works(word, host, copies, &mut needed) =>
+                    {
+                        Check::Unknown
+                    }
+                    found => found,
+                }
+            };
+            if found == Check::Missing {
+                return Check::Missing;
             }
-        } else if !argument_works(word, host, copies, &mut needed) {
-            Check::Missing
-        } else if word.is_nested()
-            || is_shell && word.text.starts_with('-') && word.text.ends_with('c')
-        {
-            // More commands
-            Check::Unknown
-        } else {
-            Check::Works
-        };
-        if found == Check::Missing {
-            return Check::Missing;
-        }
-        if result != Some(Check::Unknown) {
-            result = Some(found);
+            if result != Some(Check::Unknown) {
+                result = Some(found);
+            }
         }
     }
     if needed.iter().all(|path| copies.add(path)) {
@@ -222,17 +178,17 @@ fn program_works(word: &Word, host: &Host, copies: &Copies, needed: &mut Vec<Pat
     if word.is_unknown || !word.in_home && (text.starts_with('-') || KEYWORDS.contains(&text)) {
         return Check::Unknown;
     }
-    let path = if word.in_home {
-        let Some(path) = host.in_home(Path::new(text)) else {
-            return Check::Missing;
+    if !word.in_home && !text.contains('/') {
+        let is_builtin = BUILTIN.split(' ').any(|name| name == text);
+        let exists = is_builtin || host.programs.has(OsStr::new(text));
+        return if exists && STARTERS.contains(&text) {
+            Check::Unknown
+        } else {
+            exists.into()
         };
-        path
-    } else if text.contains('/') {
-        PathBuf::from(text)
-    } else if STARTERS.contains(&text) && host.programs.has(OsStr::new(text)) {
-        return Check::Unknown;
-    } else {
-        return (BUILTIN.contains(&text) || host.programs.has(OsStr::new(text))).into();
+    }
+    let Some(path) = word.path(host) else {
+        return Check::Missing;
     };
     if path.is_relative() {
         // This depends on the folder.
@@ -259,15 +215,13 @@ fn argument_works(word: &Word, host: &Host, copies: &Copies, needed: &mut Vec<Pa
         // Often just the home folder itself
         return true;
     }
-    let path = PathBuf::from(&word.text);
-    let path = if word.in_home {
-        let Some(path) = host.in_home(&path) else {
-            return false;
-        };
-        path
-    } else {
-        path
+    let Some(path) = word.path(host) else {
+        return false;
     };
+    if path.is_relative() {
+        // Most words are no paths at all.
+        return true;
+    }
     match host.find(&path, copies) {
         Some(Place::Visible(_)) => true,
         Some(Place::Store(path)) => {
@@ -492,25 +446,35 @@ fn variable(text: &str) -> (&str, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hotdesk_state_files::Programs;
+    use hotdesk_state_files::{Kept, Programs};
     use std::os::unix::fs::symlink;
 
     const PROGRAMS: &str =
         "/usr/bin/bash\n/usr/bin/cat\n/usr/bin/jq\n/usr/bin/timeout\n/usr/local/bin/claude\n";
 
+    fn host<'a>(
+        home: &'a Path,
+        state: &'a Path,
+        visible: &'a [PathBuf],
+        programs: &'a Programs,
+    ) -> Host<'a> {
+        Host {
+            home,
+            project: Path::new("/Users/me/project"),
+            state,
+            kept: Kept::WithUser,
+            instructions: None,
+            visible,
+            caches: &[],
+            programs,
+        }
+    }
+
     fn check(command: &str) -> Check {
         let programs = Programs::new(PROGRAMS);
-        let visible = ["/Users/me/project".into(), "/Users/me/state".into()];
-        let host = Host {
-            home: Path::new("/Users/me"),
-            project: Path::new("/Users/me/project"),
-            state: Path::new("/Users/me/state"),
-            kept: hotdesk_state_files::Kept::WithUser,
-            instructions: None,
-            visible: &visible,
-            caches: &[],
-            programs: &programs,
-        };
+        let (home, state) = (Path::new("/Users/me"), Path::new("/Users/me/state"));
+        let visible = [home.join("project"), state.to_owned()];
+        let host = host(home, state, &visible, &programs);
         works(command, &host, &mut Copies::new(&programs))
     }
 
@@ -590,16 +554,8 @@ mod tests {
         let state = home.join(".claude");
         fs::create_dir(&state).unwrap();
         let programs = Programs::new(PROGRAMS);
-        let host = Host {
-            home: &home,
-            project: &home.join("project"),
-            state: &state,
-            kept: hotdesk_state_files::Kept::WithUser,
-            instructions: None,
-            visible: std::slice::from_ref(&state),
-            caches: &[],
-            programs: &programs,
-        };
+        let visible = [state.clone()];
+        let host = host(&home, &state, &visible, &programs);
         for (start, expected) in [
             ("#!/bin/bash\n", Check::Works),
             ("#!/usr/bin/env bash\n", Check::Works),
@@ -648,16 +604,8 @@ mod tests {
         symlink(home.join("dotfiles/x.sh"), state.join("bin/chain.sh")).unwrap();
 
         let programs = Programs::new(PROGRAMS);
-        let host = Host {
-            home: &home,
-            project: &home.join("project"),
-            state: &state,
-            kept: hotdesk_state_files::Kept::WithUser,
-            instructions: None,
-            visible: std::slice::from_ref(&state),
-            caches: &[],
-            programs: &programs,
-        };
+        let visible = [state.clone()];
+        let host = host(&home, &state, &visible, &programs);
         for (path, expected) in [
             ("bin/x.sh", Check::Works),
             ("package/bin/x.sh", Check::Works),
