@@ -12,7 +12,7 @@ use anyhow::{Context, Result, ensure};
 use hotdesk_dev_shell::Choice;
 use hotdesk_folders::real;
 use hotdesk_notice::{notice, printable, short, size};
-use hotdesk_storage::{Deleted, Item, Kind, Reason, Shared, Storage};
+use hotdesk_storage::{Deleted, Item, Kind, Reason, Stale, Storage};
 use hotdesk_stored::{Owner, is_gone};
 
 use crate::{
@@ -206,7 +206,7 @@ fn list(settings: &Settings) -> Result<()> {
     }
     stdout().write_all(text.as_bytes())?;
 
-    let stale = Stale::find(&storage, items, UNUSED, true)?;
+    let stale = storage.stale(items, UNUSED, true)?;
     let hint = match stale.space() {
         0 => String::new(),
         space => format!(". 'hotdesk storage cleanup' can free up to {}", size(space)),
@@ -337,96 +337,61 @@ fn kinds<'a>(items: impl Iterator<Item = &'a Item>) -> String {
     names.collect::<Vec<_>>().join(", ")
 }
 
-/// What nobody probably needs any more
-struct Stale {
-    items: Vec<(Item, Reason)>,
-    shared: Shared,
-}
-
-impl Stale {
-    /// Looks at these items, and at system images and agents if `has_shared` is true.
-    fn find(
-        storage: &Storage,
-        items: Vec<Item>,
-        limit: Duration,
-        has_shared: bool,
-    ) -> Result<Self> {
-        let items = items.into_iter().filter(Item::matters);
-        let items = items.filter_map(|item| {
-            let reason = item.reason(limit)?;
-            Some((item, reason))
-        });
-        Ok(Self {
-            items: items.collect(),
-            shared: if has_shared {
-                storage.unused_shared(limit)?
-            } else {
-                Shared::default()
-            },
-        })
+/// One line for everything of a project with the same reason, and the largest ones first: the space, whose it is,
+/// what it is, and why it can go
+fn lines(stale: &Stale, home: &Path) -> Vec<[String; 4]> {
+    let mut groups = BTreeMap::<_, Vec<(&Item, &Reason)>>::new();
+    for (item, reason) in stale.items() {
+        // How long something was not used is different for everything.
+        let same = match reason {
+            Reason::Unused(_) => Reason::Unused(Duration::ZERO),
+            other => other.clone(),
+        };
+        let group = groups.entry((Group::of(&item.owner), same)).or_default();
+        group.push((item, reason));
     }
-
-    fn space(&self) -> u64 {
-        let items = self.items.iter().map(|(item, _)| item.space);
-        items.sum::<u64>() + self.shared.image_space() + self.shared.agent_space()
-    }
-
-    /// One line for everything of a project with the same reason, and the largest ones first: the space, whose it is,
-    /// what it is, and why it can go
-    fn lines(&self, home: &Path) -> Vec<[String; 4]> {
-        let mut groups = BTreeMap::<_, Vec<(&Item, &Reason)>>::new();
-        for (item, reason) in &self.items {
-            // How long something was not used is different for everything.
-            let same = match reason {
-                Reason::Unused(_) => Reason::Unused(Duration::ZERO),
-                other => other.clone(),
-            };
-            let group = groups.entry((Group::of(&item.owner), same)).or_default();
-            group.push((item, reason));
-        }
-        let mut lines = Vec::new();
-        let mut lists = Lists::new();
-        for ((group, _), items) in groups {
-            let space = items.iter().map(|(item, _)| item.space).sum::<u64>();
-            // All of it was not used for at least this long.
-            let Some(reason) = items.iter().map(|(_, reason)| *reason).min() else {
-                continue;
-            };
-            let reason = match reason {
-                Reason::Project => "the folder no longer exists".to_owned(),
-                Reason::Worktree(folder) => {
-                    let known = items
-                        .first()
-                        .map(|(item, _)| known(&item.owner, folder, &mut lists));
-                    let known = known.unwrap_or_default();
-                    format!(
-                        "the worktree {} no longer exists{known}",
-                        short(folder, home)
-                    )
-                }
-                Reason::Unused(time) => match days(*time) {
-                    1 => "unused for 1 day".to_owned(),
-                    days => format!("unused for {days} days"),
-                },
-            };
-            let what = kinds(items.iter().map(|(item, _)| *item));
-            lines.push((space, group.name(home), what, reason));
-        }
-        for (name, space) in [
-            ("system images", self.shared.image_space()),
-            ("agents", self.shared.agent_space()),
-        ] {
-            if space > 0 {
-                let what = "older versions".to_owned();
-                lines.push((space, name.to_owned(), what, "unused".to_owned()));
+    let mut lines = Vec::new();
+    let mut lists = Lists::new();
+    for ((group, _), items) in groups {
+        let space = items.iter().map(|(item, _)| item.space).sum::<u64>();
+        // All of it was not used for at least this long.
+        let Some(reason) = items.iter().map(|(_, reason)| *reason).min() else {
+            continue;
+        };
+        let reason = match reason {
+            Reason::Project => "the folder no longer exists".to_owned(),
+            Reason::Worktree(folder) => {
+                let known = items
+                    .first()
+                    .map(|(item, _)| known(&item.owner, folder, &mut lists));
+                let known = known.unwrap_or_default();
+                format!(
+                    "the worktree {} no longer exists{known}",
+                    short(folder, home)
+                )
             }
-        }
-        lines.sort_by_key(|(space, ..)| std::cmp::Reverse(*space));
-        let lines = lines.into_iter();
-        lines
-            .map(|(space, name, what, reason)| [size(space), name, what, reason])
-            .collect()
+            Reason::Unused(time) => match days(*time) {
+                1 => "unused for 1 day".to_owned(),
+                days => format!("unused for {days} days"),
+            },
+        };
+        let what = kinds(items.iter().map(|(item, _)| *item));
+        lines.push((space, group.name(home), what, reason));
     }
+    for (name, space) in [
+        ("system images", stale.shared().image_space()),
+        ("agents", stale.shared().agent_space()),
+    ] {
+        if space > 0 {
+            let what = "older versions".to_owned();
+            lines.push((space, name.to_owned(), what, "unused".to_owned()));
+        }
+    }
+    lines.sort_by_key(|(space, ..)| std::cmp::Reverse(*space));
+    let lines = lines.into_iter();
+    lines
+        .map(|(space, name, what, reason)| [size(space), name, what, reason])
+        .collect()
 }
 
 /// Deletes what nobody probably needs any more, after a question.
@@ -456,7 +421,7 @@ fn cleanup(part: &Part, limit: Duration, is_forced: bool, settings: &Settings) -
     // Nothing else belongs to an address.
     let has_answers = part.only.is_none() && address.is_none();
     let is_all = part.only.is_none() && part.project.is_none();
-    let stale = Stale::find(&storage, items, limit, is_all)?;
+    let stale = storage.stale(items, limit, is_all)?;
     let answers = if has_answers {
         Leftovers::find(settings, project.as_deref())?
     } else {
@@ -467,7 +432,7 @@ fn cleanup(part: &Part, limit: Duration, is_forced: bool, settings: &Settings) -
         ensure!(is_stored || answers.len() > 0, nothing_stored("", &name));
     }
 
-    let mut lines = stale.lines(&home);
+    let mut lines = lines(&stale, &home);
     let answer = |folder: &Path, what: String| {
         let reason = "the folder no longer exists".to_owned();
         [NONE.to_owned(), short(folder, &home), what, reason]
@@ -511,8 +476,7 @@ fn cleanup(part: &Part, limit: Duration, is_forced: bool, settings: &Settings) -
             return Ok(());
         }
     }
-    let items: Vec<_> = stale.items.into_iter().map(|(item, _)| item).collect();
-    let deleted = storage.delete_unused(&items, &stale.shared)?;
+    let deleted = storage.delete_stale(&stale)?;
     answers.forget(settings)?;
     mention_busy(&deleted, &home);
     notice(format!("deleted (up to {})", size(deleted.space)));

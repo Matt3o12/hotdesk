@@ -70,6 +70,13 @@ pub enum Reason {
     Unused(Duration),
 }
 
+/// What nobody probably needs any more. Only [`Storage::stale`] decides what that is, and nobody can add anything to it.
+#[derive(Debug)]
+pub struct Stale {
+    items: Vec<(Item, Reason)>,
+    shared: Shared,
+}
+
 /// What belongs to nobody in particular
 #[derive(Debug, Default)]
 pub struct Shared {
@@ -94,7 +101,7 @@ impl Item {
     }
 
     /// Why it can go, if it can. `limit` is for how long everything stays without being used.
-    pub fn reason(&self, limit: Duration) -> Option<Reason> {
+    fn reason(&self, limit: Duration) -> Option<Reason> {
         if self.is_used || self.source == Source::Commit {
             return None;
         }
@@ -106,6 +113,22 @@ impl Item {
                 (unused >= limit).then_some(Reason::Unused(unused))
             }
         }
+    }
+}
+
+impl Stale {
+    pub fn items(&self) -> &[(Item, Reason)] {
+        &self.items
+    }
+
+    pub fn shared(&self) -> &Shared {
+        &self.shared
+    }
+
+    /// What it takes at most, in bytes
+    pub fn space(&self) -> u64 {
+        let items = self.items.iter().map(|(item, _)| item.space);
+        items.sum::<u64>() + self.shared.image_space() + self.shared.agent_space()
     }
 }
 
@@ -175,9 +198,27 @@ impl Storage<'_> {
         Ok((images + systems, hotdesk_agents::space(&self.agents)?))
     }
 
+    /// What of these items can go, and of the system images and agents if `has_shared` is true. `limit` is for how long
+    /// everything stays without being used.
+    pub fn stale(&self, items: Vec<Item>, limit: Duration, has_shared: bool) -> Result<Stale> {
+        let items = items.into_iter().filter(Item::matters);
+        let items = items.filter_map(|item| {
+            let reason = item.reason(limit)?;
+            Some((item, reason))
+        });
+        Ok(Stale {
+            items: items.collect(),
+            shared: if has_shared {
+                self.unused_shared(limit)?
+            } else {
+                Shared::default()
+            },
+        })
+    }
+
     /// System images and agents that nobody has used for this time. Never the image of this hotdesk, the updated
     /// system for the next session, nor the newest version of an agent.
-    pub fn unused_shared(&self, limit: Duration) -> Result<Shared> {
+    fn unused_shared(&self, limit: Duration) -> Result<Shared> {
         let is_unused = |image: &Stored| {
             let unused = image.used.elapsed().unwrap_or_default();
             !image.is_current && unused >= limit
@@ -195,7 +236,7 @@ impl Storage<'_> {
     /// their copies.
     pub fn delete(&self, items: &[Item]) -> Result<Deleted> {
         let mut deleted = Deleted::default();
-        for owner in owners(items, Kind::DevShells) {
+        for owner in owners(items.iter(), Kind::DevShells) {
             deleted.add_shells(owner, hotdesk_prepared::forget(&self.shells, owner)?);
         }
         let is_cached = |owner: &Owner| {
@@ -206,19 +247,20 @@ impl Storage<'_> {
         Ok(deleted)
     }
 
-    /// Deletes these items, except for those that somebody uses now, or has used since they were listed.
-    pub fn delete_unused(&self, items: &[Item], shared: &Shared) -> Result<Deleted> {
+    /// Deletes all of it, except for what somebody uses now, or has used since it was listed.
+    pub fn delete_stale(&self, Stale { items, shared }: &Stale) -> Result<Deleted> {
         let mut deleted = Deleted::default();
-        for owner in owners(items, Kind::DevShells) {
+        let items = || items.iter().map(|(item, _)| item);
+        for owner in owners(items(), Kind::DevShells) {
             let is_wanted = |entry: &Entry| {
-                let mut items = items.iter();
+                let mut items = items();
                 items.any(|item| matches!(&item.source, Source::Shell(listed) if listed == entry))
                     && !entry.is_held()
             };
             let space = hotdesk_prepared::delete(&self.shells, owner, &is_wanted)?;
             deleted.add_shells(owner, space);
         }
-        let saved = items.iter().filter_map(|item| match &item.source {
+        let saved = items().filter_map(|item| match &item.source {
             Source::Cache(saved) => Some(saved.clone()),
             Source::Shell(_) | Source::Commit => None,
         });
@@ -239,8 +281,8 @@ fn kind(owner: &Owner) -> Kind {
 }
 
 /// The owners of all items of this kind, each one once
-fn owners(items: &[Item], kind: Kind) -> Vec<&Owner> {
-    let items = items.iter().filter(|item| item.kind == kind);
+fn owners<'a>(items: impl Iterator<Item = &'a Item>, kind: Kind) -> Vec<&'a Owner> {
+    let items = items.filter(|item| item.kind == kind);
     let mut owners: Vec<_> = items.map(|item| &item.owner).collect();
     owners.sort();
     owners.dedup();
@@ -337,14 +379,12 @@ mod tests {
             }
         }
 
-        /// What can go, in the order of the list
-        fn stale(&self, limit: Duration) -> Vec<(Item, Reason)> {
-            let items = self.storage().list().unwrap().into_iter();
-            let stale = items.filter_map(|item| {
-                let reason = item.reason(limit)?;
-                Some((item, reason))
-            });
-            stale.collect()
+        /// What can go of what belongs to somebody
+        fn stale(&self, limit: Duration) -> Stale {
+            let storage = self.storage();
+            storage
+                .stale(storage.list().unwrap(), limit, false)
+                .unwrap()
         }
 
         fn left(&self) -> Vec<(Kind, Owner)> {
@@ -396,6 +436,7 @@ mod tests {
         host.cache(&Owner::Key("work".to_owned()), 100);
         let stale = host.stale(LIMIT);
         let reasons: Vec<_> = stale
+            .items
             .iter()
             .map(|(item, reason)| match reason {
                 Reason::Unused(time) => (item.kind, Reason::Unused(DAY * days(*time))),
@@ -412,16 +453,15 @@ mod tests {
         }
         assert_eq!(reasons.len(), 4);
 
-        let items: Vec<_> = stale.into_iter().map(|(item, _)| item).collect();
-        let deleted = host.storage().delete_unused(&items, &Shared::default());
+        let deleted = host.storage().delete_stale(&stale);
         assert!(deleted.unwrap().space > 0);
         let left = [
             (Kind::DevShells, of(&project)),
             (Kind::Caches, of(&project)),
         ];
         assert_eq!(host.left(), left);
-        assert_eq!(host.stale(LIMIT), []);
-        assert_eq!(host.stale(DAY).len(), 1);
+        assert_eq!(host.stale(LIMIT).items, []);
+        assert_eq!(host.stale(DAY).items.len(), 1);
     }
 
     #[test]
@@ -440,10 +480,10 @@ mod tests {
         drop(updating);
         let storage = host.storage();
         let (all, _) = storage.shared_space().unwrap();
-        let unused = storage.unused_shared(Duration::ZERO).unwrap();
-        let space = unused.image_space();
+        let unused = storage.stale(vec![], Duration::ZERO, true).unwrap();
+        let space = unused.space();
         assert!(space > 0 && space < all);
-        let deleted = storage.delete_unused(&[], &unused).unwrap();
+        let deleted = storage.delete_stale(&unused).unwrap();
         assert_eq!(deleted.space, space);
         assert!(systems.current().unwrap().is_some());
         assert_eq!(storage.shared_space().unwrap().0, all - space);
@@ -460,22 +500,21 @@ mod tests {
         let owner = Owner::Project(gone.clone());
         let shell = host.shell(&gone, 100);
         host.cache(&owner, 100);
-        let stale = host.stale(LIMIT).into_iter();
-        let stale: Vec<_> = stale.map(|(item, _)| item).collect();
-        assert_eq!(stale.len(), 2);
+        let stale = host.stale(LIMIT);
+        assert_eq!(stale.items.len(), 2);
 
         // Both start while the user reads the question.
         let used = shell.hold().unwrap();
         let caches = host.storage().caches;
         let ticket = caches.open(&owner, &host.path("disk"), Path::new("mke2fs"));
-        assert_eq!(host.stale(DAY), []);
+        assert_eq!(host.stale(DAY).items, []);
         let storage = host.storage();
-        let deleted = storage.delete_unused(&stale, &Shared::default());
+        let deleted = storage.delete_stale(&stale);
         assert_eq!(deleted.unwrap(), Deleted::default());
         assert_eq!(host.left().len(), 2);
         // Also afterwards, because it is not the same any more.
         drop((used, ticket));
-        storage.delete_unused(&stale, &Shared::default()).unwrap();
+        storage.delete_stale(&stale).unwrap();
         assert_eq!(host.left().len(), 2);
 
         // Whoever names it wants to delete it anyway.
@@ -539,17 +578,17 @@ mod tests {
         let file = File::create(host.path("cache/images/old.img")).unwrap();
         file.set_modified(SystemTime::now() - DAY * 8).unwrap();
         let storage = host.storage();
-        assert_eq!(storage.unused_shared(DAY * 9).unwrap().images.len(), 0);
-        let shared = storage.unused_shared(DAY * 7).unwrap();
-        assert_eq!(shared.images.len(), 1);
-        storage.delete_unused(&[], &shared).unwrap();
+        let stale = |limit| storage.stale(vec![], limit, true).unwrap();
+        assert_eq!(stale(DAY * 9).shared.images.len(), 0);
+        let old = stale(DAY * 7);
+        assert_eq!(old.shared.images.len(), 1);
+        storage.delete_stale(&old).unwrap();
         assert!(!host.path("cache/images/old.img").exists());
 
         // Without the image, nobody knows which one it is.
         fs::remove_file(host.path("image")).unwrap();
         File::create(host.path("cache/images/old.img")).unwrap();
-        let shared = storage.unused_shared(Duration::ZERO).unwrap();
-        assert_eq!(shared.images.len(), 0);
+        assert_eq!(stale(Duration::ZERO).shared.images.len(), 0);
     }
 
     #[test]
@@ -564,11 +603,10 @@ mod tests {
         entry.set_used(SystemTime::now() - DAY * 100).unwrap();
         drop(lock);
 
-        let stale = host.stale(LIMIT).into_iter().map(|(item, _)| item);
-        let stale: Vec<_> = stale.collect();
-        assert_eq!(stale.len(), 1);
-        storage.delete_unused(&stale, &Shared::default()).unwrap();
-        assert_eq!(host.stale(Duration::ZERO), []);
+        let stale = host.stale(LIMIT);
+        assert_eq!(stale.items.len(), 1);
+        storage.delete_stale(&stale).unwrap();
+        assert_eq!(host.stale(Duration::ZERO).items, []);
         assert_eq!(host.left(), [(Kind::DevShells, owner)]);
         assert_eq!(prepared.origin().unwrap().unwrap(), b"commit");
 
