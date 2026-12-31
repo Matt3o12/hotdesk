@@ -92,6 +92,7 @@ mod integration {
         mount() { report mount "$@"; }
         rm() { report rm "$@"; }
         runuser() { report runuser "$@"; }
+        realpath() { shift; echo "$1"; }
     "#;
 
     fn run(script: &str) -> String {
@@ -150,7 +151,7 @@ mod integration {
             for expected in [
                 format!("<rm><-rf><--><{file}>\n"),
                 format!("<runuser><-u><agent><--><mkdir><-p><--><{file}>\n"),
-                format!("<mount><--bind><--><{staged}><{file}>\n"),
+                format!("<mount><--no-canonicalize><--bind><--><{staged}><{file}>\n"),
             ] {
                 assert!(output.contains(&expected), "{output}");
             }
