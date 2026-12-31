@@ -74,7 +74,7 @@ pub fn rules<'a>(caches: impl Iterator<Item = Cache<'a>>, builds: Option<PathBuf
             title: "what Nix has built",
             loss: "Nix has to build again what is not saved yet",
             is_needed: IS_NEEDED,
-            script: include_str!("finish.sh"),
+            script: include_str!("finish-nix.sh"),
         }));
     }
     rules

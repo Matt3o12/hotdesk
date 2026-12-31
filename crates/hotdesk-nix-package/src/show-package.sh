@@ -33,7 +33,7 @@ show_package() {
   # shellcheck disable=SC2086
   [ -z "$files" ] || touch -- $files
   mount --all --fstab /run/hotdesk/package
-  # Nothing was built, see hotdesk-nix.
+  # Nothing was built, see `nix.rs` in hotdesk-extensions.
   touch -d @1 /nix/store
   # The daemon of Nix waits for this, but not the session.
   systemctl start --no-block hotdesk-package.service

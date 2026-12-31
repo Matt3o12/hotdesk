@@ -11,6 +11,7 @@ use std::{
 use anyhow::Result;
 use hotdesk_cache::{Caches, Saved};
 use hotdesk_disk::{Stored, Template};
+use hotdesk_extensions::{docker, nix};
 use hotdesk_prepared::{Entry, Store};
 use hotdesk_stored::{Missing, Owner};
 
@@ -231,8 +232,8 @@ impl Storage<'_> {
 
 fn kind(owner: &Owner) -> Kind {
     match owner {
-        Owner::Service { name, .. } if name == hotdesk_docker::NAME => Kind::Docker,
-        Owner::Service { name, .. } if name == hotdesk_nix::NAME => Kind::NixBuilds,
+        Owner::Service { name, .. } if name == docker::NAME => Kind::Docker,
+        Owner::Service { name, .. } if name == nix::NAME => Kind::NixBuilds,
         _ => Kind::Caches,
     }
 }
@@ -365,8 +366,8 @@ mod tests {
         let project = host.path("project");
         host.shell(&project, 0);
         host.cache(&Owner::Key("work".to_owned()), 0);
-        host.cache(&service(&project, hotdesk_docker::NAME), 0);
-        host.cache(&service(&project, hotdesk_nix::NAME), 0);
+        host.cache(&service(&project, docker::NAME), 0);
+        host.cache(&service(&project, nix::NAME), 0);
         let items = host.storage().list().unwrap();
         assert!(items.iter().all(Item::matters));
         let mut kinds: Vec<_> = items.iter().map(|item| item.kind).collect();
@@ -504,7 +505,7 @@ mod tests {
         let project = host.path("project");
         host.shell(&project, 0);
         host.cache(&Owner::Project(project.clone()), 0);
-        host.cache(&service(&project, hotdesk_docker::NAME), 0);
+        host.cache(&service(&project, docker::NAME), 0);
         let storage = host.storage();
         let mut items = storage.list().unwrap();
         items.retain(|item| item.kind == Kind::Caches);

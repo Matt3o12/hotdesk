@@ -216,7 +216,7 @@ pub struct Builds {
 fn builds_of(folders: &Folders) -> Owner {
     Owner::Service {
         project: folders.identity().to_owned(),
-        name: hotdesk_nix::NAME.to_owned(),
+        name: hotdesk_extensions::nix::NAME.to_owned(),
     }
 }
 

@@ -20,6 +20,7 @@ use anyhow::{Context, Error, Result, anyhow};
 use hotdesk_agent_account::{Account, Api};
 use hotdesk_config::{BuiltIn, Config, EntryError, Section, StateChoice, Variable};
 use hotdesk_dev_shell::{Choice, Found, unknown};
+use hotdesk_extensions::optional;
 use hotdesk_folders::{Added, AddedError, Folders};
 use hotdesk_notice::{printable, size};
 use hotdesk_projects::Groups;
@@ -522,13 +523,14 @@ impl Session<'_> {
 
         if let Some(Abilities { kvm, rosetta }) = abilities {
             let check = || kvm.clone().map_err(|reason| anyhow!(reason));
-            match hotdesk_kvm::kvm(config.kvm.enable.value, config.kvm.require.value, check) {
+            let settings = &config.kvm;
+            match optional::KVM.provide(settings.enable.value, settings.require.value, check) {
                 Ok(kvm) => report.warnings(KVM, kvm.warning),
                 Err(error) => report.problem(KVM, &error),
             }
             let settings = &config.rosetta;
             let check = || rosetta.clone().map_err(|reason| anyhow!(reason));
-            match hotdesk_rosetta::rosetta(settings.enable.value, settings.require.value, check) {
+            match optional::ROSETTA.provide(settings.enable.value, settings.require.value, check) {
                 Ok(rosetta) => report.warnings(ROSETTA, rosetta.warning),
                 Err(error) => report.problem(ROSETTA, &error),
             }
@@ -942,7 +944,7 @@ fn check_config(config: &Config, places: &[Rule], disks: usize) -> Result<()> {
         variables.combine(Vec::new()).rules,
         files::places(config, Path::new(ANY_HOME), places.to_vec())?,
         caches::places(config)?,
-        hotdesk_docker::rules(config.docker.enable.value),
+        hotdesk_extensions::docker::rules(config.docker.enable.value),
         nix(config, None),
     ];
     let plan = Plan::new(rules.concat())?;

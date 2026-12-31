@@ -1,6 +1,6 @@
 [package]
-name = "hotdesk-nix"
-description = "The extension for Nix: binary caches, and keeping what a session builds"
+name = "hotdesk-extensions"
+description = "The extensions that turn settings into rules: Docker, KVM, Nix and Rosetta"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,6 +8,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+anyhow.workspace = true
 hotdesk-rules.workspace = true
 
 [lints]

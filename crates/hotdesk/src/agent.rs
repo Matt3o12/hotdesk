@@ -13,6 +13,7 @@ use hotdesk_agents::{FOLDER, Installed, Progress, Reason, SERIAL, rule};
 use hotdesk_config::{Agent as Choice, BuiltIn, Source};
 use hotdesk_download::Progress as Download;
 use hotdesk_editor::Shortcut;
+use hotdesk_extensions::{docker, nix};
 use hotdesk_notice::notice;
 use hotdesk_release::{Releases, Wanted};
 use hotdesk_rules::{Plan, Rule};
@@ -88,9 +89,9 @@ pub fn with_open_sandbox(
         return (command.to_vec(), Vec::new());
     };
     let mut shown = hotdesk_antigravity::Shown::new(plan, current);
-    shown.readable.insert(hotdesk_nix::FOLDER.into());
+    shown.readable.insert(nix::FOLDER.into());
     if has_docker {
-        shown.writable.insert(hotdesk_docker::SOCKET.into());
+        shown.writable.insert(docker::SOCKET.into());
     }
     let (arguments, warnings) = section.open_sandbox(arguments, &shown);
     let program = [program.clone()].into_iter();

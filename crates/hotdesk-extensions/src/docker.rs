@@ -32,7 +32,7 @@ pub fn rules(enable: bool) -> Vec<Rule> {
         title: "the Docker images",
         folder: "/var/lib/docker".into(),
         kept: KEPT,
-        finish: include_str!("finish.sh"),
+        finish: include_str!("finish-docker.sh"),
     };
     vec![Rule::ServiceData(data), Rule::Script(ENABLE.to_owned())]
 }

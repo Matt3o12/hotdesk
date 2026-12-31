@@ -19,8 +19,8 @@ and hands the plan to the session. Knowledge about one topic belongs in the crat
 
 ## The layers
 
-Each group only uses crates of its own and of the groups above it. The crates for one agent, one extension or one platform do
-not use those for another one, so that more can be added next to them.
+Each group only uses crates of its own and of the groups above it. The crates for one agent or one
+platform, and the modules for one extension, do not use those for another one, so that more can be added next to them.
 
 ### Base
 
@@ -126,17 +126,14 @@ not use those for another one, so that more can be added next to them.
 
 Each of these makes rules.
 
-| Crate                | Responsible for                                                           |
-| -------------------- | ------------------------------------------------------------------------- |
-| `hotdesk-folders`    | Which folders of the host a VM sees, and what no VM may be able to change |
-| `hotdesk-files`      | Copies of single files that the user names                                |
-| `hotdesk-variables`  | Environment variables of the user                                         |
-| `hotdesk-git`        | Git's settings, and what makes Git work in the VM                         |
-| `hotdesk-docker`     | The extension `[docker]`                                                  |
-| `hotdesk-kvm`        | The extension `[kvm]`                                                     |
-| `hotdesk-rosetta`    | The extension `[rosetta]`                                                 |
-| `hotdesk-nix`        | The extension `[nix]`                                                     |
-| `hotdesk-toolchains` | The extensions that only consist of caches, such as `[cargo]`             |
+| Crate                | Responsible for                                                              |
+| -------------------- | ---------------------------------------------------------------------------- |
+| `hotdesk-folders`    | Which folders of the host a VM sees, and what no VM may be able to change    |
+| `hotdesk-files`      | Copies of single files that the user names                                   |
+| `hotdesk-variables`  | Environment variables of the user                                            |
+| `hotdesk-git`        | Git's settings, and what makes Git work in the VM                            |
+| `hotdesk-extensions` | The extensions `[docker]`, `[kvm]`, `[nix]` and `[rosetta]`, one module each |
+| `hotdesk-toolchains` | The extensions that only consist of caches, such as `[cargo]`                |
 
 ### Agents
 
@@ -180,14 +177,14 @@ program, and nothing notices that either.
 | The users `root` and `agent`, and the home folder                                                         | `hotdesk-rules`                                                                                     | `build.sh`                                                                                  |
 | Where a pasted image is                                                                                   | `hotdesk-paste`                                                                                     | `wl-paste` in [`files/usr/lib/hotdesk`](../nix/vm-image/files/usr/lib/hotdesk)              |
 | The editor and the variable with its socket                                                               | `hotdesk-editor`, the command `hotdesk`                                                             | `hotdesk-editor-request`                                                                    |
-| Nix: more settings, and saving what was built                                                             | `hotdesk-nix`                                                                                       | `build-done` and `save-builds` in `files/usr/lib/hotdesk`                                   |
+| Nix: more settings, and saving what was built                                                             | `hotdesk-extensions`                                                                                | `build-done` and `save-builds` in `files/usr/lib/hotdesk`                                   |
 | Where the disk of a dev shell is, and registering its packages                                            | `hotdesk-shell-disk`                                                                                | `hotdesk-dev-shell.service`, `register-dev-shell` in `files/usr/lib/hotdesk`                |
 | The list of the image's packages, `/run/hotdesk/system-packages`, which a dev shell cannot describe again | `hotdesk-shell-disk` writes it                                                                      | `register-dev-shell`                                                                        |
 | The mark on each folder in `/nix/store`, so that a dev shell adds nothing to the image's packages         | `hotdesk-shell-disk` relies on it                                                                   | `build.sh`                                                                                  |
 | Where the disk of an agent is, `/opt/hotdesk/agent`, and registering its packages                         | `hotdesk-agents`, `hotdesk-nix-package`                                                             | `hotdesk-package.service`                                                                   |
 | Disks are found by their serial number, because their order can change                                    | `hotdesk-session` gives it, and the scripts of `hotdesk-disk-mount` and `hotdesk-setup` look for it | The kernel shows it in `/sys/block`                                                         |
 | Git's settings for programs in the image                                                                  | `hotdesk-git`                                                                                       | `files/etc/hotdesk/git/image`                                                               |
-| Starting Docker, and where its data is                                                                    | `hotdesk-docker`                                                                                    | `docker.socket` from Debian                                                                 |
+| Starting Docker, and where its data is                                                                    | `hotdesk-extensions`                                                                                | `docker.socket` from Debian                                                                 |
 | Tidying up after packages were installed                                                                  | `hotdesk-update-system`                                                                             | `tidy` in `files/usr/lib/hotdesk`                                                           |
 
 The image also contains `hotdesk-bridge`, `hotdesk-editor-request` and the crates that they use. A change there makes a new

@@ -347,19 +347,17 @@ dependencies = [
  "hotdesk-dev-shell",
  "hotdesk-dialog",
  "hotdesk-disk",
- "hotdesk-docker",
  "hotdesk-download",
  "hotdesk-editor",
  "hotdesk-exec",
+ "hotdesk-extensions",
  "hotdesk-files",
  "hotdesk-folders",
  "hotdesk-git",
  "hotdesk-journal",
- "hotdesk-kvm",
  "hotdesk-log",
  "hotdesk-log-files",
  "hotdesk-log-view",
- "hotdesk-nix",
  "hotdesk-nix-package",
  "hotdesk-notice",
  "hotdesk-places",
@@ -369,7 +367,6 @@ dependencies = [
  "hotdesk-proxy",
  "hotdesk-release",
  "hotdesk-repository",
- "hotdesk-rosetta",
  "hotdesk-rules",
  "hotdesk-running",
  "hotdesk-session",
@@ -680,13 +677,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "hotdesk-docker"
-version = "0.1.0"
-dependencies = [
- "hotdesk-rules",
-]
-
-[[package]]
 name = "hotdesk-download"
 version = "0.1.0"
 dependencies = [
@@ -739,6 +729,14 @@ dependencies = [
  "hotdesk-ssh",
  "hotdesk-terminal",
  "tracing",
+]
+
+[[package]]
+name = "hotdesk-extensions"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "hotdesk-rules",
 ]
 
 [[package]]
@@ -796,14 +794,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "hotdesk-kvm"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "hotdesk-rules",
-]
-
-[[package]]
 name = "hotdesk-log"
 version = "0.1.0"
 dependencies = [
@@ -856,13 +846,6 @@ dependencies = [
  "hotdesk-wake",
  "rustix",
  "tempfile",
-]
-
-[[package]]
-name = "hotdesk-nix"
-version = "0.1.0"
-dependencies = [
- "hotdesk-rules",
 ]
 
 [[package]]
@@ -981,14 +964,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "tempfile",
-]
-
-[[package]]
-name = "hotdesk-rosetta"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "hotdesk-rules",
 ]
 
 [[package]]
@@ -1121,8 +1096,7 @@ dependencies = [
  "hotdesk-agents",
  "hotdesk-cache",
  "hotdesk-disk",
- "hotdesk-docker",
- "hotdesk-nix",
+ "hotdesk-extensions",
  "hotdesk-prepared",
  "hotdesk-stored",
  "hotdesk-system",
