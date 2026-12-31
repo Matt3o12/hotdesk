@@ -10,7 +10,7 @@ import time
 from contextlib import suppress
 from pathlib import Path
 
-from harness.cases import ConfigurationTest
+from harness.cases import ConfigurationTest, manual
 from harness.hotdesk import run, wait_until
 from harness.places import CACHE, ROOT
 from harness.terminal import Terminal
@@ -153,6 +153,9 @@ class Editing(ConfigurationTest):
         terminal.expect_end(0)
         self.assertEqual(self.count(), 0)
 
+    @manual(
+        "a change of how long hotdesk asks about the editor, or what happens after that"
+    )
     def test_nobody_answers(self):
         terminal = self.run_script("$EDITOR file; echo status $?")
         terminal.expect(self.KEYS)
