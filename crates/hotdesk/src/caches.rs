@@ -38,14 +38,13 @@ pub fn rules(config: &Config, folders: &Folders, others: &[Rule]) -> Result<Vec<
         project: &folders.project,
         current: &folders.current,
         git_dirs: &git_dirs,
+        is_real: true,
     };
     let rules = config.caches.active();
     let rules = rules
         .map(|(name, cache, source)| {
-            rule(name, cache, source, |extension| {
-                let key = key(cache, folders.repository().is_some());
-                hotdesk_cache::rule(name, &cache.path, &key, extension, &places)
-            })
+            let key = key(cache, folders.repository().is_some());
+            rule(name, cache, source, &key, &places)
         })
         .collect::<Result<Vec<_>>>()?;
     // The session does this again with everything that it gets, but only after preparing a dev shell. Most
@@ -68,18 +67,13 @@ fn key(cache: &Cache, has_worktrees: bool) -> String {
     }
 }
 
-fn rule(
-    name: &str,
-    cache: &Cache,
-    source: &Source,
-    copy: impl FnOnce(Option<&'static str>) -> Result<Rule>,
-) -> Result<Rule> {
+fn rule(name: &str, cache: &Cache, source: &Source, key: &str, places: &Places) -> Result<Rule> {
     let extension = match source {
         Source::Extension(extension) => Some(*extension),
         _ => None,
     };
     let mut rule = match cache.kind {
-        Kind::Copy => copy(extension),
+        Kind::Copy => hotdesk_cache::rule(name, &cache.path, key, extension, places),
     };
     // An extension is in no file, and the message names it.
     if extension.is_none() {
@@ -110,10 +104,9 @@ pub fn places(config: &Config) -> Result<Vec<Rule>> {
             project,
             current: project,
             git_dirs: &[],
+            is_real: false,
         };
-        rule(name, cache, source, |extension| {
-            hotdesk_cache::rule_anywhere(name, &cache.path, &key(cache, true), extension, &places)
-        })
+        rule(name, cache, source, &key(cache, true), &places)
     });
     rules.collect()
 }

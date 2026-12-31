@@ -16,6 +16,8 @@ pub struct Places<'a> {
     pub current: &'a Path,
     /// Git's data, which can also be in the project
     pub git_dirs: &'a [PathBuf],
+    /// Whether the project is a folder of this computer that can be looked at
+    pub is_real: bool,
 }
 
 /// Turns an entry of the configuration into a rule. The key says who shares the cache. `~` is the home folder in the VM, and a
@@ -29,52 +31,20 @@ pub fn rule(
     extension: Option<&'static str>,
     places: &Places,
 ) -> Result<Rule> {
-    checked_rule(name, path, key, extension, places, &check_folders)
-}
-
-/// The same without looking at the folders of this computer.
-pub fn rule_anywhere(
-    name: &str,
-    path: &str,
-    key: &str,
-    extension: Option<&'static str>,
-    places: &Places,
-) -> Result<Rule> {
-    checked_rule(name, path, key, extension, places, &|_, _| Ok(()))
-}
-
-/// `check` gets the place and the project if one contains the other.
-fn checked_rule(
-    name: &str,
-    path: &str,
-    key: &str,
-    extension: Option<&'static str>,
-    places: &Places,
-    check: &dyn Fn(&Path, &Path) -> Result<()>,
-) -> Result<Rule> {
     check_name(name)?;
-    place(path, places)
-        .and_then(|(target, within)| {
-            if within == places.project {
-                check(&target, &within)?;
-            }
-            Ok((target, within))
-        })
-        .map(|(target, within)| {
-            Rule::Cache(Cache {
-                name: name.to_owned(),
-                key: key.to_owned(),
-                target,
-                within,
-                extension,
-                file: None,
-            })
-        })
-        .map_err(|error| {
-            let title = cache_title(name, extension);
-            let way_out = cache_way_out(name, extension);
-            anyhow!("{title} cannot be at '{path}': {error:#}{way_out}")
-        })
+    let (target, within) = place(path, places).map_err(|error| {
+        let title = cache_title(name, extension);
+        let way_out = cache_way_out(name, extension);
+        anyhow!("{title} cannot be at '{path}': {error:#}{way_out}")
+    })?;
+    Ok(Rule::Cache(Cache {
+        name: name.to_owned(),
+        key: key.to_owned(),
+        target,
+        within,
+        extension,
+        file: None,
+    }))
 }
 
 /// The name is also that of a folder.
@@ -141,6 +111,9 @@ fn check_project(target: &Path, places: &Places) -> Result<()> {
         !places.current.starts_with(target),
         "hotdesk was started in this folder, which would be covered"
     );
+    if places.is_real {
+        check_folders(target, places.project)?;
+    }
     Ok(())
 }
 
@@ -192,6 +165,7 @@ mod tests {
                 project: &self.project,
                 current: &self.project.join("rust/src"),
                 git_dirs: &[self.project.join(".bare")],
+                is_real: true,
             };
             match rule("name", path, ":repo", None, &places)? {
                 Rule::Cache(cache) => Ok(cache),
@@ -265,6 +239,7 @@ mod tests {
             project: &host.project,
             current: &host.project,
             git_dirs: &[],
+            is_real: true,
         };
         let error = rule("a", "link", ":repo", Some("tool"), &places).unwrap_err();
         let link = host.project.join("link");
@@ -276,6 +251,12 @@ mod tests {
                 link.display()
             )
         );
+        // Nobody has to look at the folder to know the place.
+        let places = Places {
+            is_real: false,
+            ..places
+        };
+        rule("a", "link", ":repo", Some("tool"), &places).unwrap();
     }
 
     #[test]

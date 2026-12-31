@@ -32,7 +32,7 @@ use anyhow::{Context, Result};
 use hotdesk_builds::Builds;
 use hotdesk_stored::{InUse, create_folder, entries, is_used, lock, open_lock, remove_file};
 
-pub use crate::place::{Places, rule, rule_anywhere};
+pub use crate::place::{Places, rule};
 pub use hotdesk_stored::Owner;
 
 /// It cannot grow later. This only limits what a project can have at once, because space is only used for
