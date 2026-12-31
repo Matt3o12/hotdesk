@@ -187,8 +187,9 @@ impl Drop for Answer {
     }
 }
 
+/// These run a shell in place of Git.
 #[cfg(test)]
-mod tests {
+mod integration {
     use super::*;
     use std::time::Instant;
 
