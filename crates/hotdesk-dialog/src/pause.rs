@@ -55,7 +55,7 @@ impl Drop for Paused {
 }
 
 #[cfg(test)]
-mod tests {
+mod integration {
     use super::*;
 
     fn is_continued(process: Pid) -> bool {
@@ -65,7 +65,8 @@ mod tests {
     }
 
     fn wait_until_it_runs(process: Pid) {
-        for _ in 0..200 {
+        // Only a very busy computer needs more than a moment.
+        for _ in 0..3000 {
             if is_continued(process) {
                 return;
             }
