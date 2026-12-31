@@ -588,8 +588,8 @@ impl Session<'_> {
             if let Ok(DevShell::Unknown(reason)) = &dev_shell {
                 report.add(Status::Warning, "dev shell", reason);
             }
-            let has_programs = matches!(dev_shell, Ok(DevShell::Flake | DevShell::Unchecked));
-            account = session.check_inputs(&folders, state.as_ref(), has_programs, &topic, report);
+            let dev_shell = dev_shell.unwrap_or(DevShell::Plain);
+            account = session.check_inputs(&folders, state.as_ref(), &dev_shell, &topic, report);
         }
 
         profile?;
@@ -753,10 +753,13 @@ impl Session<'_> {
         &self,
         folders: &Folders,
         state: Option<&AgentState>,
-        has_programs: bool,
+        dev_shell: &DevShell,
         topic: &str,
         report: &mut Report,
     ) -> Option<Account> {
+        let has_flake = matches!(dev_shell, DevShell::Flake);
+        // The dev shell can have the programs that are missing. Nobody knows before it is prepared.
+        let has_programs = has_flake || matches!(dev_shell, DevShell::Unchecked);
         let git = match git(&self.configuration.config, self.settings, folders, state) {
             Ok(git) => {
                 report.warnings("Git", git.warnings);
@@ -789,7 +792,9 @@ impl Session<'_> {
             login,
             ..
         } = planned;
-        if let Err(error) = check_devices(plan.devices(), plan.kept().len() + agent::DISKS) {
+        // Without a project, nobody knows whether there is a dev shell.
+        let programs = agent::disks(self.configuration) + usize::from(has_flake);
+        if let Err(error) = check_devices(plan.devices(), plan.kept().len() + programs) {
             report.problem("folders", &error);
         }
         if let Err(error) = self.settings.backend.check_groups() {
@@ -802,7 +807,6 @@ impl Session<'_> {
             }
         }
         report.warnings(topic, warnings);
-        // The dev shell can have the programs that are missing. Nobody knows before it is prepared.
         if !has_programs {
             report.warnings(topic, uncertain_warnings);
         }
@@ -893,7 +897,8 @@ fn check_contents(cli: &Cli, file: &Path, report: &mut Report) {
                     ),
                     None => Vec::new(),
                 };
-                let check = |config: &Config| check_config(config, &places);
+                let disks = agent::disks(&configuration);
+                let check = |config: &Config| check_config(config, &places, disks);
                 check_entries(&configuration.config, &check, report);
             }
             Err(error) => report.problem(FILE, &error),
@@ -934,8 +939,9 @@ fn check_folders(configuration: &Configuration, report: &mut Report) {
     }
 }
 
-/// What can be said about these settings without knowing the computer. `places` is what the agent needs.
-fn check_config(config: &Config, places: &[Rule]) -> Result<()> {
+/// What can be said about these settings without knowing the computer. `places` is what the agent needs, and `disks` are
+/// its own.
+fn check_config(config: &Config, places: &[Rule], disks: usize) -> Result<()> {
     let variables = Wanted::new(&config.env, CLAIMS)?;
     let variables = variables.find(iter::empty(), &|_, _| Ok(Vec::new()))?;
     let rules = [
@@ -947,7 +953,7 @@ fn check_config(config: &Config, places: &[Rule]) -> Result<()> {
     ];
     let plan = Plan::new(rules.concat())?;
     // Every session sees at least the project and what Nix has built.
-    check_devices(2, plan.kept().len() + agent::DISKS)?;
+    check_devices(2, plan.kept().len() + disks)?;
     hotdesk_ssh::check_variables(&plan.variables)
 }
 
@@ -1127,6 +1133,9 @@ mod tests {
             found.len() == 1 && found[0].1.contains("at most 22"),
             "{found:?}"
         );
+        // Without an agent, there is one more disk.
+        let without = "\n[profiles.claude]\nenable = false\n[profiles.antigravity]\nenable = false";
+        assert_eq!(self::found(&(content(20) + without)), []);
     }
 
     #[test]

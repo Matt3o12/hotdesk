@@ -21,8 +21,10 @@ use tracing::warn;
 
 use crate::{cli::Program, configuration::Configuration, settings::Settings, state::Login};
 
-/// The disk with the agent, which every session may have
-pub const DISKS: usize = 1;
+/// How many disks the agent needs, which are not in the plan
+pub fn disks(configuration: &Configuration) -> usize {
+    usize::from(configuration.agent.is_some())
+}
 
 /// What is installed from the Nix store
 const PACKAGES: &str = "packages";

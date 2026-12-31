@@ -668,6 +668,20 @@ class Doctor(ConfigurationTest):
         found = self.doctor("doctor", status=0)
         self.assertEqual(found["warning"], [])
 
+    def test_a_dev_shell_needs_a_disk(self):
+        # Then a plain shell has no agent, whose disk would count, too.
+        self.global_file.write_text(
+            "[profiles.claude]\nenable = false\n[profiles.antigravity]\nenable = false"
+        )
+        caches = (f'c{n} = {{ path = "~/c/{n}", key = "k{n}" }}' for n in range(20))
+        self.file.write_text("\n".join(["[caches]", *caches]))
+        self.doctor("doctor", status=0)
+        (self.main / "flake.nix").write_text("this is no flake")
+        self.git("add", ".", cwd=self.main)
+        found = self.doctor("doctor", status=1)
+        self.expect(found["problem"], "this one needs 2 and 21")
+        self.doctor("--dev-shell", "none", "doctor", status=0)
+
     def test_where_a_dev_shell_can_be(self):
         state = self.home / ".claude"
         state.mkdir()
