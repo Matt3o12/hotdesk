@@ -198,14 +198,14 @@ impl Profiles {
     /// not here, because hotdesk keeps them.
     pub fn states(&self) -> impl Iterator<Item = State> {
         let states = self.0.iter().filter_map(|(name, profile)| {
-            let state = state(&self.with_ancestors(name).unwrap_or_default());
-            let folder = match state {
+            let profiles = self.with_ancestors(name).unwrap_or_default();
+            let folder = match inherited(&profiles, |profile| &profile.state) {
                 Some(StateChoice::Folder(folder)) => Some(folder),
                 Some(_) => return None,
                 None => None,
             };
             let state = State {
-                built_in: self.built_in(Some(name)),
+                built_in: built_in(&profiles),
                 folder,
                 is_own: BuiltIn::from_name(name).is_none(),
             };
@@ -253,21 +253,16 @@ impl Profiles {
             Some(profile) if profile.is_disabled => format!("the profile '{name}' is disabled"),
             Some(_) => {
                 let profiles = self.with_ancestors(name)?;
-                let state = state(&profiles);
-                let mut all = profiles.iter();
-                let instructions = all.find_map(|(_, profile)| profile.instructions.clone());
-                let limits = limits(&profiles);
-                let built_in = built_in(&profiles);
-                let layers = profiles.into_iter().rev();
+                let layers = profiles.iter().rev();
+                let layers =
+                    layers.map(|(name, profile)| (name.to_string(), profile.layer.clone()));
                 return Ok(Chosen {
-                    built_in,
+                    built_in: built_in(&profiles),
+                    layers: layers.collect(),
+                    state: inherited(&profiles, |profile| &profile.state),
+                    instructions: inherited(&profiles, |profile| &profile.instructions),
+                    limits: limits(&profiles),
                     is_own: BuiltIn::from_name(name).is_none(),
-                    limits,
-                    layers: layers
-                        .map(|(name, profile)| (name.to_owned(), profile.layer.clone()))
-                        .collect(),
-                    state,
-                    instructions,
                 });
             }
         };
@@ -305,21 +300,18 @@ fn built_in(profiles: &[(&str, &Profile)]) -> BuiltIn {
         .unwrap_or_default()
 }
 
-/// What the most specific profile says that says something
-fn state(profiles: &[(&str, &Profile)]) -> Option<StateChoice> {
+/// What the most specific profile says that says something. Each setting is inherited by itself.
+fn inherited<T: Clone>(
+    profiles: &[(&str, &Profile)],
+    setting: impl Fn(&Profile) -> &Option<T>,
+) -> Option<T> {
     let mut profiles = profiles.iter();
-    profiles.find_map(|(_, profile)| profile.state.clone())
+    profiles.find_map(|(_, profile)| setting(profile).clone())
 }
 
-/// What the profiles say, the most specific first. Each of the two settings is inherited by itself.
 fn limits(profiles: &[(&str, &Profile)]) -> Option<Limits> {
-    let find = |setting: fn(&Profile) -> &Option<Vec<String>>| {
-        profiles
-            .iter()
-            .find_map(|(_, profile)| setting(profile).clone())
-    };
-    let allowed_in = find(|profile| &profile.allowed_in);
-    let ask_in = find(|profile| &profile.ask_in);
+    let allowed_in = inherited(profiles, |profile| &profile.allowed_in);
+    let ask_in = inherited(profiles, |profile| &profile.ask_in);
     if allowed_in.is_none() && ask_in.is_none() {
         return None;
     }
@@ -329,8 +321,8 @@ fn limits(profiles: &[(&str, &Profile)]) -> Option<Limits> {
     })
 }
 
-/// Whether this can be the name of a profile or a group, or the key of a cache. It is a word on the command line, and must not look like
-/// an option.
+/// Whether this can be the name of a profile or a group, or the key of a cache. It is a word on the command line, and must
+/// not look like an option.
 pub fn is_name(name: &str) -> bool {
     let is_plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
     !name.is_empty() && !name.starts_with('-') && name.chars().all(is_plain)

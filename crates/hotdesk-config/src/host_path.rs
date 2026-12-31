@@ -60,9 +60,8 @@ pub fn check(text: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Makes a path absolute. A relative one starts at `folder`: that of the file that contains it, or where the
-/// user is. What `..` leaves
-/// is removed, because the path is shown to the user and also decides about a place in the VM.
+/// Makes a path absolute. A relative one starts at `folder`: that of the file that contains it, or where the user is. What
+/// `..` leaves is removed, because the path is shown to the user and also decides about a place in the VM.
 pub fn resolve(path: &Path, folder: &Path, home: &Path) -> PathBuf {
     let mut plain = PathBuf::new();
     for part in full(path, folder, home).components() {
