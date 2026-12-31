@@ -75,7 +75,7 @@ macro_rules! table {
         }
     ) => {
         #[derive(Default, Deserialize)]
-        #[serde(default, deny_unknown_fields, rename_all = "kebab-case", expecting = "struct Table")]
+        #[serde(default, deny_unknown_fields, rename_all = "kebab-case", expecting = "a section with settings")]
         pub struct $name {
             $($setting: <$type as Part>::Layer,)*
             $($more: $more_type,)*
@@ -160,7 +160,7 @@ with_all_settings!(table! {
 
 settings! {
     /// What the VM gets of the user's settings for Git, and of the project's repository.
-    Git, GitLayer as "struct Git" {
+    Git, GitLayer as "the section [git]" {
         /// Whether the VM gets a copy of the user's global ignore file.
         copy_ignore: Setting<bool>,
         /// Whether the VM can read the other worktrees of the project.
@@ -170,7 +170,7 @@ settings! {
 
 settings! {
     /// Whether programs in the VM can run VMs of their own.
-    Kvm, KvmLayer as "struct Kvm" {
+    Kvm, KvmLayer as "the section [kvm]" {
         enable: Setting<bool>,
         /// Whether it is an error if this is not possible.
         require: Setting<bool>,
@@ -179,7 +179,7 @@ settings! {
 
 settings! {
     /// Whether programs for `x86_64` run in the VM.
-    Rosetta, RosettaLayer as "struct Rosetta" {
+    Rosetta, RosettaLayer as "the section [rosetta]" {
         enable: Setting<bool>,
         /// Whether it is an error if this is not possible.
         require: Setting<bool>,
@@ -188,14 +188,14 @@ settings! {
 
 settings! {
     /// Whether Docker works in the VM.
-    Docker, DockerLayer as "struct Docker" {
+    Docker, DockerLayer as "the section [docker]" {
         enable: Setting<bool>,
     }
 }
 
 settings! {
     /// Whether Rust projects keep their downloads and builds.
-    Cargo, CargoLayer as "struct Cargo" {
+    Cargo, CargoLayer as "the section [cargo]" {
         enable: Setting<bool>,
         /// The folder with the build output, relative to the project
         #[serde(deserialize_with = "crate::layer::folder_in_project")]
@@ -212,7 +212,7 @@ impl Cargo {
 
 settings! {
     /// What Nix uses in the VM.
-    Nix, NixLayer as "struct Nix" {
+    Nix, NixLayer as "the section [nix]" {
         /// Those that Nix uses besides its own
         caches: Entries<BinaryCache>,
     }
@@ -220,7 +220,7 @@ settings! {
 
 settings! {
     /// Whether the user can paste images and files, and which.
-    Paste, PasteLayer as "struct Paste" {
+    Paste, PasteLayer as "the section [paste]" {
         enable: Setting<bool>,
         /// Folders whose files need no question
         #[serde(deserialize_with = "crate::layer::plain_folders")]
@@ -230,7 +230,7 @@ settings! {
 
 settings! {
     /// Whether programs in the VM can open files in the user's editor on the host.
-    Editor, EditorLayer as "struct Editor" {
+    Editor, EditorLayer as "the section [editor]" {
         enable: Setting<bool>,
         /// Otherwise that of the host. Never from a file of a project, because the command runs on the host.
         #[serde(deserialize_with = "crate::layer::command")]
@@ -243,7 +243,7 @@ settings! {
 
 settings! {
     /// How hotdesk asks something during a session.
-    Dialogs, DialogsLayer as "struct Dialogs" {
+    Dialogs, DialogsLayer as "the section [dialogs]" {
         delay: Setting<Delay>,
     }
 }
