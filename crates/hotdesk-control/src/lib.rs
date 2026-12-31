@@ -138,12 +138,6 @@ struct Question {
 #[derive(Serialize, Deserialize)]
 struct Message<T> {
     version: u32,
-    #[serde(flatten)]
-    content: Content<T>,
-}
-
-#[derive(Serialize, Deserialize)]
-struct Content<T> {
     message: T,
 }
 
@@ -316,7 +310,7 @@ fn send<T: Serialize>(mut stream: &UnixStream, message: T, files: &[BorrowedFd])
     }
     let mut line = serde_json::to_vec(&Message {
         version: VERSION,
-        content: Content { message },
+        message,
     })?;
     line.push(b'\n');
     let mut space = [MaybeUninit::uninit(); cmsg_space!(ScmRights(MAX_FILES))];
@@ -368,7 +362,7 @@ fn receive(stream: &UnixStream, max: usize) -> io::Result<(Vec<u8>, Vec<OwnedFd>
 /// Nothing if it follows other rules.
 fn parse<T: DeserializeOwned>(line: &[u8]) -> Option<T> {
     let message: Message<T> = serde_json::from_slice(line).ok()?;
-    (message.version == VERSION).then_some(message.content.message)
+    (message.version == VERSION).then_some(message.message)
 }
 
 #[cfg(test)]
