@@ -7,18 +7,14 @@ use std::fmt::{Display, Write};
 use hotdesk_notice::{is_visible, printable};
 
 use crate::{
-    BinaryCache, Cache, Cargo, Config, Editor, Entries, File, Kind, Mount, Paste, Port, Setting,
-    Source, Switch, Variable,
+    BinaryCache, Cache, Cargo, Config, Dialogs, Docker, Editor, Entries, File, Git, Kind, Kvm,
+    Mount, Nix, Paste, Port, Rosetta, Setting, Source, Variable,
 };
 
 impl Config {
     /// Can be used as a file again. Contains no secrets, only where they are.
     pub fn show(&self) -> String {
-        let mut text = String::new();
-        let line = |text: &mut String, name: &str, value: &str, source: &Source| {
-            let source = printable(&source.to_string());
-            let _ = writeln!(text, "{name} = {value}  # {source}");
-        };
+        // Nothing stands for "the others", so the compiler finds a new setting that is missing here.
         let Self {
             memory,
             cpus,
@@ -39,169 +35,160 @@ impl Config {
             editor,
             dialogs,
         } = self;
-        line(
-            &mut text,
-            "memory",
-            &quote(&memory.value.to_string()),
-            &memory.source,
-        );
-        line(&mut text, "cpus", &cpus.value.to_string(), &cpus.source);
-        match &dev_shell.value {
-            Some(name) => line(&mut text, "dev-shell", &quote(name), &dev_shell.source),
-            None => text.push_str("# dev-shell: that of the project, if it has one\n"),
-        }
-        line(
-            &mut text,
-            "dev-shell-refresh",
-            &quote(&dev_shell_refresh.value.to_string()),
-            &dev_shell_refresh.source,
-        );
-        section(&mut text, "mounts", mounts, |Mount { path, read_only }| {
-            let path = quote(&path.display().to_string());
-            format!("{{ path = {path}, read-only = {read_only} }}")
+        let mut shown = Shown::default();
+        shown.setting("memory", memory, quoted);
+        shown.setting("cpus", cpus, plain);
+        let missing = "that of the project, if it has one";
+        shown.optional("dev-shell", dev_shell, missing);
+        shown.setting("dev-shell-refresh", dev_shell_refresh, quoted);
+        shown.entries("mounts", mounts, mount);
+        shown.entries("files", files, file);
+        shown.entries("env", env, variable);
+        shown.entries("caches", caches, cache);
+        shown.entries("ports", ports, |Port { port }| port.to_string());
+        let Nix { caches } = nix;
+        shown.entries("nix.caches", caches, binary_cache);
+        let Git {
+            copy_ignore,
+            other_worktrees,
+        } = git;
+        shown.section("git");
+        shown.setting("copy-ignore", copy_ignore, plain);
+        shown.setting("other-worktrees", other_worktrees, plain);
+        let Kvm { enable, require } = kvm;
+        shown.section("kvm");
+        shown.setting("enable", enable, plain);
+        shown.setting("require", require, plain);
+        let Rosetta { enable, require } = rosetta;
+        shown.section("rosetta");
+        shown.setting("enable", enable, plain);
+        shown.setting("require", require, plain);
+        let Docker { enable } = docker;
+        shown.section("docker");
+        shown.setting("enable", enable, plain);
+        let Cargo {
+            enable,
+            target,
+            copy_target,
+        } = cargo;
+        shown.section("cargo");
+        shown.setting("enable", enable, plain);
+        shown.setting("target", target, quoted);
+        shown.setting("copy-target", copy_target, plain);
+        let Paste { enable, allow } = paste;
+        shown.section("paste");
+        shown.setting("enable", enable, plain);
+        shown.setting("allow", allow, |folders| {
+            list(folders.iter().map(|folder| folder.display()))
         });
-        section(&mut text, "files", files, |File { source, target }| {
-            let source = quote(&source.display().to_string());
-            match target {
-                Some(target) => format!("{{ source = {source}, target = {} }}", quote(target)),
-                None => source,
+        let Editor {
+            enable,
+            command,
+            replace,
+        } = editor;
+        shown.section("editor");
+        shown.setting("enable", enable, plain);
+        shown.setting("replace", replace, |names| list(names));
+        let missing = "VISUAL or EDITOR of the host, if it has one";
+        shown.optional("command", command, missing);
+        let Dialogs { delay } = dialogs;
+        shown.section("dialogs");
+        shown.setting("delay", delay, plain);
+        shown.0
+    }
+}
+
+fn mount(Mount { path, read_only }: &Mount) -> String {
+    let path = quoted(&path.display());
+    format!("{{ path = {path}, read-only = {read_only} }}")
+}
+
+fn file(File { source, target }: &File) -> String {
+    let source = quoted(&source.display());
+    match target {
+        Some(target) => format!("{{ source = {source}, target = {} }}", quote(target)),
+        None => source,
+    }
+}
+
+fn variable(variable: &Variable) -> String {
+    match variable {
+        Variable::Value(value) => quote(value),
+        Variable::File(path) => format!("{{ file = {} }}", quoted(&path.display())),
+        Variable::Forward => "{ forward = true }".to_owned(),
+    }
+}
+
+fn cache(cache: &Cache) -> String {
+    // The extension that copies it says so in its section.
+    let Cache {
+        path,
+        kind: Kind::Copy,
+        key,
+        is_copied: _,
+    } = cache;
+    let (path, key) = (quote(path), quoted(key));
+    format!("{{ path = {path}, type = \"copy\", key = {key} }}")
+}
+
+fn binary_cache(BinaryCache { url, public_keys }: &BinaryCache) -> String {
+    let (url, keys) = (quote(url), list(public_keys));
+    format!("{{ url = {url}, public-keys = {keys} }}")
+}
+
+/// The lines so far
+#[derive(Default)]
+struct Shown(String);
+
+impl Shown {
+    fn section(&mut self, name: &str) {
+        let _ = writeln!(self.0, "\n[{name}]");
+    }
+
+    fn setting<T>(&mut self, name: &str, setting: &Setting<T>, show: impl Fn(&T) -> String) {
+        self.line(name, &show(&setting.value), &setting.source);
+    }
+
+    /// Without a value, a comment says what counts instead.
+    fn optional(&mut self, name: &str, setting: &Setting<Option<String>>, missing: &str) {
+        match &setting.value {
+            Some(value) => self.line(name, &quote(value), &setting.source),
+            None => {
+                let _ = writeln!(self.0, "# {name}: {missing}");
             }
-        });
-        section(&mut text, "env", env, |variable| match variable {
-            Variable::Value(value) => quote(value),
-            Variable::File(path) => format!("{{ file = {} }}", quote(&path.display().to_string())),
-            Variable::Forward => "{ forward = true }".to_owned(),
-        });
-        section(&mut text, "caches", caches, |cache| {
-            // The extension that copies it says so in its section.
-            let Cache {
-                path,
-                kind,
-                key,
-                is_copied: _,
-            } = cache;
-            let Kind::Copy = kind;
-            let (path, key) = (quote(path), quote(&key.to_string()));
-            format!("{{ path = {path}, type = \"copy\", key = {key} }}")
-        });
-        section(&mut text, "ports", ports, |Port { port }| port.to_string());
-        section(&mut text, "nix.caches", &nix.caches, |cache| {
-            let BinaryCache { url, public_keys } = cache;
-            let keys: Vec<_> = public_keys.iter().map(|key| quote(key)).collect();
-            let (url, keys) = (quote(url), keys.join(", "));
-            format!("{{ url = {url}, public-keys = [{keys}] }}")
-        });
-        for (section, settings) in [
-            (
-                "git",
-                &[
-                    ("copy-ignore", &git.copy_ignore),
-                    ("other-worktrees", &git.other_worktrees),
-                ][..],
-            ),
-            ("kvm", &[("enable", &kvm.enable), ("require", &kvm.require)]),
-            (
-                "rosetta",
-                &[("enable", &rosetta.enable), ("require", &rosetta.require)],
-            ),
-            ("docker", &[("enable", &docker.enable)]),
-        ] {
-            self::settings(&mut text, section, settings);
         }
-        show_cargo(&mut text, cargo);
-        show_paste(&mut text, paste);
-        show_editor(&mut text, editor);
-        settings(&mut text, "dialogs", &[("delay", &dialogs.delay)]);
-        text
     }
-}
 
-fn show_paste(text: &mut String, paste: &Paste) {
-    let folders = paste.allow.value.iter();
-    let folders: Vec<_> = folders
-        .map(|folder| quote(&folder.display().to_string()))
-        .collect();
-    let allow = Setting {
-        value: format!("[{}]", folders.join(", ")),
-        source: paste.allow.source.clone(),
-    };
-    let enable = Setting {
-        value: paste.enable.value.to_string(),
-        source: paste.enable.source.clone(),
-    };
-    let all = [("enable", &enable), ("allow", &allow)];
-    settings(text, "paste", &all);
-}
-
-fn show_editor(text: &mut String, editor: &Editor) {
-    let Editor {
-        enable,
-        command,
-        replace,
-    } = editor;
-    let names: Vec<_> = replace.value.iter().map(|name| quote(name)).collect();
-    let replace = Setting {
-        value: format!("[{}]", names.join(", ")),
-        source: replace.source.clone(),
-    };
-    let enable = Setting {
-        value: enable.value.to_string(),
-        source: enable.source.clone(),
-    };
-    let all = [("enable", &enable), ("replace", &replace)];
-    settings(text, "editor", &all);
-    match &command.value {
-        Some(value) => {
-            let source = printable(&command.source.to_string());
-            let _ = writeln!(text, "command = {}  # {source}", quote(value));
+    /// A section with entries, if there are any
+    fn entries<T>(&mut self, name: &str, entries: &Entries<T>, show: impl Fn(&T) -> String) {
+        if entries.0.is_empty() {
+            return;
         }
-        None => text.push_str("# command: VISUAL or EDITOR of the host, if it has one\n"),
+        self.section(name);
+        for (name, setting) in &entries.0 {
+            let value = setting.value.0.as_ref();
+            let value = value.map_or("false".to_owned(), &show);
+            self.line(&key(name), &value, &setting.source);
+        }
+    }
+
+    fn line(&mut self, name: &str, value: &str, source: &Source) {
+        let source = printable(&source.to_string());
+        let _ = writeln!(self.0, "{name} = {value}  # {source}");
     }
 }
 
-fn show_cargo(text: &mut String, cargo: &Cargo) {
-    let Cargo {
-        enable,
-        target,
-        copy_target,
-    } = cargo;
-    let target = Setting {
-        value: quote(&target.value),
-        source: target.source.clone(),
-    };
-    let [enable, copy_target] = [enable, copy_target].map(|setting| Setting {
-        value: setting.value.to_string(),
-        source: setting.source.clone(),
-    });
-    let all = [
-        ("enable", &enable),
-        ("target", &target),
-        ("copy-target", &copy_target),
-    ];
-    settings(text, "cargo", &all);
+fn plain(value: &impl Display) -> String {
+    value.to_string()
 }
 
-fn settings<T: Display>(text: &mut String, section: &str, settings: &[(&str, &Setting<T>)]) {
-    let _ = writeln!(text, "\n[{section}]");
-    for (name, setting) in settings {
-        let source = printable(&setting.source.to_string());
-        let _ = writeln!(text, "{name} = {}  # {source}", setting.value);
-    }
+fn quoted(value: &impl Display) -> String {
+    quote(&value.to_string())
 }
 
-fn section<T>(text: &mut String, name: &str, entries: &Entries<T>, show: impl Fn(&T) -> String) {
-    if entries.0.is_empty() {
-        return;
-    }
-    let _ = writeln!(text, "\n[{name}]");
-    for (name, setting) in &entries.0 {
-        let value = match &setting.value {
-            Switch(Some(value)) => show(value),
-            Switch(None) => "false".to_owned(),
-        };
-        let source = printable(&setting.source.to_string());
-        let _ = writeln!(text, "{} = {value}  # {source}", key(name));
-    }
+fn list(values: impl IntoIterator<Item: Display>) -> String {
+    let values: Vec<_> = values.into_iter().map(|value| quoted(&value)).collect();
+    format!("[{}]", values.join(", "))
 }
 
 /// The name of a setting or an entry, in quotes if it needs them
