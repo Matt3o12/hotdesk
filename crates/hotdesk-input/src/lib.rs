@@ -192,9 +192,7 @@ impl Input {
             let _ = sender.send(ssh);
         }
     }
-}
 
-impl Input {
     /// Ends a dialog, and stops to read from the user's terminal. ssh can only end by itself after that.
     pub fn stop(&mut self) {
         low_level::unregister(self.resized);

@@ -47,6 +47,15 @@ struct Typed {
 }
 
 impl Typed {
+    fn new(wanted: Vec<char>, reason: Option<char>) -> Self {
+        Self {
+            keys: Keys::new(wanted),
+            parts: VecDeque::new(),
+            buffer: vec![0; 64 << 10],
+            reason,
+        }
+    }
+
     /// Reads what has come after this pause. Returns false if the terminal is gone.
     fn read(&mut self, pause: Duration) -> Result<bool> {
         let count = match read(stdin(), &mut self.buffer) {
@@ -139,21 +148,13 @@ impl Screen for Keyboard<'_> {
 
 impl Keyboard<'_> {
     fn use_screen(&mut self, using: impl FnOnce(&Program, &mut Vec<u8>) -> Reply) -> Reply {
-        let Pump {
-            ours,
-            theirs,
-            stopped,
-            resized,
-            ssh,
-            can_ask: _,
-            original: _,
-        } = self.pump;
+        let pump = self.pump;
         let program = Program {
-            id: *ssh,
-            theirs,
-            ours,
-            resized,
-            stopped,
+            id: pump.ssh,
+            theirs: &pump.theirs,
+            ours: &pump.ours,
+            resized: &pump.resized,
+            stopped: &pump.stopped,
         };
         let mut rest = self.typed.take();
         let reply = using(&program, &mut rest);
@@ -194,12 +195,7 @@ impl Pump {
             reason,
         ];
         let wanted = wanted.into_iter().flatten().collect();
-        let mut typed = Typed {
-            keys: Keys::new(wanted),
-            parts: VecDeque::new(),
-            buffer: vec![0; 64 << 10],
-            reason,
-        };
+        let mut typed = Typed::new(wanted, reason);
         // When the user has pressed that key, if nothing was typed after it and nobody has used it yet
         let mut pressed: Option<Instant> = None;
         loop {
@@ -403,5 +399,34 @@ impl InUse {
 impl Drop for InUse {
     fn drop(&mut self) {
         self.0.store(false, Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Wherever the input is cut, a dialog gets all of it, and afterwards nothing is lost or in another order.
+    #[test]
+    fn nothing_is_lost_around_a_dialog() {
+        let bytes = b"a\x16b\x07\x1b[103;5u\x1b]11;x\x07\x1b[200~c\x07\x1b[201~\x1b[11";
+        for place in 0..=bytes.len() {
+            let (before, during) = bytes.split_at(place);
+            let mut typed = Typed::new(vec![CTRL_C, 'v', 'g'], Some('g'));
+            typed.parts.extend(typed.keys.feed(before, Duration::ZERO));
+            let mut rest = typed.take();
+            assert_eq!(rest, before);
+            assert!(typed.parts.is_empty());
+
+            rest.extend(during);
+            typed.put_back(&rest);
+            // An old key is not the reason for a request, but the others still count.
+            let keys = typed.parts.iter().filter_map(|part| match part {
+                Part::Key { key, .. } => Some(*key),
+                Part::Other { .. } => None,
+            });
+            assert_eq!(keys.collect::<Vec<_>>(), ['v']);
+            assert_eq!(typed.take(), bytes);
+        }
     }
 }
