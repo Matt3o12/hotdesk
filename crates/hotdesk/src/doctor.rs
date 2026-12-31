@@ -807,6 +807,12 @@ impl Session<'_> {
             }
         }
         report.warnings(topic, warnings);
+        // Without arguments of the user, which can change this
+        let command = [agent::program(self.configuration.built_in).into()];
+        let has_docker = self.configuration.config.docker.enable.value;
+        let (_, warnings) =
+            agent::with_open_sandbox(&command, &login, &plan, &folders.current, has_docker);
+        report.warnings(topic, warnings);
         if !has_programs {
             report.warnings(topic, uncertain_warnings);
         }

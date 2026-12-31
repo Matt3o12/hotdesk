@@ -552,6 +552,12 @@ class Doctor(ConfigurationTest):
         found = self.doctor("doctor", status=0)
         self.assertEqual(profiles(found), [antigravity, claude])
 
+    def test_a_folder_that_the_sandbox_of_antigravity_can_hide(self):
+        (self.home / ".gemini/antigravity-cli").mkdir(parents=True)
+        options = ("--add-dir", self.folder("a*"), "doctor")
+        found = self.doctor(*options, status=0)
+        self.expect(found["warning"], "Antigravity's own sandbox can hide /")
+
     def test_nothing_fits_into_the_folder_of_antigravity(self):
         """Whether the state already has something with the same name makes no difference."""
         state = self.home / ".gemini"
