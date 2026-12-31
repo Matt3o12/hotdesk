@@ -25,13 +25,8 @@ pub fn safe(name: &str) -> String {
         Some((stem, extension)) if extension.len() <= MAX_EXTENSION => (stem, extension),
         _ => (name, ""),
     };
-    let mut short = String::new();
-    for c in stem.chars() {
-        if short.len() + c.len_utf8() > MAX {
-            break;
-        }
-        short.push(c);
-    }
+    let mut short = stem.to_owned();
+    short.truncate(stem.floor_char_boundary(MAX));
     if short.is_empty() {
         short.push_str("file");
     }
