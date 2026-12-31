@@ -870,6 +870,9 @@ dependencies = [
 [[package]]
 name = "hotdesk-notice"
 version = "0.1.0"
+dependencies = [
+ "unicode-normalization",
+]
 
 [[package]]
 name = "hotdesk-paste"

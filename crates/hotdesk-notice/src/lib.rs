@@ -8,6 +8,8 @@ use std::{
     io::{Write, stderr},
 };
 
+use unicode_normalization::char::is_combining_mark;
+
 /// Tells the user something while hotdesk goes on.
 pub fn notice(message: impl Display) {
     let message = printable(&message.to_string());
@@ -64,10 +66,10 @@ fn in_units(bytes: u64, step: u64) -> String {
 
 /// Not for characters that control the terminal, change the direction of text or are invisible.
 pub fn is_visible(c: char) -> bool {
-    // The standard library only escapes these, and characters that are special in Rust. It also
-    // escapes accents, unless they follow a letter. File names on macOS often have them separately.
+    // The standard library only escapes these, characters that are special in Rust, and accents that are apart from their
+    // letter. File names on macOS often have those, and many languages cannot be written without such marks.
     matches!(c, '\'' | '"' | '\\')
-        || !is_blank(c) && String::from_iter(['a', c]).escape_debug().nth(1) != Some('\\')
+        || !is_blank(c) && (is_combining_mark(c) || c.escape_debug().next() != Some('\\'))
 }
 
 /// Characters that Unicode counts as letters, accents or symbols, but that nobody sees. These are the ones that programs
@@ -131,7 +133,7 @@ mod tests {
 
     #[test]
     fn only_visible_characters_are_printed() {
-        let plain = "a \"b\" \\ 'ä' a\u{308} 日本";
+        let plain = "a \"b\" \\ 'ä' a\u{308} 日本 हिन्दी ที่ שָׁלוֹם";
         assert_eq!(escape(plain, |_| false), plain);
         assert_eq!(
             escape(
