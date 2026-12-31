@@ -1,13 +1,10 @@
 //! Reads the user's settings, and tells them what is different in the VM.
 
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use hotdesk_rules::{File, Rule};
-use hotdesk_state_files::{Content, Copies, Kept, read};
+use hotdesk_state_files::{Content, Copies, Kept, read_managed};
 
 use crate::{
     Host, SETTINGS, Section,
@@ -49,9 +46,10 @@ impl Section {
     /// The user's settings as they fit to the VM, if there are any that can be read
     pub fn read_settings(&mut self, host: &Host, copies: &mut Copies) -> Result<Option<Settings>> {
         let path = host.state.join(SETTINGS);
-        let (content, stored) = match read(&path, MAX_SETTINGS)? {
+        let (content, stored) = read_managed(&path, MAX_SETTINGS, copies)?;
+        let content = match content {
             Content::Missing => return Ok(None),
-            Content::File(content) => (content, None),
+            Content::File(content) => content,
             Content::TooLarge => {
                 self.has_unknown_settings = true;
                 self.warnings.push(format!(
@@ -62,22 +60,14 @@ impl Section {
                 return Ok(None);
             }
             Content::Link => {
-                let destination = fs::read_link(&path).unwrap_or_default();
-                match copies.read(&destination) {
-                    Some(content) if copies.contains(&destination) => (content, Some(destination)),
-                    // Broken on the host as well
-                    _ if !path.exists() => return Ok(None),
-                    _ => {
-                        self.has_unknown_settings = true;
-                        self.warnings.push(format!(
-                            "your settings in {} are a link to another folder, so {}. A file, or a link into the \
-                             Nix store, works",
-                            path.display(),
-                            without_changes(host, &path)
-                        ));
-                        return Ok(None);
-                    }
-                }
+                self.has_unknown_settings = true;
+                self.warnings.push(format!(
+                    "your settings in {} are a link to another folder, so {}. A file, or a link into the Nix store, \
+                     works",
+                    path.display(),
+                    without_changes(host, &path)
+                ));
+                return Ok(None);
             }
         };
         let adjusted = changes::adjust(&content, host, copies);

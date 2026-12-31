@@ -27,7 +27,8 @@ use anyhow::{Context, Result, bail, ensure};
 use hotdesk_agent_account::is_local;
 use hotdesk_rules::{Access, File, HOME, Link, Mount, Rule};
 use hotdesk_state_files::{
-    Content, Copies, FromHost, Kept, Places, copy_links, hide, name_links, read, read_plain,
+    Content, Copies, FromHost, Kept, Places, copy_links, hide, name_links, read, read_managed,
+    read_plain,
 };
 use serde_json::{Map, Value};
 
@@ -555,22 +556,12 @@ fn settings(state: &Path, copies: &Copies) -> Result<Option<Map<String, Value>>>
     if folder.is_symlink() {
         return Ok(None);
     }
-    let path = folder.join(SETTINGS);
-    let content = match read(&path, MAX_SETTINGS)? {
-        Content::File(content) => content,
-        Content::Missing => return Ok(Some(Map::new())),
-        Content::TooLarge => return Ok(None),
-        Content::Link => {
-            let destination = fs::read_link(&path).unwrap_or_default();
-            match copies.read(&destination) {
-                Some(content) if copies.contains(&destination) => content,
-                // Broken on the host as well
-                _ if !path.exists() => return Ok(Some(Map::new())),
-                _ => return Ok(None),
-            }
-        }
-    };
-    Ok(Some(parsed(&content)))
+    let (content, _) = read_managed(&folder.join(SETTINGS), MAX_SETTINGS, copies)?;
+    Ok(match content {
+        Content::File(content) => Some(parsed(&content)),
+        Content::Missing => Some(Map::new()),
+        Content::TooLarge | Content::Link => None,
+    })
 }
 
 /// Antigravity ignores settings that are no JSON.

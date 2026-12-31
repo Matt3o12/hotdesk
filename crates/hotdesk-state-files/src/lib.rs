@@ -27,7 +27,7 @@ pub use crate::{
     links::{Places, copy_links, name_links},
     preferences::preferences,
     programs::{Check, Programs},
-    read::{Content, read, read_plain},
+    read::{Content, read, read_managed, read_plain},
     store::Copies,
 };
 

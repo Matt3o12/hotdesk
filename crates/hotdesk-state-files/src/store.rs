@@ -77,9 +77,9 @@ impl<'a> Copies<'a> {
         })
     }
 
-    /// Reads a file. It may be a link in the store, but must not lead out of it.
+    /// Reads a file, if the path itself names something in the store. It may be a link there, but must not lead out of it.
     pub fn read(&self, path: &Path) -> Option<Vec<u8>> {
-        let real = self.real(path)?;
+        let real = self.contains(path).then(|| self.real(path))??;
         let metadata = fs::metadata(&real).ok()?;
         (metadata.is_file() && metadata.len() <= MAX_BYTES)
             .then(|| fs::read(&real).ok())
