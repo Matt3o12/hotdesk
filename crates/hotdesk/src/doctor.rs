@@ -44,7 +44,7 @@ use crate::{
     inputs::{Inputs, Planned, git},
     project_files::ProjectFiles,
     projects::{self, Preview},
-    settings::{Settings, home},
+    settings::Settings,
     start,
     state::{self, AgentState, CLAIMS},
     storage,
@@ -182,8 +182,7 @@ impl Report {
 
 /// Checks this computer, the configuration and what it names, for sessions in the current folder. Returns whether
 /// there is no problem.
-pub fn everything(cli: &Cli) -> Result<bool> {
-    let home = home()?;
+pub fn everything(cli: &Cli, home: &Path) -> Result<bool> {
     let mut report = Report {
         home: home.to_str().map(ToOwned::to_owned),
         ..Report::default()
@@ -197,7 +196,7 @@ pub fn everything(cli: &Cli) -> Result<bool> {
     if let Some(settings) = &settings {
         surroundings::check_space(&settings.cache, &mut report);
     }
-    let configurations = configurations(cli, &home, &mut report);
+    let configurations = configurations(cli, home, &mut report);
     updates::check_hotdesk(&mut report);
     // They are the same for all profiles.
     let updates = configurations.first();
@@ -258,7 +257,7 @@ pub fn everything(cli: &Cli) -> Result<bool> {
                 .check(abilities.as_ref(), &mut report);
                 if server.is_some()
                     && !cli.accept_project_files
-                    && is_server_suspicious(&configuration, &home)
+                    && is_server_suspicious(&configuration, home)
                 {
                     let profile = configuration.profile.as_deref().unwrap_or_default();
                     let text = format!(

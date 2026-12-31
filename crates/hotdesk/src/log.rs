@@ -50,16 +50,15 @@ const OTHERS: &str = "'hotdesk log list --all' shows all that there are";
 const HOST: &str = "host   ";
 const JOURNAL: &str = "journal";
 
-pub fn command(action: Option<&LogAction>, view: &LogView) -> Result<Outcome> {
-    let home = settings::home()?;
-    let cache = hotdesk_places::cache(&home)?;
-    let folder = settings::log(&hotdesk_places::state(&home)?);
+pub fn command(action: Option<&LogAction>, view: &LogView, home: &Path) -> Result<Outcome> {
+    let cache = hotdesk_places::cache(home)?;
+    let folder = settings::log(&hotdesk_places::state(home)?);
     let sessions = running(&cache).sessions;
     if let Some(LogAction::List { all }) = action {
         show_files(&sessions, &folder, *all)?;
         return Ok(Outcome::Exited(0));
     }
-    let shown = Shown::choose(view, &sessions, &folder, &home)?;
+    let shown = Shown::choose(view, &sessions, &folder, home)?;
     let entrance = shown.enter(view, &cache)?;
     let result = if view.follow {
         follow(&shown, view, entrance.as_ref(), &cache)

@@ -4,7 +4,7 @@ use std::{
     net::Ipv4Addr,
     num::{NonZeroU16, NonZeroU32},
     os::unix::ffi::OsStrExt,
-    path::{Path, PathBuf},
+    path::PathBuf,
     str::FromStr,
     time::Duration,
 };
@@ -31,6 +31,11 @@ pub const COMMANDS: &[&str] = &[
 /// Whether a profile could not be started, because the name means something else.
 pub fn is_command(name: &str) -> bool {
     COMMANDS.contains(&name)
+}
+
+/// Whether '--profile' has an effect on this command.
+pub fn takes_profile(command: &str) -> bool {
+    [SHELL, BASH, "config"].contains(&command)
 }
 
 fn is_shell(name: &OsStr) -> bool {
@@ -111,11 +116,12 @@ pub struct Cli {
 
     // Everything from the first word on is kept as it is, including options and "--".
     #[command(subcommand)]
-    start: Start,
+    task: Task,
 }
 
+// What to do. Clap would show a comment for the documentation as the one for hotdesk itself.
 #[derive(Debug, clap::Subcommand)]
-enum Start {
+pub enum Task {
     /// Run a command, or open another shell, in the VM of a running session
     #[command(
         hide = true,
@@ -193,8 +199,9 @@ enum Start {
         #[arg(long, value_name = "FILE", value_hint = ValueHint::FilePath)]
         config: Option<PathBuf>,
     },
+    /// Run something in a new VM: the name of a profile or of the shell, with everything after it. See [`Program::new`]
     #[command(external_subcommand)]
-    Name(Vec<OsString>),
+    Start(Vec<OsString>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, clap::Subcommand)]
@@ -465,31 +472,38 @@ pub enum Program {
     Shell(Vec<OsString>),
 }
 
-/// What to do.
-pub enum Task<'a> {
-    Run(Program),
-    /// Run a command in a running session, or open a shell if it is empty. The text is the name of the session.
-    Exec(&'a [OsString], Option<&'a str>),
-    /// Show the running sessions, as JSON if a script asks for it.
-    List {
-        json: bool,
-    },
-    /// Make a port available. The text is the name of the session.
-    Forward(Forwarding, Option<&'a str>),
-    /// Show the settings.
-    Config,
-    /// Look after everything that can be created again. Without an action, show it.
-    Storage(Option<&'a StorageAction>),
-    /// Look after the states that only VMs use. Without an action, show them.
-    State(Option<&'a StateAction>),
-    /// Look after the groups of projects. Without an action, show them.
-    Projects(Option<&'a ProjectsAction>),
-    /// Update everything, or go back to an older system.
-    Update(bool),
-    /// Show the log, or where it is.
-    Log(Option<&'a LogAction>, &'a LogView),
-    /// Check everything, or only the contents of a file.
-    Doctor(Option<&'a Path>),
+impl Program {
+    /// `words` are those of [`Task::Start`].
+    pub fn new(words: &[OsString]) -> Self {
+        match words.split_first() {
+            Some((name, arguments)) if is_shell(name) => Self::Shell(in_shell(arguments)),
+            // Only the configuration knows which agent the profile starts.
+            Some((_, arguments)) => Self::Agent(arguments.to_vec()),
+            None => Self::Agent(Vec::new()),
+        }
+    }
+}
+
+impl Task {
+    /// The first word that the user has typed for it
+    fn name(&self) -> Cow<'_, str> {
+        match self {
+            Self::Exec { .. } => "exec",
+            Self::List { .. } => "list",
+            Self::Forward { .. } => "forward",
+            Self::Config => "config",
+            Self::Storage { .. } => "storage",
+            Self::State { .. } => "state",
+            Self::Projects { .. } => "projects",
+            Self::Update { .. } => "update",
+            Self::Log { .. } => "log",
+            Self::Doctor { .. } => "doctor",
+            Self::Start(words) => {
+                return words.first().map_or_default(|name| name.to_string_lossy());
+            }
+        }
+        .into()
+    }
 }
 
 impl Cli {
@@ -514,80 +528,27 @@ impl Cli {
 
     /// The profile whose settings count, and whether an agent was started by this name.
     pub fn profile(&self) -> Option<(Cow<'_, str>, bool)> {
-        match (&self.profile, &self.start) {
+        match (&self.profile, &self.task) {
             (Some(name), _) => Some((name.into(), false)),
-            (None, Start::Name(words)) => match words.first() {
-                Some(name) if is_shell(name) => None,
-                name => Some((name.map_or_default(|name| name.to_string_lossy()), true)),
-            },
+            (None, Task::Start(words)) if !words.first().is_some_and(|name| is_shell(name)) => {
+                Some((self.task.name(), true))
+            }
             (None, _) => None,
         }
     }
 
-    pub fn task(&self) -> Result<Task<'_>> {
+    /// What to do. Fails if the user could believe that an option has an effect on it.
+    pub fn task(&self) -> Result<&Task> {
         ensure!(
-            self.name.is_none() || matches!(self.start, Start::Name(_)),
+            self.name.is_none() || matches!(self.task, Task::Start(_)),
             "--name is only for a session that starts"
         );
-        let words = match &self.start {
-            Start::Exec { vm, command } => {
-                self.refuse_profile("exec")?;
-                return Ok(Task::Exec(command, vm.as_deref()));
-            }
-            Start::List { json } => {
-                self.refuse_profile("list")?;
-                return Ok(Task::List { json: *json });
-            }
-            Start::Forward { port, vm } => {
-                self.refuse_profile("forward")?;
-                return Ok(Task::Forward(*port, vm.as_deref()));
-            }
-            Start::Config => return Ok(Task::Config),
-            Start::Storage { action } => {
-                self.refuse_profile("storage")?;
-                return Ok(Task::Storage(action.as_ref()));
-            }
-            Start::State { action } => {
-                self.refuse_profile("state")?;
-                return Ok(Task::State(action.as_ref()));
-            }
-            Start::Projects { action } => {
-                self.refuse_profile("projects")?;
-                return Ok(Task::Projects(action.as_ref()));
-            }
-            Start::Update { rollback } => {
-                self.refuse_profile("update")?;
-                return Ok(Task::Update(*rollback));
-            }
-            Start::Log { action, view } => {
-                self.refuse_profile("log")?;
-                return Ok(Task::Log(action.as_ref(), view));
-            }
-            Start::Doctor { config } => {
-                self.refuse_profile("doctor")?;
-                return Ok(Task::Doctor(config.as_deref()));
-            }
-            Start::Name(words) => words,
-        };
-        let (name, arguments) = words
-            .split_first()
-            .unwrap_or((const { &OsString::new() }, &[]));
-        Ok(Task::Run(if is_shell(name) {
-            Program::Shell(in_shell(arguments))
-        } else {
-            self.refuse_profile(&name.to_string_lossy())?;
-            // Only the configuration knows which agent the profile starts.
-            Program::Agent(arguments.to_vec())
-        }))
-    }
-
-    /// The user could believe that the profile has an effect.
-    fn refuse_profile(&self, name: &str) -> Result<()> {
+        let name = self.task.name();
         ensure!(
-            self.profile.is_none(),
+            self.profile.is_none() || takes_profile(&name),
             "--profile is only for 'shell' and 'config', not for '{name}'. 'hotdesk NAME' starts a profile"
         );
-        Ok(())
+        Ok(&self.task)
     }
 }
 
@@ -600,9 +561,28 @@ mod tests {
         Cli::try_parse_from([&["hotdesk"], args].concat())
     }
 
+    fn words(words: &[&str]) -> Vec<OsString> {
+        words.iter().map(OsString::from).collect()
+    }
+
+    fn program(cli: &Cli) -> Program {
+        match cli.task().unwrap() {
+            Task::Start(words) => Program::new(words),
+            other => panic!("{other:?}"),
+        }
+    }
+
     #[test]
     fn definition_is_valid() {
-        Cli::command().debug_assert();
+        let command = Cli::command();
+        let names = command.get_subcommands().map(clap::Command::get_name);
+        assert!(
+            [SHELL, BASH]
+                .into_iter()
+                .chain(names)
+                .eq(COMMANDS.iter().copied())
+        );
+        command.debug_assert();
     }
 
     #[test]
@@ -619,18 +599,12 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(cli.memory.map(Memory::mib), Some(8192));
-        let Task::Run(program) = cli.task().unwrap() else {
-            panic!("no program");
-        };
         let arguments = ["--memory", "1G", "--", "--help", ""];
         let arguments = arguments.map(OsString::from).into();
-        assert_eq!(program, Program::Agent(arguments));
+        assert_eq!(program(&cli), Program::Agent(arguments));
         let cli = parse(&["shell", "-c", "true"]).unwrap();
-        let Task::Run(program) = cli.task().unwrap() else {
-            panic!("no program");
-        };
         let command = ["bash", "--login", "-c", "true"].map(OsString::from);
-        assert_eq!(program, Program::Shell(command.into()));
+        assert_eq!(program(&cli), Program::Shell(command.into()));
     }
 
     #[test]
@@ -646,16 +620,10 @@ mod tests {
             (&["exec", "exec"], None, &["exec", "exec"]),
         ] {
             let cli = parse(&[&["exec"], args].concat()).unwrap();
-            let Task::Exec(found, session) = cli.task().unwrap() else {
+            let Task::Exec { vm, command: found } = cli.task().unwrap() else {
                 panic!("{args:?}");
             };
-            assert_eq!(
-                (found, session),
-                (
-                    &command.iter().map(OsString::from).collect::<Vec<_>>()[..],
-                    name
-                )
-            );
+            assert_eq!((found, vm.as_deref()), (&words(command), name));
         }
         let error = parse(&["exec", "--help"]).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::DisplayHelp);
@@ -669,7 +637,7 @@ mod tests {
         let action = |args: &[&str]| {
             let cli = parse(&[&["storage"], args].concat()).unwrap();
             match cli.task().unwrap() {
-                Task::Storage(action) => action.cloned(),
+                Task::Storage { action } => action.clone(),
                 _ => panic!("not the storage"),
             }
         };
@@ -750,7 +718,7 @@ mod tests {
     #[test]
     fn states_can_be_shown_and_deleted() {
         let action = |args: &[&str]| match parse(args).unwrap().task().unwrap() {
-            Task::State(action) => action.cloned(),
+            Task::State { action } => action.clone(),
             _ => panic!("not the states"),
         };
         let delete = |project: Option<&str>, key: Option<&str>, profile: Option<&str>| {
@@ -802,7 +770,7 @@ mod tests {
             &["forget", "/a", "--dry-run"],
         ] {
             let cli = parse(args).unwrap();
-            assert!(matches!(cli.task().unwrap(), Task::Projects(_)));
+            assert!(matches!(cli.task().unwrap(), Task::Projects { .. }));
         }
         assert!(parse(&["set"]).is_err());
     }
@@ -817,7 +785,7 @@ mod tests {
     #[test]
     fn a_single_file_can_be_checked() {
         let file = |args: &[&str]| match parse(args).unwrap().task().unwrap() {
-            Task::Doctor(file) => file.map(Path::to_owned),
+            Task::Doctor { config } => config.clone(),
             _ => panic!("not the doctor"),
         };
         assert_eq!(file(&["--memory", "8G", "doctor"]), None);
@@ -862,7 +830,7 @@ mod tests {
     fn sessions_can_be_shown_and_named() {
         for (words, expected) in [(&["list"] as &[_], false), (&["list", "--json"], true)] {
             let cli = parse(words).unwrap();
-            assert!(matches!(cli.task().unwrap(), Task::List { json } if json == expected));
+            assert!(matches!(cli.task().unwrap(), Task::List { json } if *json == expected));
         }
         assert!(parse(&["list", "a"]).is_err());
         for start in ["shell", "claude"] {
@@ -886,7 +854,7 @@ mod tests {
         let view = |args: &[&str]| {
             let cli = parse(&[&["log"], args].concat()).unwrap();
             match cli.task().unwrap() {
-                Task::Log(None, view) => view.clone(),
+                Task::Log { action: None, view } => view.clone(),
                 _ => panic!("not the log"),
             }
         };
@@ -908,9 +876,14 @@ mod tests {
             let args = [&["log", "list"], &["--all"][..usize::from(all)]].concat();
             let cli = parse(&args).unwrap();
             let task = cli.task().unwrap();
-            assert!(
-                matches!(task, Task::Log(Some(LogAction::List { all: found }), _) if *found == all)
-            );
+            let Task::Log {
+                action: Some(LogAction::List { all: found }),
+                ..
+            } = task
+            else {
+                panic!("{task:?}");
+            };
+            assert_eq!(*found, all);
         }
         for wrong in [
             &["--vm", "a", "--all"] as &[&str],
@@ -941,11 +914,15 @@ mod tests {
                 (&["forward", text, "--vm", "a"], Some("a")),
             ] {
                 let cli = parse(args).unwrap();
-                let Task::Forward(found, session) = cli.task().unwrap() else {
+                let Task::Forward {
+                    port: found,
+                    vm: session,
+                } = cli.task().unwrap()
+                else {
                     panic!("{args:?}");
                 };
                 assert_eq!((found.vm, found.host), (port(vm), host.map(port)));
-                assert_eq!(session, name);
+                assert_eq!(session.as_deref(), name);
             }
         }
         for wrong in [
@@ -1044,10 +1021,7 @@ mod tests {
 
     #[test]
     fn bash_is_another_name_for_shell() {
-        let program = |args: &[&str]| match parse(args).unwrap().task().unwrap() {
-            Task::Run(program) => program,
-            _ => panic!("no program"),
-        };
+        let program = |args: &[&str]| program(&parse(args).unwrap());
         let arguments = ["-c", "shell"];
         let shell = program(&[&["shell"], &arguments[..]].concat());
         assert!(matches!(shell, Program::Shell(_)));
@@ -1060,9 +1034,9 @@ mod tests {
 
     #[test]
     fn a_shell_runs_commands_and_leaves_options_to_bash() {
-        let command = |args: &[&str]| match parse(args).unwrap().task().unwrap() {
-            Task::Run(Program::Shell(command)) => command,
-            _ => panic!("no shell"),
+        let command = |args: &[&str]| match program(&parse(args).unwrap()) {
+            Program::Shell(command) => command,
+            Program::Agent(_) => panic!("no shell"),
         };
         for name in ["shell", "bash"] {
             for options in [

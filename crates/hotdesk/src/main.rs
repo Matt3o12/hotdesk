@@ -3,6 +3,7 @@ mod agent;
 mod caches;
 mod cli;
 mod completion;
+mod config;
 mod configuration;
 mod date;
 mod dev_shell;
@@ -31,20 +32,15 @@ mod trust;
 mod update;
 mod version;
 
-use std::{
-    io::{Write, stdout},
-    process::ExitCode,
-};
+use std::process::ExitCode;
 
 use anyhow::{Error, Result};
-use hotdesk_notice::notice;
 use hotdesk_session::Outcome;
 use signal_hook::low_level::emulate_default_handler;
 use tracing::info;
 
 use crate::{
-    cli::{Cli, Task},
-    configuration::Configuration,
+    cli::{Cli, Program, Task},
     settings::Settings,
 };
 
@@ -75,62 +71,45 @@ fn main() -> ExitCode {
 
 fn start(cli: &Cli) -> Result<Outcome> {
     let task = cli.task()?;
-    hotdesk_log::start(settings::log(&hotdesk_places::state(&settings::home()?)?))?;
+    let home = settings::home()?;
+    hotdesk_log::start(settings::log(&hotdesk_places::state(&home)?))?;
     match task {
-        Task::Run(program) => {
+        Task::Start(words) => {
+            let program = Program::new(words);
             // It can quote a file of the user, so the log does not get it.
             let failed =
                 |_: &Error| info!("hotdesk ends with an error, which only the terminal shows");
             return start::run(cli, &program, &Settings::from_environment()?).inspect_err(failed);
         }
-        Task::Exec(command, session) => {
-            return exec::command(command, session, &Settings::from_environment()?);
+        Task::Exec { vm, command } => {
+            return exec::command(command, vm.as_deref(), &Settings::from_environment()?);
         }
-        // This works everywhere, and without anything that a VM needs.
-        Task::Config => {
-            let home = settings::home()?;
-            let configuration = Configuration::load(cli, &home)?;
-            let described = accept::Described::new(configuration.project(), &home);
-            // The settings are still worth seeing.
-            let accepted = described.map_or_else(
-                |error| {
-                    notice(format!("{error:#}"));
-                    None
-                },
-                |described| described.text,
-            );
-            let origin =
-                dev_shell::origin(&configuration.dev_shell, &hotdesk_places::cache(&home)?);
-            let origin = origin.unwrap_or_else(|error| {
-                notice(format!("{error:#}"));
-                None
-            });
-            let origin = origin.map(|origin| origin.to_string());
-            let shown = configuration.show(accepted.as_deref(), origin.as_deref(), &home)?;
-            stdout().write_all(shown.as_bytes())?;
+        // These work without anything that a VM needs.
+        Task::Config => config::command(cli, &home)?,
+        Task::List { json } => list::command(*json, &hotdesk_places::cache(&home)?, &home)?,
+        Task::Forward { port, vm } => {
+            forward::command(*port, vm.as_deref(), &hotdesk_places::cache(&home)?, &home)?;
         }
-        Task::Storage(action) => storage::command(action, &Settings::from_environment()?)?,
-        Task::State(action) => states::command(action, &Settings::from_environment()?)?,
-        Task::List { json } => {
-            let home = settings::home()?;
-            list::command(json, &hotdesk_places::cache(&home)?, &home)?;
+        Task::Log { action, view } => return log::command(action.as_ref(), view, &home),
+        Task::Storage { action } => {
+            storage::command(action.as_ref(), &Settings::from_environment()?)?;
         }
-        Task::Forward(port, session) => {
-            let home = settings::home()?;
-            forward::command(port, session, &hotdesk_places::cache(&home)?, &home)?;
+        Task::State { action } => {
+            states::command(action.as_ref(), &Settings::from_environment()?)?;
         }
-        Task::Log(action, view) => return log::command(action, view),
-        Task::Doctor(file) => {
-            let is_healthy = match file {
+        Task::Projects { action } => {
+            projects::command(action.as_ref(), &Settings::from_environment()?)?;
+        }
+        Task::Update { rollback } => {
+            return update::command(*rollback, &Settings::from_environment()?);
+        }
+        Task::Doctor { config } => {
+            let is_healthy = match config {
                 Some(file) => doctor::contents(cli, file)?,
-                None => doctor::everything(cli)?,
+                None => doctor::everything(cli, &home)?,
             };
             return Ok(Outcome::Exited(u8::from(!is_healthy)));
         }
-        Task::Update(is_rollback) => {
-            return update::command(is_rollback, &Settings::from_environment()?);
-        }
-        Task::Projects(action) => projects::command(action, &Settings::from_environment()?)?,
     }
     Ok(Outcome::Exited(0))
 }

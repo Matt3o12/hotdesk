@@ -12,7 +12,7 @@ use hotdesk_config::Global;
 
 use crate::{
     caches,
-    cli::{BASH, Cli, SHELL, is_command},
+    cli::{BASH, Cli, SHELL, is_command, takes_profile},
     configuration::read_global,
     log, settings, states,
 };
@@ -126,17 +126,10 @@ fn command(global: &Global, existing: &Existing, words: &[OsString]) -> Command 
                 .about("Open a shell instead of an agent, or run a command"),
         );
     if has_profile {
-        // It is only for these.
-        command = command
-            .mut_subcommand("exec", |exec| exec.hide(true))
-            .mut_subcommand("list", |list| list.hide(true))
-            .mut_subcommand("forward", |forward| forward.hide(true))
-            .mut_subcommand("storage", |storage| storage.hide(true))
-            .mut_subcommand("state", |state| state.hide(true))
-            .mut_subcommand("projects", |projects| projects.hide(true))
-            .mut_subcommand("update", |update| update.hide(true))
-            .mut_subcommand("log", |log| log.hide(true))
-            .mut_subcommand("doctor", |doctor| doctor.hide(true));
+        command = command.mut_subcommands(|command| {
+            let is_hidden = !takes_profile(command.get_name());
+            command.hide(is_hidden)
+        });
     } else {
         let profiles = profiles.into_iter().map(|name| {
             let about = format!("Start the profile {name}");
