@@ -17,6 +17,7 @@ use anyhow::{Context, Result};
 use hotdesk_disk_mount::READ_ONLY;
 use hotdesk_prepared::{Entry, Prepared, Store};
 use hotdesk_rules::Rule;
+use hotdesk_ssh::line;
 use hotdesk_stored::Owner;
 
 pub use channel::{Channel, Checked};
@@ -199,12 +200,10 @@ pub fn delete(all: &Path, unused: &[(Owner, Vec<Entry>)]) -> Result<u64> {
 /// Shows the disk in the VM, and makes `program` available for everyone. That is a name and its place in the VM.
 /// `script` is what else has to happen before the program can run.
 pub fn rule((name, place): (&str, &Path), script: &str) -> Rule {
-    let place = place.display();
-    // The place never contains special characters, because hotdesk has checked where it comes from.
     let mount = hotdesk_disk_mount::script(SERIAL, FOLDER, READ_ONLY);
-    Rule::Script(format!(
-        "{mount}{script}ln -sfn -- '{place}' '/usr/local/bin/{name}'\n"
-    ))
+    let command = format!("/usr/local/bin/{name}");
+    let link = line("ln -sfn --", &[&place.to_string_lossy(), &command]);
+    Rule::Script(mount + script + &link)
 }
 
 #[cfg(test)]

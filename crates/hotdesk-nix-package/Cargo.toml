@@ -10,9 +10,7 @@ publish.workspace = true
 [dependencies]
 anyhow.workspace = true
 hotdesk-archive.workspace = true
-
-[dev-dependencies]
-tempfile.workspace = true
+hotdesk-ssh.workspace = true
 
 [lints]
 workspace = true

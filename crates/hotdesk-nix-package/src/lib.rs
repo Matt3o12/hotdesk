@@ -6,13 +6,14 @@
 mod program;
 
 use std::{
-    fs, io,
+    io,
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
 };
 
 use anyhow::{Context, Result, ensure};
 use hotdesk_archive::Size;
+use hotdesk_ssh::line;
 
 pub use program::check;
 
@@ -24,6 +25,9 @@ const PROFILES: &[&str] = &[
     "/run/current-system/sw",
     "/nix/var/nix/profiles/per-user/root/profile",
 ];
+
+/// Nix in the VM keeps what this link leads to.
+const ROOT: &str = "/nix/var/nix/gcroots/hotdesk-agent";
 
 const SHOW: &str = include_str!("show-package.sh");
 
@@ -83,11 +87,10 @@ pub fn create_disk(
 /// A part of the setup script for a VM that has the disk in `folder`, which has to be the one that
 /// `hotdesk-package.service` in the image knows.
 pub fn script(package: &Path, folder: &str) -> String {
-    let package = package.display();
+    let show = line("show_package", &[folder]);
     // Without a root, cleaning up the store in the VM would fail.
-    format!(
-        "{SHOW}show_package {folder}\nln -sfn -- '{package}' /nix/var/nix/gcroots/hotdesk-agent\n"
-    )
+    let root = line("ln -sfn --", &[&package.to_string_lossy(), ROOT]);
+    [SHOW, &show, &root].concat()
 }
 
 /// The package and everything that it depends on
@@ -109,15 +112,13 @@ fn closure(package: &Path) -> Result<Vec<PathBuf>> {
 
 /// Runs a `nix-store` of the host, the first one that exists. Returns what it prints.
 fn nix_store(command: &mut Command) -> Result<Vec<u8>> {
-    let output = command.stdin(Stdio::null()).output();
-    let output = match output {
+    let output = match command.stdin(Stdio::null()).output() {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            let places = PROFILES
+            let mut places = PROFILES
                 .iter()
                 .map(|profile| Path::new(profile).join("bin/nix-store"));
             let place = places
-                .into_iter()
-                .find(|place| fs::exists(place).unwrap_or(false))
+                .find(|place| place.exists())
                 .context("cannot find the program nix-store, which knows what a package needs")?;
             Command::new(place)
                 .args(command.get_args())

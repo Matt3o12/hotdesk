@@ -444,6 +444,7 @@ dependencies = [
  "hotdesk-disk-mount",
  "hotdesk-prepared",
  "hotdesk-rules",
+ "hotdesk-ssh",
  "hotdesk-stored",
  "tempfile",
 ]
@@ -672,6 +673,9 @@ dependencies = [
 [[package]]
 name = "hotdesk-disk-mount"
 version = "0.1.0"
+dependencies = [
+ "hotdesk-ssh",
+]
 
 [[package]]
 name = "hotdesk-docker"
@@ -865,7 +869,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "hotdesk-archive",
- "tempfile",
+ "hotdesk-ssh",
 ]
 
 [[package]]

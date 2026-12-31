@@ -345,6 +345,18 @@ fn name_variables(variables: &[(String, OsString)]) -> String {
     script
 }
 
+/// A line for a script. The command reads each word unchanged, whatever is in it. The command itself is code, so it has
+/// to be fixed.
+pub fn line(command: &'static str, words: &[&str]) -> String {
+    let mut line = command.to_owned();
+    for word in words {
+        line.push(' ');
+        line.push_str(&quote(word.as_ref()).to_string_lossy());
+    }
+    line.push('\n');
+    line
+}
+
 /// Quotes a string for a shell command in one of ssh's options, where `%` is special.
 fn literal(text: &OsStr) -> OsString {
     replace(&quote(text), b'%', b"%%", "")
@@ -409,6 +421,15 @@ mod tests {
             .flat_map(|argument| argument.as_bytes().iter().copied().chain([0]))
             .collect();
         assert_eq!(output.stdout, expected);
+    }
+
+    #[test]
+    fn words_of_a_script_are_no_code() {
+        let words = ["", "it's", "$(id) `id` $HOME", "a; b\n#"];
+        let script = line("printf '%s|'", &words) + &line("printf", &["%s", "end"]);
+        let output = Command::new("sh").args(["-c", &script]).output().unwrap();
+        let expected = words.join("|") + "|end";
+        assert_eq!(String::from_utf8(output.stdout).unwrap(), expected);
     }
 
     #[test]

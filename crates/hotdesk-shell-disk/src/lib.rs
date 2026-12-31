@@ -15,7 +15,7 @@ use anyhow::Result;
 use hotdesk_disk_mount::{NEW, READ_ONLY};
 use hotdesk_prepared::{Entry, Store};
 use hotdesk_rules::{File, Rule};
-use hotdesk_ssh::quote;
+use hotdesk_ssh::line;
 
 /// How a VM recognises the disk
 pub const SERIAL: &str = "hotdesk-dev-shell";
@@ -91,9 +91,8 @@ pub fn create(target: &Path, mke2fs: &Path) -> Result<()> {
 pub fn show(deletion: &str) -> Rule {
     let mount = hotdesk_disk_mount::script(SERIAL, FOLDER, READ_ONLY);
     let show = include_str!("show-shell.sh");
-    let deletion = quote(deletion.as_ref());
-    let deletion = deletion.to_string_lossy();
-    Rule::Script(format!("{mount}{show}show_shell {FOLDER} {deletion}\n"))
+    let call = line("show_shell", &[FOLDER, deletion]);
+    Rule::Script(mount + show + &call)
 }
 
 /// What a VM needs that has to write the disk with [`NEW_SERIAL`]
