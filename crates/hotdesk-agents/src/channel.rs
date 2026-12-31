@@ -2,7 +2,6 @@ use std::{
     fs,
     io::ErrorKind,
     path::{Path, PathBuf},
-    process,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -17,7 +16,7 @@ const FRESH: Duration = Duration::from_hours(24);
 /// After a failure, for example without internet
 const RETRY: Duration = Duration::from_hours(1);
 
-/// The start of the name of a file that is not complete
+/// The start of the name of a file that is not complete, see [`hotdesk_stored::write`]
 const NEW: &str = ".";
 
 /// Remembers which version is the newest one, so that a session does not have to ask anybody.
@@ -84,12 +83,7 @@ impl Channel {
         let next = seconds(SystemTime::now()) + wait.as_secs();
         let line = |text: Option<&str>| text.unwrap_or_default().replace('\n', " ");
         let text = format!("{next}\n{}\n{}\n", line(version), line(error));
-        // Others see the old content or the new one.
-        let name = self.file.file_name().unwrap_or_default().display();
-        let new = format!("{NEW}{name}.{}", process::id());
-        let new = self.file.with_file_name(new);
-        fs::write(&new, text)
-            .and_then(|()| fs::rename(&new, &self.file))
+        hotdesk_stored::write(&self.file, text.as_bytes())
             .with_context(|| format!("cannot write {}", self.file.display()))
     }
 }
