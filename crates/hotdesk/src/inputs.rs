@@ -15,7 +15,7 @@ use hotdesk_config::{BuiltIn, Config, Entries, Instructions, Variable};
 use hotdesk_folders::Folders;
 use hotdesk_rules::{Plan, Rule};
 use hotdesk_state_files::{Kept, Programs};
-use hotdesk_states::InUse;
+use hotdesk_stored::InUse;
 use hotdesk_surroundings::Cache;
 use hotdesk_variables::{Combined, Found, Wanted};
 

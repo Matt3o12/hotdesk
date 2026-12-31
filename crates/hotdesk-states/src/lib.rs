@@ -25,7 +25,7 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use hotdesk_remove::tree;
-use hotdesk_stored::{Owner, create_folder, lock, open_lock};
+use hotdesk_stored::{InUse, Owner, create_folder, is_used, lock, open_lock};
 
 pub use crate::size::Size;
 
@@ -53,10 +53,6 @@ pub struct Found {
     pub size: Size,
     pub is_used: bool,
 }
-
-/// As long as this exists, nobody can delete the state.
-#[derive(Debug)]
-pub struct InUse(#[expect(dead_code, reason = "the lock ends with it")] File);
 
 /// All states, in one folder.
 #[derive(Debug, Clone)]
@@ -102,7 +98,7 @@ impl States {
     }
 
     /// Makes the state ready for a session. `fill` puts the first files into the folder of a new one. If it fails, there
-    /// is no state.
+    /// is no state. Nobody can delete it as long as the result exists.
     pub fn open(&self, place: &Place, fill: &dyn Fn(&Path) -> Result<()>) -> Result<InUse> {
         create_folder(&self.folder)?;
         let _lock = self.lock()?;
@@ -132,11 +128,9 @@ impl States {
                 .and_then(|()| File::open(&self.folder)?.sync_all())
                 .with_context(|| format!("cannot create {}", folder.display()))?;
         }
-        let lock = open_lock(&folder.join(LOCK))?;
-        // Only somebody with the other lock can have it for himself.
-        lock.try_lock_shared()
-            .with_context(|| format!("cannot use {}", folder.display()))?;
-        Ok(InUse(lock))
+        let lock = folder.join(LOCK);
+        open_lock(&lock)?;
+        InUse::begin(&lock)
     }
 
     /// All states: first what several projects share, then sorted by project.
@@ -145,14 +139,12 @@ impl States {
         for place in self.places()? {
             let folder = self.of(&place);
             let is_used = {
-                // Without this lock, a session that starts just now would fail.
+                // Whoever deletes it at this moment would take the question for a session.
                 let _lock = self.lock()?;
-                match open_lock(&folder.join(LOCK)) {
-                    Ok(lock) => matches!(lock.try_lock(), Err(TryLockError::WouldBlock)),
-                    // Somebody has just deleted it.
-                    Err(_) if !folder.exists() => continue,
-                    Err(error) => return Err(error),
+                if !folder.exists() {
+                    continue;
                 }
+                is_used(&folder.join(LOCK))
             };
             found.push(Found {
                 size: size::of(&folder.join(CONTENT)),
