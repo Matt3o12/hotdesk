@@ -354,7 +354,6 @@ dependencies = [
  "hotdesk-files",
  "hotdesk-folders",
  "hotdesk-git",
- "hotdesk-journal",
  "hotdesk-log",
  "hotdesk-log-files",
  "hotdesk-log-view",
@@ -784,17 +783,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "hotdesk-journal"
-version = "0.1.0"
-dependencies = [
- "hotdesk-log-view",
- "hotdesk-notice",
- "humantime",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "hotdesk-log"
 version = "0.1.0"
 dependencies = [
@@ -822,8 +810,13 @@ dependencies = [
 name = "hotdesk-log-view"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "hotdesk-log-files",
  "hotdesk-notice",
+ "hotdesk-ssh",
+ "humantime",
+ "serde",
+ "serde_json",
  "tempfile",
 ]
 

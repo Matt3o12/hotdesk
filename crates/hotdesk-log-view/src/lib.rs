@@ -1,11 +1,16 @@
-//! Reads lines of several logs, and puts them in the order of their time.
+//! Reads the lines of several logs, which are files of hotdesk and the journals of VMs, and puts them in the order of their
+//! time.
 //!
+//! Both can contain what an agent has written. Only this crate can make a [`Line`], and its text is always safe to print.
 //! Nothing here keeps a whole log in memory.
 
+mod answer;
+mod journal;
 mod lines;
 
 use std::{
     collections::VecDeque,
+    fmt::{self, Display, Formatter},
     fs::File,
     io::{self, BufReader},
     iter::from_fn,
@@ -16,7 +21,11 @@ use std::{
 use hotdesk_log_files::time_of;
 use hotdesk_notice::printable;
 
-pub use crate::lines::Lines;
+use crate::lines::Lines;
+pub use crate::{
+    answer::{Answer, PATIENCE, ask},
+    journal::Part,
+};
 
 /// Longer than any line that hotdesk writes to a file
 const MAX_LINE: usize = 64 << 10;
@@ -24,18 +33,35 @@ const MAX_LINE: usize = 64 << 10;
 /// One message, safe to print
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Line {
-    pub time: SystemTime,
-    pub text: String,
+    time: SystemTime,
+    text: String,
 }
 
 impl Line {
-    /// With the name of its source in front of it
-    #[must_use]
-    pub fn tagged(self, tag: &str) -> Self {
+    /// Every line comes from here, so nothing else has to care about what is in it.
+    fn new(time: SystemTime, text: &str) -> Self {
         Self {
-            text: format!("{tag} {}", self.text),
-            ..self
+            time,
+            text: printable(text),
         }
+    }
+
+    /// With the name of its source in front of it, if there is one
+    #[must_use]
+    pub fn tagged(self, tag: Option<&str>) -> Self {
+        match tag {
+            Some(tag) => Self {
+                text: format!("{} {}", printable(tag), self.text),
+                ..self
+            },
+            None => self,
+        }
+    }
+}
+
+impl Display for Line {
+    fn fmt(&self, formatter: &mut Formatter) -> fmt::Result {
+        formatter.write_str(&self.text)
     }
 }
 
@@ -61,19 +87,17 @@ impl Iterator for LogReader {
     fn next(&mut self) -> Option<Line> {
         // An error is like the end, because nothing more can be shown.
         let line = self.lines.read().ok()??;
-        let text = printable(&String::from_utf8_lossy(&line));
+        let text = String::from_utf8_lossy(&line);
         self.time = time_of(&text).unwrap_or(self.time);
-        Some(Line {
-            time: self.time,
-            text,
-        })
+        Some(Line::new(self.time, &text))
     }
 }
 
+/// Lines in the order in which somebody has written them
+pub type Source<'a> = Box<dyn Iterator<Item = Line> + 'a>;
+
 /// All lines of these sources, the oldest one first. Those of one source keep their order.
-pub fn merge<'a>(
-    sources: Vec<Box<dyn Iterator<Item = Line> + 'a>>,
-) -> impl Iterator<Item = Line> + 'a {
+pub fn merge(sources: Vec<Source<'_>>) -> impl Iterator<Item = Line> {
     let mut sources: Vec<_> = sources.into_iter().map(Iterator::peekable).collect();
     from_fn(move || {
         let heads = sources.iter_mut().enumerate();
@@ -101,10 +125,7 @@ mod tests {
     use std::{fs::OpenOptions, io::Write, time::Duration};
 
     fn line(second: u64, text: &str) -> Line {
-        Line {
-            time: SystemTime::UNIX_EPOCH + Duration::from_secs(second),
-            text: text.to_owned(),
-        }
+        Line::new(SystemTime::UNIX_EPOCH + Duration::from_secs(second), text)
     }
 
     fn texts(lines: impl IntoIterator<Item = Line>) -> Vec<String> {
@@ -113,7 +134,7 @@ mod tests {
 
     #[test]
     fn the_oldest_line_comes_first() {
-        let sources = || -> Vec<Box<dyn Iterator<Item = Line>>> {
+        let sources = || -> Vec<Source> {
             vec![
                 Box::new([line(1, "a"), line(5, "b"), line(4, "c")].into_iter()),
                 Box::new([line(1, "d"), line(2, "e"), line(9, "f")].into_iter()),
@@ -124,6 +145,12 @@ mod tests {
         assert_eq!(texts(last(merge(sources()), 2)), ["c", "f"]);
         assert_eq!(texts(last(merge(sources()), 0)), [""; 0]);
         assert_eq!(texts(last(merge(sources()), 100)).len(), 6);
+    }
+
+    #[test]
+    fn a_line_can_say_where_it_comes_from() {
+        assert_eq!(line(1, "a").tagged(Some("b\n")).to_string(), "b\\n a");
+        assert_eq!(line(1, "a").tagged(None), line(1, "a"));
     }
 
     #[test]

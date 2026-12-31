@@ -44,8 +44,7 @@ platform, and the modules for one extension, do not use those for another one, s
 | `hotdesk-events`     | Events of a program as lines of text                         |
 | `hotdesk-log`        | Writing hotdesk's own log                                    |
 | `hotdesk-log-files`  | The files of that log: names, sessions, deletion             |
-| `hotdesk-log-view`   | Reading several logs in the order of time                    |
-| `hotdesk-journal`    | Reading the system log of a VM                               |
+| `hotdesk-log-view`   | Reading this log and those of VMs in the order of time       |
 | `hotdesk-vm-log`     | The log of hotdesk's own programs in the VM                  |
 | `hotdesk-background` | Starting programs that go on after a session, with their log |
 

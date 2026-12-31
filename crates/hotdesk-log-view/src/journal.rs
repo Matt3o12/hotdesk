@@ -8,11 +8,12 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use hotdesk_log_view::{Line, Lines};
 use hotdesk_notice::printable_start;
 use humantime::format_rfc3339_millis;
 use serde::Deserialize;
 use serde_json::Value;
+
+use crate::{Line, lines::Lines};
 
 /// How many bytes of a message are shown
 const MAX_MESSAGE: usize = 16 << 10;
@@ -109,7 +110,7 @@ impl<R: Read> Journal<R> {
             printable_start(&source, 200),
             printable_start(&entry.message.map_or_default(text), MAX_MESSAGE)
         );
-        Some(Line { time, text })
+        Some(Line::new(time, &text))
     }
 }
 
@@ -119,10 +120,9 @@ impl<R: Read> Iterator for Journal<R> {
     fn next(&mut self) -> Option<Line> {
         // When the VM is gone, this is the end.
         let line = self.lines.read().ok()??;
-        Some(self.read(&line).unwrap_or_else(|| Line {
-            time: self.time,
-            text: "an entry cannot be read, or is too long".to_owned(),
-        }))
+        let unreadable = "an entry cannot be read, or is too long";
+        let read = self.read(&line);
+        Some(read.unwrap_or_else(|| Line::new(self.time, unreadable)))
     }
 }
 

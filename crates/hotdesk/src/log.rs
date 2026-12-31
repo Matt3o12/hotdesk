@@ -1,31 +1,23 @@
 //! `hotdesk log`: shows what hotdesk did, together with the system log of the VM.
 
 use std::{
-    cell::Cell,
     collections::HashSet,
     env,
     io::{self, BufWriter, ErrorKind, IsTerminal, Write, stdout},
-    iter::from_fn,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::{
-        Arc,
-        atomic::AtomicBool,
-        mpsc::{Receiver, RecvTimeoutError, TryRecvError, sync_channel},
-    },
-    thread::{JoinHandle, sleep, spawn},
+    sync::{Arc, atomic::AtomicBool, mpsc::sync_channel},
+    thread::{sleep, spawn},
     time::{Duration, Instant},
 };
 
 use anyhow::{Context, Error, Result, anyhow, bail, ensure};
 use hotdesk_folders::real;
-use hotdesk_journal::{Journal, Part, command as journal_command};
 use hotdesk_log_files::{Kind, LogFile, list};
-use hotdesk_log_view::{Line, LogReader, last, merge};
+use hotdesk_log_view::{Answer, Line, LogReader, PATIENCE, Part, Source, ask, last, merge};
 use hotdesk_notice::{notice, printable};
 use hotdesk_session::{Contact, Entrance, Outcome, Signals, raise_limit, running};
-use hotdesk_ssh::{Client, Connection};
 use humantime::format_rfc3339_seconds;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use signal_hook::consts::SIGINT;
@@ -43,12 +35,6 @@ const INTERVAL: Duration = Duration::from_millis(100);
 
 /// How often to look for new files, and whether the session still runs
 const LONG_INTERVAL: Duration = Duration::from_millis(500);
-
-/// How many lines can wait to be shown. After that, the VM has to wait.
-const MAX_WAITING: usize = 1000;
-
-/// How long to wait for the VM, which can hang. The rest is worth seeing without it.
-const PATIENCE: Duration = Duration::from_secs(3);
 
 /// The files that are open besides those with the log, at most
 const OTHER_FILES: usize = 100;
@@ -75,12 +61,16 @@ pub fn command(action: Option<&LogAction>, view: &LogView) -> Result<Outcome> {
         return Ok(Outcome::Exited(0));
     }
     let shown = Shown::choose(view, &sessions, &folder, &home)?;
-    let journal = shown.open_journal(view, &cache)?;
-    if view.follow {
-        follow(&shown, view, journal.as_ref(), &cache)
+    let entrance = shown.enter(view, &cache)?;
+    let result = if view.follow {
+        follow(&shown, view, entrance.as_ref(), &cache)
     } else {
-        show(&shown, view, journal.as_ref())?;
-        Ok(Outcome::Exited(0))
+        show(&shown, view, entrance.as_ref()).map(|()| Outcome::Exited(0))
+    };
+    match result {
+        // Whoever reads the output does not want more of it.
+        Err(error) if is_closed(&error) => Ok(Outcome::Exited(0)),
+        result => result,
     }
 }
 
@@ -228,36 +218,27 @@ impl<'a> Shown<'a> {
         })
     }
 
-    /// A way to the journal of the VM. Without it, the rest is still worth seeing, unless the user only wants the journal.
-    fn open_journal(&self, view: &LogView, cache: &Path) -> Result<Option<Way>> {
+    /// The way to the journal of the VM. The session counts this command among the programs in its VM as long as the result
+    /// is there. Without the journal, the rest is still worth seeing, unless the user only wants the journal.
+    fn enter(&self, view: &LogView, cache: &Path) -> Result<Option<Entrance>> {
         let Some(contact) = self.running.filter(|_| !view.host) else {
             return Ok(None);
         };
-        let open = || -> Result<Way> {
+        let enter = || -> Result<Entrance> {
             let tools = Settings::from_environment()?.tools;
             let (contact, cache) = (contact.clone(), cache.to_owned());
             let (sender, receiver) = sync_channel(1);
             // This waits until the VM is ready.
             spawn(move || sender.send(contact.enter(&cache, &tools)).is_ok());
-            let entrance = receiver
-                .recv_timeout(PATIENCE)
-                .map_err(|_| anyhow!("it is not ready yet"))??;
-            let connection = Connection {
-                // The user in the VM cannot read everything.
-                user: "root".into(),
-                ..entrance.connection.clone()
-            };
-            Ok(Way {
-                connection,
-                entrance,
-            })
+            let entrance = receiver.recv_timeout(PATIENCE);
+            entrance.map_err(|_| anyhow!("it is not ready yet"))?
         };
-        match open() {
+        match enter() {
             Err(error) if !view.journal => {
                 notice(format!("cannot show the journal of the VM: {error:#}"));
                 Ok(None)
             }
-            way => way.map(Some),
+            entrance => entrance.map(Some),
         }
     }
 
@@ -283,63 +264,10 @@ impl<'a> Shown<'a> {
     }
 }
 
-/// Leads to the VM.
-struct Way {
-    connection: Connection,
-    /// The session counts this command among the programs in its VM as long as this is there.
-    entrance: Entrance,
-}
-
-impl Way {
-    fn ask(&self, part: Part) -> Result<Answer> {
-        let mut ssh = self.connection.script(journal_command(part).as_ref());
-        ssh.stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        let mut client = Client::start(&mut ssh)?;
-        let output = client.0.stdout.take().context("ssh has no output")?;
-        let (sender, lines) = sync_channel(MAX_WAITING);
-        let mut journal = Journal::new(output);
-        let reader = spawn(move || {
-            for line in journal.by_ref() {
-                if sender.send(line).is_err() {
-                    break;
-                }
-            }
-            journal.cursor().map(ToOwned::to_owned)
-        });
-        Ok(Answer {
-            client,
-            lines,
-            reader,
-        })
-    }
-
-    /// Whether the session ends, and everything in its VM with it
-    fn is_over(&self) -> bool {
-        let mut end = [PollFd::new(&self.entrance.end, PollFlags::IN)];
-        poll(&mut end, Some(&Timespec::default())).is_ok_and(|count| count > 0)
-    }
-}
-
-/// What the journal says. Everything about it ends when the client is dropped.
-struct Answer {
-    client: Client,
-    lines: Receiver<Line>,
-    /// Returns the cursor of the last entry.
-    reader: JoinHandle<Option<String>>,
-}
-
-/// Whether it ends by itself, and with success
-fn succeeds(client: &mut Client) -> Result<bool> {
-    let start = Instant::now();
-    loop {
-        match client.exit()? {
-            Some(status) => return Ok(status.success()),
-            None if start.elapsed() > PATIENCE => return Ok(false),
-            None => sleep(Duration::from_millis(5)),
-        }
-    }
+/// Whether the session ends, and everything in its VM with it
+fn ends(entrance: &Entrance) -> bool {
+    let mut end = [PollFd::new(&entrance.end, PollFlags::IN)];
+    poll(&mut end, Some(&Timespec::default())).is_ok_and(|count| count > 0)
 }
 
 /// The files that are shown, each opened once, whatever it is called later
@@ -367,21 +295,15 @@ impl Readers {
         Ok(())
     }
 
-    fn sources(&mut self) -> impl Iterator<Item = Box<dyn Iterator<Item = Line> + '_>> {
+    fn sources(&mut self) -> impl Iterator<Item = Source<'_>> {
         self.readers
             .iter_mut()
             .map(|(tag, reader)| tagged(reader, tag.as_deref()))
     }
 }
 
-fn tagged<'a>(
-    lines: impl Iterator<Item = Line> + 'a,
-    tag: Option<&'a str>,
-) -> Box<dyn Iterator<Item = Line> + 'a> {
-    match tag {
-        Some(tag) => Box::new(lines.map(move |line| line.tagged(tag))),
-        None => Box::new(lines),
-    }
+fn tagged<'a>(lines: impl Iterator<Item = Line> + 'a, tag: Option<&'a str>) -> Source<'a> {
+    Box::new(lines.map(move |line| line.tagged(tag)))
 }
 
 /// Writes everything that is there. Returns where the journal goes on.
@@ -390,30 +312,26 @@ fn show_existing(
     readers: &mut Readers,
     shown: &Shown,
     count: Option<usize>,
-    way: Option<&Way>,
+    entrance: Option<&Entrance>,
 ) -> Result<Option<String>> {
     let part = count.map_or(Part::All, Part::Last);
-    let answer = way.map(|way| way.ask(part)).transpose()?;
-    let is_late = Cell::new(false);
+    let journal = entrance.map(|entrance| ask(&entrance.connection, part));
+    let mut journal = journal.transpose()?;
     let mut sources: Vec<_> = readers.sources().collect();
-    if let Some(Answer { lines, .. }) = &answer {
-        let lines = from_fn(|| {
-            let line = lines.recv_timeout(PATIENCE);
-            is_late.set(line == Err(RecvTimeoutError::Timeout));
-            line.ok()
-        });
-        sources.push(tagged(lines, shown.is_tagged.then_some(JOURNAL)));
+    if let Some(journal) = &mut journal {
+        sources.push(tagged(journal.all(), shown.is_tagged.then_some(JOURNAL)));
     }
     let lines = merge(sources);
     match count {
         Some(count) => write_lines(output, last(lines, count))?,
         None => write_lines(output, lines)?,
-    }
+    };
     output.flush()?;
-    let Some(mut answer) = answer else {
+    let Some(journal) = journal else {
         return Ok(None);
     };
-    if is_late.get() || !succeeds(&mut answer.client)? {
+    let (is_complete, cursor) = journal.finish()?;
+    if !is_complete {
         let error = anyhow!(
             "the journal of the VM may not be complete, because it could not be read to its end"
         );
@@ -421,36 +339,30 @@ fn show_existing(
         ensure!(shown.is_tagged, error);
         notice(error);
     }
-    // This ends the reader, whatever it waits for.
-    drop((answer.client, answer.lines));
-    Ok(answer.reader.join().unwrap_or_default())
+    Ok(cursor)
 }
 
-fn write_lines(output: &mut dyn Write, lines: impl IntoIterator<Item = Line>) -> io::Result<()> {
+/// Returns how many there were.
+fn write_lines(output: &mut dyn Write, lines: impl IntoIterator<Item = Line>) -> io::Result<usize> {
+    let mut count = 0;
     for line in lines {
-        writeln!(output, "{}", line.text)?;
+        writeln!(output, "{line}")?;
+        count += 1;
     }
-    Ok(())
+    Ok(count)
 }
 
-/// Whoever reads the output does not want more of it.
-fn unless_closed<T: Default>(result: Result<T>) -> Result<T> {
-    match result {
-        Err(error)
-            if (error.downcast_ref::<io::Error>())
-                .is_some_and(|error| error.kind() == ErrorKind::BrokenPipe) =>
-        {
-            Ok(T::default())
-        }
-        result => result,
-    }
+/// Whether nobody reads the output any more
+fn is_closed(error: &Error) -> bool {
+    let error = error.downcast_ref::<io::Error>();
+    error.is_some_and(|error| error.kind() == ErrorKind::BrokenPipe)
 }
 
-fn show(shown: &Shown, view: &LogView, way: Option<&Way>) -> Result<()> {
+fn show(shown: &Shown, view: &LogView, entrance: Option<&Entrance>) -> Result<()> {
     let mut readers = Readers::default();
     readers.add_new(shown)?;
     let mut write = |output: &mut dyn Write| {
-        unless_closed(show_existing(output, &mut readers, shown, view.lines, way)).map(drop)
+        show_existing(output, &mut readers, shown, view.lines, entrance).map(drop)
     };
     let Some((name, mut pager)) = pager()? else {
         return write(&mut BufWriter::new(stdout().lock()));
@@ -490,26 +402,25 @@ fn pager() -> Result<Option<(String, Child)>> {
 }
 
 /// Shows new messages until the session ends. Without a single session, only the user ends this.
-fn follow(shown: &Shown, view: &LogView, way: Option<&Way>, cache: &Path) -> Result<Outcome> {
+fn follow(
+    shown: &Shown,
+    view: &LogView,
+    entrance: Option<&Entrance>,
+    cache: &Path,
+) -> Result<Outcome> {
     let mut output = BufWriter::new(stdout().lock());
     let mut readers = Readers::default();
     readers.add_new(shown)?;
     // The journal has nothing that belongs before the new messages then.
-    let before = way.filter(|_| view.lines != Some(0));
-    let existing = show_existing(&mut output, &mut readers, shown, view.lines, before);
-    let done = Ok(Outcome::Exited(0));
-    let cursor = match existing {
-        Err(error) => return unless_closed::<()>(Err(error)).and(done),
-        Ok(cursor) => cursor,
-    };
+    let before = entrance.filter(|_| view.lines != Some(0));
+    let cursor = show_existing(&mut output, &mut readers, shown, view.lines, before)?;
     let is_single = matches!(shown.files, Files::One(_));
     if is_single && shown.running.is_none() {
-        return done;
+        return Ok(Outcome::Exited(0));
     }
     let part = cursor.as_deref().map_or(Part::New, Part::After);
-    let mut journal = way
-        .map(|way| Ok::<_, Error>((way, way.ask(part)?)))
-        .transpose()?;
+    let journal = entrance.map(|entrance| ask(&entrance.connection, part));
+    let mut journal = journal.transpose()?;
     let tag = shown.is_tagged.then_some(JOURNAL);
 
     let signals = Signals::register()?;
@@ -519,39 +430,26 @@ fn follow(shown: &Shown, view: &LogView, way: Option<&Way>, cache: &Path) -> Res
     let mut is_over = false;
     loop {
         // What came first until now, as far as this is known
-        let mut lines = Vec::new();
-        if let Some((way, answer)) = &journal {
-            let mut has_ended = false;
-            let received = from_fn(|| {
-                let line = answer.lines.try_recv();
-                has_ended = line == Err(TryRecvError::Disconnected);
-                line.ok()
-            });
-            lines.extend(tagged(received, tag).take(MAX_AT_ONCE));
-            if has_ended {
-                if !way.is_over() {
-                    notice("the journal of the VM has ended early, so nothing more of it follows");
-                }
-                journal = None;
+        let journal_lines = journal.iter_mut();
+        let journal_lines = journal_lines.map(|journal| tagged(journal.arrived(), tag));
+        let sources = journal_lines.chain(readers.sources());
+        let sources = sources.map(|lines| -> Source { Box::new(lines.take(MAX_AT_ONCE)) });
+        let count = write_lines(&mut output, merge(sources.collect()))?;
+        output.flush()?;
+        if journal.as_ref().is_some_and(Answer::has_ended) {
+            if !entrance.is_some_and(ends) {
+                notice("the journal of the VM has ended early, so nothing more of it follows");
             }
-        }
-        for source in readers.sources() {
-            lines.extend(source.take(MAX_AT_ONCE));
-        }
-        let is_quiet = lines.is_empty();
-        lines.sort_by_key(|line| line.time);
-        let written = write_lines(&mut output, lines).and_then(|()| output.flush());
-        if written.is_err() {
-            return unless_closed(written.map_err(Into::into)).and(done);
+            journal = None;
         }
         if let Some(signal) = signals.stop() {
             return Ok(Outcome::Stopped(signal));
         }
-        if is_over && is_quiet {
+        if is_over && count == 0 {
             // Its last message can come a moment after it is gone.
             quiet += 1;
             if quiet > 1 {
-                return done;
+                return Ok(Outcome::Exited(0));
             }
         }
         if checked.elapsed() > LONG_INTERVAL {
@@ -570,8 +468,8 @@ mod tests {
 
     #[test]
     fn a_closed_output_is_no_error() {
-        let error = |kind: ErrorKind| Err::<(), _>(io::Error::from(kind).into());
-        assert!(unless_closed(error(ErrorKind::BrokenPipe)).is_ok());
-        assert!(unless_closed(error(ErrorKind::StorageFull)).is_err());
+        let error = |kind: ErrorKind| io::Error::from(kind).into();
+        assert!(is_closed(&error(ErrorKind::BrokenPipe)));
+        assert!(!is_closed(&error(ErrorKind::StorageFull)));
     }
 }

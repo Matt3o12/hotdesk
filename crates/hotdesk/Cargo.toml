@@ -36,7 +36,6 @@ hotdesk-extensions.workspace = true
 hotdesk-files.workspace = true
 hotdesk-folders.workspace = true
 hotdesk-git.workspace = true
-hotdesk-journal.workspace = true
 hotdesk-log.workspace = true
 hotdesk-log-files.workspace = true
 hotdesk-log-view.workspace = true
