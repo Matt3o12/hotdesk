@@ -1,4 +1,4 @@
-//! The caches of a session, and the commands to look after all that exist.
+//! The caches of a session.
 
 use std::{
     cell::RefCell,

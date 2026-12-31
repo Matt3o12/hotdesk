@@ -1,3 +1,5 @@
+//! The command line: which commands and options there are, and what they mean.
+
 use std::{
     borrow::Cow,
     ffi::{OsStr, OsString},

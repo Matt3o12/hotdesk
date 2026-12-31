@@ -1,3 +1,5 @@
+//! What a session needs from the installation and the environment, apart from the configuration.
+
 use std::{
     env::{self, VarError},
     path::{Path, PathBuf},

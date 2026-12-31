@@ -1,4 +1,4 @@
-//! Questions to the user before a session starts.
+//! Questions to the user, before a session starts or something is deleted.
 //!
 //! They go to standard error, because standard output can belong to a command in the VM.
 

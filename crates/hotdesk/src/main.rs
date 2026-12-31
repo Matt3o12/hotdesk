@@ -1,3 +1,21 @@
+//! The command: understands what the user wants, asks the other crates, and shows the result.
+//!
+//! [`cli`] describes the command line. [`start()`] below calls the one function that belongs to the command, which is in a file
+//! with the same name for most of them.
+//!
+//! The way to a session is [`start::run`], from top to bottom:
+//!
+//! 1. [`configuration`] combines the settings of all sources, and [`accept`] asks about those of the project.
+//! 2. `hotdesk-folders` decides which folders the VM gets, and [`state`] where the agent keeps its state. [`projects`] says
+//!    whether the profile may start here.
+//! 3. [`inputs`] collects everything else from the host, and [`extensions`] what they need. Mistakes show here, before
+//!    anything takes long.
+//! 4. [`system`], [`agent`] and [`dev_shell`] find or create the disks with programs.
+//! 5. All of this becomes one `hotdesk_rules::Plan`, and `hotdesk_session::run` starts the VM with it.
+//!
+//! [`doctor`] does the same checks in the same order, but goes on after a mistake and starts nothing. What differs between
+//! the agents is in [`known_agents`].
+
 mod accept;
 mod agent;
 mod caches;

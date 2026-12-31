@@ -44,7 +44,7 @@ pub fn check_global(home: &Path) -> Result<(String, Global)> {
     Ok((describe_global(&file, exists), global))
 }
 
-/// Reads a global file for somebody who is not known, see [`Configuration::from_global`].
+/// Reads a global file for somebody who is not known, see [`super::Configuration::from_global`].
 pub fn read_any_global(file: &Path) -> Result<Global> {
     let folder = hotdesk_places::default_configuration(Path::new(ANY_HOME));
     check_names(Global::read(file, &folder, Path::new(ANY_HOME))?, file)
