@@ -695,6 +695,7 @@ dependencies = [
  "hotdesk-editor-request",
  "hotdesk-input",
  "hotdesk-safe-name",
+ "hotdesk-stored",
  "libc",
  "rustix",
  "tempfile",

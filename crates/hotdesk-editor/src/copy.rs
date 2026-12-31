@@ -2,13 +2,15 @@
 
 use std::{
     ffi::OsStr,
-    fs::{self, DirBuilder, OpenOptions, Permissions},
-    io::{ErrorKind, Result, Write},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
+    fs::{self, OpenOptions, Permissions},
+    io::{self, ErrorKind, Write},
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
 };
 
+use anyhow::Result;
 use hotdesk_safe_name::safe;
+use hotdesk_stored::create_folder;
 use tempfile::{Builder, TempDir};
 
 /// It is deleted when this is dropped.
@@ -29,17 +31,15 @@ impl Copy {
         name: Option<&str>,
         content: Option<&[u8]>,
     ) -> Result<Self> {
-        let mut private = DirBuilder::new();
-        private.mode(0o700);
-        private.recursive(true).create(folder)?;
+        create_folder(folder)?;
         let folder = Builder::new()
             .prefix("")
             .permissions(Permissions::from_mode(0o700))
             .tempdir_in(folder)?;
         let empty = folder.path().join("empty");
         let place = folder.path().join("file");
-        private.create(&empty)?;
-        private.create(&place)?;
+        create_folder(&empty)?;
+        create_folder(&place)?;
         let name = name.map_or_else(|| like(original.file_name()), str::to_owned);
         let file = place.join(name);
         if let Some(content) = content {
@@ -55,7 +55,7 @@ impl Copy {
     }
 
     /// None if there is no file
-    pub fn read(&self) -> Result<Option<Vec<u8>>> {
+    pub fn read(&self) -> io::Result<Option<Vec<u8>>> {
         match fs::read(&self.file) {
             Ok(content) => Ok(Some(content)),
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
