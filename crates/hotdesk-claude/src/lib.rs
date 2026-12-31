@@ -315,6 +315,10 @@ pub fn rules(
             .push(Rule::Variable(name.to_owned(), "cat".into()));
     }
     let environment: Vec<_> = environment.collect();
+    // An empty one is no login for Claude.
+    let has_token = environment
+        .iter()
+        .any(|(name, value)| name == TOKEN && !value.is_empty());
     section.check_variables(&environment, named);
     section.rules.extend(
         variables::forwarded(environment.iter().cloned())
@@ -327,8 +331,7 @@ pub fn rules(
     }
 
     if host.kept != Kept::WithUser {
-        let has_login = environment.iter().any(|(name, _)| name == TOKEN);
-        section.add_other_state(state, host, has_login)?;
+        section.add_other_state(state, host, has_token)?;
         return Ok(section);
     }
 
@@ -346,8 +349,7 @@ pub fn rules(
                 EMPTY.to_owned()
             }
         };
-        let has_login = host.state.join(CREDENTIALS).exists()
-            || environment.iter().any(|(name, _)| name == TOKEN);
+        let has_login = has_token || host.state.join(CREDENTIALS).exists();
         let target = Path::new(HOME).join(".claude.json");
         let content = section.adjust_state(content, host.project, trust, &target, has_login);
         section.rules.push(Rule::File(File::new(target, content)));
@@ -1119,6 +1121,7 @@ mod tests {
             String::from_utf8(content.unwrap().to_vec()).unwrap()
         };
         assert_eq!(state(&fixture, &[]), "{}");
+        assert_eq!(state(&fixture, &[(TOKEN, "")]), "{}");
         let answered = r#"{"hasCompletedOnboarding":true}"#;
         assert_eq!(state(&fixture, &[(TOKEN, "x")]), answered);
 
