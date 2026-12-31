@@ -247,12 +247,7 @@ class Ports(SessionTest):
             process.terminate()
             process.communicate(timeout=TIMEOUT)
 
-        variables = {
-            "HOME": self.home,
-            "HOTDESK_PROJECT_CONFIG": self.file,
-            "cache": self.cache,
-        }
-        with Terminal("forward", port, cwd=self.main, **variables) as terminal:
+        with Terminal("forward", port, cwd=self.main, env=self.variables()) as terminal:
             terminal.expect("Which one?\n  1  main\n  2  main-2\nNumber:")
             terminal.send("2\r")
             terminal.expect("of the session 'main-2'")
@@ -267,13 +262,8 @@ class Ports(SessionTest):
     def test_a_session_that_ends_during_the_question(self):
         first, second = self.begin(), self.begin()
         folders = sorted(runs(self.cache))
-        variables = {
-            "HOME": self.home,
-            "HOTDESK_PROJECT_CONFIG": self.file,
-            "cache": self.cache,
-        }
         port = str(self.free())
-        with Terminal("forward", port, cwd=self.main, **variables) as terminal:
+        with Terminal("forward", port, cwd=self.main, env=self.variables()) as terminal:
             terminal.expect("Which one?\n  1  main\n  2  main-2\nNumber:")
             self.end(first)
             # Another project gets the same name, and the folder of the first one.

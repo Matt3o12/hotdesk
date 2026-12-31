@@ -190,15 +190,9 @@ class Log(SessionTest):
         self.assertIn(self.HANGS, errors)
         self.assertIn(self.HANGS, self.refused("--journal"))
         # Whoever quits the pager does not wait for the VM either.
-        variables = {
-            "HOTDESK_STATE_DIR": self.state,
-            "HOTDESK_CACHE_DIR": self.cache,
-            "HOTDESK_PROJECT_CONFIG": self.file,
-            "HOME": self.home,
-            "PAGER": "true",
-        }
+        env = self.variables() | {"PAGER": "true"}
         begin = time.monotonic()
-        with Terminal("log", cwd=self.main, columns=200, **variables) as terminal:
+        with Terminal("log", cwd=self.main, columns=200, env=env) as terminal:
             terminal.expect_end(0)
         self.assertLess(time.monotonic() - begin, 10)
         self.end(session)
@@ -315,14 +309,10 @@ class Log(SessionTest):
             ("true", "[exit 0", 0),
         ):
             with self.subTest(pager):
-                variables = {
-                    "HOTDESK_STATE_DIR": self.state,
-                    "HOME": self.home,
-                    "PAGER": pager,
-                }
+                env = self.variables() | {"PAGER": pager}
                 command = ("log", "--background")
                 with Terminal(
-                    *command, cwd=self.main, columns=200, **variables
+                    *command, cwd=self.main, columns=200, env=env
                 ) as terminal:
                     terminal.expect(expected)
                     terminal.expect_end(status)

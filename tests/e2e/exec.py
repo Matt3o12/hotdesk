@@ -19,7 +19,6 @@ from harness.hotdesk import (
     HOTDESK,
     SAVING,
     TIMEOUT,
-    environment,
     run,
     runs,
     start,
@@ -62,13 +61,8 @@ class Exec(SessionTest):
         return process
 
     def terminal(self, *arguments, **options):
-        variables = {
-            "HOME": self.home,
-            "HOTDESK_PROJECT_CONFIG": self.file,
-            "HOTDESK_CACHE_DIR": self.cache,
-        }
-        terminal = Terminal("exec", *arguments, cwd=self.main, **variables, **options)
-        return self.enterContext(terminal)
+        options = {"cwd": self.main, "env": self.variables()} | options
+        return self.enterContext(Terminal("exec", *arguments, **options))
 
     def test_it_is_the_same_vm(self):
         process = self.begin(script="echo ready; read -r _; cat /tmp/trace")
@@ -150,33 +144,20 @@ class Exec(SessionTest):
             '#!/bin/sh\nprintf "%s\\n" "$@" > "$0.seen"; printf new > "$1"\n'
         )
         editor.chmod(0o755)
-        variables = self.variables() | {
+        env = self.variables() | {
             "HOTDESK_STATE_DIR": str(self.folder("state")),
             "VISUAL": shlex.quote(str(editor)),
         }
-        options = {
-            name: value
-            for name, value in variables.items()
-            if name.startswith("HOTDESK_") or name in ("HOME", "VISUAL")
-        }
         script = "echo ready; while read -r line; do echo got $line; done"
         main = self.enterContext(
-            Terminal("shell", "-c", script, cwd=self.main, answers=True, **options)
+            Terminal("shell", "-c", script, cwd=self.main, answers=True, env=env)
         )
         main.expect("ready")
         # Only the editor of the session matters, and not where the command runs.
-        options["VISUAL"] = "false"
+        options = {"answers": True, "columns": 200, "env": env | {"VISUAL": "false"}}
         # Ctrl+G is a key like any other.
         script = "stty raw -echo; echo READY; head -c 1 > /dev/null; stty sane; $EDITOR a.md; cat a.md; echo; exit 7"
-        terminal = self.enterContext(
-            Terminal(
-                *("exec", "bash", "-c", script),
-                cwd=self.main,
-                answers=True,
-                columns=200,
-                **options,
-            )
-        )
+        terminal = self.terminal("bash", "-c", script, **options)
         terminal.expect("READY")
         terminal.send("\x07")
         terminal.expect("y  open")
@@ -195,15 +176,7 @@ class Exec(SessionTest):
             ("c.md", ("vim", "c.md"), ""),
             ("d.md", (), "vim d.md\r"),
         ):
-            terminal = self.enterContext(
-                Terminal(
-                    *("exec", *command),
-                    cwd=self.main,
-                    answers=True,
-                    columns=200,
-                    **options,
-                )
-            )
+            terminal = self.terminal(*command, **options)
             if before:
                 terminal.expect("$")
                 terminal.send(before)
@@ -220,15 +193,7 @@ class Exec(SessionTest):
         sockets = {path.name for path in folder.iterdir() if path.name[0] == "e"}
         self.assertLessEqual(sockets, {"ed.sock"})
         # The session ends while a dialog is open.
-        terminal = self.enterContext(
-            Terminal(
-                *("exec", "sh", "-c", "$EDITOR b"),
-                cwd=self.main,
-                answers=True,
-                columns=200,
-                **options,
-            )
-        )
+        terminal = self.terminal("sh", "-c", "$EDITOR b", **options)
         terminal.expect("y  open")
         main.send("\x04")
         main.expect_end(0)
@@ -382,16 +347,11 @@ class Exec(SessionTest):
 
     def users_shell(self):
         """An interactive shell of the user, where Ctrl-Z works."""
-        variables = {
-            "HOME": self.home,
-            "HOTDESK_PROJECT_CONFIG": self.file,
-            "HOTDESK_CACHE_DIR": self.cache,
-        }
         process, terminal = pty.fork()
         if process == 0:
             os.chdir(self.main)
             command = ["bash", "--norc", "--noprofile", "-i"]
-            os.execve(shutil.which("bash"), command, environment(PS1="$ ", **variables))
+            os.execve(shutil.which("bash"), command, self.variables() | {"PS1": "$ "})
 
         def end():
             os.close(terminal)

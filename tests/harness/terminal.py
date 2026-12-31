@@ -131,16 +131,19 @@ class Terminal:
         cache=CACHE,
         cwd=PROJECT,
         answers=False,
+        env=None,
         **variables,
     ):
-        """Only with `answers` is it like a real terminal, which programs can ask something. See also `Answers`."""
+        """Takes an environment like `start`, or variables for the usual one.
+
+        Only with `answers` is it like a real terminal, which programs can ask something. See also `Answers`."""
         self.raw = b""
         self.status = None
         self.screen = Screen(columns, rows)
         self.stream = pyte.ByteStream(self.screen)
         is_behind = answers == "behind"
         self.answers = Answers(self.screen, self.stream, is_behind) if answers else None
-        env = environment(cache, **variables)
+        env = env or environment(cache, **variables)
         share_agents(arguments, env)
         self.pid, self.fd = pty.fork()
         if self.pid == 0:

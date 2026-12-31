@@ -73,15 +73,9 @@ class Editing(ConfigurationTest):
         return self.variables(**variables)
 
     def terminal(self, *arguments, **variables):
-        options = {"rows": 40, "columns": 200, "cwd": self.main, "answers": True}
         env = self.host(LANG="en_GB.UTF-8", **variables)
-        env = {
-            name: value
-            for name, value in env.items()
-            if name.startswith("HOTDESK")
-            or name in ("HOME", "VISUAL", "EDITOR", "LANG")
-        }
-        return self.enterContext(Terminal(*arguments, **options, **env))
+        options = {"rows": 40, "columns": 200, "cwd": self.main, "answers": True}
+        return self.enterContext(Terminal(*arguments, **options, env=env))
 
     def run_script(self, script, **variables):
         """Runs a script in a VM with a terminal."""

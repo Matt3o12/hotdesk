@@ -887,7 +887,6 @@ class CacheCommand(CacheTest):
             *("storage", "cleanup"),
             columns=250,
             cwd=self.main,
-            **environment(),
         ) as terminal:
             terminal.expect("[y/N]")
             terminal.send("\r")
