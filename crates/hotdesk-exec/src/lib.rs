@@ -59,7 +59,7 @@ pub fn run(
         // Not longer than the names of the session's own sockets
         editing.listen(&entrance.folder, id.chars().take(7).collect())
     });
-    let (desk, requests) = editor.unzip();
+    let (mut desk, requests) = editor.unzip();
     let mut program = Program {
         id,
         command,
@@ -72,14 +72,15 @@ pub fn run(
         .extend(desk.as_ref().map(Desk::variable));
     let connection = entrance.connection;
     info!("running another program in the session");
-    let (end, lost) = connect(
+    let end = connect(
         &connection,
         &program,
         &entrance.end,
         &signals,
-        desk,
+        desk.as_mut(),
         requests,
     );
+    let lost = desk.map(Desk::finish);
     match &end {
         Ok(End::Exited(status)) => info!("the other program has ended with status {status}"),
         Ok(End::Stopped(signal)) => info!("the other program is given up after signal {signal}"),
@@ -87,14 +88,12 @@ pub fn run(
         Ok(End::Lost) => warn!("the connection to the other program was lost"),
         Err(error) => warn!("the other program is given up: {error:#}"),
     }
-    let tell = || lost.iter().for_each(Lost::tell);
-    if let Ok(End::Exited(status)) = end {
+    if matches!(end, Ok(End::Exited(_))) {
         terminal.restore();
-        tell();
-        return Ok(Outcome::Exited(status));
+    } else {
+        terminal.reset();
     }
-    terminal.reset();
-    tell();
+    lost.iter().for_each(Lost::tell);
     match end? {
         End::Exited(status) => Ok(Outcome::Exited(status)),
         End::Stopped(signal) => {
@@ -109,20 +108,8 @@ pub fn run(
     }
 }
 
-/// `over` can be read once the session ends. The second part of the result is what the editor could not send back.
+/// Runs the program until it ends. `over` can be read once the session ends.
 fn connect(
-    connection: &Connection,
-    program: &Program,
-    over: &OwnedFd,
-    signals: &Signals,
-    mut desk: Option<Desk>,
-    requests: Option<Requests>,
-) -> (Result<End>, Option<Lost>) {
-    let end = run_client(connection, program, over, signals, desk.as_mut(), requests);
-    (end, desk.map(Desk::finish))
-}
-
-fn run_client(
     connection: &Connection,
     program: &Program,
     over: &OwnedFd,
