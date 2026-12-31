@@ -5,7 +5,10 @@ use std::path::Path;
 use hotdesk_state_files::{Copies, Programs, preferences, read_plain};
 use serde_json::{Map, Value};
 
-use crate::{CLI, MAX_SETTINGS, SETTINGS};
+use crate::{
+    CLI, SETTINGS,
+    settings::{MAX_SETTINGS, PROVIDER, parsed},
+};
 
 /// Everything else stays on the host: which folders are trusted, the project of a login, and the password of a proxy.
 /// Commands for the status line may not exist in the VM.
@@ -42,9 +45,6 @@ pub const MODE: &str = "agentMode";
 /// Whether commands run in Antigravity's own sandbox in every mode
 pub const SANDBOX: &str = "enableTerminalSandbox";
 
-/// Decides which login Antigravity needs.
-pub const PROVIDER: &str = "modelProvider";
-
 /// Limits for tools are lists of rules.
 pub const PERMISSIONS: &str = "permissions";
 pub const ALLOW: &str = "allow";
@@ -57,9 +57,7 @@ pub fn first(host: &Path, has_key: bool) -> Vec<u8> {
     let name = Path::new(CLI).join(SETTINGS);
     let content = read_plain(host, &name, MAX_SETTINGS, &Copies::new(&programs));
     let content = content.unwrap_or_default();
-    let Ok(Value::Object(all)) = serde_json::from_slice(super::without_mark(&content)) else {
-        return b"{}".into();
-    };
+    let all = parsed(&content);
     let mut kept = preferences(&all, PREFERENCES);
     if has_key {
         kept.extend(preferences(&all, &[PROVIDER]));

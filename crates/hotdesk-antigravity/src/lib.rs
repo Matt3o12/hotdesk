@@ -9,14 +9,14 @@
 //! is the Nix store, see [`Copies`]. Nothing that the settings name is run on the host.
 
 mod account;
+mod folder;
 mod preferences;
 mod sandbox;
+mod settings;
 mod variables;
 
 use std::{
-    collections::BTreeSet,
-    ffi::{OsStr, OsString},
-    fmt::Write,
+    ffi::OsString,
     fs::{self, DirBuilder},
     io::ErrorKind,
     os::unix::fs::DirBuilderExt,
@@ -25,13 +25,11 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use hotdesk_agent_account::{is_local, warn_about_local};
-use hotdesk_rules::{Access, File, HOME, Link, Mount, Rule};
-use hotdesk_state_files::{
-    Content, Copies, FromHost, Kept, Places, copy_links, hide, read, read_managed, read_plain,
-    warn_about_links,
-};
+use hotdesk_rules::{File, HOME, Link, Rule};
+use hotdesk_state_files::{Copies, Kept};
 use serde_json::{Map, Value};
 
+use crate::settings::Provider;
 pub use crate::{
     account::usual_address,
     sandbox::Shown,
@@ -40,7 +38,6 @@ pub use crate::{
 pub use hotdesk_agent_account::{Account, Address, Api, Influence};
 pub use hotdesk_state_files::Programs;
 pub use hotdesk_surroundings::Cache;
-use hotdesk_surroundings::OwnFiles;
 
 /// For messages
 const NAME: &str = "Antigravity";
@@ -72,60 +69,6 @@ const FOLDERS: [&str; 3] = [CLI, "config", "antigravity"];
 const CLI: &str = "antigravity-cli";
 
 const SETTINGS: &str = "settings.json";
-/// A login that Antigravity has stored without a keyring, as it does in a VM
-const TOKEN: &str = "antigravity-oauth-token";
-
-/// Antigravity reads both from its state, as rules that always apply.
-const RULES: [&str; 2] = ["AGENTS.md", "GEMINI.md"];
-
-/// What is only true for Antigravity, as a part of what it should know about the VM
-const OWN_FILES: OwnFiles = OwnFiles {
-    with_user: include_str!("own-files.md"),
-    for_vms: include_str!("own-files-of-vms.md"),
-};
-
-/// Where links are in the state. Everything else can be huge, and Antigravity itself fills it.
-const LINKS: Places = Places {
-    folders: &["", CLI, "config"],
-    trees: &[
-        "antigravity-cli/agents",
-        "antigravity-cli/plugins",
-        "antigravity-cli/rules",
-        "antigravity-cli/skills",
-        "antigravity-cli/themes",
-        "antigravity-cli/workflows",
-        "config/agents",
-        "config/global_workflows",
-        "config/plugins",
-        "config/rules",
-        "config/skills",
-        "config/workflows",
-        "plugins",
-        "skills",
-    ],
-    skipped: &[],
-};
-
-/// Folders with what the user has written, for a VM with another state. Plugins belong to the state.
-const TREES: &[&str] = &[
-    "antigravity-cli/agents",
-    "antigravity-cli/rules",
-    "antigravity-cli/skills",
-    "antigravity-cli/themes",
-    "antigravity-cli/workflows",
-    "config/agents",
-    "config/global_workflows",
-    "config/rules",
-    "config/skills",
-    "config/workflows",
-    "skills",
-];
-
-/// The same for files, and what stands for none
-const FILES: [(&str, &str); 2] = [
-    ("antigravity-cli/keybindings.json", "[]"),
-    ("config/hooks.json", "{}"),
-];
 
 /// The user's instructions for all projects, relative to the state
 pub const INSTRUCTIONS: &[&str] = &[
@@ -134,19 +77,6 @@ pub const INSTRUCTIONS: &[&str] = &[
     "config/AGENTS.md",
     "config/GEMINI.md",
 ];
-
-/// What else Antigravity reads directly in its state
-const READ: [&str; 4] = ["AGENTS.md", "GEMINI.md", "plugins", "skills"];
-
-/// More than anybody writes by hand.
-const MAX_SETTINGS: u64 = 2 << 20;
-const MAX_TOKEN: u64 = 1 << 20;
-
-/// Antigravity ignores the rest of a longer file with rules.
-const MAX_RULE: usize = 12_000;
-
-/// An agent could create any number of files, and there is a link for each.
-const MAX_ENTRIES: usize = 200;
 
 /// Where Antigravity keeps its state on the host.
 #[derive(Debug)]
@@ -181,18 +111,6 @@ pub struct Host<'a> {
     pub visible: &'a [PathBuf],
     pub caches: &'a [Cache],
     pub programs: &'a Programs,
-}
-
-/// Which login the settings ask for
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-enum Provider {
-    /// That of a Google account, or of an organization
-    #[default]
-    Usual,
-    /// A key for the Gemini API
-    Key,
-    /// hotdesk has not read the settings.
-    Unknown,
 }
 
 #[derive(Debug, Default)]
@@ -264,34 +182,41 @@ pub fn rules(
     hotdesk_state_files::check(host.state, NAME)?;
     let mut copies = Copies::new(host.programs);
     let environment: Vec<_> = environment.collect();
-    let first = || {
-        let mut environment = environment.iter();
-        let has_key = environment.any(|(name, value)| name == KEY && !value.is_empty());
-        preferences::first(host.state, has_key)
-    };
     // Where Antigravity finds its settings and its login. The other state may not exist yet.
     let state = match host.kept {
         Kept::ForVms(folder) => folder,
         Kept::WithUser | Kept::Lost => host.state,
     };
-    let settings = match host.kept {
-        Kept::ForVms(folder) if !folder.exists() => Some(parsed(&first())),
-        Kept::Lost => Some(parsed(&first())),
-        Kept::ForVms(_) | Kept::WithUser => settings(state, &copies)?,
+    let is_new = match host.kept {
+        Kept::WithUser => false,
+        Kept::ForVms(folder) => !folder.exists(),
+        Kept::Lost => true,
+    };
+    // The settings that a new state starts with
+    let first = is_new.then(|| {
+        let mut environment = environment.iter();
+        let has_key = environment.any(|(name, value)| name == KEY && !value.is_empty());
+        preferences::first(host.state, has_key)
+    });
+    let settings = match &first {
+        Some(first) => Some(settings::parsed(first)),
+        None => settings::read(state, &copies)?,
     };
     let mut section = Section {
-        provider: settings.as_ref().map_or(Provider::Unknown, provider_in),
+        provider: settings
+            .as_ref()
+            .map_or(Provider::Unknown, settings::provider_in),
         settings,
-        has_token: host.kept != Kept::Lost && has_token(state),
+        has_token: host.kept != Kept::Lost && settings::has_token(state),
         ..Section::default()
     };
     section.add_state(host, state)?;
     if host.kept != Kept::WithUser {
         section.add_copies(host, &mut copies);
     }
-    if host.kept == Kept::Lost {
+    if let (Kept::Lost, Some(first)) = (host.kept, first) {
         let settings = Path::new(HOME).join(FOLDER).join(CLI).join(SETTINGS);
-        section.rules.push(Rule::File(File::new(settings, first())));
+        section.rules.push(Rule::File(File::new(settings, first)));
     }
 
     section.check_variables(&environment, named, state);
@@ -308,12 +233,7 @@ pub fn rules(
     section.rules.extend(own);
 
     if host.kept == Kept::WithUser {
-        let mounted = Path::new(HOME).join(MOUNTED);
-        let mut broken = copy_links(host.state, &mounted, host.visible, &LINKS, &mut copies);
-        if host.instructions.is_some() {
-            broken.retain(|link| !INSTRUCTIONS.iter().any(|name| link == Path::new(name)));
-        }
-        section.warnings.extend(warn_about_links(NAME, &broken));
+        section.copy_links(host, &mut copies);
     }
     section.rules.extend(copies.into_files().map(Rule::File));
     Ok(section)
@@ -332,140 +252,6 @@ impl Section {
             );
         }
         Ok(())
-    }
-
-    /// Has a file of its own, because Antigravity limits the length of each.
-    fn add_instructions(&mut self, host: &Host, target: PathBuf) {
-        let instructions = host.instructions.unwrap_or_default();
-        if instructions.trim().is_empty() {
-            return;
-        }
-        if instructions.chars().count() > MAX_RULE {
-            self.warnings.push(format!(
-                "Antigravity cuts off your global instructions, because they have more than {MAX_RULE} characters in \
-                 total"
-            ));
-        }
-        self.rules.push(Rule::File(File::new(target, instructions)));
-    }
-
-    /// For a VM with another state than Antigravity on the host. The user's files are copied over it.
-    fn add_copies(&mut self, host: &Host, copies: &mut Copies) {
-        let place = Path::new(HOME).join(if host.kept == Kept::Lost {
-            FOLDER
-        } else {
-            MOUNTED
-        });
-        let mut from_host = FromHost::new(host.state, &place, host.kept, host.visible);
-        // An agent can have deleted them, and Antigravity cannot create them again.
-        for name in FOLDERS {
-            from_host.need_folder(name);
-        }
-        for tree in TREES {
-            from_host.add_tree(tree, copies);
-        }
-        for (name, nothing) in FILES {
-            let content = read_plain(host.state, Path::new(name), MAX_SETTINGS, copies);
-            from_host.add_file(name, content.unwrap_or_else(|| nothing.into()));
-        }
-        self.warnings.extend(from_host.warnings(NAME));
-        self.rules.extend(from_host.into_rules());
-    }
-
-    /// Mounts the state, and puts the folder together in which Antigravity finds it.
-    fn add_state(&mut self, host: &Host, state: &Path) -> Result<()> {
-        let home = Path::new(HOME);
-        let (folder, mounted) = (home.join(FOLDER), home.join(MOUNTED));
-        let has_others = host.instructions.is_some();
-        let mut text = hotdesk_surroundings::text(&OWN_FILES, host.kept, has_others, host.caches);
-        // Antigravity and the settings of the user can name files by their path on the host.
-        let in_home = host.state.strip_prefix(host.home);
-        let in_home = in_home.ok().map(|path| home.join(path));
-        let paths = [Some(host.state.to_owned()), in_home];
-        let paths = paths.into_iter().flatten().filter(|path| *path != folder);
-        if host.kept == Kept::Lost {
-            let [own, users] = RULES;
-            self.rules
-                .push(Rule::File(File::new(folder.join(own), text)));
-            self.add_instructions(host, folder.join(users));
-            paths.for_each(|path| self.link(path, folder.clone()));
-            return Ok(());
-        }
-        paths.for_each(|path| self.link(path, mounted.clone()));
-        self.rules.push(Rule::Mount(Mount {
-            source: state.to_owned(),
-            target: mounted.clone(),
-            access: Access::Writable,
-        }));
-
-        let is_replaced = host.kept != Kept::WithUser || host.instructions.is_some();
-        let is_there = |name: &str| state.join(name).symlink_metadata().is_ok();
-        let own = if is_replaced {
-            let [own, users] = RULES;
-            self.add_instructions(host, folder.join(users));
-            own
-        } else if let Some(free) = RULES.into_iter().find(|name| !is_there(name)) {
-            free
-        } else {
-            // Antigravity puts the other file here.
-            let [name, _] = RULES;
-            let _ = writeln!(text, "\n@[{name}]({})", mounted.join(name).display());
-            name
-        };
-        self.rules
-            .push(Rule::File(File::new(folder.join(own), text)));
-
-        let mut names = BTreeSet::new();
-        let mut is_complete = true;
-        for entry in fs::read_dir(state).into_iter().flatten().flatten() {
-            names.insert(entry.file_name());
-            if names.len() > MAX_ENTRIES {
-                names.pop_last();
-                is_complete = false;
-            }
-        }
-        if !is_complete {
-            self.warnings.push(format!(
-                "Antigravity does not see everything in {}, because there are more than {MAX_ENTRIES} files and \
-                 folders. The VM only gets the first {MAX_ENTRIES} in alphabetical order, and what Antigravity itself \
-                 reads",
-                state.display()
-            ));
-        }
-        names.extend(
-            READ.into_iter()
-                .filter(|name| is_there(name))
-                .map(OsString::from),
-        );
-        // It cannot work without these.
-        names.extend(FOLDERS.map(OsString::from));
-        if host.kept != Kept::WithUser {
-            names.extend(
-                TREES
-                    .iter()
-                    .filter_map(|tree| Path::new(tree).iter().next())
-                    .map(OsString::from),
-            );
-        }
-        names.retain(|name| {
-            name != OsStr::new(own)
-                && !(is_replaced && RULES.iter().any(|rule| name == OsStr::new(rule)))
-        });
-        for name in names {
-            self.link(folder.join(&name), mounted.join(&name));
-        }
-
-        if host.kept == Kept::WithUser && host.instructions.is_some() {
-            let names = INSTRUCTIONS.iter().copied();
-            let names: Vec<_> = names.filter(|name| name.contains('/')).collect();
-            let rules = hide(host.state, &mounted, false, &names, host.visible)?;
-            self.rules.extend(rules);
-        }
-        Ok(())
-    }
-
-    fn link(&mut self, path: PathBuf, destination: PathBuf) {
-        self.rules.push(Rule::Link(Link { path, destination }));
     }
 
     fn check_variables(
@@ -514,44 +300,6 @@ impl Section {
             }
         }
     }
-}
-
-/// Reads the settings. Nothing if hotdesk must not do that. Never fails because of what an agent has written there.
-fn settings(state: &Path, copies: &Copies) -> Result<Option<Map<String, Value>>> {
-    let folder = state.join(CLI);
-    if folder.is_symlink() {
-        return Ok(None);
-    }
-    let (content, _) = read_managed(&folder.join(SETTINGS), MAX_SETTINGS, copies)?;
-    Ok(match content {
-        Content::File(content) => Some(parsed(&content)),
-        Content::Missing => Some(Map::new()),
-        Content::TooLarge | Content::Link => None,
-    })
-}
-
-/// Antigravity ignores settings that are no JSON.
-fn parsed(content: &[u8]) -> Map<String, Value> {
-    serde_json::from_slice(without_mark(content)).unwrap_or_default()
-}
-
-/// Which login the settings ask for
-fn provider_in(settings: &Map<String, Value>) -> Provider {
-    match settings.get(preferences::PROVIDER) {
-        Some(Value::String(name)) if name == "gemini" => Provider::Key,
-        _ => Provider::Usual,
-    }
-}
-
-/// Antigravity accepts a mark at the start that some editors write.
-fn without_mark(content: &[u8]) -> &[u8] {
-    content.strip_prefix(b"\xef\xbb\xbf").unwrap_or(content)
-}
-
-fn has_token(state: &Path) -> bool {
-    let folder = state.join(CLI);
-    let content = read(&folder.join(TOKEN), MAX_TOKEN);
-    !folder.is_symlink() && matches!(content, Ok(Content::File(content)) if !content.is_empty())
 }
 
 #[cfg(test)]

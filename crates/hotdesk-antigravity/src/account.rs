@@ -4,7 +4,7 @@ use std::ffi::OsString;
 
 use hotdesk_agent_account::{Account, Address, Api};
 
-use crate::{Provider, Section, variables};
+use crate::{Section, settings::Provider, variables};
 
 /// The server of the Gemini API, which Antigravity uses with a key
 const KEY_SERVER: &str = "generativelanguage.googleapis.com";

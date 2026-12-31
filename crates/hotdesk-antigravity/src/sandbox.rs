@@ -15,9 +15,9 @@ use hotdesk_rules::{Access, Plan};
 use serde_json::{Map, Value};
 
 use crate::{
-    Provider, Section,
+    Section,
     preferences::{ALLOW, MODE, PERMISSIONS, SANDBOX},
-    provider_in,
+    settings::{Provider, provider_in},
 };
 
 /// The mode of Antigravity that always uses the sandbox. It is also the usual one with a Google account.

@@ -1,6 +1,7 @@
 use super::*;
+use crate::folder::{MAX_ENTRIES, MAX_RULE, OWN_FILES, READ, RULES};
 use hotdesk_rules::Plan;
-use std::os::unix::fs::symlink;
+use std::{ffi::OsStr, os::unix::fs::symlink};
 use tempfile::TempDir;
 
 /// A home folder with a secret, and a state folder that Antigravity has used.
