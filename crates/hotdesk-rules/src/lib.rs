@@ -286,10 +286,16 @@ impl Plan {
         caches.chain(data).collect()
     }
 
-    /// Of several files or variables with the same name, the last one counts.
+    /// Combines rules, whatever their order is. It only decides in which order scripts run, which of several files or
+    /// variables with the same name counts (the last one), and which optional folders are left out if there are too many
+    /// (the last ones).
     ///
-    /// Fails if a folder should be read-only, but another rule makes it writable. The order of the
-    /// rules does not matter.
+    /// Folders come first here, because they decide where files can be, and caches last, because they must not hide
+    /// anything. Rules that contradict each other are an error. Only optional folders, placeholders and links give way,
+    /// because nobody has asked for them.
+    ///
+    /// Whether a folder can be read-only depends on where it is on the host. Root in the VM could change it through a
+    /// writable folder around it, wherever both are in the VM.
     pub fn new(rules: Vec<Rule>) -> Result<Self> {
         let mut plan = Self::default();
         let mut mounts = Vec::new();
@@ -501,11 +507,14 @@ impl Plan {
     }
 
     /// The innermost mounted folder that contains this path in the VM.
-    pub fn enclosing(&self, target: &Path) -> Option<&Mount> {
-        self.mounts
-            .iter()
-            .filter(|mount| target.starts_with(&mount.target))
-            .max_by_key(|mount| mount.target.components().count())
+    fn enclosing(&self, target: &Path) -> Option<&Mount> {
+        self.innermost(|folder| target.starts_with(folder))
+    }
+
+    /// The one with the longest target of those for which `contains` is true.
+    fn innermost(&self, contains: impl Fn(&Path) -> bool) -> Option<&Mount> {
+        let around = self.mounts.iter().filter(|mount| contains(&mount.target));
+        around.max_by_key(|mount| mount.target.components().count())
     }
 
     /// Whether programs in the VM can read this file of the host anyway. The path must not contain links. One with `..`
@@ -525,11 +534,7 @@ impl Plan {
                 return false;
             };
             let place = comparable(&mount.target).join(rest);
-            let enclosing = self
-                .mounts
-                .iter()
-                .filter(|mount| place.starts_with(comparable(&mount.target)))
-                .max_by_key(|mount| mount.target.components().count());
+            let enclosing = self.innermost(|folder| place.starts_with(comparable(folder)));
             // Something else can be there instead.
             enclosing == Some(mount) && !hidden.iter().any(|hidden| place.starts_with(hidden))
         })
