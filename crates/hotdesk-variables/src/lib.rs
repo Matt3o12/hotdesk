@@ -282,12 +282,22 @@ fn is_possible(value: &OsStr) -> bool {
     !value.as_bytes().contains(&0)
 }
 
-fn matches_any(patterns: &[&[&str]], name: &str) -> bool {
+/// Whether one of these names and patterns stands for the variable.
+pub fn matches_any(patterns: &[&[&str]], name: &str) -> bool {
     patterns
         .iter()
         .copied()
         .flatten()
         .any(|pattern| matches(pattern, name))
+}
+
+/// Whether there can be a variable that one of these patterns and the other one stand for.
+pub fn overlaps_any(patterns: &[&str], other: &str) -> bool {
+    let start = other.trim_end_matches('*');
+    // One of them is at least as general as the other.
+    patterns
+        .iter()
+        .any(|pattern| matches(pattern, start) || matches(other, pattern.trim_end_matches('*')))
 }
 
 /// A `*` at the end stands for any number of characters.
@@ -397,6 +407,17 @@ mod tests {
             ),
             ["AWS_KEY=1", "AWS_REGION=2", "OTHER=own"]
         );
+    }
+
+    #[test]
+    fn patterns_can_be_about_the_same_variables() {
+        let patterns = &["AGENT_*", "ONE"];
+        for other in ["AGENT_*", "AGENT_A*", "AGENT_A", "A*", "*", "O*", "ONE"] {
+            assert!(overlaps_any(patterns, other), "{other}");
+        }
+        for other in ["AGENT", "B*", "ONE_*", "ON"] {
+            assert!(!overlaps_any(patterns, other), "{other}");
+        }
     }
 
     #[test]

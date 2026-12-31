@@ -361,23 +361,6 @@ fn a_login_is_found_in_the_state() {
 }
 
 #[test]
-fn it_is_known_which_variables_belong_to_antigravity() {
-    for name in [
-        "AGY_CLI_X",
-        "ANTIGRAVITY_X",
-        "GEMINI_API_KEY",
-        "GOOGLE_GEMINI_BASE_URL",
-    ] {
-        assert!(decides(name), "{name}");
-    }
-    assert!(!decides("GOOGLE_CLOUD_PROJECT") && !decides("ANTHROPIC_API_KEY"));
-    for pattern in ["GEMINI_API_*", "GOOGLE_*", "A*"] {
-        assert!(overlaps(pattern), "{pattern}");
-    }
-    assert!(!overlaps("RUST_*") && !overlaps("CLAUDE*"));
-}
-
-#[test]
 fn too_many_entries_are_a_warning() {
     let fixture = Fixture::new();
     let count = fs::read_dir(&fixture.state).unwrap().count();

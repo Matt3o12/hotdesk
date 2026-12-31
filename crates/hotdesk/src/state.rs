@@ -17,7 +17,7 @@ use hotdesk_rules::Rule;
 use hotdesk_state_files::Kept;
 use hotdesk_states::{Place, States};
 use hotdesk_stored::InUse;
-use hotdesk_variables::Claims;
+use hotdesk_variables::{Claims, matches_any, overlaps_any};
 
 use crate::{configuration::Configuration, owners::sharing, settings::Settings};
 
@@ -31,21 +31,23 @@ pub const CLAIMS: Claims = Claims {
     decided: &[hotdesk_claude::DECIDED, hotdesk_antigravity::DECIDED],
 };
 
+/// The variables that only mean something to this agent, and may contain a login
+fn decided(agent: BuiltIn) -> &'static [&'static str] {
+    match agent {
+        BuiltIn::Claude => hotdesk_claude::DECIDED,
+        BuiltIn::Antigravity => hotdesk_antigravity::DECIDED,
+    }
+}
+
 /// Whether a variable only means something to this agent, and may contain a login. Also for a pattern that only matches
 /// such variables
 pub fn decides(agent: BuiltIn, name: &str) -> bool {
-    match agent {
-        BuiltIn::Claude => hotdesk_claude::decides(name),
-        BuiltIn::Antigravity => hotdesk_antigravity::decides(name),
-    }
+    matches_any(&[decided(agent)], name)
 }
 
 /// Whether a pattern with a `*` at the end matches variables that only mean something to this agent.
 pub fn overlaps(agent: BuiltIn, pattern: &str) -> bool {
-    match agent {
-        BuiltIn::Claude => hotdesk_claude::overlaps(pattern),
-        BuiltIn::Antigravity => hotdesk_antigravity::overlaps(pattern),
-    }
+    overlaps_any(decided(agent), pattern)
 }
 
 /// Those of the environment that the agent gets because it understands them
@@ -386,4 +388,37 @@ pub fn all(configuration: &Configuration, home: &Path) -> Vec<PathBuf> {
     folders.sort();
     folders.dedup();
     folders
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_variable_belongs_to_one_agent() {
+        for (agent, names) in [
+            (
+                BuiltIn::Claude,
+                "ANTHROPIC_API_KEY CLAUDECODE CLAUDE_CODE_OAUTH_TOKEN CLAUDE_*",
+            ),
+            (
+                BuiltIn::Antigravity,
+                "AGY_CLI_X ANTIGRAVITY_X GEMINI_API_KEY GOOGLE_GEMINI_BASE_URL GEMINI_API_*",
+            ),
+        ] {
+            for name in names.split(' ') {
+                for other in BuiltIn::ALL {
+                    assert_eq!(decides(other, name), other == agent, "{other} {name}");
+                }
+            }
+        }
+        for agent in BuiltIn::ALL {
+            for name in ["GOOGLE_CLOUD_PROJECT", "A*", "PATH"] {
+                assert!(!decides(agent, name), "{agent} {name}");
+            }
+            assert!(overlaps(agent, "A*") && !overlaps(agent, "RUST_*"));
+        }
+        assert!(overlaps(BuiltIn::Antigravity, "GOOGLE_*"));
+        assert!(!overlaps(BuiltIn::Claude, "GOOGLE_*"));
+    }
 }

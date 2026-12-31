@@ -96,7 +96,8 @@ const SETTINGS: &str = "settings.json";
 
 /// Variables that nobody else can set. This one decides which folder is mounted, and comes from the host.
 pub const RESERVED: &[&str] = &[VARIABLE];
-/// Variables of Claude Code. This crate knows which of them make sense in a VM.
+/// Variables that only mean something to Claude Code, and may contain a login. This crate knows which of them make sense
+/// in a VM.
 pub const DECIDED: &[&str] = &["ANTHROPIC_*", "CLAUDE*"];
 
 /// A login that Claude has stored in the state, as it does in a VM.
@@ -197,20 +198,6 @@ pub struct Section {
     settings: Option<Value>,
     /// The user has settings, but hotdesk has not read them.
     has_unknown_settings: bool,
-}
-
-/// Whether a variable only means something to Claude, and may contain a login.
-pub fn decides(name: &str) -> bool {
-    DECIDED
-        .iter()
-        .any(|pattern| name.starts_with(pattern.trim_end_matches('*')))
-}
-
-/// Whether a pattern with a `*` at the end matches variables that only mean something to Claude.
-pub fn overlaps(pattern: &str) -> bool {
-    let start = pattern.trim_end_matches('*');
-    let mut decided = DECIDED.iter().map(|pattern| pattern.trim_end_matches('*'));
-    decided.any(|other| start.starts_with(other) || other.starts_with(start))
 }
 
 /// For a VM that gets no login, no state and no variables of Claude. The user can still log in there by hand, so

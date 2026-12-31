@@ -52,7 +52,8 @@ pub const PROMPT_EXTENSION: &str = "txt";
 
 /// Variables that nobody else can set. This crate switches the updater off.
 pub const RESERVED: &[&str] = &[variables::NO_UPDATES];
-/// Variables of Antigravity. This crate knows which of them make sense in a VM.
+/// Variables that only mean something to Antigravity, and may contain a login. This crate knows which of them make sense
+/// in a VM.
 pub const DECIDED: &[&str] = &["AGY_*", "ANTIGRAVITY_*", "GEMINI_*", "GOOGLE_GEMINI_*"];
 
 /// Below the home folder, on the host and in the VM
@@ -236,21 +237,6 @@ pub const KEY: &str = variables::KEY;
 /// the same one.
 pub fn was_used(folder: &Path) -> bool {
     folder.join(CLI).exists()
-}
-
-/// Whether a variable only means something to Antigravity, and may contain a login.
-pub fn decides(name: &str) -> bool {
-    starts().any(|start| name.starts_with(start))
-}
-
-/// Whether a pattern with a `*` at the end matches variables that only mean something to Antigravity.
-pub fn overlaps(pattern: &str) -> bool {
-    let start = pattern.trim_end_matches('*');
-    starts().any(|other| start.starts_with(other) || other.starts_with(start))
-}
-
-fn starts() -> impl Iterator<Item = &'static str> {
-    DECIDED.iter().map(|pattern| pattern.trim_end_matches('*'))
 }
 
 /// The places in the VM that Antigravity always needs, wherever its state is on the host.
