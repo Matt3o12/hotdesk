@@ -4,6 +4,8 @@
 
 use std::{collections::HashMap, fmt::Write};
 
+use hotdesk_terminal::{INPUT_MODES, SIZE_REPORTS};
+
 use crate::text::{FRAME, Layout, Style};
 
 /// The three modes for the alternate screen. Some terminals know only one of them, and some do not see that another one
@@ -47,27 +49,6 @@ impl Mode {
 /// the same, but there is nothing to change.
 const WHEEL: u16 = 1007;
 
-/// What a program of the host does not expect: other sequences for the arrow keys, reports about the mouse, the focus and
-/// the colours, and [`SIZE_REPORTS`]. A program in the VM that starts an editor turns them off by itself, but another one can still use them.
-const OTHERS: [u16; 13] = [
-    1,
-    9,
-    1000,
-    1001,
-    1002,
-    1003,
-    1004,
-    1005,
-    1006,
-    1015,
-    1016,
-    2031,
-    SIZE_REPORTS,
-];
-
-/// With this mode, the terminal reports the size of the window in its input. Some programs then ignore the signal.
-const SIZE_REPORTS: u16 = 2048;
-
 /// Without a question mark
 const INSERT: u16 = 4;
 
@@ -84,7 +65,7 @@ pub fn queries() -> String {
         .into_iter()
         .chain(MODES.map(|mode| mode.number))
         .chain([WHEEL])
-        .chain(OTHERS)
+        .chain(INPUT_MODES)
     {
         let _ = write!(text, "\x1b[?{mode}$p");
     }
@@ -200,7 +181,8 @@ impl State {
         for (mode, is_set) in [(7, true), (25, true), (2004, false)] {
             set(&mut text, mode, is_set);
         }
-        self.set_others(&mut text, false);
+        // A program in the VM that starts an editor turns them off by itself, but another one can still use them.
+        self.set_input_modes(&mut text, false);
         text.push_str("\x1b>\x1b[>0u\x1b[>4m\x1b[0m\x1b[2J\x1b[H");
         text
     }
@@ -209,12 +191,12 @@ impl State {
     pub fn take_back(&self, is_same: bool) -> String {
         let mut text = if is_same { "" } else { "\x1b[?1049h" }.to_owned();
         text.push_str("\x1b[<u");
-        self.set_others(&mut text, true);
+        self.set_input_modes(&mut text, true);
         text
     }
 
-    fn set_others(&self, text: &mut String, is_set: bool) {
-        for mode in OTHERS {
+    fn set_input_modes(&self, text: &mut String, is_set: bool) {
+        for mode in INPUT_MODES {
             if self.is_set(mode) == Some(true) {
                 set(text, mode, is_set);
             }

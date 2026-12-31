@@ -12,15 +12,34 @@ use rustix::{
 const RESET: &str = concat!(
     // The program may have stopped in the middle of a title or a link. This ends it.
     "\x1b\\",
-    "\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l", // mouse
-    "\x1b[?1004l",                                  // focus events
-    "\x1b[?2004l",                                  // bracketed paste
-    "\x1b[?2026l",                                  // synchronized output
-    "\x1b[<u\x1b[>4m",                              // extended keyboard protocols
-    "\x1b[?1049l",                                  // alternate screen
-    "\x1b[?25h\x1b[0m",                             // cursor and colours
+    "\x1b[?2004l",          // bracketed paste
+    "\x1b[?2026l",          // synchronized output
+    "\x1b>\x1b[<u\x1b[>4m", // the keypad and extended keyboard protocols
+    "\x1b[?1049l",          // alternate screen
+    "\x1b[?25h\x1b[0m",     // cursor and colours
     "\r\n",
 );
+
+/// Modes in which the terminal sends what a shell or another ordinary program does not expect: other sequences for the
+/// arrow keys, and reports about the mouse, the focus, the colours and the size of the window
+pub const INPUT_MODES: [u16; 13] = [
+    1,
+    9,
+    1000,
+    1001,
+    1002,
+    1003,
+    1004,
+    1005,
+    1006,
+    1015,
+    1016,
+    2031,
+    SIZE_REPORTS,
+];
+
+/// With this mode, the terminal reports the size of the window in its input. Some programs then ignore the signal.
+pub const SIZE_REPORTS: u16 = 2048;
 
 /// The terminal's settings at the time of [`Terminal::save`].
 #[derive(Debug)]
@@ -57,8 +76,9 @@ impl Terminal {
     pub fn reset(&self) {
         self.restore();
         if self.is_interactive() {
+            let modes = INPUT_MODES.map(|mode| format!("\x1b[?{mode}l")).concat();
             let mut stdout = stdout();
-            let _ = stdout.write_all(RESET.as_bytes());
+            let _ = stdout.write_all((RESET.to_owned() + &modes).as_bytes());
             let _ = stdout.flush();
         }
     }

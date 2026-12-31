@@ -154,13 +154,19 @@ class InTerminal(Test):
             self.assertIn(copy.encode(), terminal.raw)
 
     def test_a_killed_session_leaves_a_usable_terminal(self):
-        with Terminal("shell", "-c", "vim file") as terminal:
+        # Neovim uses the last two of them.
+        modes = r"printf '\033[?1003h\033[?2031h\033[?2048h'; vim file"
+        with Terminal("shell", "-c", modes) as terminal:
             terminal.expect('"file" [New]')
             os.kill(terminal.hotdesk_pid(), signal.SIGTERM)
             terminal.expect_end(128 + signal.SIGTERM)
             for on, off in (
                 (b"\x1b[?1049h", b"\x1b[?1049l"),
                 (b"\x1b[?25l", b"\x1b[?25h"),
+                (b"\x1b[?1h", b"\x1b[?1l"),
+                (b"\x1b[?1003h", b"\x1b[?1003l"),
+                (b"\x1b[?2031h", b"\x1b[?2031l"),
+                (b"\x1b[?2048h", b"\x1b[?2048l"),
             ):
                 self.assertGreater(terminal.raw.rfind(off), terminal.raw.rfind(on))
 

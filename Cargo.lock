@@ -655,6 +655,7 @@ name = "hotdesk-dialog"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "hotdesk-terminal",
  "rustix",
  "unicode-normalization",
 ]
