@@ -18,7 +18,7 @@ use rustix::{
     io::Result,
 };
 
-use crate::{Copies, call, links, read::OPEN};
+use crate::{Copies, call, links::View, read::OPEN};
 
 /// Below the home folder in the VM. The copies wait there until the state is mounted.
 const STAGED: &str = ".hotdesk/from-host";
@@ -177,9 +177,12 @@ impl<'a> FromHost<'a> {
         };
         match FileType::from_raw_mode(metadata.st_mode) {
             FileType::Symlink => {
-                let Some(destination) =
-                    links::destination(self.folder, self.place, name, visible, copies)
-                else {
+                let view = View {
+                    state: self.folder,
+                    mounted: self.place,
+                    visible,
+                };
+                let Some(destination) = view.destination(name, copies) else {
                     self.broken.push(name.to_owned());
                     return;
                 };

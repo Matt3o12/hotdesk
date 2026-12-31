@@ -29,42 +29,15 @@ pub fn copy_links(
     places: &Places,
     copies: &mut Copies,
 ) -> Vec<PathBuf> {
-    let mut search = Search {
+    let view = View {
         state,
         mounted,
         visible,
-        places,
-        copies,
-        broken: Vec::new(),
     };
-    search.follow(Path::new(""), 0);
-    search.broken.sort();
-    search.broken
-}
-
-/// Where a link in the state leads in the VM, or nothing if it does not work there. `name` is relative to the state.
-pub(crate) fn destination(
-    state: &Path,
-    mounted: &Path,
-    name: &Path,
-    visible: &[PathBuf],
-    copies: &mut Copies,
-) -> Option<PathBuf> {
-    const NONE: &Places = &Places {
-        folders: &[],
-        trees: &[],
-        skipped: &[],
-    };
-    let mut search = Search {
-        state,
-        mounted,
-        visible,
-        places: NONE,
-        copies,
-        broken: Vec::new(),
-    };
-    let destination = fs::read_link(state.join(name)).ok()?;
-    search.works(name).then_some(destination)
+    let mut broken = Vec::new();
+    view.find_broken(Path::new(""), 0, places, copies, &mut broken);
+    broken.sort();
+    broken
 }
 
 /// For a message. There can be many.
@@ -78,18 +51,42 @@ pub fn name_links(links: &[PathBuf]) -> String {
     names.join(", ")
 }
 
-struct Search<'a, 'b> {
-    state: &'a Path,
-    mounted: &'a Path,
-    visible: &'a [PathBuf],
-    places: &'a Places<'a>,
-    copies: &'a mut Copies<'b>,
-    broken: Vec<PathBuf>,
+/// How the state of the host appears in the VM
+pub(crate) struct View<'a> {
+    /// The folder on the host
+    pub state: &'a Path,
+    /// Where it is in the VM
+    pub mounted: &'a Path,
+    /// The folders that have the same path in the VM
+    pub visible: &'a [PathBuf],
 }
 
-impl Search<'_, '_> {
-    /// `depth` is how far this is below one of the trees, or 0 outside of them.
-    fn follow(&mut self, folder: &Path, depth: usize) {
+impl View<'_> {
+    /// Where a link leads in the VM, or nothing if it does not work there. `name` is relative to the state.
+    pub fn destination(&self, name: &Path, copies: &mut Copies) -> Option<PathBuf> {
+        let destination = fs::read_link(self.state.join(name)).ok()?;
+        let works = self.works(name, &destination, copies);
+        works.then_some(destination)
+    }
+
+    fn works(&self, name: &Path, destination: &Path, copies: &mut Copies) -> bool {
+        if copies.contains(destination) {
+            return copies.add(destination);
+        }
+        let link = self.state.join(name);
+        // It may be broken on the host as well.
+        !link.exists() || visible(&link, self.visible).is_some() && self.is_in_vm(name, destination)
+    }
+
+    /// `depth` is how far the folder is below one of the trees, or 0 outside of them.
+    fn find_broken(
+        &self,
+        folder: &Path,
+        depth: usize,
+        places: &Places,
+        copies: &mut Copies,
+        broken: &mut Vec<PathBuf>,
+    ) {
         let Ok(entries) = fs::read_dir(self.state.join(folder)) else {
             return;
         };
@@ -100,31 +97,21 @@ impl Search<'_, '_> {
             };
             let is_in = |places: &[&str]| places.iter().any(|place| name == Path::new(place));
             if kind.is_symlink() {
-                if !is_in(self.places.skipped) && !self.works(&name) {
-                    self.broken.push(name);
+                // An agent can have replaced it by now. Then there is nothing to say about it.
+                if !is_in(places.skipped)
+                    && let Ok(destination) = fs::read_link(self.state.join(&name))
+                    && !self.works(&name, &destination, copies)
+                {
+                    broken.push(name);
                 }
             } else if kind.is_dir() && depth < MAX_DEPTH {
-                if depth > 0 || is_in(self.places.trees) {
-                    self.follow(&name, depth + 1);
-                } else if is_in(self.places.folders) {
-                    self.follow(&name, 0);
+                if depth > 0 || is_in(places.trees) {
+                    self.find_broken(&name, depth + 1, places, copies, broken);
+                } else if is_in(places.folders) {
+                    self.find_broken(&name, 0, places, copies, broken);
                 }
             }
         }
-    }
-
-    /// `name` is relative to the state.
-    fn works(&mut self, name: &Path) -> bool {
-        let link = self.state.join(name);
-        let Ok(destination) = fs::read_link(&link) else {
-            return true;
-        };
-        if self.copies.contains(&destination) {
-            return self.copies.add(&destination);
-        }
-        // It may be broken on the host as well.
-        !link.exists()
-            || visible(&link, self.visible).is_some() && self.is_in_vm(name, &destination)
     }
 
     /// Whether the VM has the place that a relative link means there. The state can be in another folder than on the host.
