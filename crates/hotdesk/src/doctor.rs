@@ -41,10 +41,10 @@ use crate::{
     extensions::{self, nix},
     files,
     inputs::{Inputs, Planned, git},
-    mentions,
     project_files::ProjectFiles,
     projects::{self, Preview},
     settings::{Settings, home},
+    start,
     state::{self, AgentState, CLAIMS},
     storage,
 };
@@ -215,7 +215,7 @@ pub fn everything(cli: &Cli) -> Result<bool> {
     check_editor(&configurations, &mut report);
     let mut wanted_ports = BTreeMap::new();
     for (configuration, _) in &configurations {
-        let ports = crate::ports(&configuration.config).into_iter();
+        let ports = start::ports(&configuration.config).into_iter();
         wanted_ports.extend(ports.map(|(port, name)| (port, name.to_owned())));
     }
 
@@ -570,7 +570,7 @@ impl Session<'_> {
             if profile.is_none() && session.has_project {
                 report.add(Status::Ok, "project", folders.project.display());
             }
-            report.warnings("folders", mentions(&folders));
+            report.warnings("folders", start::mentions(&folders));
             let state = profile.and_then(|_| session.state(&folders, &topic, report));
             session.check_reach(&folders, &added, state.as_ref(), report);
             let dev_shell = session.has_dev_shell(&folders, state.as_ref());
@@ -617,7 +617,7 @@ impl Session<'_> {
         if !self.has_project || self.configuration.limits.is_none() {
             return None;
         }
-        let folders = crate::folders(self.configuration, &[], true, self.settings).ok()?;
+        let folders = start::folders(self.configuration, &[], true, self.settings).ok()?;
         match projects::preview(self.configuration, self.settings, &folders) {
             Ok(Preview::Refused(reason)) => Some(reason),
             _ => None,
@@ -629,7 +629,7 @@ impl Session<'_> {
     fn folders(&self, report: &mut Report) -> Option<(Folders, Vec<Added>)> {
         let mut added = self.configuration.added.clone();
         loop {
-            let found = crate::folders(self.configuration, &added, self.has_project, self.settings);
+            let found = start::folders(self.configuration, &added, self.has_project, self.settings);
             let error = match found {
                 Ok(folders) => return Some((folders, added)),
                 Err(error) => error,
