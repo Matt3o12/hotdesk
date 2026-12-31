@@ -9,7 +9,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use hotdesk_config::Key;
-use hotdesk_folders::real;
+use hotdesk_folders::{Folders, real};
 use hotdesk_notice::printable;
 use hotdesk_repository::Repository;
 use hotdesk_stored::{Missing, Owner};
@@ -23,6 +23,22 @@ use crate::{
 /// Limits for reading which worktrees Git knows, because an agent can make this list as long as it wants.
 const READING: Duration = Duration::from_millis(250);
 const MAX_WORKTREES: usize = 1000;
+
+/// Who shares caches or a state with this key. An agent cannot make a project pass for another one.
+pub fn sharing(key: &Key, folders: &Folders, profile: &str) -> Owner {
+    let project = folders.identity().to_owned();
+    match key {
+        Key::Worktree if folders.repository().is_some() => Owner::Worktree {
+            project,
+            folder: folders.project.clone(),
+            is_copied: false,
+        },
+        // Without Git, there is only one worktree.
+        Key::Worktree | Key::Repo => Owner::Project(project),
+        Key::Profile => Owner::Profile(profile.to_owned()),
+        Key::Global | Key::Own(_) => Owner::Key(key.to_string()),
+    }
+}
 
 /// The folder that the user means, without links
 pub fn folder_or_current(folder: Option<&Path>) -> Result<PathBuf> {

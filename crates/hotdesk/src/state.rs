@@ -10,16 +10,16 @@ use std::{
 
 use anyhow::{Context, Error, Result};
 use hotdesk_agent_account::{Account, Address, Influence};
-use hotdesk_config::{BuiltIn, Instructions, Key, Profiles, State as Named, StateChoice};
+use hotdesk_config::{BuiltIn, Instructions, Profiles, State as Named, StateChoice};
 use hotdesk_folders::Folders;
 use hotdesk_notice::notice;
 use hotdesk_rules::Rule;
 use hotdesk_state_files::Kept;
 use hotdesk_states::{Place, States};
-use hotdesk_stored::{InUse, Owner};
+use hotdesk_stored::InUse;
 use hotdesk_variables::Claims;
 
-use crate::{configuration::Configuration, settings::Settings};
+use crate::{configuration::Configuration, owners::sharing, settings::Settings};
 
 /// The core does not know which variables belong to a tool.
 pub const CLAIMS: Claims = Claims {
@@ -154,22 +154,6 @@ enum Keeping {
 /// All states that only VMs use
 pub fn states(settings: &Settings) -> States {
     States::new(settings.states())
-}
-
-/// Who shares the state with this key. An agent cannot make a project pass for another one.
-fn sharing(key: &Key, folders: &Folders, profile: &str) -> Owner {
-    let project = folders.identity().to_owned();
-    match key {
-        Key::Worktree if folders.repository().is_some() => Owner::Worktree {
-            project,
-            folder: folders.project.clone(),
-            is_copied: false,
-        },
-        // Without Git, there is only one worktree.
-        Key::Worktree | Key::Repo => Owner::Project(project),
-        Key::Profile => Owner::Profile(profile.to_owned()),
-        Key::Global | Key::Own(_) => Owner::Key(key.to_string()),
-    }
 }
 
 impl AgentState {

@@ -18,7 +18,11 @@ use hotdesk_stored::{InUse, Missing};
 use hotdesk_vm::check_devices;
 use tracing::{debug, info};
 
-use crate::{cli::SHELL, owners::KnownWorktrees, settings::Settings};
+use crate::{
+    cli::SHELL,
+    owners::{KnownWorktrees, sharing},
+    settings::Settings,
+};
 
 /// Nobody should have to wait for this at the end of a session. Even a large disk takes less.
 const CLEANING: Duration = Duration::from_millis(500);
@@ -57,7 +61,7 @@ pub fn rules(config: &Config, folders: &Folders, others: &[Rule]) -> Result<Vec<
 /// Caches with the same one share a disk.
 fn key(cache: &Cache, has_worktrees: bool) -> String {
     match &cache.key {
-        // Then it is the same, and shares the disk with the others.
+        // Without Git, both mean the project, so they share a disk. `sharing` says the same for states.
         Key::Worktree if !has_worktrees => Key::Repo.to_string(),
         Key::Worktree if cache.is_copied => COPIED.to_owned(),
         key => key.to_string(),
@@ -146,28 +150,21 @@ impl<'a> Disks<'a> {
 
     /// The key of caches comes from [`rules`].
     fn owner(&self, kept: Kept) -> Result<Owner> {
-        // An agent cannot make a project pass for another one.
         let project = self.folders.identity().to_owned();
-        let key = match kept {
-            Kept::Caches(key) => key,
-            Kept::ServiceData(data) => {
-                let name = data.name.to_owned();
-                return Ok(Owner::Service { project, name });
+        Ok(match kept {
+            Kept::ServiceData(data) => Owner::Service {
+                project,
+                name: data.name.to_owned(),
+            },
+            Kept::Caches(COPIED) => Owner::Worktree {
+                project,
+                folder: self.folders.project.clone(),
+                is_copied: true,
+            },
+            Kept::Caches(key) => {
+                let key = key.parse().map_err(Error::msg)?;
+                sharing(&key, self.folders, &self.profile)
             }
-        };
-        let worktree = |is_copied| Owner::Worktree {
-            project: project.clone(),
-            folder: self.folders.project.clone(),
-            is_copied,
-        };
-        if key == COPIED {
-            return Ok(worktree(true));
-        }
-        Ok(match key.parse().map_err(Error::msg)? {
-            Key::Repo => Owner::Project(project),
-            Key::Worktree => worktree(false),
-            Key::Profile => Owner::Profile(self.profile.clone()),
-            key @ (Key::Global | Key::Own(_)) => Owner::Key(key.to_string()),
         })
     }
 
