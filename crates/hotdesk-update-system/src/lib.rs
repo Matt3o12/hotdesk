@@ -145,7 +145,7 @@ impl Updater {
             return Ok(Updated::Stopped(signal));
         }
         match &result {
-            Err(_) => {}
+            Err(error) => updating.fail(&error.to_string())?,
             Ok(Updated::Installed(names)) => {
                 info!(
                     "new sessions use an updated system. Changed: {}",
@@ -153,9 +153,6 @@ impl Updater {
                 );
             }
             Ok(updated) => info!("the system stays as it is: {updated:?}"),
-        }
-        if let Err(error) = &result {
-            updating.fail(&format!("{error:#}"))?;
         }
         result
     }
