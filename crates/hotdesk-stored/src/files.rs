@@ -52,6 +52,16 @@ pub fn write(file: &Path, content: &[u8]) -> Result<()> {
         .with_context(|| format!("cannot write to {}", folder.display()))
 }
 
+/// Deletes a file. Nothing happens if there is none.
+pub fn remove_file(file: &Path) -> Result<()> {
+    match fs::remove_file(file) {
+        Err(error) if error.kind() != ErrorKind::NotFound => {
+            Err(error).with_context(|| format!("cannot delete {}", file.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// The content of a file, or nothing if there is none. Fails for everything that [`write`] does not create, such as a link,
 /// and for more than `max` bytes.
 pub fn read(file: &Path, max: u64) -> Result<Option<Vec<u8>>> {
@@ -89,6 +99,11 @@ mod tests {
         let mode = |path: &Path| path.metadata().unwrap().permissions().mode() & 0o777;
         assert_eq!((mode(&folder), mode(&file)), (0o700, 0o600));
         assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+
+        remove_file(&file).unwrap();
+        remove_file(&file).unwrap();
+        assert_eq!(read(&file, 9).unwrap(), None);
+        assert!(remove_file(&folder).is_err());
     }
 
     #[test]

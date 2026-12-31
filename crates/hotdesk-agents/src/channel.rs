@@ -7,6 +7,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
+use hotdesk_stored::remove_file;
 
 use crate::{FORGOTTEN, UNUSED};
 
@@ -71,12 +72,7 @@ impl Channel {
 
     /// There is nothing to remember about it.
     pub fn forget(&self) -> Result<()> {
-        match fs::remove_file(&self.file) {
-            Err(error) if error.kind() != ErrorKind::NotFound => {
-                Err(error).with_context(|| format!("cannot delete {}", self.file.display()))
-            }
-            _ => Ok(()),
-        }
+        remove_file(&self.file)
     }
 
     /// The version stays the same.

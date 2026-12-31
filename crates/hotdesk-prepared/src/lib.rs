@@ -30,7 +30,7 @@ use std::{
 
 use anyhow::{Context, Result};
 use hotdesk_stored::{
-    InUse, Owner, create_folder, is_used, lock, read, try_lock, wait_for_lock, write,
+    InUse, Owner, create_folder, is_used, lock, read, remove_file, try_lock, wait_for_lock, write,
 };
 use tracing::debug;
 
@@ -452,15 +452,6 @@ fn results(project: &Path) -> Result<Vec<PathBuf>> {
         }
     }
     Ok(results)
-}
-
-fn remove_file(file: &Path) -> Result<()> {
-    match fs::remove_file(file) {
-        Err(error) if error.kind() != ErrorKind::NotFound => {
-            Err(error).with_context(|| format!("cannot delete {}", file.display()))
-        }
-        _ => Ok(()),
-    }
 }
 
 fn remove(folder: &Path) -> Result<()> {

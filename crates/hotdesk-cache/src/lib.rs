@@ -30,7 +30,7 @@ use std::{
 
 use anyhow::{Context, Result};
 use hotdesk_builds::Builds;
-use hotdesk_stored::{InUse, create_folder, is_used, lock, open_lock};
+use hotdesk_stored::{InUse, create_folder, is_used, lock, open_lock, remove_file};
 
 pub use crate::place::{Places, rule, rule_anywhere};
 pub use hotdesk_stored::Owner;
@@ -93,7 +93,7 @@ impl Caches {
             generation
         } else {
             // Left behind if deleting was interrupted
-            remove(&folder.join(DISK))?;
+            remove_file(&folder.join(DISK))?;
             let generation = random()?;
             fs::write(folder.join(GENERATION), &generation)?;
             generation
@@ -194,8 +194,8 @@ impl Caches {
             }
             let saved = saved(&folder, owner);
             // First, so that no session can bring them back, even if this is interrupted. Then what takes space.
-            remove(&folder.join(GENERATION))?;
-            remove(&folder.join(DISK))?;
+            remove_file(&folder.join(GENERATION))?;
+            remove_file(&folder.join(DISK))?;
             fs::remove_dir_all(&folder)
                 .with_context(|| format!("cannot delete {}", folder.display()))?;
             deleted.push(saved);
@@ -318,16 +318,6 @@ fn claim(folder: &Path, owner: &Owner) -> Result<()> {
     }
     create_folder(folder)?;
     owner.write(folder)
-}
-
-/// It does not have to exist.
-fn remove(file: &Path) -> Result<()> {
-    match fs::remove_file(file) {
-        Err(error) if error.kind() != ErrorKind::NotFound => {
-            Err(error).with_context(|| format!("cannot delete {}", file.display()))
-        }
-        _ => Ok(()),
-    }
 }
 
 /// Whether sessions use what is in there at the same time, instead of a copy.

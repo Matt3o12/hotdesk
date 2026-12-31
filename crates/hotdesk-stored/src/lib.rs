@@ -15,7 +15,7 @@ use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
 use sha3::{Digest, Sha3_256};
 
 pub use crate::{
-    files::{create_folder, read, write},
+    files::{create_folder, read, remove_file, write},
     in_use::{InUse, is_used},
     lock::{lock, open_lock, try_lock, wait_for_lock},
     missing::{Missing, is_gone},
