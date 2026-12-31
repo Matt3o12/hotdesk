@@ -6094,6 +6094,20 @@ END
         self.assertIn("still uses them", stderr)
         self.assertEqual(self.use("cat rust/target/file"), "old\n")
 
+    def test_a_disk_that_claims_another_format_is_not_kept(self):
+        self.use("echo old > rust/target/file")
+        # The mark of Apple's sparse images, which macOS would not show to the next VM as they are
+        process = self.start("""
+            echo new > rust/target/file
+            disk=$(findmnt -nvo SOURCE rust/target)
+            printf shdw | sudo dd of="$disk" conv=notrunc,fsync status=none
+            echo ready; read -r _
+        """)
+        stderr = self.end(process)
+        self.assertIn("the caches of this session are not saved", stderr)
+        self.assertIn("in a bad state", stderr)
+        self.assertEqual(self.use("cat rust/target/file"), "old\n")
+
 
 class NixBuilds(CacheTest):
     """What Nix builds is kept in a folder that all sessions of a repository share."""

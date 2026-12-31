@@ -14,4 +14,8 @@ support fast cloning.
 Saves are atomic: a cache is saved completely or not at all. If a session crashes, the next session resumes
 from the last completed save. If saving fails, hotdesk reports the error.
 
+A session's copy is only kept if its file system is undamaged and it is still a plain disk. A VM can write to its disk
+whatever it wants, also something that makes the disk look like another kind of disk image to the host. Such a copy is
+not saved, and the previous one stays. The same holds for prepared dev shells and system updates.
+
 The `type` setting controls this strategy. Currently, the only supported value is `copy` (the default).

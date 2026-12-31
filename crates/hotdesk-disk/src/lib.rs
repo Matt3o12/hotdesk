@@ -400,16 +400,23 @@ pub fn finish(disk: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Whether the file system on a plain image was unmounted properly and without errors. Without a journal, it
-/// could be damaged otherwise.
+/// Whether a plain image can be kept for later VMs: it still starts like a disk of hotdesk, and its file system was
+/// unmounted properly and without errors. Without a journal, it could be damaged otherwise.
+///
+/// Apple's framework cannot be told that an image is plain. It looks for the mark of another format in the first bytes,
+/// and a VM can write one there. With `shdw`, the next VM would get what the VM describes instead of the file's content,
+/// and could make the file larger than the disk. With `encrcdsa`, macOS would ask the user for a password. File systems of
+/// ext4 leave these bytes empty, so anything in them is refused, whatever it means.
 pub fn is_clean(disk: &Path) -> Result<bool> {
-    // In the superblock of ext4: a fixed number, followed by the state
-    const PLACE: u64 = 1024 + 56;
+    // The superblock comes after them.
+    const UNUSED: usize = 1024;
+    // In the superblock: a fixed number, followed by the state
+    const PLACE: usize = UNUSED + 56;
     const EXT4: [u8; 2] = [0x53, 0xef];
     const CLEAN: [u8; 2] = [1, 0];
-    let mut found = [0; 4];
-    File::open(disk)?.read_exact_at(&mut found, PLACE)?;
-    Ok(found == [EXT4, CLEAN].concat().as_slice())
+    let mut found = [0; PLACE + 4];
+    File::open(disk)?.read_exact_at(&mut found, 0)?;
+    Ok(found.starts_with(&[0; UNUSED]) && found.ends_with(&[EXT4, CLEAN].concat()))
 }
 
 #[cfg(test)]
@@ -515,6 +522,20 @@ mod tests {
         }
         fs::write(&disk, vec![0; 4096]).unwrap();
         assert!(!super::is_clean(&disk).unwrap());
+    }
+
+    #[test]
+    fn a_disk_that_claims_another_format_is_not_clean() {
+        let folder = tempfile::tempdir().unwrap();
+        let disk = folder.path().join("disk");
+        let mut content = vec![0; 4096];
+        content.splice(1080..1084, [0x53, 0xef, 1, 0]);
+        for (place, mark) in [(0, "shdw"), (0, "encrcdsa"), (1023, "x")] {
+            let mut content = content.clone();
+            content.splice(place..place + mark.len(), mark.bytes());
+            fs::write(&disk, content).unwrap();
+            assert!(!super::is_clean(&disk).unwrap(), "{mark}");
+        }
     }
 
     #[test]

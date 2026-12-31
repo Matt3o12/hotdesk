@@ -147,6 +147,9 @@ fn disk(disk: &Disk) -> Result<Retained<VZStorageDeviceConfiguration>> {
     let path = url(&disk.path, false)?;
     // SAFETY: On the queue. The setter throws if the serial number is invalid, so that is checked before.
     unsafe {
+        // The framework finds out the format of the file by itself, and nothing can forbid that. `is_clean` of
+        // `hotdesk-disk` makes sure that no disk is kept on which a VM has written the start of another format.
+        //
         // With the default, data can get lost, see https://github.com/utmapp/UTM/issues/4840.
         let image = VZDiskImageStorageDeviceAttachment::initWithURL_readOnly_cachingMode_synchronizationMode_error(
             VZDiskImageStorageDeviceAttachment::alloc(),
