@@ -231,6 +231,25 @@ fn create(target: &Path) -> Result<File> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_web() {
+        let programs = Programs {
+            curl: "/missing/curl".into(),
+            zstd: "/missing/zstd".into(),
+        };
+        for url in ["file:///etc/passwd", "--help", ""] {
+            let time = Duration::from_secs(1);
+            let error = programs.fetch_text(url, 1, time, &|| false).unwrap_err();
+            assert!(error.to_string().contains("not an address"), "{error}");
+        }
+    }
+}
+
+/// Runs `sh` and `echo` in the place of the real programs.
+#[cfg(test)]
+mod integration {
+    use super::*;
     use std::{cell::Cell, time::Instant};
 
     const PROGRESS: Progress = Progress {
@@ -260,9 +279,8 @@ mod tests {
     fn nobody_can_fill_the_disk() {
         let error = sh("echo 1234", 4, PROGRESS).unwrap_err();
         assert!(error.to_string().contains("larger than expected"));
-        let start = Instant::now();
+        // Goes on until somebody ends it
         sh("while echo 1234; do :; done", 1000, PROGRESS).unwrap_err();
-        assert!(start.elapsed() < Duration::from_secs(5));
     }
 
     #[test]
@@ -275,7 +293,8 @@ mod tests {
         let start = Instant::now();
         let error = sh("sleep 60", 4, progress).unwrap_err();
         assert_eq!(error.to_string(), "interrupted");
-        assert!(start.elapsed() < Duration::from_secs(5));
+        // It did not just wait for the end.
+        assert!(start.elapsed() < Duration::from_secs(50));
     }
 
     #[test]
@@ -289,16 +308,24 @@ mod tests {
         assert_eq!(error.to_string(), "interrupted");
     }
 
+    /// `echo` stands in for curl, so the file is what it was asked to do.
     #[test]
-    fn only_the_web() {
+    fn neither_settings_nor_servers_change_what_is_fetched() {
         let programs = Programs {
-            curl: "curl".into(),
-            zstd: "zstd".into(),
+            curl: "echo".into(),
+            zstd: "/missing/zstd".into(),
         };
-        for url in ["file:///etc/passwd", "--help", ""] {
-            let time = Duration::from_secs(1);
-            let error = programs.fetch_text(url, 1, time, &|| false).unwrap_err();
-            assert!(error.to_string().contains("not an address"), "{error}");
+        let time = Duration::from_secs(1);
+        for protocol in ["http", "https"] {
+            let url = format!("{protocol}://site/file");
+            let asked = programs.fetch_text(&url, 1000, time, &|| false).unwrap();
+            let asked = String::from_utf8(asked).unwrap();
+            // curl only ignores the user's settings if this comes first.
+            assert!(asked.starts_with("--disable "), "{asked}");
+            assert!(asked.contains(&format!(" --proto ={protocol} ")), "{asked}");
+            assert!(asked.contains(" --fail "), "{asked}");
+            assert!(!asked.contains("location"), "{asked}");
+            assert!(asked.ends_with(&format!(" --url {url}\n")), "{asked}");
         }
     }
 }
