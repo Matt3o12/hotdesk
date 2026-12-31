@@ -107,7 +107,7 @@ impl<R: Read> Journal<R> {
             format_rfc3339_millis(time),
             level(entry.priority),
             short(&source, 200),
-            short(&entry.message.map(text).unwrap_or_default(), MAX_MESSAGE)
+            short(&entry.message.map_or_default(text), MAX_MESSAGE)
         );
         Some(Line { time, text })
     }

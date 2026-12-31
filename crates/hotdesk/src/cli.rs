@@ -518,10 +518,7 @@ impl Cli {
             (Some(name), _) => Some((name.into(), false)),
             (None, Start::Name(words)) => match words.first() {
                 Some(name) if is_shell(name) => None,
-                name => Some((
-                    name.map(|name| name.to_string_lossy()).unwrap_or_default(),
-                    true,
-                )),
+                name => Some((name.map_or_default(|name| name.to_string_lossy()), true)),
             },
             (None, _) => None,
         }

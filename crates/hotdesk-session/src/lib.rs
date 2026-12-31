@@ -535,7 +535,7 @@ impl Prestart {
         let describe = |others: &[Vec<u8>]| {
             let description = describe(others)?;
             let session = Session::read(&description);
-            name.replace(session.map(|session| session.name).unwrap_or_default());
+            name.replace(session.map_or_default(|session| session.name));
             Ok(description)
         };
         let run = Run::create(&runs, &stopped, &describe)?;

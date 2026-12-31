@@ -260,7 +260,7 @@ fn still_in_use(reason: Option<io::Error>) -> Error {
 }
 
 fn cannot_end(pid: Option<u32>) -> Error {
-    let pid = pid.map(|pid| format!(" {pid}")).unwrap_or_default();
+    let pid = pid.map_or_default(|pid| format!(" {pid}"));
     anyhow!("the system cannot end the VM's process{pid}, although hotdesk has killed it")
 }
 
