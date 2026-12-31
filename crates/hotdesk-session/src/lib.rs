@@ -80,7 +80,7 @@ const SSH_SOCKET: &str = "ssh.sock";
 /// The same for programs that the user starts later. Whatever happens to those does not affect the VM.
 const LATER_SOCKET: &str = "sub.sock";
 
-/// The same for the main program of the session, whose ssh is suspended during a dialog.
+/// The same for the main program, whose ssh is suspended during a dialog, or waits for a terminal that takes nothing.
 const MAIN_SOCKET: &str = "run.sock";
 
 /// Where the main program opens files in the user's editor
@@ -688,6 +688,21 @@ fn extra_disks<'a>(
     extra
 }
 
+/// The connection for the main program, which does not hold up any other. It needs [`relay`].
+fn relayed(connection: &Connection, run: &Path) -> Connection {
+    Connection {
+        socket: run.join(MAIN_SOCKET),
+        greeting: None,
+        ..connection.clone()
+    }
+}
+
+fn relay(relayed: &Connection, connection: &Connection) -> Result<()> {
+    let (socket, greeting) = (connection.socket.clone(), connection.greeting.clone());
+    hotdesk_relay::listen(&relayed.socket, socket, greeting, 1)?;
+    Ok(())
+}
+
 fn run_in_vm(
     setup: &Setup,
     signals: &Signals,
@@ -729,11 +744,7 @@ fn run_in_vm(
     let connection = prestart.connection.clone();
     let root = prestart.root.clone();
     let door = Arc::clone(&prestart.door);
-    let relayed = Connection {
-        socket: prestart.run.path().join(MAIN_SOCKET),
-        greeting: None,
-        ..connection.clone()
-    };
+    let relayed = relayed(&connection, prestart.run.path());
     // This can fail because of what the user has asked for. Find out before the slow part.
     let ssh_command = relayed.command(&program, Some(&login))?;
 
@@ -742,8 +753,7 @@ fn run_in_vm(
         Ok(vm) => vm,
         Err(end) => return Ok(end),
     };
-    let (socket, greeting) = (connection.socket.clone(), connection.greeting.clone());
-    hotdesk_relay::listen(&relayed.socket, socket, greeting, 1)?;
+    relay(&relayed, &connection)?;
     let_others_in(setup, vm.run.path(), &door)?;
     let pasted = vm.run.path().join("pasted");
     let (mut client, mut input) =
@@ -865,7 +875,8 @@ fn prepare_in_vm(setup: &Setup, preparation: &Preparation, signals: &Signals) ->
     let connection = prestart.connection.clone();
     let root = prestart.root.clone();
     let disk = prestart.run.path().join("new.img");
-    let mut ssh_command = connection.command(&program, Some(&login))?;
+    let relayed = relayed(&connection, prestart.run.path());
+    let mut ssh_command = relayed.command(&program, Some(&login))?;
     let output = match preparation.log {
         Some(log) => log.try_clone()?.into(),
         None => stderr().as_fd().try_clone_to_owned()?,
@@ -877,6 +888,7 @@ fn prepare_in_vm(setup: &Setup, preparation: &Preparation, signals: &Signals) ->
         Ok(vm) => vm,
         Err(end) => return Ok(end),
     };
+    relay(&relayed, &connection)?;
     let mut client = Client::start(&mut ssh_command)?;
     let end = vm.wait_for_program(&mut client, (&connection, &program), &login, deadline);
     drop(client);

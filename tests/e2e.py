@@ -7763,6 +7763,40 @@ class DevShells(DevShellTest):
         process.communicate(b"\n", timeout=TIMEOUT)
         self.assertEqual(process.returncode, 0)
 
+    def test_a_stopped_terminal_does_not_stop_the_downloads(self):
+        reached = threading.Event()
+
+        def answer(server):
+            with suppress(OSError):
+                connection, _ = server.accept()
+                with connection:
+                    connection.recv(1000)
+                    connection.sendall(b"HTTP/1.0 200 OK\r\n\r\n")
+                    reached.set()
+
+        # Much more than a connection to the VM takes that nobody reads
+        text = 'builtins.concatStringsSep "\\n" (builtins.genList toString 60000)'
+        flake = self.FLAKE.replace(
+            'default = shell "default";',
+            f'default = builtins.trace ({text}) (shell "default");',
+        )
+        self.assertNotEqual(flake, self.FLAKE)
+        (self.project / "flake.nix").write_text(flake)
+        with socket.create_server(("127.0.0.1", 0)) as server:
+            port = server.getsockname()[1]
+            (self.project / "build.sh").write_text(f"""
+                curl -sS --proxytunnel --proxy http://127.0.0.1:1080 http://localhost:{port}/
+                {self.BUILD}
+            """)
+            env = self.environment()
+            with Terminal("shell", "-c", "tool", cwd=self.project, **env) as terminal:
+                threading.Thread(target=answer, args=(server,), daemon=True).start()
+                terminal.expect(self.PREPARING)
+                # From here on, the terminal takes nothing.
+                self.assertTrue(reached.wait(TIMEOUT), "the download has stopped")
+                terminal.expect("version 1")
+                terminal.expect_end(0)
+
     @manual("a change of the limits at the start of a session")
     def test_a_preparation_can_take_long(self):
         """Longer than the start of a VM may take. Nix does not have to say anything."""

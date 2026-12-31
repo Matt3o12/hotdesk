@@ -3,6 +3,8 @@
 A [dev shell](overview.md) is prepared once before the first session that needs it, so subsequent sessions
 start without invoking Nix. Preparation can take a few minutes, and progress is shown live.
 There is no time limit for Nix, even if it prints nothing for a long time. Ctrl+C stops the preparation.
+If you pause the output of the terminal, for example with Ctrl+S, downloads go on in the meantime. After a long pause,
+Nix can stop until you continue, because too much of its output is waiting.
 
 Prepared shells are mounted read-only, so concurrent sessions can share the same shell without interfering
 with one another. hotdesk [stores each shell](storing.md) separately from the VM's base system.
