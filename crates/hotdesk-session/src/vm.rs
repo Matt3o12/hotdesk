@@ -50,12 +50,10 @@ const MAX_ERRORS: u64 = 1 << 16;
 /// More than the answer to a question at the end of a session needs.
 const MAX_ANSWER: u64 = 1 << 10;
 
-/// Why a session has ended. It also tells whether the VM can still be used, for example to finish
+/// Why a session has ended before its program. It also tells whether the VM can still be used, for example to finish
 /// writing to folders of the host.
 #[derive(Debug)]
 pub enum End {
-    /// The program has ended by itself. The VM still runs.
-    Program(u8),
     /// The user wants to stop. The VM still runs if it was ready.
     Stopped,
     /// The VM has stopped, was restarted, or cannot be reached.
@@ -319,10 +317,7 @@ impl Vm<'_> {
                 self.signals.check_over()
             });
             let kept = stored.and_then(|()| {
-                ensure!(
-                    hotdesk_disk::is_clean(&disk.path)?,
-                    "the VM has left their disk in a bad state"
-                );
+                check_clean(&disk.path, "their disk")?;
                 keep(position, &disk.path)
             });
             lost.extend(kept.err().map(|error| (position, error)));
@@ -379,15 +374,15 @@ impl Vm<'_> {
         Ok(Finished { status, output })
     }
 
-    /// The file `login` exists once the login has succeeded, which has to happen before the
-    /// deadline.
+    /// Returns the status of the program. The VM still runs then. The file `login` exists once the login has succeeded,
+    /// which has to happen before the deadline.
     pub fn wait_for_program(
         &mut self,
         client: &mut Client,
         (connection, program): (&Connection, &Program),
         login: &Path,
         deadline: Instant,
-    ) -> Result<End, End> {
+    ) -> Result<u8, End> {
         let mut deadline = Some(deadline);
         let status = loop {
             if let Some(status) = client.exit()? {
@@ -405,13 +400,13 @@ impl Vm<'_> {
 
         let status = code(status).context("ssh was stopped by a signal")?;
         if status != SSH_ERROR {
-            return Ok(End::Program(status));
+            return Ok(status);
         }
         if !login.exists() {
             return Err(self.lost("cannot log in to the VM"));
         }
         if self.has_ended(connection, program)? {
-            return Ok(End::Program(status));
+            return Ok(status);
         }
         Err(self.lost("the connection to the VM was lost, which ends the session"))
     }
@@ -484,6 +479,15 @@ pub fn store_disk<E: From<Error>>(
         Ok(())
     };
     Ok(wait_for(store, signals, check)?.context("cannot store the disk")?)
+}
+
+/// Fails if a stored disk cannot be kept. `what` is what the user calls it.
+pub fn check_clean(disk: &Path, what: &str) -> Result<()> {
+    ensure!(
+        hotdesk_disk::is_clean(disk)?,
+        "the VM has left {what} in a bad state"
+    );
+    Ok(())
 }
 
 /// Runs something in the background until it is done, or `check` fails.

@@ -51,7 +51,7 @@ use crate::ports::Way;
 use crate::{
     console::Console,
     storing::{Left, Storing, store},
-    vm::{CacheDisk, End, Vm, store_disk},
+    vm::{CacheDisk, End, Vm, check_clean, store_disk},
 };
 pub use hotdesk_control::Editor;
 pub use hotdesk_proxy::Reach;
@@ -310,8 +310,8 @@ pub fn run(setup: &Setup, session: &UserSession, signals: &Signals) -> Result<Ou
     let terminal = Terminal::save();
     let mut state = State::default();
     let result = run_in_vm(setup, session, signals, &terminal, &mut state);
-    let is_disk_gone = matches!(&result, Ok(End::Failed(error)) if error.is::<DiskGone>());
-    let ended_by_itself = matches!(result, Ok(End::Program(_))) && signals.stop().is_none();
+    let is_disk_gone = matches!(&result, Err(End::Failed(error)) if error.is::<DiskGone>());
+    let ended_by_itself = result.is_ok() && signals.stop().is_none();
     state.leave(&terminal, ended_by_itself);
     // Then there is another start.
     let is_repeated = is_disk_gone && signals.stop().is_none();
@@ -366,6 +366,10 @@ fn summarize<'a>(lost: &'a [(usize, String)], kept: &[Kept]) -> Vec<(String, &'a
 /// Runs a program that writes to a new disk, which is kept if this succeeds. What the program
 /// writes goes to standard error, and it gets no input.
 pub fn prepare(setup: &Setup, preparation: &Preparation, signals: &Signals) -> Result<Outcome> {
+    ensure!(
+        preparation.plan.kept().is_empty(),
+        "a VM that prepares a disk must not see caches"
+    );
     let terminal = Terminal::save();
     let result = prepare_in_vm(setup, preparation, signals);
     terminal.restore();
@@ -379,26 +383,24 @@ pub fn try_out(setup: &Setup, plan: &Plan, script: &str, signals: &Signals) -> R
 }
 
 /// Errors that the VM has caused are already in the log.
-fn log_end(result: &Result<End>, signals: &Signals) {
+fn log_end(result: &Result<u8, End>, signals: &Signals) {
     match (result, signals.stop()) {
         (_, Some(signal)) => info!("the session has ended after signal {signal}"),
-        (Ok(End::Program(status)), None) => info!("the session has ended with status {status}"),
-        (Ok(End::VmLost(_) | End::Stopped), None) => warn!("the session has ended early"),
-        (Ok(End::Failed(error)) | Err(error), None) => {
-            warn!("the session has failed: {error:#}");
-        }
+        (Ok(status), None) => info!("the session has ended with status {status}"),
+        (Err(End::VmLost(_) | End::Stopped), None) => warn!("the session has ended early"),
+        (Err(End::Failed(error)), None) => warn!("the session has failed: {error:#}"),
     }
 }
 
-fn outcome(result: Result<End>, signals: &Signals) -> Result<Outcome> {
+fn outcome(result: Result<u8, End>, signals: &Signals) -> Result<Outcome> {
     if let Some(signal) = signals.stop() {
         // Errors are only a consequence.
         return Ok(Outcome::Stopped(signal));
     }
-    match result? {
-        End::Program(status) => Ok(Outcome::Exited(status)),
-        End::VmLost(error) | End::Failed(error) => Err(error),
-        End::Stopped => Err(anyhow!("interrupted")),
+    match result {
+        Ok(status) => Ok(Outcome::Exited(status)),
+        Err(End::VmLost(error) | End::Failed(error)) => Err(error),
+        Err(End::Stopped) => Err(anyhow!("interrupted")),
     }
 }
 
@@ -757,7 +759,7 @@ fn run_in_vm(
     signals: &Signals,
     terminal: &Terminal,
     state: &mut State,
-) -> Result<End> {
+) -> Result<u8, End> {
     let kept = session.plan.kept();
     let extra = extra_disks(&kept, &session.caches, &session.programs);
     let prestart = Prestart::new(setup, session.plan, extra, Some(session), signals)?;
@@ -792,10 +794,7 @@ fn run_in_vm(
     let ssh_command = relayed.command(&program, Some(&login))?;
 
     let mut deadline = Instant::now();
-    let mut vm = match prestart.start(signals, &mut deadline) {
-        Ok(vm) => vm,
-        Err(end) => return Ok(end),
-    };
+    let mut vm = prestart.start(signals, &mut deadline)?;
     relay(&relayed, &connection)?;
     let_others_in(setup, session, vm.run.path(), &door)?;
     let pasted = vm.run.path().join("pasted");
@@ -805,9 +804,7 @@ fn run_in_vm(
     if let Some(desk) = &mut desk {
         desk.connect(&connection);
     }
-    let end = vm
-        .wait_for_program(&mut client, (&connection, &program), &login, deadline)
-        .unwrap_or_else(|end| end);
+    let end = vm.wait_for_program(&mut client, (&connection, &program), &login, deadline);
     info!("the program is over");
     let start = Instant::now();
     // Other programs in the VM end before it stores everything.
@@ -832,10 +829,10 @@ fn run_in_vm(
     // From now on, the terminal belongs to hotdesk again.
     drop(input);
     if !state.connected {
-        return Ok(end);
+        return end;
     }
     // From now on, there can be messages, and Ctrl-C belongs to hotdesk.
-    let ended_by_itself = matches!(end, End::Program(_)) && signals.stop().is_none();
+    let ended_by_itself = end.is_ok() && signals.stop().is_none();
     state.leave(terminal, ended_by_itself);
     lost.iter().for_each(Lost::tell);
     let left = Left {
@@ -843,7 +840,7 @@ fn run_in_vm(
         question: session.question.as_ref(),
         caches: &session.caches,
         disks: &cache_disks,
-        is_lost: matches!(end, End::VmLost(_) | End::Failed(_)),
+        is_lost: matches!(end, Err(End::VmLost(_) | End::Failed(_))),
         tell: &|loss, message| {
             warn!("{loss}");
             notice(message);
@@ -851,7 +848,7 @@ fn run_in_vm(
     };
     state.answer = store(&left, &mut vm, &root, &mut storing);
     info!("storing everything took {:.1?}", start.elapsed());
-    Ok(end)
+    end
 }
 
 /// From now on, the user can run other programs in the VM.
@@ -889,11 +886,7 @@ fn start_program(
     Ok((client, input))
 }
 
-fn prepare_in_vm(setup: &Setup, preparation: &Preparation, signals: &Signals) -> Result<End> {
-    ensure!(
-        preparation.plan.kept().is_empty(),
-        "a VM that prepares a disk must not see caches"
-    );
+fn prepare_in_vm(setup: &Setup, preparation: &Preparation, signals: &Signals) -> Result<u8, End> {
     let mut extra: Vec<_> = program_disks(&preparation.programs).collect();
     extra.push(Extra {
         file: "new.img".to_owned(),
@@ -920,62 +913,48 @@ fn prepare_in_vm(setup: &Setup, preparation: &Preparation, signals: &Signals) ->
     let relayed = relayed(&connection, prestart.run.path());
     let mut ssh_command = relayed.command(&program, Some(&login))?;
     let output = match preparation.log {
-        Some(log) => log.try_clone()?.into(),
-        None => stderr().as_fd().try_clone_to_owned()?,
+        Some(log) => log.as_fd().try_clone_to_owned(),
+        None => stderr().as_fd().try_clone_to_owned(),
     };
-    ssh_command.stdin(Stdio::null()).stdout(output);
+    ssh_command
+        .stdin(Stdio::null())
+        .stdout(output.map_err(Error::from)?);
 
     let mut deadline = Instant::now();
-    let mut vm = match prestart.start(signals, &mut deadline) {
-        Ok(vm) => vm,
-        Err(end) => return Ok(end),
-    };
+    let mut vm = prestart.start(signals, &mut deadline)?;
     relay(&relayed, &connection)?;
     let mut client = Client::start(&mut ssh_command)?;
-    let end = vm.wait_for_program(&mut client, (&connection, &program), &login, deadline);
+    let status = vm.wait_for_program(&mut client, (&connection, &program), &login, deadline);
     drop(client);
-    match end {
-        Ok(End::Program(0)) => {}
-        Ok(end) | Err(end) => return Ok(end),
+    let status = status?;
+    if status != 0 {
+        return Ok(status);
     }
     let mut storing = Storing::new("storing what was prepared takes a moment");
-    let result = match vm
-        .ask(&root, &format!("cat {}", preparation.result), &mut storing)
-        .and_then(|result| {
-            vm.ask(&root, preparation.finish, &mut storing)?;
-            vm.stop(&mut storing)?;
-            Ok(result)
-        }) {
-        Ok(result) => result,
-        Err(end) => return Ok(end),
-    };
-    let check = || {
+    let read = format!("cat {}", preparation.result);
+    let result = vm.ask(&root, &read, &mut storing)?;
+    vm.ask(&root, preparation.finish, &mut storing)?;
+    vm.stop(&mut storing)?;
+    store_disk(&disk, signals, || {
         storing.check();
         match signals.stop() {
             Some(_) => Err(End::Stopped),
             None => Ok(()),
         }
-    };
-    if let Err(end) = store_disk(&disk, signals, check) {
-        return Ok(end);
-    }
-    ensure!(
-        hotdesk_disk::is_clean(&disk)?,
-        "the VM has left the new disk in a bad state"
-    );
+    })?;
+    check_clean(&disk, "the new disk")?;
     (preparation.keep)(&disk, &result)?;
-    Ok(End::Program(0))
+    Ok(0)
 }
 
-fn try_out_in_vm(setup: &Setup, plan: &Plan, script: &str, signals: &Signals) -> Result<End> {
+fn try_out_in_vm(setup: &Setup, plan: &Plan, script: &str, signals: &Signals) -> Result<u8, End> {
     let prestart = Prestart::new(setup, plan, Vec::new(), None, signals)?;
     let root = prestart.root.clone();
     let mut deadline = Instant::now();
-    let answer = prestart.start(signals, &mut deadline).and_then(|mut vm| {
-        let mut storing = Storing::new("checking the new system takes a moment");
-        vm.ask(&root, script, &mut storing)
-    });
-    Ok(answer.map_or_else(|end| end, |_| End::Program(0)))
+    let mut vm = prestart.start(signals, &mut deadline)?;
+    let mut storing = Storing::new("checking the new system takes a moment");
+    vm.ask(&root, script, &mut storing)?;
+    Ok(0)
 }
 
 fn shares(plan: &Plan) -> Vec<Share> {
