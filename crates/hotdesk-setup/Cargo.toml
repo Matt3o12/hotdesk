@@ -9,7 +9,6 @@ publish.workspace = true
 
 [dependencies]
 hotdesk-rules.workspace = true
-hotdesk-ssh.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

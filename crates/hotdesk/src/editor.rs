@@ -4,9 +4,8 @@ use std::{env, ffi::OsString, path::PathBuf};
 
 use hotdesk_config::Config;
 use hotdesk_editor::Shortcut;
-use hotdesk_rules::Rule;
+use hotdesk_rules::{Rule, line};
 use hotdesk_session::Editing;
-use hotdesk_ssh::line;
 
 use crate::settings::Settings;
 

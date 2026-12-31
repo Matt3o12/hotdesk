@@ -13,7 +13,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use hotdesk_archive::Size;
-use hotdesk_ssh::line;
+use hotdesk_rules::line;
 
 pub use program::check;
 

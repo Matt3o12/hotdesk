@@ -12,7 +12,6 @@ anyhow.workspace = true
 hotdesk-disk-mount.workspace = true
 hotdesk-prepared.workspace = true
 hotdesk-rules.workspace = true
-hotdesk-ssh.workspace = true
 hotdesk-stored.workspace = true
 
 [dev-dependencies]

@@ -1,6 +1,6 @@
 //! Mounts a disk of the host in a VM, in the setup script. The VM recognises the disk by its serial number.
 
-use hotdesk_ssh::line;
+use hotdesk_rules::line;
 
 const MOUNT: &str = include_str!("mount-disk.sh");
 

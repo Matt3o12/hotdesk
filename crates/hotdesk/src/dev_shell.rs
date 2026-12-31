@@ -16,10 +16,9 @@ use hotdesk_disk::free_space;
 use hotdesk_folders::real;
 use hotdesk_notice::{notice, printable, short};
 use hotdesk_prepared::{Entry, Prepared};
-use hotdesk_rules::{Plan, Rule};
+use hotdesk_rules::{Plan, Rule, quote};
 use hotdesk_session::{Outcome, Preparation, Programs, Setup, Signals, prepare};
 use hotdesk_shell_disk::{FINISH, NEW_SERIAL, SERIAL, store};
-use hotdesk_ssh::quote;
 use hotdesk_stored::{InUse, Owner};
 use tracing::{debug, info};
 

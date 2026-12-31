@@ -14,8 +14,7 @@ use std::{path::Path, time::Duration};
 use anyhow::Result;
 use hotdesk_disk_mount::{NEW, READ_ONLY};
 use hotdesk_prepared::{Entry, Store};
-use hotdesk_rules::{File, Rule};
-use hotdesk_ssh::line;
+use hotdesk_rules::{File, Rule, line};
 
 /// How a VM recognises the disk
 pub const SERIAL: &str = "hotdesk-dev-shell";

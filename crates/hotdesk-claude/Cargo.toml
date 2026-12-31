@@ -11,7 +11,6 @@ publish.workspace = true
 anyhow.workspace = true
 hotdesk-agent-account.workspace = true
 hotdesk-rules.workspace = true
-hotdesk-ssh.workspace = true
 hotdesk-state-files.workspace = true
 hotdesk-surroundings.workspace = true
 hotdesk-variables.workspace = true

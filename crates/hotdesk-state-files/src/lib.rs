@@ -20,7 +20,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use hotdesk_ssh::line;
+use hotdesk_rules::line;
 
 pub use crate::{
     from_host::{FromHost, Kept},

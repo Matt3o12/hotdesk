@@ -16,8 +16,7 @@ use std::{
 use anyhow::{Context, Result};
 use hotdesk_disk_mount::READ_ONLY;
 use hotdesk_prepared::{Entry, Prepared, Store};
-use hotdesk_rules::Rule;
-use hotdesk_ssh::line;
+use hotdesk_rules::{Rule, line};
 use hotdesk_stored::Owner;
 
 pub use channel::{Channel, Checked};

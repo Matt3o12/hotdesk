@@ -3,6 +3,8 @@
 //! Parts of hotdesk that know a certain tool only produce rules. [`Plan::new`] combines the rules
 //! of all of them and refuses what cannot work or would not be safe.
 
+mod script;
+
 use std::{
     collections::HashSet,
     ffi::OsString,
@@ -11,6 +13,8 @@ use std::{
 
 use anyhow::{Result, bail, ensure};
 use unicode_normalization::UnicodeNormalization;
+
+pub use crate::script::{line, quote};
 
 /// The user in the VM, and their home folder.
 pub const USER: &str = "agent";
@@ -40,7 +44,7 @@ pub enum Rule {
     Variable(String, OsString),
     /// A part of a shell script for the VM's root. It runs before the agent starts, after everything else is
     /// in place. If a command fails, the session does not start. The user sees what it writes to
-    /// standard error.
+    /// standard error. See [`line`] for what comes from outside.
     Script(String),
     Finish(Finish),
 }

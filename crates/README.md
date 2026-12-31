@@ -31,8 +31,8 @@ platform, and the modules for one extension, do not use those for another one, s
 | `hotdesk-stored`     | How everything is named, locked and written that is stored for a project, and who owns it |
 | `hotdesk-prepared`   | Disks that were prepared for a project: their versions, their use, and their deletion     |
 | `hotdesk-remove`     | Deleting what a VM has filled, even while it still changes it                             |
-| `hotdesk-rules`      | What a VM receives from the host, as rules, and the plan that combines them               |
-| `hotdesk-ssh`        | The ssh commands that run programs in the VM, and quoting for its shell                   |
+| `hotdesk-rules`      | What a VM receives from the host, as rules, the plan that combines them, and quoting      |
+| `hotdesk-ssh`        | The ssh commands that run programs in the VM                                              |
 | `hotdesk-safe-name`  | Harmless names for copies of files                                                        |
 | `hotdesk-repository` | What belongs to a Git repository, read without trusting its files                         |
 | `hotdesk-wake`       | Reading from Unix sockets so that another thread can end it, also on macOS                |

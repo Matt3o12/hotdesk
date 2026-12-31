@@ -3,7 +3,7 @@
 
 use std::{ffi::OsString, path::Path};
 
-use hotdesk_ssh::quote;
+use hotdesk_rules::quote;
 use serde_json::{Map, Value, json};
 
 const PROJECTS: &str = "projects";

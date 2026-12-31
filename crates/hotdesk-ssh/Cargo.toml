@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+hotdesk-rules.workspace = true
 rustix.workspace = true
 
 [dev-dependencies]

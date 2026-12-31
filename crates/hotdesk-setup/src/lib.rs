@@ -11,8 +11,7 @@ use std::{
     time::Duration,
 };
 
-use hotdesk_rules::{Access, Finish, HOME, Kept, Mount, Plan, USER};
-use hotdesk_ssh::quote;
+use hotdesk_rules::{Access, Finish, HOME, Kept, Mount, Plan, USER, quote};
 
 /// The name of a mount for the VM and the platform. It depends on the position in the plan.
 pub fn tag(position: usize) -> String {

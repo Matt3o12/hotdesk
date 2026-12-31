@@ -8,10 +8,7 @@ mod integration;
 
 use std::{
     ffi::{OsStr, OsString},
-    os::unix::{
-        ffi::{OsStrExt, OsStringExt},
-        process::CommandExt,
-    },
+    os::unix::{ffi::OsStringExt, process::CommandExt},
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
     thread::sleep,
@@ -19,6 +16,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
+use hotdesk_rules::quote;
 use rustix::process::{Pid, Signal, kill_process};
 
 /// Linux does not start a program with a longer argument. ssh passes on the whole command as
@@ -320,11 +318,6 @@ fn remote_script(program: &Program) -> OsString {
     script
 }
 
-/// Quotes a string so that a POSIX shell reads it as a single, unchanged word.
-pub fn quote(text: &OsStr) -> OsString {
-    replace(text, b'\'', b"'\\''", "'")
-}
-
 /// Gives the variables their names, and starts the whole script again.
 ///
 /// The shell cannot simply set them: some names belong to Bash, which would refuse them, change the value or even end the
@@ -345,33 +338,15 @@ fn name_variables(variables: &[(String, OsString)]) -> String {
     script
 }
 
-/// A line for a script. The command reads each word unchanged, whatever is in it. The command itself is code, so it has
-/// to be fixed.
-pub fn line(command: &'static str, words: &[&str]) -> String {
-    let mut line = command.to_owned();
-    for word in words {
-        line.push(' ');
-        line.push_str(&quote(word.as_ref()).to_string_lossy());
-    }
-    line.push('\n');
-    line
-}
-
 /// Quotes a string for a shell command in one of ssh's options, where `%` is special.
 fn literal(text: &OsStr) -> OsString {
-    replace(&quote(text), b'%', b"%%", "")
-}
-
-fn replace(text: &OsStr, from: u8, to: &[u8], around: &str) -> OsString {
-    let mut result = around.as_bytes().to_vec();
-    for byte in text.as_bytes() {
-        if *byte == from {
-            result.extend(to);
-        } else {
-            result.push(*byte);
+    let mut result = Vec::new();
+    for byte in quote(text).into_vec() {
+        result.push(byte);
+        if byte == b'%' {
+            result.push(byte);
         }
     }
-    result.extend(around.as_bytes());
     OsString::from_vec(result)
 }
 
@@ -382,6 +357,7 @@ fn join<const N: usize>(parts: [&OsStr; N]) -> OsString {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::ffi::OsStrExt;
 
     #[test]
     fn arguments_survive_the_shell() {
@@ -421,15 +397,6 @@ mod tests {
             .flat_map(|argument| argument.as_bytes().iter().copied().chain([0]))
             .collect();
         assert_eq!(output.stdout, expected);
-    }
-
-    #[test]
-    fn words_of_a_script_are_no_code() {
-        let words = ["", "it's", "$(id) `id` $HOME", "a; b\n#"];
-        let script = line("printf '%s|'", &words) + &line("printf", &["%s", "end"]);
-        let output = Command::new("sh").args(["-c", &script]).output().unwrap();
-        let expected = words.join("|") + "|end";
-        assert_eq!(String::from_utf8(output.stdout).unwrap(), expected);
     }
 
     #[test]
