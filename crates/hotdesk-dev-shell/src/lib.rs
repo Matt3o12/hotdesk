@@ -95,6 +95,8 @@ pub struct Described {
     pub shell: Shell,
     /// Only for a flake on a server
     pub origin: Option<Origin>,
+    /// How many files decide about it, if these are so many that it is prepared again after almost every change
+    pub many_files: Option<usize>,
 }
 
 /// What the user has asked for. It tells the shells of a project apart, and several versions of the same one can be
@@ -462,6 +464,7 @@ impl Flake {
         Ok(Described {
             info: serde_json::to_vec(&info)?,
             origin: info.report.origin.clone(),
+            many_files: Some(info.report.files.len()).filter(|count| *count > MANY_FILES),
             shell: info.report.into(),
         })
     }
@@ -478,13 +481,6 @@ impl Wanted {
 pub fn wanted(info: &[u8]) -> Option<Wanted> {
     let info: Info = serde_json::from_slice(info).ok()?;
     Some(info.wanted)
-}
-
-/// How many files decide about a stored shell, if these are so many that it is prepared again after
-/// almost every change.
-pub fn many_files(info: &[u8]) -> Option<usize> {
-    let info: Info = serde_json::from_slice(info).ok()?;
-    Some(info.report.files.len()).filter(|count| *count > MANY_FILES)
 }
 
 /// What a session needs to use the shell on its disk with the name [`hotdesk_shell_disk::SERIAL`]. `deletion` is the

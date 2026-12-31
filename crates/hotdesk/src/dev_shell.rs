@@ -9,9 +9,7 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, bail};
 use hotdesk_accepted::{ago, now};
-use hotdesk_dev_shell::{
-    Choice, Copying, Described, Flake, Found, Origin, RESULT, Shell, many_files, unknown,
-};
+use hotdesk_dev_shell::{Choice, Copying, Described, Flake, Found, Origin, RESULT, Shell, unknown};
 use hotdesk_disk::free_space;
 use hotdesk_folders::real;
 use hotdesk_notice::{notice, printable, short};
@@ -359,8 +357,9 @@ fn prepare_shell(
                     info,
                     shell,
                     origin,
+                    many_files,
                 } = flake.describe(&copy, wanted, result, &stopped)?;
-                if let Some(count) = many_files(&info) {
+                if let Some(count) = many_files {
                     notice(format!(
                         "{count} files of the project decide about its dev shell, so that it is \
                          prepared again after most changes. A flake with a folder of its own avoids \
