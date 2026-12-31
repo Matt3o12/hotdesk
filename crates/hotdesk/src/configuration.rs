@@ -52,8 +52,8 @@ pub struct Configuration {
     /// All folders besides the project: those from options, and the mounts of `config` that have not become
     /// one of them.
     pub added: Vec<Added>,
-    /// The name of the profile that counts
-    pub profile: Option<String>,
+    /// The profile that counts. Nothing for a shell without one
+    pub profile: Option<Profile>,
     /// The agent of the profile, or the default one for a shell without a profile
     pub built_in: BuiltIn,
     /// Variables of agents that this session does not get, although the files set them: those of the other agents, and
@@ -61,10 +61,6 @@ pub struct Configuration {
     pub left_out: Vec<(String, Source)>,
     /// Whether the user has a profile for another agent than this one, and uses it
     uses_others: bool,
-    /// Where the agent's state is, if the profile says something about it
-    pub state: Option<StateChoice>,
-    /// The same for the global instructions
-    pub instructions: Option<Instructions>,
     /// Which version of the agent the session gets, and where that is written. Nothing if it starts without one, see
     /// [`Profiles::agent`]
     pub agent: Option<(Agent, Source)>,
@@ -72,11 +68,6 @@ pub struct Configuration {
     pub agents: Vec<(BuiltIn, Agent, Source)>,
     /// The folders with the state of all profiles, see [`Profiles::states`]
     pub states: Vec<State>,
-    /// Whether the user has defined the profile. It then gets no variables of the agent from the host, unless the
-    /// configuration names them.
-    pub is_own_profile: bool,
-    /// Where the profile starts. Nothing if it starts everywhere
-    pub limits: Option<Limits>,
     pub groups: GroupFolders,
     /// Whether hotdesk updates the system for VMs
     pub image_updates: Setting<bool>,
@@ -85,6 +76,27 @@ pub struct Configuration {
     /// The same for the profiles of the built-in agents, apart from the one that counts
     others: Vec<Other>,
     files: Files,
+}
+
+/// What only a session with a profile has
+pub struct Profile {
+    pub name: String,
+    /// Whether the user has defined it. It then gets no variables of the agent from the host, unless the configuration
+    /// names them.
+    pub is_own: bool,
+    /// Where the agent's state is, if the profile says something about it
+    pub state: Option<StateChoice>,
+    /// The same for the global instructions
+    pub instructions: Option<Instructions>,
+    /// Where it starts. Nothing if it starts everywhere
+    pub limits: Option<Limits>,
+}
+
+impl Profile {
+    /// The folder of the host with the agent's state, if the profile names one
+    pub fn folder(&self) -> Option<&Path> {
+        self.state.as_ref().and_then(StateChoice::folder)
+    }
 }
 
 /// A built-in profile that is not the one that counts
@@ -183,13 +195,9 @@ impl Configuration {
             built_in: BuiltIn::default(),
             left_out: Vec::new(),
             uses_others: false,
-            state: None,
-            instructions: None,
             agent: None,
             agents: Vec::new(),
             states: Vec::new(),
-            is_own_profile: false,
-            limits: None,
             groups: GroupFolders::default(),
             image_updates: Setting {
                 value: true,
@@ -334,13 +342,29 @@ impl Configuration {
             };
             self.add_layer(layer, &folder, &source, home)?;
         }
-        self.profile = Some(name.to_owned());
         self.built_in = built_in;
-        self.state = state;
-        self.instructions = instructions;
-        self.limits = limits;
-        self.is_own_profile = is_own;
+        self.profile = Some(Profile {
+            name: name.to_owned(),
+            is_own,
+            state,
+            instructions,
+            limits,
+        });
         Ok(())
+    }
+
+    pub fn profile_name(&self) -> Option<&str> {
+        self.profile.as_ref().map(|profile| profile.name.as_str())
+    }
+
+    /// Where the profile starts. Nothing if this session starts everywhere
+    pub fn limits(&self) -> Option<&Limits> {
+        self.profile.as_ref()?.limits.as_ref()
+    }
+
+    /// The profile, if the user has defined it
+    fn own_profile(&self) -> Option<&Profile> {
+        self.profile.as_ref().filter(|profile| profile.is_own)
     }
 
     /// The files of the project, whether the user has accepted them or not
@@ -354,8 +378,8 @@ impl Configuration {
     pub fn change(&self, earlier: Option<&Written>, settings: &Written) -> Result<Change> {
         // Knows the file, unlike what follows.
         Wanted::new(&self.config.env, CLAIMS)?;
-        let agent = self.profile.as_ref().map(|_| self.built_in);
-        let agent = agent.map(|agent| (agent, !self.is_own_profile));
+        let profile = self.profile.as_ref();
+        let agent = profile.map(|profile| (self.built_in, !profile.is_own));
         let (mut change, _) = self.change_with(&self.general, agent, earlier, settings);
         let (mut others, mut unknown) = (Vec::new(), Vec::new());
         for Other {
@@ -455,9 +479,9 @@ impl Configuration {
             let names = left_out.join(", ");
             match &self.profile {
                 Some(profile) => format!(
-                    "the profile '{profile}' does not get {names}, which belongs to another agent than {}. If \
-                     something else in the VM needs the value, set it under a name of your own",
-                    self.built_in
+                    "the profile '{}' does not get {names}, which belongs to another agent than {}. If something else \
+                     in the VM needs the value, set it under a name of your own",
+                    profile.name, self.built_in
                 ),
                 None => format!(
                     "a shell without a profile does not get {names}. '--profile NAME' chooses one"
@@ -471,7 +495,7 @@ impl Configuration {
     /// What to say if the user's own profile passes on variables that the host does not have. The agent could
     /// use another account then, or another address.
     fn missing(&self, read: &dyn Fn(&str) -> Option<OsString>) -> Option<String> {
-        let profile = self.profile.as_ref().filter(|_| self.is_own_profile)?;
+        let profile = &self.own_profile()?.name;
         let env = self.config.env.0.iter();
         let missing: Vec<_> = env
             .filter(|(name, setting)| {
@@ -494,7 +518,7 @@ impl Configuration {
     /// What to say if the user's own profile has a pattern that looks as if it passed on the agent's variables. A `*`
     /// for all sessions is probably about something else.
     fn without_effect(&self) -> Option<String> {
-        let profile = self.profile.as_ref().filter(|_| self.is_own_profile)?;
+        let profile = &self.own_profile()?.name;
         let env = self.config.env.0.iter();
         let patterns: Vec<_> = env
             .filter(|(name, setting)| {
@@ -644,19 +668,18 @@ impl Configuration {
             format!("# Global file: {}", describe_global(global, *has_global)),
             format!("# Project files: {}", project.describe()),
             match &self.profile {
-                Some(name) => format!("# Profile: {name}"),
+                Some(profile) => format!("# Profile: {}", profile.name),
                 None => "# Profile: none, as for 'hotdesk shell'. --profile chooses one".to_owned(),
             },
         ];
         if let Some(accepted) = accepted {
             lines.insert(2, format!("# The project files are {accepted}"));
         }
-        if self.profile.is_some() {
-            let uses_host = !self.is_own_profile;
-            let folder = self.state.as_ref().and_then(StateChoice::folder);
-            let state = Located::new(self.built_in, home, folder, uses_host)?;
+        if let Some(profile) = &self.profile {
+            let uses_host = !profile.is_own;
+            let state = Located::new(self.built_in, home, profile.folder(), uses_host)?;
             lines.push(format!("# Agent: {}", self.built_in));
-            lines.push(match &self.state {
+            lines.push(match &profile.state {
                 None | Some(StateChoice::Folder(_)) => format!(
                     "# Folder with the agent's state: {}",
                     state.folder().display()
@@ -670,7 +693,7 @@ impl Configuration {
                     state.folder().display()
                 ),
             });
-            lines.push(match &self.instructions {
+            lines.push(match &profile.instructions {
                 None => "# Global instructions: those of the host".to_owned(),
                 Some(Instructions::File(file)) => {
                     format!("# Global instructions: {}", file.display())
@@ -703,7 +726,7 @@ impl Configuration {
         if let Some(origin) = origin {
             lines.push(format!("# The dev shell comes from {origin}"));
         }
-        if let Some(Limits { allowed_in, ask_in }) = &self.limits {
+        if let Some(Limits { allowed_in, ask_in }) = self.limits() {
             for (name, groups) in [("allowed-in", allowed_in), ("ask-in", ask_in)] {
                 if !groups.is_empty() {
                     lines.push(format!("# Limited by {name}: {}", groups.join(", ")));
@@ -772,7 +795,7 @@ impl Configuration {
         }
         let result = self.check_global(folders, state);
         problems.extend(result.err().map(|error| ("configuration", error)));
-        if self.limits.is_some() {
+        if self.limits().is_some() {
             let errors = self.check_groups(folders, state).filter_map(Result::err);
             problems.extend(errors.map(|error| (GROUPS, error)));
         }
@@ -1091,10 +1114,8 @@ mod tests {
             let configuration = load(args).unwrap();
             assert_eq!(configuration.built_in, BuiltIn::Claude);
             assert_eq!(configuration.left_out, []);
-            assert_eq!(
-                configuration.state,
-                Some(StateChoice::Folder(folder.path().join("work")))
-            );
+            let profile = configuration.profile.as_ref().unwrap();
+            assert_eq!(profile.folder(), Some(&*folder.path().join("work")));
             assert_eq!(
                 configuration.dev_shell.to_string(),
                 folder.path().join("b").display().to_string()
@@ -1133,7 +1154,8 @@ mod tests {
             ["the profile 'work' passes on E, but this is missing or empty on the host"]
         );
         let plain = load(&["shell"]).unwrap();
-        assert_eq!((plain.config.cpus.value.get(), &plain.state), (1, &None));
+        assert_eq!(plain.config.cpus.value.get(), 1);
+        assert!(plain.profile.is_none());
         assert_eq!(plain.config.env.active().count(), 2);
         assert_eq!(plain.left_out[0].0, "ANTHROPIC_API_KEY");
         assert_eq!(plain.left_out.len(), 1);

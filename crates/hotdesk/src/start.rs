@@ -56,7 +56,7 @@ pub fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome>
     let builds_folder = builds.as_ref().map(|builds| builds.folder.clone());
     let extensions = extensions(config, &settings.backend, builds_folder)?;
     let inputs = inputs(config, settings, &folders, state, extensions.rules)?;
-    let cache_disks = caches::Disks::new(settings, &folders, configuration.profile.as_deref());
+    let cache_disks = caches::Disks::new(settings, &folders, configuration.profile_name());
 
     let newcomer = newcomer(cli, &folders, settings)?;
     let signals = Signals::register()?;

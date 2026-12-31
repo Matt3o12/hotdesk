@@ -185,7 +185,10 @@ fn prepare<'a>(
     settings: &Settings,
     folders: &Folders,
 ) -> Result<Option<(Check<'a>, Vec<Project>)>> {
-    let (Some(profile), Some(limits)) = (&configuration.profile, &configuration.limits) else {
+    let Some(profile) = &configuration.profile else {
+        return Ok(None);
+    };
+    let Some(limits) = &profile.limits else {
         return Ok(None);
     };
     let find = |folder: &Path, used| {
@@ -212,7 +215,7 @@ fn prepare<'a>(
         projects.push(find(&folder, Use::DevShell)?);
     }
     let check = Check {
-        profile,
+        profile: &profile.name,
         limits,
         file: &configuration.groups.file,
         names: configuration.groups.names(),

@@ -18,7 +18,7 @@ use std::{
 
 use anyhow::{Context, Error, Result, anyhow};
 use hotdesk_agent_account::{Account, Api};
-use hotdesk_config::{BuiltIn, Config, EntryError, Section, StateChoice, Variable};
+use hotdesk_config::{BuiltIn, Config, EntryError, Section, Variable};
 use hotdesk_dev_shell::{Choice, Found, unknown};
 use hotdesk_extensions::optional;
 use hotdesk_folders::{Added, AddedError, Folders};
@@ -237,40 +237,13 @@ pub fn everything(cli: &Cli, home: &Path) -> Result<bool> {
     }
     match &settings {
         Some(settings) if !configurations.is_empty() => {
-            let current = env::current_dir().context("cannot use the current folder")?;
-            let place = hotdesk_folders::check_current(&current, &settings.home);
-            if let Err(reason) = &place {
-                let text = format!(
-                    "no session starts in this folder, so nothing that depends on a project was checked. Run \
-                     'hotdesk doctor' in a project to do that. The reason: {reason:#}"
-                );
-                report.add(Status::Info, "project", text);
-            }
-            let mut servers = Vec::new();
-            for (configuration, is_blocked) in configurations {
-                let server = Session {
-                    configuration: &configuration,
-                    settings,
-                    has_project: place.is_ok(),
-                    is_blocked: is_blocked || abilities.is_none(),
-                }
-                .check(abilities.as_ref(), &mut report);
-                if server.is_some()
-                    && !cli.accept_project_files
-                    && is_server_suspicious(&configuration, home)
-                {
-                    let profile = configuration.profile.as_deref().unwrap_or_default();
-                    let text = format!(
-                        "the server of the profile {profile} was not checked, because it is from project files that you \
-                         have not accepted yet"
-                    );
-                    report.add(Status::Info, "network", text);
-                    continue;
-                }
-                let profile = configuration.profile.zip(server);
-                servers.extend(profile.map(|(name, api)| (name, configuration.built_in, api)));
-            }
-            surroundings::check_network(&servers, &mut report);
+            check_profiles(
+                cli,
+                configurations,
+                settings,
+                abilities.as_ref(),
+                &mut report,
+            )?;
         }
         _ => report.add(
             Status::Info,
@@ -284,6 +257,55 @@ pub fn everything(cli: &Cli, home: &Path) -> Result<bool> {
         ports::check(&settings.cache, &wanted_ports, &mut report);
     }
     report.finish()
+}
+
+/// Checks each profile in the current folder, and then the servers of their agents.
+fn check_profiles(
+    cli: &Cli,
+    configurations: Vec<(Configuration, bool)>,
+    settings: &Settings,
+    abilities: Option<&Abilities>,
+    report: &mut Report,
+) -> Result<()> {
+    let current = env::current_dir().context("cannot use the current folder")?;
+    let place = hotdesk_folders::check_current(&current, &settings.home);
+    if let Err(reason) = &place {
+        let text = format!(
+            "no session starts in this folder, so nothing that depends on a project was checked. Run 'hotdesk doctor' \
+             in a project to do that. The reason: {reason:#}"
+        );
+        report.add(Status::Info, "project", text);
+    }
+    let mut servers = Vec::new();
+    for (configuration, is_blocked) in configurations {
+        let server = Session {
+            configuration: &configuration,
+            settings,
+            has_project: place.is_ok(),
+            is_blocked: is_blocked || abilities.is_none(),
+        }
+        .check(abilities, report);
+        let Some(api) = server else {
+            continue;
+        };
+        let is_suspicious =
+            !cli.accept_project_files && is_server_suspicious(&configuration, &settings.home);
+        let Some(profile) = configuration.profile else {
+            continue;
+        };
+        if is_suspicious {
+            let text = format!(
+                "the server of the profile {} was not checked, because it is from project files that you have not \
+                 accepted yet",
+                profile.name
+            );
+            report.add(Status::Info, "network", text);
+            continue;
+        }
+        servers.push((profile.name, configuration.built_in, api));
+    }
+    surroundings::check_network(&servers, report);
+    Ok(())
 }
 
 fn has_editor(config: &Config) -> bool {
@@ -518,7 +540,10 @@ impl Session<'_> {
         let config = &configuration.config;
         let earlier = report.found;
         let profile = configuration.profile.as_ref();
-        let topic = profile.map_or_else(|| "shell".to_owned(), |name| format!("profile {name}"));
+        let topic = profile.map_or_else(
+            || "shell".to_owned(),
+            |profile| format!("profile {}", profile.name),
+        );
 
         if let Some(Abilities { kvm, rosetta }) = abilities {
             let check = || kvm.clone().map_err(|reason| anyhow!(reason));
@@ -615,7 +640,7 @@ impl Session<'_> {
 
     /// Why the profile does not start in this project, whatever else the session gets. Nothing if this is not certain.
     fn refusal(&self) -> Option<String> {
-        if !self.has_project || self.configuration.limits.is_none() {
+        if !self.has_project || self.configuration.limits().is_none() {
             return None;
         }
         let folders = start::folders(self.configuration, &[], true, self.settings).ok()?;
@@ -659,7 +684,10 @@ impl Session<'_> {
                 state::facts(configuration.built_in).owner
             );
             // Everybody has these profiles, also before the first session.
-            let is_expected = !configuration.is_own_profile && configuration.state.is_none();
+            let is_expected = configuration
+                .profile
+                .as_ref()
+                .is_some_and(|profile| !profile.is_own && profile.state.is_none());
             let status = if is_expected {
                 Status::Info
             } else {
@@ -687,7 +715,7 @@ impl Session<'_> {
             return;
         }
         let groups = projects::groups(&configuration.groups, self.settings).map(drop);
-        if configuration.limits.is_some() {
+        if configuration.limits().is_some() {
             if let Err(error) = groups {
                 report.problem(GROUPS, &error);
             }
@@ -876,7 +904,7 @@ fn check_contents(cli: &Cli, file: &Path, report: &mut Report) {
     for profile in iter::once(None).chain(global.profiles.enabled().map(Some)) {
         match Configuration::from_global(cli, profile, file) {
             Ok(configuration) => {
-                has_limits |= configuration.limits.is_some();
+                has_limits |= configuration.limits().is_some();
                 if let Err(error) = agent::check_text(&configuration) {
                     report.problem("agent", &error);
                 }
@@ -884,11 +912,11 @@ fn check_contents(cli: &Cli, file: &Path, report: &mut Report) {
                 if let Err(error) = check_memory(configuration.config.memory.value.mib()) {
                     report.problem(RESOURCES, &error);
                 }
-                let places = match profile {
+                let places = match &configuration.profile {
                     // Without a folder for the state, that of the host can decide about it.
-                    Some(_) => state::places(
+                    Some(profile) => state::places(
                         configuration.built_in,
-                        configuration.is_own_profile && configuration.state.is_none(),
+                        profile.is_own && profile.state.is_none(),
                     ),
                     None => Vec::new(),
                 };
@@ -922,15 +950,14 @@ fn check_folders(configuration: &Configuration, report: &mut Report) {
             report.problem("folders", &error);
         }
     }
-    let state = configuration.state.as_ref();
-    if let (Some(profile), Some(state)) =
-        (&configuration.profile, state.and_then(StateChoice::folder))
+    if let Some(profile) = &configuration.profile
+        && let Some(state) = profile.folder()
         && let Err(error) = check(state).with_context(|| {
             let owner = state::facts(configuration.built_in).owner;
             format!("cannot use the folder with {owner} state")
         })
     {
-        report.problem(&format!("profile {profile}"), &error);
+        report.problem(&format!("profile {}", profile.name), &error);
     }
 }
 

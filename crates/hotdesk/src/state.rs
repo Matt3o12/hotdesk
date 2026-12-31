@@ -177,22 +177,19 @@ impl AgentState {
             return Ok(None);
         };
         let agent = configuration.built_in;
-        let (named, uses_host) = (
-            configuration.state.as_ref().and_then(StateChoice::folder),
-            !configuration.is_own_profile,
-        );
+        let uses_host = !profile.is_own;
         let owner = facts(agent).owner;
-        let located = Located::new(agent, &settings.home, named, uses_host)?;
+        let located = Located::new(agent, &settings.home, profile.folder(), uses_host)?;
         let folder = folders
             .state(located.folder())
             .with_context(|| format!("cannot use the folder with {owner} state"))?;
-        let keeping = match &configuration.state {
+        let keeping = match &profile.state {
             None | Some(StateChoice::Folder(_)) => Keeping::WithUser,
             Some(StateChoice::Ephemeral) => Keeping::Lost,
             Some(StateChoice::Shared(key)) => {
                 let states = states(settings);
                 let place = Place {
-                    owner: sharing(key, folders, profile),
+                    owner: sharing(key, folders, &profile.name),
                     agent: agent.name().to_owned(),
                 };
                 let content = folders.own_state(&states.content(&place))?;
@@ -215,7 +212,7 @@ impl AgentState {
             located,
             folder,
             keeping,
-            instructions: configuration.instructions.clone(),
+            instructions: profile.instructions.clone(),
             warning,
             uses_host,
         }))
