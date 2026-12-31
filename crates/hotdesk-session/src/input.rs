@@ -7,9 +7,9 @@ use hotdesk_input::{Input, Requests, Setup as Reactions, Shortcut};
 use hotdesk_notice::notice;
 use hotdesk_paste::Delivery;
 use hotdesk_rules::{Plan, is_inside};
-use hotdesk_ssh::Connection;
+use hotdesk_ssh::{Client, Connection};
 
-use crate::Paste;
+use crate::session::Paste;
 
 /// Lets the user paste more than text into a VM with this plan. `folder` is for copies.
 pub fn paste(paste: &Paste, plan: &Plan, folder: PathBuf, connection: &Connection) -> Shortcut {
@@ -35,9 +35,24 @@ pub fn paste(paste: &Paste, plan: &Plan, folder: PathBuf, connection: &Connectio
     }
 }
 
+/// Connects the user's terminal to the program that this ssh runs. A dialog of the input suspends ssh, so the input has
+/// to stop first at the end.
+pub fn start_program(
+    mut ssh: Command,
+    paste: Option<Shortcut>,
+    requests: Option<Requests>,
+) -> Result<(Client, Option<Input>)> {
+    let input = watch(paste, requests, &mut ssh);
+    let client = Client::start(&mut ssh)?;
+    if let Some(input) = &input {
+        input.start(client.0.id());
+    }
+    Ok((client, input))
+}
+
 /// Changes where ssh reads from, and how it writes, if there is a reason for that. If that is not possible, it uses the
 /// user's terminal directly.
-pub fn watch(
+fn watch(
     shortcut: Option<Shortcut>,
     requests: Option<Requests>,
     ssh: &mut Command,

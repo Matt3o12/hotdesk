@@ -1,25 +1,22 @@
-//! The ports of a running session, the commands that reach it, and what its VM uses.
+//! The ports of a running session, and what it answers other commands.
 
 use std::{
     io,
     os::{fd::OwnedFd, unix::net::UnixStream},
     path::{Path, PathBuf},
     sync::Arc,
-    thread,
     time::Duration,
 };
 
 use anyhow::{Context, Result};
-use hotdesk_control::{Answer, Answered, Failure, Request, ask, serve};
+use hotdesk_control::{Answer, Request, serve};
 use hotdesk_notice::notice;
 use hotdesk_ports::{Port, Ports, Tunnels};
-use hotdesk_running::Session;
-use hotdesk_usage::Usage;
 use hotdesk_vm::greet;
 
 use crate::{
-    DISK,
     door::{Door, Place},
+    running::url,
 };
 
 /// Next to the sockets that lead to the VM. Not longer than them, because the path must be short.
@@ -44,68 +41,6 @@ impl Way {
         }
         Ok(tunnel)
     }
-}
-
-/// A session that runs, and that commands can ask for something
-#[derive(Debug, Clone)]
-pub struct Contact {
-    pub session: Session,
-    pub(crate) folder: PathBuf,
-}
-
-impl Contact {
-    /// Only waits for a short time.
-    pub fn ask(&self, request: Request) -> Result<Answered, Failure> {
-        ask(&self.folder.join(SOCKET), &self.session.id, request)
-    }
-}
-
-/// Where a browser finds this port of a session. Browsers know without asking anybody that the name means this computer,
-/// and keep the cookies of each name apart. Nobody else looks at the name.
-pub fn url(name: &str, port: u16) -> String {
-    format!("http://{name}.localhost:{port}")
-}
-
-/// The name of the session that uses this port of the host
-pub fn owner(sessions: &[Contact], port: u16) -> Option<String> {
-    let ports = ports(sessions);
-    let uses = |ports: &Result<Vec<_>, _>| {
-        let mut ports = ports.iter().flatten();
-        ports.any(|one: &hotdesk_control::Port| one.host == port)
-    };
-    let found = sessions.iter().zip(&ports).find(|(_, ports)| uses(ports));
-    found.map(|(contact, _)| contact.session.name.clone())
-}
-
-/// The ports of each of these sessions. One that does not answer takes a while, but only once.
-pub fn ports(sessions: &[Contact]) -> Vec<Result<Vec<hotdesk_control::Port>, Failure>> {
-    let ask = |contact: &Contact| match contact.ask(Request::Ports)?.answer {
-        Answer::Ports(ports) => Ok(ports),
-        _ => Err(Failure::OtherVersion),
-    };
-    thread::scope(|scope| {
-        let threads: Vec<_> = sessions
-            .iter()
-            .map(|contact| scope.spawn(move || ask(contact)))
-            .collect();
-        let ports = threads.into_iter().map(thread::ScopedJoinHandle::join);
-        ports
-            .map(|ports| ports.unwrap_or(Err(Failure::Silent)))
-            .collect()
-    })
-}
-
-/// How much of the host the VM of each of these sessions uses. No session is asked, so this also works for one that does not
-/// answer, and for those of older versions. Takes a moment.
-pub fn usage(sessions: &[Contact]) -> Vec<Usage> {
-    let vms: Vec<_> = sessions
-        .iter()
-        .map(|Contact { folder, .. }| hotdesk_usage::Vm {
-            process: hotdesk_run::vm_id(folder),
-            disk: folder.join(DISK),
-        })
-        .collect();
-    hotdesk_usage::measure(&vms)
 }
 
 /// The ports that are available from the start. When this is dropped, all connections end, also those of other ports.

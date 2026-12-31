@@ -8,12 +8,11 @@ use std::{
 
 use anyhow::{Error, Result, anyhow};
 use hotdesk_notice::notice;
-use hotdesk_rules::{Finish, Plan};
+use hotdesk_rules::{Finish, Kept, Plan, key_title};
 
 use crate::{
-    Caches, Question,
     ending::{Step, list},
-    summarize, title,
+    session::{Caches, Question},
     vm::Vm,
 };
 
@@ -194,9 +193,48 @@ fn reasons(lost: Result<Vec<(usize, Error)>>, count: usize) -> Vec<(usize, Strin
     }
 }
 
+/// What the user calls the content of these disks.
+pub fn title(kept: &[Kept]) -> String {
+    let mut titles: Vec<_> = kept
+        .iter()
+        .map(|kept| match kept {
+            Kept::Caches(_) => "the caches",
+            Kept::ServiceData(data) => data.title,
+        })
+        .collect();
+    titles.dedup();
+    titles.join(" and ")
+}
+
+/// What is lost, and why. Says it only once if that is the same for all disks of the session.
+fn summarize<'a>(lost: &'a [(usize, String)], kept: &[Kept]) -> Vec<(String, &'a str)> {
+    if let [(_, reason), others @ ..] = lost
+        && lost.len() == kept.len()
+        && others.iter().all(|(_, other)| other == reason)
+    {
+        return vec![(format!("{} of this session", title(kept)), reason)];
+    }
+    let keys = kept.iter().filter(|kept| matches!(kept, Kept::Caches(_)));
+    let has_keys = keys.count() > 1;
+    lost.iter()
+        .filter_map(|(position, reason)| {
+            let kept = *kept.get(*position)?;
+            let what = title(&[kept]);
+            let what = match kept {
+                Kept::Caches(key) if has_keys => {
+                    format!("{what} of this session {}", key_title(key))
+                }
+                _ => format!("{what} of this session"),
+            };
+            Some((what, reason.as_str()))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hotdesk_rules::{COPIED, ServiceData};
 
     #[test]
     fn hanging_steps_leave_time_for_the_last_one() {
@@ -225,6 +263,56 @@ mod tests {
         assert_eq!(
             unconfirmed(&[&builds]),
             format!("{folders}, and they have to be built again")
+        );
+    }
+
+    #[test]
+    fn the_same_reason_is_only_given_once() {
+        let data = ServiceData {
+            name: "service",
+            title: "the data",
+            folder: "/data".into(),
+            kept: &[],
+            finish: "",
+        };
+        let all = [
+            Kept::Caches(":repo"),
+            Kept::Caches("a"),
+            Kept::ServiceData(&data),
+        ];
+        let lost = |kept: &[Kept], list: &[(usize, &str)]| {
+            let own = |(position, reason): &(usize, &str)| (*position, (*reason).to_owned());
+            let lost: Vec<_> = list.iter().map(own).collect();
+            let summary = summarize(&lost, kept).into_iter();
+            summary
+                .map(|(what, reason)| format!("{what}: {reason}"))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(lost(&all[..1], &[]), [""; 0]);
+        let caches = "the caches of this session: full";
+        assert_eq!(lost(&all[..1], &[(0, "full")]), [caches]);
+        assert_eq!(lost(&all[..2], &[(0, "full"), (1, "full")]), [caches]);
+        let a = "the caches of this session with the key 'a': full";
+        assert_eq!(lost(&all[..2], &[(1, "full")]), [a]);
+        assert_eq!(
+            lost(&all[..2], &[(1, "full"), (0, "gone")]),
+            [a, "the caches of this session with the key ':repo': gone"]
+        );
+        let copied = [Kept::Caches(":repo"), Kept::Caches(COPIED)];
+        assert_eq!(
+            lost(&copied, &[(1, "full")]),
+            ["the caches of this session that new worktrees get a copy of: full"]
+        );
+        assert_eq!(
+            lost(&all, &[(0, "full"), (1, "full"), (2, "full")]),
+            ["the caches and the data of this session: full"]
+        );
+        // With a single key, nobody has to know it.
+        let two = [all[0], all[2]];
+        assert_eq!(lost(&two, &[(0, "full")]), [caches]);
+        assert_eq!(
+            lost(&two, &[(1, "full")]),
+            ["the data of this session: full"]
         );
     }
 }

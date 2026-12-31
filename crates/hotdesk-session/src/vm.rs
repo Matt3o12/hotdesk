@@ -21,7 +21,8 @@ use hotdesk_ssh::{Client, Connection, Program, SSH_ERROR, code, silent};
 use tracing::warn;
 
 use crate::{
-    START_TIMEOUT, console::Console, door::Door, ports::Open, signals::Signals, storing::Storing,
+    console::Console, door::Door, ports::Open, signals::Signals, start::START_TIMEOUT,
+    storing::Storing,
 };
 
 /// How long to look for the reason when the connection is lost.

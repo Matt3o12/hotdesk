@@ -15,7 +15,7 @@ use anyhow::{Context, Result, bail};
 use hotdesk_input::Requests;
 use hotdesk_running::new_id;
 use hotdesk_session::{
-    Desk, Editing, Editor, Entrance, LOST_TIMEOUT, Lost, Outcome, Signals, watch,
+    Desk, Editing, Editor, Entrance, LOST_TIMEOUT, Lost, Outcome, Signals, start_program,
 };
 use hotdesk_ssh::{Client, Connection, Program, SSH_ERROR, code, silent};
 use hotdesk_terminal::Terminal;
@@ -135,11 +135,7 @@ fn run_client(
         // Only messages of ssh itself go there, and hotdesk has better ones.
         ssh.stderr(Stdio::null());
     }
-    let input = watch(None, requests, &mut ssh);
-    let mut client = Client::start(&mut ssh)?;
-    if let Some(input) = &input {
-        input.start(client.0.id());
-    }
+    let (mut client, input) = start_program(ssh, None, requests)?;
     if let Some(desk) = desk {
         desk.connect(connection);
     }
