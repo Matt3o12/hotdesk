@@ -31,9 +31,9 @@ pub const FOLDER: &str = "/opt/hotdesk/agent";
 /// needs all of them, however many there are.
 const UNUSED: Duration = Duration::from_hours(30 * 24);
 
-/// A version from a channel starts as if nobody had used it for this long. It only stays for another day once the channel
-/// does not name it, which also covers the moment before the channel does. A session that wants to start with it just
-/// when it is deleted looks for the newest one again.
+/// Whenever a session uses a version from a channel, it counts as if nobody had used it for this long. Once the channel
+/// names another one, it only stays for a day after that, which is enough for a session that is just starting with it. The
+/// same time covers the moment before the channel names it.
 const ALREADY_UNUSED: Duration = Duration::from_hours(29 * 24);
 
 /// How long to wait before a file that is not complete counts as forgotten
@@ -81,9 +81,15 @@ impl Installed {
     pub fn find(&self, id: &str, reason: Reason) -> Result<Option<PathBuf>> {
         let entries = self.0.entries()?.into_iter();
         let mut fitting = entries.filter(|entry| entry.info == info(id));
+        let now = SystemTime::now();
         // One that was just deleted by somebody else does not count.
         let is_there = |entry: &Entry| {
-            entry.disk().is_some() && (reason == Reason::Newest || entry.touch().is_ok())
+            let used = match reason {
+                Reason::Chosen => now,
+                // Somebody may have chosen the same version.
+                Reason::Newest => entry.used().max(now - ALREADY_UNUSED),
+            };
+            entry.disk().is_some() && entry.set_used(used).is_ok()
         };
         Ok(fitting.find(is_there).and_then(|entry| entry.disk()))
     }
@@ -319,6 +325,22 @@ mod tests {
     }
 
     #[test]
+    fn a_session_can_still_start_with_a_version_that_was_just_replaced() {
+        let all = tempfile::tempdir().unwrap();
+        let installed = Installed::open(all.path(), "a").unwrap();
+        let latest = Channel::new(all.path(), "a-latest");
+        install(&installed, "1", Reason::Newest);
+        latest.succeed("1").unwrap();
+        wait(&installed, 10 * DAY);
+        installed.find("1", Reason::Newest).unwrap().unwrap();
+        install(&installed, "2", Reason::Newest);
+        latest.succeed("2").unwrap();
+        assert_eq!(left(all.path(), &["1", "2"]), ["1", "2"]);
+        wait(&installed, DAY + Duration::from_hours(1));
+        assert_eq!(left(all.path(), &["1", "2"]), ["2"]);
+    }
+
+    #[test]
     fn a_choice_of_a_version_from_a_channel_counts() {
         let all = tempfile::tempdir().unwrap();
         let installed = Installed::open(all.path(), "a").unwrap();
@@ -335,6 +357,7 @@ mod tests {
         assert!(!Installed::has(all.path(), "a", "1").unwrap());
         assert_eq!(fs::read_dir(all.path()).unwrap().count(), 0);
     }
+
     #[test]
     fn unused_versions_can_be_deleted_earlier() {
         let all = tempfile::tempdir().unwrap();
