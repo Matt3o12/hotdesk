@@ -62,6 +62,7 @@ impl Global {
                 project_groups,
                 image_updates,
                 return_memory,
+                default_profile,
             } = only;
             let mut groups = BTreeMap::new();
             for (name, folders) in project_groups.unwrap_or_default() {
@@ -72,7 +73,8 @@ impl Global {
                     .map_err(|error| anyhow!("cannot use the project group '{name}': {error}"))?;
                 groups.insert(name, folders);
             }
-            let profiles = Profiles::new(profiles.unwrap_or_default(), folder, home)?;
+            let profiles =
+                Profiles::new(profiles.unwrap_or_default(), default_profile, folder, home)?;
             profiles.check_groups(|group| groups.contains_key(group))?;
             Ok(Self {
                 layer,
@@ -97,6 +99,7 @@ impl Written {
                 project_groups,
                 image_updates,
                 return_memory,
+                default_profile,
             } = only;
             ensure!(
                 profiles.is_none() && project_groups.is_none(),
@@ -105,6 +108,11 @@ impl Written {
             ensure!(
                 image_updates.is_none(),
                 "image-updates is only possible in the global file"
+            );
+            // A project must not choose the account.
+            ensure!(
+                default_profile.is_none(),
+                "default-profile is only possible in the global file"
             );
             // It would stop everybody who works on the project on a Mac.
             ensure!(
@@ -202,6 +210,8 @@ mod tests {
             "return-memory = \"auto\"",
             "return-memory = true",
             "return-memory = false",
+            "default-profile = \"claude\"",
+            "default-profile = false",
             "[editor]\ncommand = \"vim\"",
             "[editor]\nenable = true",
             "[editor]\nreplace = []",

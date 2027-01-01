@@ -10,12 +10,15 @@ use anyhow::{Context, Result, bail, ensure};
 use crate::{
     BuiltIn, Instructions, Layer, StateChoice,
     config::{ProfileOnly, ProfileTable},
+    default_profile::DefaultProfile,
 };
 
 #[derive(Debug, Default, PartialEq)]
 struct Profile {
     /// Nothing for those that are built in
     inherits: Option<String>,
+    /// Other names for it on the command line
+    aliases: Vec<String>,
     is_disabled: bool,
     state: Option<StateChoice>,
     instructions: Option<Instructions>,
@@ -61,7 +64,14 @@ pub struct State {
 
 /// All profiles, also those that are disabled.
 #[derive(Debug)]
-pub struct Profiles(BTreeMap<String, Profile>);
+pub struct Profiles {
+    all: BTreeMap<String, Profile>,
+    /// What the user has chosen for a start without a name
+    default: Option<DefaultProfile>,
+}
+
+/// What its users call the agent's own command. Works unless the user has a profile with this name.
+const BUILT_IN_ALIAS: (BuiltIn, &str) = (BuiltIn::Antigravity, "agy");
 
 /// A profile together with those that it inherits from.
 #[derive(Debug, PartialEq, Eq)]
@@ -84,7 +94,10 @@ pub struct Chosen {
 impl Default for Profiles {
     fn default() -> Self {
         let built_in = BuiltIn::ALL.map(|agent| (agent.name().to_owned(), Profile::default()));
-        Self(built_in.into())
+        Self {
+            all: built_in.into(),
+            default: None,
+        }
     }
 }
 
@@ -92,15 +105,20 @@ impl Profiles {
     /// Finds mistakes in all of them, so that a profile does not only fail once somebody needs it.
     pub(crate) fn new(
         tables: BTreeMap<String, ProfileTable>,
+        default: Option<DefaultProfile>,
         folder: &Path,
         home: &Path,
     ) -> Result<Self> {
-        let mut profiles = Self::default();
+        let mut profiles = Self {
+            default,
+            ..Self::default()
+        };
         for (name, table) in tables {
             check_name("profile", &name)?;
             let (layer, only) = table.split(folder, home);
             let ProfileOnly {
                 inherits,
+                aliases,
                 enable,
                 state,
                 global_instructions,
@@ -131,6 +149,7 @@ impl Profiles {
             };
             let profile = Profile {
                 inherits,
+                aliases: aliases.unwrap_or_default(),
                 is_disabled: enable == Some(false),
                 state: state.map(|state| state.resolve(folder, home)),
                 instructions: global_instructions.map(|file| file.resolve(folder, home)),
@@ -139,17 +158,100 @@ impl Profiles {
                 agent,
                 layer,
             };
-            profiles.0.insert(name, profile);
+            profiles.all.insert(name, profile);
         }
-        for name in profiles.0.keys() {
+        for name in profiles.all.keys() {
             profiles.with_ancestors(name)?;
+        }
+        profiles.check_aliases()?;
+        if let Some(DefaultProfile::Named(name)) = &profiles.default {
+            let meant = profiles.resolve(name);
+            ensure!(
+                meant == name,
+                "default-profile is '{name}', which is only a short name. Use '{meant}'"
+            );
+            profiles
+                .choose(name)
+                .context("default-profile is not usable")?;
         }
         Ok(profiles)
     }
 
+    /// Fails if it is not certain which profile a short name means.
+    fn check_aliases(&self) -> Result<()> {
+        let mut owners = BTreeMap::new();
+        for (alias, name) in self.aliases() {
+            check_name("alias", alias)?;
+            ensure!(
+                !self.all.contains_key(alias),
+                "the profile '{name}' has the alias '{alias}', but there is a profile with this name"
+            );
+            let owner = *owners.entry(alias).or_insert(name);
+            ensure!(
+                owner == name,
+                "the profiles '{owner}' and '{name}' both have the alias '{alias}'"
+            );
+        }
+        Ok(())
+    }
+
+    /// All short names, each with the profile that it means
+    pub fn aliases(&self) -> impl Iterator<Item = (&str, &str)> {
+        let (agent, alias) = BUILT_IN_ALIAS;
+        let built_in = (!self.all.contains_key(alias)).then_some((alias, agent.name()));
+        let own = self.all.iter().flat_map(|(name, profile)| {
+            let aliases = profile.aliases.iter();
+            aliases.map(|alias| (alias.as_str(), name.as_str()))
+        });
+        built_in.into_iter().chain(own)
+    }
+
+    /// The real name of the profile that the user means. It does not have to exist.
+    pub fn resolve<'a>(&'a self, word: &'a str) -> &'a str {
+        let mut aliases = self.aliases();
+        let meant = aliases.find(|(alias, _)| *alias == word);
+        meant.map_or(word, |(_, name)| name)
+    }
+
+    /// The profile that starts if the user names none. Always one that is enabled
+    pub fn default_name(&self) -> Option<&str> {
+        match &self.default {
+            Some(DefaultProfile::Named(name)) => Some(name),
+            Some(DefaultProfile::Nothing) => None,
+            None => [BuiltIn::Claude, BuiltIn::Antigravity]
+                .map(BuiltIn::name)
+                .into_iter()
+                .find(|name| self.enabled().any(|enabled| enabled == *name)),
+        }
+    }
+
+    /// Whether the user has decided about [`Self::default_name`].
+    pub fn has_chosen_default(&self) -> bool {
+        self.default.is_some()
+    }
+
+    /// Those that can be started, for a message
+    pub fn describe_enabled(&self) -> String {
+        let all = self.enabled().map(|name| {
+            let mut aliases: Vec<_> = self
+                .aliases()
+                .filter(|(_, owner)| *owner == name)
+                .map(|(alias, _)| alias)
+                .collect();
+            aliases.sort_unstable();
+            aliases.dedup();
+            if aliases.is_empty() {
+                name.to_owned()
+            } else {
+                format!("{name} ({})", aliases.join(", "))
+            }
+        });
+        all.collect::<Vec<_>>().join(", ")
+    }
+
     /// Fails if a profile names a group that does not exist, or limits that make no sense.
     pub(crate) fn check_groups(&self, exists: impl Fn(&str) -> bool) -> Result<()> {
-        for name in self.0.keys() {
+        for name in self.all.keys() {
             let Some(Limits { allowed_in, ask_in }) = limits(&self.with_ancestors(name)?) else {
                 continue;
             };
@@ -177,18 +279,18 @@ impl Profiles {
     }
 
     pub fn names(&self) -> impl Iterator<Item = &str> {
-        self.0.keys().map(String::as_str)
+        self.all.keys().map(String::as_str)
     }
 
     /// Whether the user has set something for this profile.
     pub fn is_configured(&self, name: &str) -> bool {
-        let profile = self.0.get(name);
+        let profile = self.all.get(name);
         profile.is_some_and(|profile| *profile != Profile::default())
     }
 
     /// Those that can be started.
     pub fn enabled(&self) -> impl Iterator<Item = &str> {
-        let enabled = self.0.iter().filter(|(_, profile)| !profile.is_disabled);
+        let enabled = self.all.iter().filter(|(_, profile)| !profile.is_disabled);
         enabled.map(|(name, _)| name.as_str())
     }
 
@@ -197,7 +299,7 @@ impl Profiles {
     /// disabled one names is, because the user may have switched it off after it was used. States that only VMs use are
     /// not here, because hotdesk keeps them.
     pub fn states(&self) -> impl Iterator<Item = State> {
-        let states = self.0.iter().filter_map(|(name, profile)| {
+        let states = self.all.iter().filter_map(|(name, profile)| {
             let profiles = self.with_ancestors(name).unwrap_or_default();
             let folder = match inherited(&profiles, |profile| &profile.state) {
                 Some(StateChoice::Folder(folder)) => Some(folder),
@@ -216,22 +318,18 @@ impl Profiles {
             .map(|(_, state)| state)
     }
 
-    /// The agent that a profile starts. Without a name, or for one that does not exist, it is the default one.
+    /// The agent that a profile starts. Without a name, that of the default profile
     pub fn built_in(&self, name: Option<&str>) -> BuiltIn {
+        let name = name.or_else(|| self.default_name());
         let profiles = name.and_then(|name| self.with_ancestors(name).ok());
         built_in(&profiles.unwrap_or_default())
     }
 
     /// What a session with this profile installs, with the name of the profile that chooses it, if one does. Without a
-    /// name, it is the default agent as its built-in profile has it, but only if a profile that can be started runs it.
+    /// name, it is the agent of the default profile, or nothing if there is none.
     pub fn agent(&self, name: Option<&str>) -> Option<(Agent, Option<&str>)> {
-        let default = BuiltIn::default();
-        let is_needed = |name| self.built_in(Some(name)) == default;
-        if name.is_none() && !self.enabled().any(is_needed) {
-            return None;
-        }
-        let profiles = self.with_ancestors(name.unwrap_or(default.name())).ok()?;
-        let mut profiles = profiles.into_iter();
+        let profiles = self.with_ancestors(name.or_else(|| self.default_name())?);
+        let mut profiles = profiles.ok()?.into_iter();
         let chosen =
             profiles.find_map(|(name, profile)| Some((profile.agent.clone()?, Some(name))));
         Some(chosen.unwrap_or_default())
@@ -239,7 +337,7 @@ impl Profiles {
 
     /// What each profile itself says about this, also if it is disabled, with the agent that it starts and its name
     pub fn agents(&self) -> impl Iterator<Item = (BuiltIn, &Agent, &str)> {
-        let profiles = self.0.iter();
+        let profiles = self.all.iter();
         profiles.filter_map(|(name, profile)| {
             let agent = profile.agent.as_ref()?;
             Some((self.built_in(Some(name)), agent, name.as_str()))
@@ -248,7 +346,7 @@ impl Profiles {
 
     /// Fails if there is no such profile, or if it is disabled.
     pub fn choose(&self, name: &str) -> Result<Chosen> {
-        let problem = match self.0.get(name) {
+        let problem = match self.all.get(name) {
             None => format!("there is no profile named '{name}'"),
             Some(profile) if profile.is_disabled => format!("the profile '{name}' is disabled"),
             Some(_) => {
@@ -266,11 +364,10 @@ impl Profiles {
                 });
             }
         };
-        let enabled: Vec<_> = self.enabled().collect();
-        if enabled.is_empty() {
+        if self.enabled().next().is_none() {
             bail!("{problem}, and all others are disabled");
         }
-        bail!("{problem}. Available are: {}", enabled.join(", "));
+        bail!("{problem}. Available are: {}", self.describe_enabled());
     }
 
     /// The profile itself first
@@ -282,7 +379,7 @@ impl Profiles {
                 !found.iter().any(|(other, _)| *other == name),
                 "the profile '{name}' inherits from itself"
             );
-            let (name, profile) = self.0.get_key_value(name).with_context(|| {
+            let (name, profile) = self.all.get_key_value(name).with_context(|| {
                 let child = found.last().map_or(name, |(child, _)| child);
                 format!("the profile '{child}' inherits from '{name}', which does not exist")
             })?;
@@ -342,7 +439,7 @@ mod tests {
 
     fn profiles(content: &str) -> Result<Profiles> {
         let tables = toml::from_str(content)?;
-        Profiles::new(tables, Path::new("/config"), Path::new("/home/me"))
+        Profiles::new(tables, None, Path::new("/config"), Path::new("/home/me"))
     }
 
     fn usual(built_in: BuiltIn) -> State {
@@ -358,7 +455,7 @@ mod tests {
         let text = "[claude]\nglobal-instructions = \"a.md\"\n[same]\ninherits = \"claude\"\n\
                     [none]\ninherits = \"same\"\nglobal-instructions = false";
         let tables = toml::from_str(text).unwrap();
-        let profiles = Profiles::new(tables, Path::new("/config"), Path::new("/")).unwrap();
+        let profiles = Profiles::new(tables, None, Path::new("/config"), Path::new("/")).unwrap();
         let file = Some(Instructions::File("/config/a.md".into()));
         for (name, expected) in [
             ("claude", file.clone()),
@@ -529,7 +626,10 @@ mod tests {
         )
         .unwrap();
         let (a, b) = (Agent::Package("/a".into()), Agent::Version("1".into()));
-        assert_eq!(profiles.agent(None), Some((a.clone(), Some("claude"))));
+        assert_eq!(
+            profiles.agent(Some("claude")),
+            Some((a.clone(), Some("claude")))
+        );
         assert_eq!(profiles.agent(Some("child")), Some((a, Some("claude"))));
         assert_eq!(profiles.agent(Some("own")), Some((b, Some("own"))));
         let newest = Some((Agent::default(), None));
@@ -537,22 +637,110 @@ mod tests {
     }
 
     #[test]
-    fn a_shell_only_has_the_default_agent_if_a_profile_runs_it() {
+    fn a_shell_has_the_agent_of_the_default_profile() {
         let off = "[claude]\nenable = false\nversion = \"stable\"\n";
         let other = "[other]\ninherits = \"antigravity\"\n";
         let child = "[child]\ninherits = \"claude\"\n[work]\ninherits = \"child\"\n";
         let stable = Agent::Version("stable".to_owned());
-        for (content, expected) in [
-            (format!("{off}{other}"), None),
-            (format!("{off}{child}enable = false"), Some(stable)),
+        let latest = Agent::default();
+        for (content, default, expected) in [
             (
-                "[antigravity]\nenable = false".to_owned(),
-                Some(Agent::default()),
+                other.to_owned(),
+                None,
+                Some((BuiltIn::Claude, latest.clone())),
+            ),
+            (
+                format!("{off}{other}"),
+                None,
+                Some((BuiltIn::Antigravity, latest)),
+            ),
+            (
+                format!("{off}{child}"),
+                Some(DefaultProfile::Named("work".to_owned())),
+                Some((BuiltIn::Claude, stable)),
+            ),
+            (child.to_owned(), Some(DefaultProfile::Nothing), None),
+            (
+                format!("{off}{child}[antigravity]\nenable = false"),
+                None,
+                None,
             ),
         ] {
-            let profiles = profiles(&content).unwrap();
-            let agent = profiles.agent(None).map(|(agent, _)| agent);
+            let tables = toml::from_str(&content).unwrap();
+            let profiles = Profiles::new(tables, default, Path::new("/"), Path::new("/")).unwrap();
+            let agent = profiles.agent(None);
+            let agent = agent.map(|(agent, _)| (profiles.built_in(None), agent));
             assert_eq!(agent, expected, "{content}");
+        }
+    }
+
+    #[test]
+    fn a_default_profile_exists_and_starts() {
+        let default = |content: &str, name: &str| {
+            let default = Some(DefaultProfile::Named(name.to_owned()));
+            let tables = toml::from_str(content).unwrap();
+            let profiles = Profiles::new(tables, default, Path::new("/"), Path::new("/"))?;
+            Ok::<_, anyhow::Error>(profiles.default_name().map(ToOwned::to_owned))
+        };
+        let work = "[work]\ninherits = \"claude\"\naliases = [\"w\"]\n";
+        assert_eq!(default(work, "work").unwrap(), Some("work".to_owned()));
+        for (content, name, message) in [
+            (work, "wrok", "not usable: there is no profile named 'wrok'"),
+            (
+                "[claude]\nenable = false",
+                "claude",
+                "not usable: the profile 'claude' is disabled",
+            ),
+            (work, "w", "only a short name. Use 'work'"),
+            ("", "agy", "only a short name. Use 'antigravity'"),
+        ] {
+            let error = format!("{:#}", default(content, name).unwrap_err());
+            assert!(error.contains(message), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_profile_can_have_short_names() {
+        let work = "[work]\ninherits = \"claude\"\naliases = [\"w\", \"2\", \"w\"]\n";
+        let found = profiles(&format!(
+            "{work}[child]\ninherits = \"work\"\n[antigravity]\naliases = [\"google\"]"
+        ))
+        .unwrap();
+        for (word, name) in [
+            ("w", "work"),
+            ("2", "work"),
+            ("work", "work"),
+            ("agy", "antigravity"),
+            ("google", "antigravity"),
+            ("other", "other"),
+        ] {
+            assert_eq!(found.resolve(word), name);
+        }
+        assert_eq!(
+            found.describe_enabled(),
+            "antigravity (agy, google), child, claude, work (2, w)"
+        );
+        // Whoever has a profile with this name means that one.
+        let own = profiles("[agy]\ninherits = \"claude\"").unwrap();
+        assert_eq!(own.resolve("agy"), "agy");
+        assert_eq!(own.describe_enabled(), "agy, antigravity, claude");
+        for (more, message) in [
+            (
+                "[claude]\naliases = [\"w\"]",
+                "'claude' and 'work' both have the alias 'w'",
+            ),
+            (
+                "[claude]\naliases = [\"work\"]",
+                "there is a profile with this name",
+            ),
+            (
+                "[claude]\naliases = [\"agy\"]",
+                "'antigravity' and 'claude' both have the alias 'agy'",
+            ),
+            ("[claude]\naliases = [\"-w\"]", "unusual name"),
+        ] {
+            let error = profiles(&format!("{work}{more}")).unwrap_err().to_string();
+            assert!(error.contains(message), "{error}");
         }
     }
 
@@ -607,7 +795,7 @@ mod tests {
         };
         assert_eq!(
             error("", "claud"),
-            "there is no profile named 'claud'. Available are: antigravity, claude"
+            "there is no profile named 'claud'. Available are: antigravity (agy), claude"
         );
         let none = "[antigravity]\nenable = false\n[claude]\nenable = false\n";
         let work = &format!("{none}[work]\ninherits = \"claude\"");

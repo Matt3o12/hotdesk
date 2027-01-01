@@ -60,7 +60,8 @@ pub fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome>
     let inputs = inputs(config, settings, &folders, state, extensions.rules)?;
     let cache_disks = caches::Disks::new(settings, &folders, configuration.profile_name());
 
-    let newcomer = newcomer(cli, &folders, settings)?;
+    let runs = configuration.profile_name().filter(|_| is_agent);
+    let newcomer = newcomer(cli, runs.unwrap_or(SHELL), &folders, settings)?;
     let signals = Signals::register()?;
     let setup = setup(&configuration, settings)?;
     let remember = |answer: &[u8]| inputs.trust.remember(answer);
@@ -309,15 +310,11 @@ pub fn ports(config: &Config) -> BTreeMap<u16, &str> {
 
 /// How the session introduces itself to others. Fails if the user has chosen a name that is in use. The VM's start
 /// checks that again, but a dev shell can take minutes before that.
-fn newcomer(cli: &Cli, folders: &Folders, settings: &Settings) -> Result<Newcomer> {
-    let runs = match cli.profile() {
-        Some((name, true)) => name.into_owned(),
-        _ => SHELL.to_owned(),
-    };
+fn newcomer(cli: &Cli, runs: &str, folders: &Folders, settings: &Settings) -> Result<Newcomer> {
     let newcomer = Newcomer {
         name: cli.name.clone(),
         project: folders.project.clone(),
-        runs,
+        runs: runs.to_owned(),
         system: String::new(),
         log: Some(hotdesk_log::name_session),
     };

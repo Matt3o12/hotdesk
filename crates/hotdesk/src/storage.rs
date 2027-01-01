@@ -19,7 +19,7 @@ use crate::{
     agent, agent_state,
     caches::caches_in,
     cli::{Only, Part, SHELL, StorageAction},
-    owners::{Lists, is_worktree, known, of_folder},
+    owners::{Lists, is_worktree, known, of_folder, stored_profile},
     projects::{Leftovers, folder_or_current, identity},
     question::confirm_deletion,
     settings::Settings,
@@ -36,7 +36,7 @@ pub fn command(action: Option<&StorageAction>, settings: &Settings) -> Result<()
         Some(StorageAction::Delete { part, key, profile }) => {
             let owner = match (key, profile) {
                 (Some(key), _) => Some(Owner::Key(key.clone())),
-                (None, Some(name)) => Some(Owner::Profile(name.clone())),
+                (None, Some(name)) => Some(Owner::Profile(stored_profile(name, settings)?)),
                 (None, None) => None,
             };
             delete(part, owner.as_ref(), settings)

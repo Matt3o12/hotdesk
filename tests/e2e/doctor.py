@@ -354,6 +354,7 @@ class Doctor(ConfigurationTest):
         self.expect(
             found["info"],
             "project files: not accepted yet",
+            "default profile: 'hotdesk' alone starts antigravity, which you have not used",
             "profile one: does not",
             "profile two: does not",
         )
@@ -545,7 +546,14 @@ class Doctor(ConfigurationTest):
         (self.home / ".gemini/antigravity-cli").mkdir(parents=True)
         found = self.doctor("doctor", status=0)
         self.assertEqual((profiles(found), found["warning"]), ([antigravity], []))
+        # Except for what would start by mistake
+        (default,) = [text for text in found["info"] if text.startswith("default")]
+        self.assertIn("'hotdesk' alone starts claude, which you have not used", default)
+        found["info"].remove(default)
         self.assertNotIn("claude", str(found).lower())
+        self.global_file.write_text('default-profile = "antigravity"')
+        found = self.doctor("doctor", status=0)
+        self.assertIn("default profile: antigravity", found["ok"])
 
         self.global_file.write_text('[profiles.claude]\nmemory = "4G"')
         found = self.doctor("doctor", status=0)

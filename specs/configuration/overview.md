@@ -32,7 +32,8 @@ Configuration is merged from lowest to highest precedence:
 6. Command-line [options](../cli/overview.md#options)
 
 All these files accept the same settings, except that profiles, project groups, the
-[editor](../vm/editor.md#choosing-the-editor), `image-updates`, and `return-memory` are only allowed in the global file.
+[editor](../vm/editor.md#choosing-the-editor), `image-updates`, `return-memory`, and
+`default-profile` are only allowed in the global file.
 
 ### Global file
 
@@ -98,5 +99,6 @@ error.
 | `[dialogs]`                                 | How [dialogs](../cli/dialogs.md#answering) behave during a session                                 |
 | `[docker]`, `[kvm]`, `[rosetta]`, `[cargo]` | [Extensions](../extensions/overview.md)                                                            |
 | `[nix.caches]`                              | Extra Nix [binary caches](../extensions/nix.md#binary-caches)                                      |
+| `default-profile`                           | [Profile started](profiles.md#the-default-profile) when none is named (global file only)           |
 | `[profiles]`                                | [Agent profiles and accounts](profiles.md) (global file only)                                      |
 | `[project-groups]`                          | [Where profiles are allowed to run](project-groups.md) (global file only)                          |

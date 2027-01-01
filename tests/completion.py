@@ -25,6 +25,7 @@ enable = false
 
 [profiles.work]
 inherits = "claude"
+aliases = ["daily"]
 
 [profiles.personal]
 inherits = "claude"
@@ -115,6 +116,8 @@ def main():
         for line, word in (
             ("hotdesk wo", "work"),
             ("hotdesk --profile pe", "personal"),
+            ("hotdesk dai", "daily"),
+            ("hotdesk --profile da", "daily"),
             ("hotdesk projects set c", "client"),
             ("hotdesk --mem", "--memory"),
             ("hotdesk --kv", "--kvm"),

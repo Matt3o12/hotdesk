@@ -202,7 +202,7 @@ class ConfigurationLimits(WithoutVm):
             ("claude", "the profile 'claude' is disabled"),
             ("wrok", "there is no profile named 'wrok'"),
         ):
-            message += ". Available are: antigravity, own, work"
+            message += ". Available are: antigravity (agy), own, work"
             with self.subTest(name):
                 refuse(
                     f"{message}. Commands are: shell, bash, exec, list, forward, config, storage, state, projects, update, log, doctor",
@@ -247,6 +247,47 @@ class ConfigurationLimits(WithoutVm):
         self.global_file.write_text("")
         self.file.write_text("[profiles.claude]")
         self.refuse("only possible in the global file")
+
+    def test_the_default_profile_and_short_names(self):
+        work = """
+            [profiles.work]
+            inherits = "claude"
+            aliases = ["w"]
+            env.ANTHROPIC_AUTH_TOKEN = { file = "~/missing" }
+        """
+
+        def start(content, *arguments):
+            self.global_file.write_text(content)
+            result = run(*arguments, cwd=self.main, env=self.variables())
+            return result.returncode, result.stdout.decode(), result.stderr.decode()
+
+        # It gets as far as the first thing that is missing, so it is this profile.
+        missing = "cannot set the variable 'ANTHROPIC_AUTH_TOKEN'"
+        default = 'default-profile = "work"\n'
+        for content, *arguments in (
+            (default + work,),
+            (default + work, "--memory", "2G"),
+            (work, "w"),
+            (work, "--profile", "w", "shell"),
+        ):
+            with self.subTest(arguments):
+                status, _, error = start(content, *arguments)
+                self.assertEqual(status, 1)
+                self.assertIn(missing, error)
+        for content, message in (
+            (f"default-profile = false\n{work}", "antigravity (agy), claude, work (w)"),
+            ('default-profile = "w"\n' + work, "Use 'work'"),
+            ('default-profile = "wrok"\n' + work, "no profile named 'wrok'"),
+        ):
+            with self.subTest(content):
+                status, shown, error = start(content)
+                self.assertEqual((status, shown), (1, ""))
+                self.assertIn(message, error)
+        _, shown, _ = start(default + work, "--profile", "w", "config")
+        self.assertIn("# Profile: work\n", shown)
+        self.assertIn(f"# Default profile: work ({self.global_file})\n", shown)
+        _, shown, _ = start(work, "config")
+        self.assertIn("# Default profile: claude (default)\n", shown)
 
     def test_an_agent_cannot_choose_a_file_of_the_host(self):
         (self.home / "private").write_text("secret")
@@ -1464,6 +1505,91 @@ class StoredShells(WithoutVm):
         self.shell(gone)
         message = self.storage("cleanup", "--project", gone, "--force")
         self.assertRegex(message, r"deleted \(up to [1-9]")
+
+
+class StoredForProfiles(WithoutVm):
+    """Caches and states that have outlived their profile, whose name is now an alias"""
+
+    def setUp(self):
+        super().setUp()
+        self.main = self.repository()
+        self.cache, self.state = self.root / "cache", self.root / "state"
+        self.env = {"HOTDESK_CACHE_DIR": self.cache, "HOTDESK_STATE_DIR": self.state}
+        self.global_file.write_text("""
+            [profiles.claude-second]
+            inherits = "claude"
+            aliases = ["second"]
+        """)
+
+    def store(self, name, *, in_cache=True, in_state=True):
+        owner = f"\0profile\0{name}".encode()
+        if in_cache:
+            folder = self.cache / f"caches/v1-{hashlib.sha3_256(owner).hexdigest()}"
+            folder.mkdir(parents=True)
+            (folder / "profile").write_text(name)
+            (folder / "copy.img").write_bytes(b"x" * 10_000)
+        if in_state:
+            text = b"claude\0" + owner
+            folder = self.state / f"states/v1-{hashlib.sha3_256(text).hexdigest()}"
+            (folder / "content").mkdir(parents=True)
+            (folder / "agent").write_text("claude")
+            (folder / "profile").write_text(name)
+
+    def command(self, *arguments, status=0):
+        result = run(*arguments, cwd=self.main, env=self.variables(**self.env))
+        self.assertEqual(result.returncode, status, result.stderr)
+        return (result.stdout + result.stderr).decode()
+
+    def delete_state(self, name):
+        with Terminal(
+            *("state", "delete", "--profile", name),
+            columns=500,
+            cwd=self.main,
+            HOME=self.home,
+            **self.env,
+        ) as terminal:
+            terminal.expect("[y/N]")
+            terminal.send("y\r")
+            terminal.expect_end(0)
+
+    def caches(self):
+        files = self.cache.glob("caches/*/copy.img")
+        return [file.with_name("profile").read_text() for file in files]
+
+    def states(self):
+        files = self.state.glob("states/v1-*/profile")
+        return [file.read_text() for file in files]
+
+    def test_a_leftover_counts_before_an_alias(self):
+        for word, real in ("second", "claude-second"), ("agy", "antigravity"):
+            self.store(word)
+            self.store(real)
+            for command in "storage", "state":
+                with self.subTest(word, command=command):
+                    delete = (command, "delete", "--profile", word)
+                    for _ in range(2):
+                        shown = self.command(*delete, "--dry-run")
+                        self.assertRegex(shown, rf"profile +{word}\b")
+                        self.assertNotIn(real, shown)
+            self.command("storage", "delete", "--profile", word)
+            self.assertEqual(self.caches(), [real])
+            # The state is still there, so the name does not change its meaning in between.
+            self.command("storage", "delete", "--profile", word, status=1)
+            self.assertEqual(self.caches(), [real])
+            self.delete_state(word)
+            self.assertEqual(self.states(), [real])
+            # Now it is only an alias.
+            self.command("storage", "delete", "--profile", word)
+            self.delete_state(word)
+            self.assertEqual((self.caches(), self.states()), ([], []))
+
+    def test_a_leftover_cache_protects_the_state(self):
+        self.store("second", in_state=False)
+        self.store("claude-second")
+        delete = ("state", "delete", "--profile", "second", "--dry-run")
+        self.assertIn(
+            "no states of the profile 'second'", self.command(*delete, status=1)
+        )
 
 
 class ProjectGroups(WithoutVm):

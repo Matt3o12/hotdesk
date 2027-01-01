@@ -48,9 +48,9 @@ fn is_shell(name: &OsStr) -> bool {
 #[derive(Debug, Parser)]
 #[command(
     version,
-    arg_required_else_help = true,
-    override_usage = "hotdesk [OPTIONS] PROFILE [AGENT ARGUMENTS...]\n       hotdesk [OPTIONS] COMMAND",
-    after_help = "Profiles:\n  claude       Claude Code\n  antigravity  Antigravity from Google\n\n\
+    override_usage = "hotdesk [OPTIONS] [PROFILE [AGENT ARGUMENTS...]]\n       hotdesk [OPTIONS] COMMAND",
+    after_help = "Profiles:\n  claude       Claude Code\n  antigravity  Antigravity from Google. Also called 'agy'\n\n\
+                  Without a name, the default profile starts, which is claude unless the configuration says something else.\n\
                   The global file, usually ~/.config/hotdesk/config.toml, can change or disable them, and add others.\n\
                   The options above belong before the profile or command. Everything after a profile goes to its agent\n\n\
                   Commands:\n  shell     Open a shell instead of an agent, or run a command. Options such as -c go to Bash. Also called 'bash'\n  \
@@ -121,7 +121,30 @@ pub struct Cli {
 
     // Everything from the first word on is kept as it is, including options and "--".
     #[command(subcommand)]
-    task: Task,
+    task: Option<Task>,
+}
+
+/// Without any word, the default profile starts.
+static DEFAULT: Task = Task::Start(Vec::new());
+
+/// Which profile a session has
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Wanted<'a> {
+    /// None, as for a shell
+    Nothing,
+    /// The one that starts if the user names none
+    Default,
+    /// The user starts its agent by this name.
+    Agent(Cow<'a, str>),
+    /// Something else should have its settings.
+    Settings(Cow<'a, str>),
+}
+
+/// Only for the settings of a profile, or of a shell
+impl<'a> From<Option<&'a str>> for Wanted<'a> {
+    fn from(name: Option<&'a str>) -> Self {
+        name.map_or(Self::Nothing, |name| Self::Settings(name.into()))
+    }
 }
 
 // What to do. Clap would show a comment for the documentation as the one for hotdesk itself.
@@ -537,29 +560,41 @@ impl Cli {
         self.add_dir.iter().map(added).collect()
     }
 
-    /// The profile whose settings count, and whether an agent was started by this name.
-    pub fn profile(&self) -> Option<(Cow<'_, str>, bool)> {
-        match (&self.profile, &self.task) {
-            (Some(name), _) => Some((name.into(), false)),
-            (None, Task::Start(words)) if !words.first().is_some_and(|name| is_shell(name)) => {
-                Some((self.task.name(), true))
-            }
-            (None, _) => None,
+    /// The profile whose settings count
+    pub fn profile(&self) -> Wanted<'_> {
+        match (&self.profile, self.any_task()) {
+            (Some(name), _) => Wanted::Settings(name.into()),
+            (None, Task::Start(words)) => match words.first() {
+                None => Wanted::Default,
+                Some(name) if is_shell(name) => Wanted::Nothing,
+                Some(name) => Wanted::Agent(name.to_string_lossy()),
+            },
+            (None, _) => Wanted::Nothing,
         }
+    }
+
+    fn any_task(&self) -> &Task {
+        self.task.as_ref().unwrap_or(&DEFAULT)
     }
 
     /// What to do. Fails if the user could believe that an option has an effect on it.
     pub fn task(&self) -> Result<&Task> {
+        let task = self.any_task();
         ensure!(
-            self.name.is_none() || matches!(self.task, Task::Start(_)),
+            self.name.is_none() || matches!(task, Task::Start(_)),
             "--name is only for a session that starts"
         );
-        let name = self.task.name();
+        let name = task.name();
         ensure!(
             self.profile.is_none() || takes_profile(&name),
-            "--profile is only for 'shell' and 'config', not for '{name}'. 'hotdesk NAME' starts a profile"
+            "--profile is only for 'shell' and 'config'{}. 'hotdesk NAME' starts a profile",
+            if self.task.is_some() {
+                format!(", not for '{name}'")
+            } else {
+                String::new()
+            }
         );
-        Ok(&self.task)
+        Ok(task)
     }
 }
 
@@ -998,26 +1033,30 @@ mod tests {
     }
 
     #[test]
-    fn a_name_is_missing() {
-        assert!(parse(&["--memory", "2G"]).is_err());
+    fn without_a_name_the_default_profile_starts() {
+        for args in [&[] as &[&str], &["--memory", "2G"], &["--name", "a"]] {
+            let cli = parse(args).unwrap();
+            assert_eq!(program(&cli), Program::Agent(Vec::new()));
+            assert_eq!(cli.profile(), Wanted::Default);
+        }
+        // Options of agents need the name.
+        assert!(parse(&["--resume"]).is_err());
+        let error = parse(&["--profile", "work"]).unwrap();
+        let error = error.task().unwrap_err().to_string();
+        assert!(error.contains("'hotdesk NAME' starts"), "{error}");
     }
 
     #[test]
     fn a_profile_is_a_name_or_an_option() {
-        let profile = |args: &[&str]| {
-            let cli = parse(args).unwrap();
-            let profile = cli.profile();
-            profile.map(|(name, is_agent)| (name.into_owned(), is_agent))
+        let is = |args: &[&str], expected: Wanted| {
+            assert_eq!(parse(args).unwrap().profile(), expected, "{args:?}");
         };
-        assert_eq!(
-            profile(&["work", "--profile", "a"]),
-            Some(("work".into(), true))
-        );
-        assert_eq!(profile(&["shell", "--profile", "a"]), None);
-        assert_eq!(profile(&["config"]), None);
+        is(&["work", "--profile", "a"], Wanted::Agent("work".into()));
+        is(&["shell", "--profile", "a"], Wanted::Nothing);
+        is(&["config"], Wanted::Nothing);
         for command in ["shell", "config"] {
             let args = ["--profile", "work", command];
-            assert_eq!(profile(&args), Some(("work".into(), false)));
+            is(&args, Wanted::Settings("work".into()));
             assert!(parse(&args).unwrap().task().is_ok());
         }
         for command in [
@@ -1037,9 +1076,9 @@ mod tests {
         let shell = program(&[&["shell"], &arguments[..]].concat());
         assert!(matches!(shell, Program::Shell(_)));
         assert_eq!(program(&[&["bash"], &arguments[..]].concat()), shell);
-        assert_eq!(parse(&["bash"]).unwrap().profile(), None);
+        assert_eq!(parse(&["bash"]).unwrap().profile(), Wanted::Nothing);
         let cli = parse(&["--profile", "work", "bash"]).unwrap();
-        assert_eq!(cli.profile(), Some(("work".into(), false)));
+        assert_eq!(cli.profile(), Wanted::Settings("work".into()));
         assert!(cli.task().is_ok());
     }
 

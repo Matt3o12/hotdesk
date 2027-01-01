@@ -18,14 +18,14 @@ use std::{
 };
 
 use anyhow::{Context, Error, Result};
-use hotdesk_config::{BuiltIn, Config, Variable};
+use hotdesk_config::{Config, Profiles, Variable};
 use hotdesk_notice::size;
 use hotdesk_vm::Backend;
 
 use crate::{
     accept::Described,
     agent_state,
-    cli::Cli,
+    cli::{Cli, Wanted},
     configuration::{Configuration, check_global},
     editor,
     project_files::ProjectFiles,
@@ -281,23 +281,50 @@ fn configurations(cli: &Cli, home: &Path, report: &mut Report) -> Vec<(Configura
     // One that nobody uses would only be noise. New users should still see the default one.
     let is_used = |name: &str| agent_state::is_used(&global.profiles, name, home);
     let is_new = !global.profiles.enabled().any(is_used);
-    let is_shown = |name: &&str| is_used(name) || is_new && *name == BuiltIn::default().name();
+    let is_shown =
+        |name: &&str| is_used(name) || is_new && Some(*name) == global.profiles.default_name();
     let profiles = global.profiles.enabled().filter(is_shown);
-    let profiles = profiles.map(|name| Some((name, true)));
+    let profiles = profiles.map(|name| Wanted::Agent(name.into()));
+    check_default(&global.profiles, is_new, &is_used, report);
     let mut found = Vec::new();
-    for profile in iter::once(None).chain(profiles) {
+    for profile in iter::once(Wanted::Nothing).chain(profiles) {
         let mut is_blocked = false;
         let mut wrong = |error: Error| {
             is_blocked = true;
             report.problem("variables", &error);
             Ok(())
         };
-        match Configuration::load_profile(cli, profile, home, &mut wrong) {
+        match Configuration::load_profile(cli, &profile, home, &mut wrong) {
             Ok(configuration) => found.push((configuration, is_blocked)),
             Err(error) => report.problem("settings", &error),
         }
     }
     found
+}
+
+/// Says what 'hotdesk' starts without a name.
+fn check_default(
+    profiles: &Profiles,
+    is_new: bool,
+    is_used: &dyn Fn(&str) -> bool,
+    report: &mut Report,
+) {
+    let (status, text) = match profiles.default_name() {
+        None => (
+            Status::Info,
+            "there is none, so 'hotdesk' alone only lists the profiles".to_owned(),
+        ),
+        // Whoever only uses another agent could be surprised.
+        Some(name) if !is_new && !is_used(name) && !profiles.has_chosen_default() => (
+            Status::Info,
+            format!(
+                "'hotdesk' alone starts {name}, which you have not used yet. default-profile in the global file can \
+                 name another one"
+            ),
+        ),
+        Some(name) => (Status::Ok, name.to_owned()),
+    };
+    report.add(status, "default profile", text);
 }
 
 /// Whether the user has accepted these files. Nothing is asked here.

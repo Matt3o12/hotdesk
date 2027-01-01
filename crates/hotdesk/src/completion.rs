@@ -115,7 +115,12 @@ fn command(global: &Global, existing: &Existing, words: &[OsString]) -> Command 
     let sessions = &existing.sessions;
     // hotdesk refuses a profile with the name of a command when it is used.
     let profiles = global.profiles.enabled().filter(|name| !is_command(name));
-    let profiles: Vec<_> = profiles.map(ToOwned::to_owned).collect();
+    let profiles: BTreeSet<_> = profiles.collect();
+    let aliases = global.profiles.aliases();
+    let aliases = aliases.filter(|(alias, name)| profiles.contains(name) && !is_command(alias));
+    let aliases: BTreeSet<_> = aliases.map(|(alias, _)| alias).collect();
+    let profiles = profiles.iter().chain(&aliases);
+    let profiles: Vec<_> = profiles.map(ToString::to_string).collect();
     let groups: Vec<_> = global.groups.keys().cloned().collect();
     // Another option can also have one of these words as its value, but then only a suggestion is wrong.
     let has_profile = words
@@ -201,7 +206,7 @@ mod tests {
         fs::write(
             &file,
             "[project-groups]\nclient = []\nown = []\n[profiles.claude]\nenable = false\n\
-             [profiles.work]\ninherits = \"claude\"\n[profiles.private]\ninherits = \"claude\"\n\
+             [profiles.work]\ninherits = \"claude\"\naliases = [\"daily\"]\n[profiles.private]\ninherits = \"claude\"\n\
              [profiles.storage]\ninherits = \"claude\"",
         )
         .unwrap();
@@ -269,8 +274,10 @@ mod tests {
     #[test]
     fn profiles_and_commands_come_first() {
         let commands = [
+            "agy",
             "antigravity",
             "config",
+            "daily",
             "doctor",
             "exec",
             "forward",
@@ -294,7 +301,7 @@ mod tests {
     fn a_profile_can_be_an_option() {
         assert_eq!(
             completed(&["--profile", ""]),
-            ["antigravity", "private", "work"]
+            ["agy", "antigravity", "daily", "private", "work"]
         );
         assert_eq!(completed(&["--profile", "w"]), ["work"]);
         assert_eq!(completed(&["--profile", "work", ""]), ["config", "shell"]);
@@ -357,7 +364,7 @@ mod tests {
 
     #[test]
     fn everything_after_a_profile_belongs_to_the_agent() {
-        for start in ["work", "shell", "bash"] {
+        for start in ["work", "daily", "shell", "bash"] {
             for words in [&[start, "a"] as &[&str], &[start, "--memory", "a"]] {
                 assert_eq!(completed(words), ["a-file", "a-folder/"], "{words:?}");
             }

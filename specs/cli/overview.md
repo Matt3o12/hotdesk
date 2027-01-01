@@ -4,6 +4,7 @@
 running sessions, manage configuration and stored data, and check the host environment.
 
 ```sh
+hotdesk                              # start the default profile (Claude Code by default)
 hotdesk claude                       # start Claude Code
 hotdesk antigravity                  # start Antigravity
 hotdesk --memory 8G claude --resume  # pass an option to hotdesk and another to Claude
@@ -17,7 +18,9 @@ Run `hotdesk --help` or `hotdesk COMMAND --help` for full usage details.
 
 The first argument after any hotdesk options names a [profile](../configuration/profiles.md), which determines
 which agent to start and how to configure it. The built-in profiles `claude` and `antigravity` are always
-available unless disabled. Passing an unknown name fails with an error listing the available profiles.
+available unless disabled. Passing an unknown name fails with an error listing the available profiles. Profiles
+can also have [short names](../configuration/profiles.md#short-names), such as `agy` for Antigravity. If you omit
+the profile name, hotdesk starts the [default profile](../configuration/profiles.md#the-default-profile).
 
 Options for hotdesk come before the profile name. Everything after it is passed to the agent unchanged.
 

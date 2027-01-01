@@ -26,13 +26,15 @@ use hotdesk_folders::{Added, real};
 
 use crate::{
     agent_state::is_used,
-    cli::{COMMANDS, Cli},
+    cli::{COMMANDS, Cli, Wanted},
     known_agents::{decides, facts},
     project_files::ProjectFiles,
 };
 use global::{check_names, find_global};
 
-pub use global::{GroupFolders, check_global, global_file, read_any_global, read_global};
+pub use global::{
+    GroupFolders, check_global, global_file, read_any_global, read_global, real_name,
+};
 pub use show::command;
 
 /// Stands for the home folder of somebody who is not known. Paths look as the user has written them.
@@ -56,7 +58,9 @@ pub struct Configuration {
     pub added: Vec<Added>,
     /// The profile that counts. Nothing for a shell without one
     pub profile: Option<Profile>,
-    /// The agent of the profile, or the default one for a shell without a profile
+    /// The profile that starts if the user names none. Nothing if there is none
+    pub default_profile: Setting<Option<String>>,
+    /// The agent of the profile. For a shell without one, that of the default profile
     pub built_in: BuiltIn,
     /// Variables of agents that this session does not get, although the files set them: those of the other agents, and
     /// without a profile those of all. Each with its source
@@ -123,18 +127,14 @@ struct Files {
 
 impl Configuration {
     pub fn load(cli: &Cli, home: &Path) -> Result<Self> {
-        let profile = cli.profile();
-        let profile = profile
-            .as_ref()
-            .map(|(name, is_agent)| (&**name, *is_agent));
-        Self::load_profile(cli, profile, home, &mut Err)
+        Self::load_profile(cli, &cli.profile(), home, &mut Err)
     }
 
-    /// The same for any profile, given by its name and whether an agent was started by it. `wrong` decides whether a
+    /// The same for any profile. `wrong` decides whether a
     /// variable that is not usable is an error or counts as missing.
     pub fn load_profile(
         cli: &Cli,
-        profile: Option<(&str, bool)>,
+        profile: &Wanted,
         home: &Path,
         wrong: &mut dyn FnMut(Error) -> Result<()>,
     ) -> Result<Self> {
@@ -160,21 +160,19 @@ impl Configuration {
             has_global: true,
             project: ProjectFiles::default(),
         };
-        let profile = profile.map(|name| (name, false));
-        Self::from_files(cli, profile, files, Path::new(ANY_HOME))
+        Self::from_files(cli, &profile.into(), files, Path::new(ANY_HOME))
     }
 
-    fn from_files(
-        cli: &Cli,
-        profile: Option<(&str, bool)>,
-        files: Files,
-        home: &Path,
-    ) -> Result<Self> {
+    fn from_files(cli: &Cli, profile: &Wanted, files: Files, home: &Path) -> Result<Self> {
         let mut configuration = Self {
             config: Config::default(),
             dev_shell: Choice::default(),
             added: cli.added(),
             profile: None,
+            default_profile: Setting {
+                value: None,
+                source: Source::Default,
+            },
             built_in: BuiltIn::default(),
             left_out: Vec::new(),
             uses_others: false,
@@ -197,23 +195,45 @@ impl Configuration {
         // From general to specific
         let profiles = configuration.add_global(home)?;
         configuration.states = profiles.states().collect();
-        let name = profile.map(|(name, _)| name);
+        configuration.default_profile = Setting {
+            value: profiles.default_name().map(ToOwned::to_owned),
+            source: if profiles.has_chosen_default() {
+                Source::File(configuration.files.global.clone())
+            } else {
+                Source::Default
+            },
+        };
+        let name =
+            match profile {
+                Wanted::Nothing => None,
+                Wanted::Default => Some(profiles.default_name().with_context(|| {
+                    match profiles.describe_enabled() {
+                        all if all.is_empty() => "all profiles are disabled".to_owned(),
+                        all => format!(
+                            "there is no default profile. 'hotdesk NAME' starts one of these: {all}"
+                        ),
+                    }
+                })?),
+                // From here on, it only has one name.
+                Wanted::Agent(word) | Wanted::Settings(word) => Some(profiles.resolve(word)),
+            };
+        configuration.built_in = profiles.built_in(name);
         configuration.others = configuration.of_others(&profiles, name, home);
         let file = &configuration.files.global;
         let source = |name: &str| Source::Profile {
             name: name.to_owned(),
             file: file.clone(),
         };
-        let agent = profiles.agent(profile.map(|(name, _)| name));
+        let agent = profiles.agent(name);
         configuration.agent =
             agent.map(|(agent, name)| (agent, name.map_or(Source::Default, source)));
         let agents = profiles.agents();
         configuration.agents = agents
             .map(|(built_in, agent, name)| (built_in, agent.clone(), source(name)))
             .collect();
-        if let Some((name, is_agent)) = profile {
+        if let Some(name) = name {
             let chosen = profiles.choose(name).map_err(|error| {
-                if is_agent {
+                if matches!(profile, Wanted::Agent(_)) {
                     anyhow!("{error}. Commands are: {}", COMMANDS.join(", "))
                 } else {
                     error
@@ -589,7 +609,8 @@ mod tests {
             project: project_files(file),
         };
         let home = Path::new("/home/me");
-        let mut configuration = Configuration::from_files(&cli, None, files, home).unwrap();
+        let mut configuration =
+            Configuration::from_files(&cli, &Wanted::Nothing, files, home).unwrap();
         configuration.add_options(&cli, folder, home);
         configuration.add_mounts();
         configuration
@@ -658,12 +679,8 @@ mod tests {
                 has_global: true,
                 project: project_files(project.clone()),
             };
-            let profile = cli.profile();
-            let profile = profile
-                .as_ref()
-                .map(|(name, is_agent)| (&**name, *is_agent));
             let home = Path::new("/home/me");
-            let mut configuration = Configuration::from_files(&cli, profile, files, home)?;
+            let mut configuration = Configuration::from_files(&cli, &cli.profile(), files, home)?;
             configuration.add_mounts();
             Ok::<_, anyhow::Error>(configuration)
         };
@@ -726,11 +743,59 @@ mod tests {
         let error = |args: &[&str]| load(args).err().unwrap().to_string();
         assert_eq!(
             error(&["claude"]),
-            "the profile 'claude' is disabled. Available are: antigravity, work. Commands are: shell, bash, exec, list, forward, config, storage, state, projects, update, log, doctor"
+            "the profile 'claude' is disabled. Available are: antigravity (agy), work. Commands are: shell, bash, exec, list, forward, config, storage, state, projects, update, log, doctor"
         );
-        assert!(error(&["--profile", "a", "shell"]).ends_with("Available are: antigravity, work"));
+        assert!(
+            error(&["--profile", "a", "shell"]).ends_with("Available are: antigravity (agy), work")
+        );
         fs::write(&global, "[profiles.list]\ninherits = \"claude\"").unwrap();
         assert!(error(&["shell"]).contains("cannot be named 'list'"));
+    }
+
+    #[test]
+    fn a_profile_has_one_name_however_it_is_started() {
+        let folder = tempfile::tempdir().unwrap();
+        let global = folder.path().join("global.toml");
+        let load = |content: &str, args: &[&str]| {
+            fs::write(&global, content).unwrap();
+            let files = Files {
+                global: global.clone(),
+                folder: folder.path().to_owned(),
+                has_global: true,
+                project: ProjectFiles::default(),
+            };
+            let cli = Cli::parse_from([&["hotdesk"], args].concat());
+            Configuration::from_files(&cli, &cli.profile(), files, Path::new("/home/me"))
+        };
+        let work = "[profiles.work]\ninherits = \"antigravity\"\naliases = [\"w\"]\n";
+        let chosen = format!("default-profile = \"work\"\n{work}");
+        for (content, args, name) in [
+            ("", &[] as &[&str], "claude"),
+            ("[profiles.claude]\nenable = false", &[], "antigravity"),
+            ("", &["agy"], "antigravity"),
+            (&chosen, &[], "work"),
+            (work, &["w"], "work"),
+            (work, &["--profile", "w", "shell"], "work"),
+        ] {
+            let found = load(content, args).unwrap();
+            assert_eq!(found.profile_name(), Some(name), "{content} {args:?}");
+        }
+        // A shell has the agent, but not the login.
+        let shell = load(&chosen, &["shell"]).unwrap();
+        assert_eq!(shell.built_in, BuiltIn::Antigravity);
+        assert!(shell.profile.is_none() && shell.agent.is_some());
+
+        let none = format!("default-profile = false\n{work}");
+        let error = load(&none, &[]).err().unwrap().to_string();
+        let all = "starts one of these: antigravity (agy), claude, work (w)";
+        assert!(error.ends_with(all), "{error}");
+        assert!(load(&none, &["shell"]).unwrap().agent.is_none());
+        let off = "[profiles.claude]\nenable = false\n[profiles.antigravity]\nenable = false";
+        let error = load(off, &[]).err().unwrap().to_string();
+        assert_eq!(error, "all profiles are disabled");
+        let error = load("[profiles.claude]\naliases = [\"list\"]", &["shell"]);
+        let error = error.err().unwrap().to_string();
+        assert!(error.contains("cannot have the alias 'list'"), "{error}");
     }
 
     #[test]
@@ -777,9 +842,8 @@ mod tests {
                 has_global: true,
                 project: project_files(project.clone()),
             };
-            let profile = profile.map(|name| (name, false));
             let home = Path::new("/home/me");
-            let found = Configuration::from_files(&cli, profile, files, home).unwrap();
+            let found = Configuration::from_files(&cli, &profile.into(), files, home).unwrap();
             assert_eq!(found.built_in, agent);
             assert!(found.config.env.0.keys().eq(kept), "{profile:?}");
             let names = found.left_out.iter().map(|(name, _)| name.as_str());

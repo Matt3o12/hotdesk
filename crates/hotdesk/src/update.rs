@@ -56,9 +56,9 @@ pub fn command(is_rollback: bool, settings: &Settings) -> Result<Outcome> {
         None => update_system(settings, &signals),
     });
 
-    // Several profiles can use the same version, and so can a shell without a profile.
+    // Several profiles can use the same version. A shell without a profile has that of the default one.
     let mut known: Vec<(BuiltIn, Choice)> = Vec::new();
-    for name in global.profiles.enabled().map(Some).chain([None]) {
+    for name in global.profiles.enabled().map(Some) {
         let Some((choice, _)) = global.profiles.agent(name) else {
             continue;
         };

@@ -273,8 +273,10 @@ let
 
   base = {
     memory = "8G";
+    default-profile = "work";
     profiles.work = {
       inherits = "claude";
+      aliases = [ "w" ];
       state = "~/.local/state/claude/work";
       allowed-in = [ "work" ];
       env.TOKEN.file = "~/.secrets/token";
@@ -329,6 +331,7 @@ let
     mounts.notes = false;
     inherit (base)
       cargo
+      default-profile
       dialogs
       editor
       nix

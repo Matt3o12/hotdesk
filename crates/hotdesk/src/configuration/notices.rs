@@ -104,8 +104,7 @@ mod tests {
                 project: ProjectFiles::default(),
             };
             let cli = Cli::parse_from(["hotdesk", "claude"]);
-            let profile = Some(("claude", true));
-            let found = Configuration::from_files(&cli, profile, files, folder.path());
+            let found = Configuration::from_files(&cli, &cli.profile(), files, folder.path());
             found.unwrap().notices(&|_| None)
         };
         let notices = told("");
@@ -156,7 +155,7 @@ mod tests {
                 let cli = Cli::parse_from(["hotdesk", profile]);
                 let home = Path::new("/home/me");
                 let configuration =
-                    Configuration::from_files(&cli, Some((profile, true)), files, home);
+                    Configuration::from_files(&cli, &Some(profile).into(), files, home);
                 configuration.unwrap().notices(&|_| None)
             };
             let expected = format!(

@@ -10,7 +10,7 @@ use hotdesk_stored::Owner;
 use crate::{
     agent_state,
     cli::StateAction,
-    owners::{Lists, describe, of_folder},
+    owners::{Lists, describe, of_folder, stored_profile},
     projects::folder_or_current,
     question::confirm_deletion,
     settings::Settings,
@@ -44,10 +44,11 @@ pub fn command(action: Option<&StateAction>, settings: &Settings) -> Result<()> 
         Some(StateAction::Delete {
             profile: Some(name),
             ..
-        }) => (
-            of(&all, &Owner::Profile(name.clone())),
-            format!("of the profile '{name}'"),
-        ),
+        }) => {
+            let name = stored_profile(name, settings)?;
+            let which = format!("of the profile '{name}'");
+            (of(&all, &Owner::Profile(name)), which)
+        }
         Some(StateAction::Delete { project, .. }) => {
             let folder = folder_or_current(project.as_deref())?;
             let found = of_folder(&all, |found| &found.place.owner, &folder, &settings.home)?;

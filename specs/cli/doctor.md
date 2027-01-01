@@ -8,7 +8,7 @@ It checks a session in the current folder against every enabled profile, honouri
 When run outside a project, it checks everything that does not depend on one.
 
 The built-in profile of an [agent](../agents/overview.md) that you have neither used nor configured is left out.
-If that applies to all profiles, `doctor` checks the one for Claude Code.
+If that applies to all profiles, `doctor` checks the [default profile](../configuration/profiles.md#the-default-profile).
 
 `doctor` is strictly read-only: it changes nothing, never prompts, and never prints secrets.
 
@@ -29,6 +29,8 @@ Some issues do not prevent startup but can make a session unusable or require cl
 - unreachable API endpoints for configured profiles (hotdesk opens a connection without sending data, and skips
   cloud provider endpoints). If the address comes from [project files](../configuration/project-files.md) that you have
   not accepted, hotdesk does not connect to it, and says so
+- which profile `hotdesk` starts without a name: shown as a hint if there is none, or if hotdesk has chosen one that you
+  have never used although you use another
 - profiles with no stored login (hotdesk cannot verify whether a login is still valid, and never inspects the
   macOS Keychain)
 - [agents](../agents/installing.md#download) that are not installed yet, and downloads and updates that failed

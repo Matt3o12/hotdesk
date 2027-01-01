@@ -13,8 +13,8 @@ use serde::Deserialize;
 
 use crate::{
     BinaryCache, Cache, Choice, Delay, Entries, File, Memory, Mount, Port, Refresh, ReturnMemory,
-    Setting, Source, Variable, host_path::HostPath, instructions::InstructionsText, setting::Part,
-    state::StateText,
+    Setting, Source, Variable, default_profile::DefaultProfile, host_path::HostPath,
+    instructions::InstructionsText, setting::Part, state::StateText,
 };
 
 /// Defines settings twice: as they are after all sources, and as one source has them, where each can be missing. The text
@@ -142,6 +142,7 @@ with_all_settings!(table! {
         project_groups: Option<BTreeMap<String, Vec<HostPath>>>,
         image_updates: Option<bool>,
         return_memory: Option<ReturnMemory>,
+        default_profile: Option<DefaultProfile>,
     }
 });
 
@@ -149,6 +150,7 @@ with_all_settings!(table! {
     /// What only a profile can have
     ProfileTable, ProfileOnly {
         inherits: Option<String>,
+        aliases: Option<Vec<String>>,
         enable: Option<bool>,
         state: Option<StateText>,
         global_instructions: Option<InstructionsText>,

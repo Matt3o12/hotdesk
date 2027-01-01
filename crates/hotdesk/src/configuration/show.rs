@@ -36,6 +36,19 @@ fn or_nothing<T>(result: Result<Option<T>>) -> Option<T> {
 }
 
 impl Configuration {
+    /// What is the same for all sessions
+    fn show_global(&self) -> [String; 3] {
+        let Setting { value, source } = &self.default_profile;
+        let name = value.as_deref().unwrap_or("none");
+        let default = format!("# Default profile: {name} ({source})");
+        let Setting { value, source } = &self.image_updates;
+        let updates = if *value { "daily" } else { "switched off" };
+        let updates = format!("# Updates of the VM's system: {updates} ({source})");
+        let Setting { value, source } = &self.return_memory;
+        let memory = format!("# Return memory to this computer: {value} ({source})");
+        [default, updates, memory]
+    }
+
     /// The settings and their sources, as text for a terminal. Reads nothing that they name. `accepted` is about the files of
     /// the project, and `origin` about where the dev shell comes from.
     pub fn show(
@@ -102,17 +115,9 @@ impl Configuration {
             Some((Agent::Version(version), source)) => {
                 format!("# Version of the agent: {version} ({source})")
             }
-            None => "# Version of the agent: none, because no enabled profile runs it".to_owned(),
+            None => "# Version of the agent: none, because there is no default profile".to_owned(),
         });
-        let Setting { value, source } = &self.image_updates;
-        let updates = if *value { "daily" } else { "switched off" };
-        lines.push(format!(
-            "# Updates of the VM's system: {updates} ({source})"
-        ));
-        let Setting { value, source } = &self.return_memory;
-        lines.push(format!(
-            "# Return memory to this computer: {value} ({source})"
-        ));
+        lines.extend(self.show_global());
         if let Some(origin) = origin {
             lines.push(format!("# The dev shell comes from {origin}"));
         }

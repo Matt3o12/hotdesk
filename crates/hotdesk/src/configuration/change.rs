@@ -132,8 +132,7 @@ mod tests {
         };
         let settings = files.project.written();
         let cli = Cli::parse_from(["hotdesk", "config"]);
-        let profile = profile.map(|name| (name, false));
-        let found = Configuration::from_files(&cli, profile, files, home).unwrap();
+        let found = Configuration::from_files(&cli, &profile.into(), files, home).unwrap();
         let change = found.change(Some(&earlier), &settings).unwrap();
         let show = |all: &[Access]| all.iter().map(|one| one.show(home)).collect();
         [show(&change.gone), show(&change.new)]

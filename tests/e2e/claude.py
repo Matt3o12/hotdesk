@@ -634,6 +634,7 @@ class Accounts(ClaudeTest):
         (self.home / "token").write_text("the token for work\n")
         self.config = self.root / "config.toml"
         self.config.write_text("""
+            default-profile = "work"
             [env]
             ANTHROPIC_CUSTOM_HEADERS = "sk-the-secret"
             KEPT = "yes"

@@ -59,11 +59,21 @@ pub(super) fn describe_global(file: &Path, exists: bool) -> String {
     }
 }
 
-/// Fails if a profile has the name of a command.
+/// Fails if a profile has the name of a command, or an alias like one.
 pub(super) fn check_names(global: Global, file: &Path) -> Result<Global> {
     if let Some(name) = global.profiles.names().find(|name| is_command(name)) {
         bail!(
             "a profile in {} cannot be named '{name}', because that is a command",
+            file.display()
+        );
+    }
+    if let Some((alias, name)) = global
+        .profiles
+        .aliases()
+        .find(|(alias, _)| is_command(alias))
+    {
+        bail!(
+            "the profile '{name}' in {} cannot have the alias '{alias}', because that is a command",
             file.display()
         );
     }
@@ -76,6 +86,14 @@ pub fn read_global(home: &Path) -> Result<Global> {
         (file, true) => Global::read(&file, file.parent().unwrap_or(&file), home),
         (_, false) => Ok(Global::default()),
     }
+}
+
+/// The name of the profile that the user means. Without a usable file, nobody knows its short names.
+pub fn real_name(word: &str, home: &Path) -> String {
+    read_global(home).map_or_else(
+        |_| word.to_owned(),
+        |global| global.profiles.resolve(word).to_owned(),
+    )
 }
 
 /// Where the global file is, if it exists

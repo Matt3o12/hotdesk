@@ -6,6 +6,7 @@ mod binary_cache;
 mod built_in;
 mod choice;
 mod config;
+mod default_profile;
 mod delay;
 mod document;
 mod entry;

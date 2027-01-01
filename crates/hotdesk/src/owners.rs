@@ -15,8 +15,12 @@ use hotdesk_stored::{Missing, Owner};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::{
+    agent_state,
+    caches::caches_in,
     cli::SHELL,
+    configuration::real_name,
     projects::{identity, is_root},
+    settings::Settings,
 };
 
 /// Limits for reading which worktrees Git knows, because an agent can make this list as long as it wants.
@@ -37,6 +41,23 @@ pub fn sharing(key: &Key, folders: &Folders, profile: &str) -> Owner {
         Key::Profile => Owner::Profile(profile.to_owned()),
         Key::Global | Key::Own(_) => Owner::Key(key.to_string()),
     }
+}
+
+/// The profile whose caches and states the user means with this word. What is stored can outlive its profile, and its name
+/// can have become the alias of another one. The lists still show it with that name, so then it is not an alias. Looks at
+/// caches and states, so that no command takes it for one while another does not.
+pub fn stored_profile(word: &str, settings: &Settings) -> Result<String> {
+    let name = real_name(word, &settings.home);
+    if name == word {
+        return Ok(name);
+    }
+    let is_it = |owner: &Owner| matches!(owner, Owner::Profile(other) if other == word);
+    let mut caches = caches_in(&settings.cache).list()?.into_iter();
+    let has_caches =
+        caches.any(|saved| is_it(&saved.owner) && (saved.space.is_some() || saved.is_used));
+    let mut states = agent_state::states(settings).places()?.into_iter();
+    let is_stored = has_caches || states.any(|place| is_it(&place.owner));
+    Ok(if is_stored { word.to_owned() } else { name })
 }
 
 pub fn is_worktree(owner: &Owner, folder: &Path) -> bool {
