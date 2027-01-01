@@ -214,3 +214,10 @@ class InTerminal(Test):
             terminal.send("\x1a")
             terminal.expect("two")
             terminal.expect_end(0)
+        # Claude does this itself, and as often as the user presses Ctrl+Z.
+        script = (
+            "echo one; for n in two three four; do kill -TSTP $$; echo $n; done; exit 6"
+        )
+        with Terminal("shell", "-c", script) as terminal:
+            terminal.expect("one\ntwo\nthree\nfour")
+            terminal.expect_end(6)

@@ -309,7 +309,9 @@ fn remote_script(program: &Program) -> OsString {
     }
     script.push("; status=$?; ");
     if *terminal {
-        script.push("while [ -n \"$(jobs -s)\" ]; do fg > /dev/null; status=$?; done; ");
+        // Bash leaves a loop if a program in it stops itself with SIGTSTP, but not if that happens in a function.
+        script.push("again() { fg > /dev/null; }; ");
+        script.push("while [ -n \"$(jobs -s)\" ]; do again; status=$?; done; ");
     }
     script.push("[ $status != 255 ] || : > ");
     script.push(ENDED);
