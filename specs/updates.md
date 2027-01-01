@@ -119,23 +119,35 @@ If an update causes a problem, go back to the previous version of your flake's l
 
 ### How these updates get into hotdesk
 
-GitHub updates everything in this table except for the Rust libraries by itself, so that a new version with security fixes does
-not depend on somebody having time. It does so separately for `stable`, the branch that you install, and for `main`, where
-hotdesk is developed. `stable` therefore gets these updates without unfinished features.
+Security fixes should not depend on somebody having time, so GitHub makes these updates by itself:
+
+| What                                                | `stable`, which you install | `main`, where hotdesk is developed |
+| --------------------------------------------------- | --------------------------- | ---------------------------------- |
+| Everything in the table above except Rust libraries | by itself                   | by itself                          |
+| Rust libraries with a known security hole           | with the next version       | by itself                          |
+| Other new versions of Rust libraries                | with the next version       | a person decides                   |
+| Programs that the tests on GitHub use               | with the next version       | a person decides                   |
+
+`stable` has its own updates, so that it gets them without unfinished features. For everything except the Rust libraries:
 
 - If there is a new version or patch of the kernel, Cloud Hypervisor, or virtiofsd in nixpkgs, the update comes within a day.
   nixpkgs does not say what fixes a security hole, so every change of these three counts.
 - Otherwise, it comes about once a week.
 
-New versions of the Rust libraries, and of the programs that the tests on GitHub use, become proposals for `main` once a week.
-A person decides about them, because they are part of what hotdesk itself does. They are at least a week old by then, so that
-others have had time to find a malicious one. A fix for a known security hole does not wait for that. `stable` gets all of
-these with the next version from `main`.
+**Rust libraries with a known security hole** are updated in `main` about a day after GitHub's staff has put the hole on its
+public list. The update takes the first version without the hole, and only changes `Cargo.lock`. It uses no pull request, so
+nobody can get something in by opening one. But it does not wait until others have looked at the new version: if somebody
+publishes a malicious one as the fix, or as a library that the fix needs, it gets into `main` if GitHub lists the fix and the
+tests pass. It does not reach `stable` before a person makes a new version from `main`.
 
-Nothing proposes a version that needs a change in `Cargo.toml`, such as a new major version. The proposals for security holes only
-come while "Dependabot security updates" is on in the settings of the repository.
+If there is no fix yet, or it needs a change in `Cargo.toml`, GitHub only shows a warning, and a person has to act. All fixes of
+a day are tested together, so one that breaks a test holds back the others, but not the updates of nixpkgs and Debian.
 
-An update is only published after all checks, also on macOS, and all normal [end-to-end tests](testing.md#end-to-end-tests) have
+**Other new versions** become proposals for `main` once a week. A person decides about them, because they are part of what
+hotdesk itself does. They are at least a week old by then, so that others have had time to find a malicious one. Nothing
+proposes a version that needs a change in `Cargo.toml`.
+
+An update that comes by itself is only published after all checks, also on macOS, and all normal [end-to-end tests](testing.md#end-to-end-tests) have
 passed with exactly this version. If something fails, the branch stays as it is, and GitHub tries again the next day. It also
 stops if somebody has changed the branch in the meantime, and never overwrites their work. The part that can change the
 repository runs no program from the update.

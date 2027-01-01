@@ -54,7 +54,7 @@ in
   '';
 
   python = check "python" [ pkgs.ruff ] ''
-    ruff check --no-cache nix tests
+    ruff check --no-cache .github nix tests
   '';
 
   completion =
@@ -89,6 +89,10 @@ in
 
   update = check "update" [ pkgs.gnupg pkgs.python3 pkgs.sequoia-sqv ] ''
     PYTHONPATH=nix python3 -B tests/update_tool.py
+  '';
+
+  update-rust = check "update-rust" [ pkgs.python3 ] ''
+    python3 -B tests/update_rust.py
   '';
 
   workflows = check "workflows" [ pkgs.actionlint pkgs.shellcheck ] ''

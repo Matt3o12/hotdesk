@@ -1,4 +1,5 @@
-# Only for `main`. nixpkgs and Debian have a workflow of their own, update.yml.
+# Only for `main`, and a person decides about each of these. update.yml updates nixpkgs, Debian, and Rust libraries with a known
+# security hole by itself. Dependabot also opens a pull request for such a hole, and closes it once the hole is gone.
 version: 2
 updates:
   - package-ecosystem: cargo

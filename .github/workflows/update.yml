@@ -1,19 +1,28 @@
 name: Update
 
-# Updates nixpkgs and Debian on a branch, once everything has passed with them. GitHub always takes this file from `main`
-# for the schedule, also for `stable`. What this pushes starts no other workflow, because it uses GitHub's own token.
+# Updates nixpkgs and Debian on a branch, or Rust libraries with a known security hole on `main`, once everything has passed
+# with them. GitHub always takes this file from `main` for the schedule, also for `stable`. What this pushes starts no other
+# workflow, because it uses GitHub's own token.
+#
+# The update of Rust libraries is a run of its own, so that it and the other one do not hold each other back. It makes its own
+# commit from GitHub's public list of security holes, and never looks at a pull request, because anybody can open one.
 on:
   schedule:
     # For `main`
     - cron: "23 1 * * *"
     # For `stable`
     - cron: "23 4 * * *"
+    # For the Rust libraries of `main`, long before the others, because all of these often start hours late
+    - cron: "23 22 * * *"
   workflow_dispatch:
     inputs:
       branch:
         description: Branch to update now, even if no update is due
         type: choice
         options: [main, stable]
+      rust:
+        description: Update only Rust libraries with a known security hole
+        type: boolean
 
 permissions: {}
 
@@ -25,6 +34,7 @@ jobs:
       contents: read
     env:
       BRANCH: ${{ inputs.branch || (github.event.schedule == '23 4 * * *' && 'stable' || 'main') }}
+      RUST: ${{ inputs.rust || github.event.schedule == '23 22 * * *' }}
     outputs:
       branch: ${{ env.BRANCH }}
       base: ${{ steps.update.outputs.base }}
@@ -38,16 +48,23 @@ jobs:
       - id: update
         env:
           OPTION: ${{ github.event_name == 'schedule' && '--if-due' || '' }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           changes=$RUNNER_TEMP/changes
-          nix run .#update -- ${OPTION:+"$OPTION"} > "$changes"
+          if [ "$RUST" = true ]; then
+            title='Update Rust libraries with security holes'
+            nix shell --inputs-from . nixpkgs#cargo --command python3 .github/update-rust.py > "$changes"
+          else
+            title='Update nixpkgs and Debian'
+            nix run .#update -- ${OPTION:+"$OPTION"} > "$changes"
+          fi
           cat "$changes"
           if git diff --quiet; then exit; fi
 
           base=$(git rev-parse HEAD)
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          { printf 'Update nixpkgs and Debian\n\n'; cat "$changes"; } | git commit --all --file -
+          { printf '%s\n\n' "$title"; cat "$changes"; } | git commit --all --file -
           git bundle create "$RUNNER_TEMP/update.bundle" "$base..HEAD"
           {
             echo "base=$base"
