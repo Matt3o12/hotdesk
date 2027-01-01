@@ -13,7 +13,7 @@ fn main() -> anyhow::Result<()> {
     use std::{env, fs::File, path::PathBuf};
 
     use anyhow::Context;
-    use hotdesk_clipboard::{CONTENT, Caller, Message, copy};
+    use hotdesk_clipboard::{CONTENT, Caller, Message, broken_off, copy};
 
     const USAGE: &str = "usage: hotdesk-clipboard FOLDER (only meant to be run by hotdesk)";
     let mut arguments: Vec<_> = env::args_os().skip(1).collect();
@@ -40,9 +40,13 @@ fn main() -> anyhow::Result<()> {
         return Err(sandbox::enter(&arguments, &folder));
     }
 
-    let mut content = File::create_new(folder.join(CONTENT))?;
-    let outcome = copy(&clipboard, &mut content, &mut Hotdesk)?;
-    Hotdesk.say(&Message::Done(outcome))
+    let outcome = File::create_new(folder.join(CONTENT))
+        .map_err(Into::into)
+        .and_then(|mut content| copy(&clipboard, &mut content, &mut Hotdesk));
+    // If the caller is gone, this fails as well.
+    Hotdesk.say(&Message::Done(
+        outcome.unwrap_or_else(|error| broken_off(&error)),
+    ))
 }
 
 #[cfg(target_os = "macos")]

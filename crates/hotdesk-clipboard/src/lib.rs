@@ -15,7 +15,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{Result, ensure};
+use anyhow::{Error, Result, ensure};
 use serde::{Deserialize, Serialize};
 
 pub use crate::image::Kind;
@@ -106,6 +106,12 @@ pub enum NoImage {
     Unreadable,
     /// Too many pixels, or a result above [`MAX_SIZE`]
     TooLarge,
+}
+
+/// What to say if [`copy`] fails, for example because the disk is full. Without it, the caller would take the silence for
+/// a program that could not run.
+pub fn broken_off(error: &Error) -> Outcome {
+    refused(None, format!("this cannot be copied: {error:#}"))
 }
 
 /// Writes the copy to `content`, and tells what happens in the meantime.
@@ -465,6 +471,37 @@ mod tests {
             let mut content = Vec::new();
             assert!(copy(&with_icon(&[&photo]), &mut content, &mut caller).is_err());
             assert_eq!(content, b"");
+        }
+    }
+
+    #[test]
+    fn a_copy_that_breaks_off_has_a_message() {
+        struct Full;
+        impl Write for Full {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::ErrorKind::StorageFull.into())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let folder = TempDir::new().unwrap();
+        let text = file(&folder, "text", b"text");
+        let image = Fake {
+            image: Some(PNG.to_vec()),
+            ..Fake::default()
+        };
+        for fake in [with_icon(&[&text]), image] {
+            let mut caller = FakeCaller {
+                answer: COPY,
+                on_message: |_: &Message| {},
+            };
+            let error = copy(&fake, &mut Full, &mut caller).unwrap_err();
+            let Outcome::Refused { name: None, reason } = broken_off(&error) else {
+                panic!("it is not refused");
+            };
+            assert_eq!(reason, "this cannot be copied: no storage space");
         }
     }
 

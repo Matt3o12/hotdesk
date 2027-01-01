@@ -196,6 +196,12 @@ impl<P: Programs> Delivery<P> {
                         "{what}. Paste it again when it is downloaded and macOS does not ask for permission any more"
                     )));
                 }
+                // It did run in its sandbox.
+                Line::End if is_converting || reading.is_some() => {
+                    return Ok(refusal(
+                        "the program that copies the image or file has ended too early",
+                    ));
+                }
                 Line::End if is_found => {
                     return Ok(refusal(
                         "the image or file cannot be read safely. Maybe hotdesk itself runs in a sandbox",
@@ -830,6 +836,10 @@ mod tests {
     fn a_program_that_cannot_be_protected() {
         let text = message(Paste::new("").react([say(&Message::Found), Line::End]));
         assert!(text.contains("cannot be read safely"), "{text}");
+        for later in [reading("x"), say(&Message::Converting)] {
+            let text = message(Paste::new("").react([say(&Message::Found), later, Line::End]));
+            assert!(text.contains("has ended too early"), "{text}");
+        }
     }
 
     #[test]
