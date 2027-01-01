@@ -1,0 +1,13 @@
+# For working on hotdesk in a VM of hotdesk. See the section "Development" in README.md
+
+# 'nix flake check' needs more than the default. A computer with 8 GB can report a little less, and then refuses this: set
+# less in hotdesk.local.toml there.
+memory = "8G"
+
+[cargo]
+enable = true
+
+# For the end-to-end tests. Not every computer can do this, and the rest works without it.
+[kvm]
+enable = true
+require = false
