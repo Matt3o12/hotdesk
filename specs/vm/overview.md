@@ -27,6 +27,9 @@ VMs default to a small size. Projects that need more resources can raise them in
 [configuration](../configuration/overview.md), and `--memory` and `--cpus` override them for a single session.
 A VM cannot be configured with more resources than the host has.
 
+If the memory is not enough, for example for a large build, Linux ends a program in the VM. Often, the only sign is the word
+`Killed` or the exit status 137. Raise `memory` then.
+
 Memory is a cap, not an upfront reservation, so multiple busy VMs can together demand more memory than the host
 has available.
 
