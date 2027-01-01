@@ -21,6 +21,21 @@ use crate::{
 /// More than anybody writes by hand.
 const MAX_SIZE: u64 = 1 << 20;
 
+/// How messages end about a value of the wrong kind, and what this is called in a file
+const KINDS: [(&str, &str); 8] = [
+    ("expected a map", "expected a table"),
+    ("expected a sequence", "expected a list"),
+    ("expected a string", "expected a text in quotes"),
+    ("expected path string", "expected a path in quotes"),
+    ("wanted string or table", "expected a text in quotes"),
+    ("expected f64", "expected a number"),
+    ("expected a nonzero u32", "expected a whole number above 0"),
+    (
+        "expected a nonzero u16",
+        "expected a number from 1 to 65535",
+    ),
+];
+
 /// The user has to read what is in the file of a project.
 const MAX_PROJECT_SIZE: u64 = 1 << 16;
 
@@ -105,7 +120,13 @@ fn parse(content: &str) -> Result<FileTable> {
 fn explain(error: &toml::de::Error) -> Error {
     let (message, text) = (error.message(), error.to_string());
     let place = text.trim_end().strip_suffix(message.trim_end());
-    let message = printable(message.trim_end());
+    let mut message = printable(message.trim_end());
+    for (kind, in_file) in KINDS {
+        if let Some(start) = message.strip_suffix(kind) {
+            message = format!("{start}{in_file}");
+            break;
+        }
+    }
     match place {
         Some(place) => anyhow!("{place}{message}"),
         None => anyhow!("{message}"),
@@ -248,9 +269,9 @@ mod tests {
             ),
             ("memory = 4", "expected an amount in quotes"),
             ("memory = \"4\"", "a number with M or G at the end"),
-            ("cpus = 0", "nonzero"),
-            ("cpus = -1", "nonzero"),
-            ("cpus = \"4\"", "invalid type"),
+            ("cpus = 0", "expected a whole number above 0"),
+            ("cpus = -1", "expected a whole number above 0"),
+            ("cpus = \"4\"", "expected a whole number above 0"),
             ("[caches.pool]\nbuild = \"target\"", "unknown field `build`"),
             (
                 "[caches]\na = 1",
@@ -271,7 +292,7 @@ mod tests {
                 "':wortree' cannot be the key of a cache. Possible are ':repo', ':worktree', ':profile', ':global'",
             ),
             ("[caches]\na = \"a\"\na = \"b\"", "duplicate key"),
-            ("caches = 1", "invalid type"),
+            ("caches = 1", "expected a table"),
             ("[mounts]\na = \"\"", "the path is empty"),
             ("[mounts]\na = \"~b\"", "only your own home folder"),
             (
@@ -307,7 +328,10 @@ mod tests {
                 "[ports]\na = { port = 1, exclusive = true }",
                 "unknown field `exclusive`",
             ),
-            ("[ports]\na = { port = 0 }", "nonzero"),
+            (
+                "[ports]\na = { port = 0 }",
+                "expected a number from 1 to 65535",
+            ),
             (
                 "[ports]\na = 1.5",
                 "expected the number of a port, a table with a port, or false",
@@ -319,6 +343,11 @@ mod tests {
             ("[git]\ncopy-ignore = 1", "expected a boolean"),
             ("[kvm]\nhypervisor = \"a\"", "unknown field `hypervisor`"),
             ("[kvm]\nenable = \"yes\"", "expected a boolean"),
+            ("dev-shell = 1", "expected a text in quotes"),
+            ("dev-shell-refresh = 1", "expected a text in quotes"),
+            ("[mounts]\na = { path = 1 }", "expected a path in quotes"),
+            ("[paste]\nallow = 1", "expected a list"),
+            ("[dialogs]\ndelay = true", "expected a number"),
             ("[caches", "TOML parse error"),
         ] {
             let error = format!("{:#}", read(content).unwrap_err());
