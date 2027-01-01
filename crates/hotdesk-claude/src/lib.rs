@@ -359,7 +359,16 @@ impl Section {
 
         let mut copies = Copies::new(host.programs);
         self.add_settings(host, target, &mut copies)?;
-        let mut broken = copy_links(host.state, target, host.visible, &LINKS, &mut copies);
+        let mut skipped = LINKS.skipped.to_vec();
+        if host.instructions.is_some() {
+            // They are hidden below, so the VM should not have them anywhere.
+            skipped.extend(INSTRUCTIONS);
+        }
+        let places = Places {
+            skipped: &skipped,
+            ..LINKS
+        };
+        let broken = copy_links(host.state, target, host.visible, &places, &mut copies);
         if host.instructions.is_some() {
             // Claude gets the others instead. The usual place always leads to the state.
             let rules = hide(
@@ -370,7 +379,6 @@ impl Section {
                 host.visible,
             )?;
             self.rules.extend(rules);
-            broken.retain(|link| !INSTRUCTIONS.iter().any(|name| link == Path::new(name)));
         }
         self.warnings.extend(warn_about_links(NAME, &broken));
         self.rules.extend(copies.into_files().map(Rule::File));

@@ -281,11 +281,25 @@ class States(OwnStates, ClaudeTest):
         path = self.state / "CLAUDE.md"
         self.assertEqual(path.read_text(), "memory for the host")
 
-        # Also if the instructions of the host are a link that works in the VM
+        # Also if the instructions of the host are a link. The VM has nothing of what it leads to.
+        (self.state / "skills").mkdir()
+        skill = "skills/from-the-store"
+        (self.state / skill).symlink_to(self.STORE / skill)
+        look = f"""
+            cat ~/.claude/CLAUDE.md
+            ls {self.STORE}
+            ~/.claude/{skill}/scripts/run
+        """
+        for target in self.STORE / "CLAUDE.md", self.root / "missing":
+            path.unlink()
+            path.symlink_to(target)
+            self.assertEqual(self.use("live", look), "skills\nskill runs\n")
         path.unlink()
         path.symlink_to(self.STORE / "CLAUDE.md")
         self.PROFILE = ("--profile", "live")
-        self.assertNotIn("memory from the store", json.dumps(self.ask("hi")))
+        text = json.dumps(self.ask("hi"))
+        self.assertNotIn("memory from the store", text)
+        self.assertIn("a skill from the store", text)
 
         # If the host has none, one that the agent creates is real. The agent knows that.
         path.unlink()
@@ -598,6 +612,23 @@ class AntigravityStates(OwnStates, AntigravityTest):
                     self.assertEqual("by the agent" in request, name == "kept")
         for name in files:
             self.assertEqual((self.state / name).read_text(), "a rule for the host")
+
+        # Also if they are links. The VM has nothing of what they lead to.
+        skill = "skills/from-the-store"
+        (self.state / "config/skills").mkdir(exist_ok=True)
+        (self.state / "config" / skill).symlink_to(self.STORE / skill)
+        for name in files:
+            (self.state / name).unlink()
+            (self.state / name).symlink_to(self.STORE / "AGENTS.md")
+        look = f"""
+            cat ~/.gemini/config/AGENTS.md
+            ls {self.STORE}
+            ~/.gemini/config/{skill}/scripts/run
+        """
+        self.assertEqual(self.use("live", look), "skills\nskill runs\n")
+        request = json.dumps(self.ask("-p", "hi", profile=("--profile", "live")))
+        self.assertNotIn("a rule from the store", request)
+        self.assertIn("a skill from the store", request)
 
         # A folder in the project cannot be hidden from the agent only.
         shutil.rmtree(self.state / "config")

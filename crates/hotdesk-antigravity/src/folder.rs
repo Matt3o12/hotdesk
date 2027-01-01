@@ -217,11 +217,17 @@ impl Section {
     /// Copies what links in a shared state refer to in the Nix store.
     pub fn copy_links(&mut self, host: &Host, copies: &mut Copies) {
         let place = place(host.kept);
-        let mut broken =
-            hotdesk_state_files::copy_links(host.state, &place, host.visible, &LINKS, copies);
+        let mut skipped = LINKS.skipped.to_vec();
         if host.instructions.is_some() {
-            broken.retain(|link| !INSTRUCTIONS.iter().any(|name| link == Path::new(name)));
+            // Antigravity does not see them, so the VM should not have them anywhere.
+            skipped.extend(INSTRUCTIONS);
         }
+        let places = Places {
+            skipped: &skipped,
+            ..LINKS
+        };
+        let broken =
+            hotdesk_state_files::copy_links(host.state, &place, host.visible, &places, copies);
         self.warnings.extend(warn_about_links(NAME, &broken));
     }
 
