@@ -387,6 +387,9 @@ pub fn finish(disk: &Path) -> Result<()> {
 /// and a VM can write one there. With `shdw`, the next VM would get what the VM describes instead of the file's content,
 /// and could make the file larger than the disk. With `encrcdsa`, macOS would ask the user for a password. File systems of
 /// ext4 leave these bytes empty, so anything in them is refused, whatever it means.
+///
+/// The older images of macOS (UDIF) have their mark at the end instead. The framework does not know them, also if the mark is
+/// genuine, and shows the next VM the file as it is. So nobody has to look there.
 pub fn is_clean(disk: &Path) -> Result<bool> {
     // The superblock comes after them.
     const UNUSED: usize = 1024;
