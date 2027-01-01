@@ -107,6 +107,21 @@ nix build .#packages.aarch64-linux.vm-kernel
 nix build .#packages.aarch64-linux.vm-image
 ```
 
+All of this also works in a VM of hotdesk, which can build the kernel and the image itself. Only the end-to-end tests need a
+computer that can run [VMs in a VM](specs/extensions/kvm.md#requirements). With the usual memory, `nix flake check` is killed, so
+create a `hotdesk.local.toml`:
+
+```toml
+memory = "12G"
+cpus = 8
+
+[cargo]
+enable = true
+
+[kvm]
+enable = true
+```
+
 The package sets `HOTDESK_KERNEL` and `HOTDESK_TOOLS` unless they are set already, and knows its own image. A
 command built with Cargo needs the first two, and finds the programs, including `hotdesk-connect`, through `PATH` if there is no `HOTDESK_TOOLS`.
 
