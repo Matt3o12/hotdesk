@@ -10,13 +10,15 @@ use std::{
     env,
     ffi::OsString,
     fmt::{Display, Write},
+    num::NonZeroU32,
     path::{Path, PathBuf},
     str::FromStr,
+    thread::available_parallelism,
 };
 
 use anyhow::{Context, Error, Result, anyhow, bail, ensure};
 use hotdesk_config::{
-    Agent, BuiltIn, Chosen, Config, Entries, Global, Instructions, Layer, Limits, Profiles,
+    Agent, BuiltIn, Chosen, Config, Entries, Global, Host, Instructions, Layer, Limits, Profiles,
     Setting, Source, State, StateChoice, Switch, Variable, resolve,
 };
 use hotdesk_dev_shell::Choice;
@@ -142,6 +144,7 @@ impl Configuration {
                 .or_else(&mut *wrong)?;
         }
         configuration.add_options(cli, &current, home);
+        configuration.config.fit_to(host());
         configuration.add_mounts();
         Ok(configuration)
     }
@@ -484,6 +487,16 @@ impl Files {
             has_global,
             project,
         })
+    }
+}
+
+/// This computer. One CPU is always possible.
+fn host() -> Host {
+    let cpus = available_parallelism().ok();
+    let cpus = cpus.and_then(|cpus| NonZeroU32::try_from(cpus).ok());
+    Host {
+        cpus: cpus.unwrap_or(NonZeroU32::MIN),
+        memory_mib: hotdesk_backend::host_memory_mib(),
     }
 }
 

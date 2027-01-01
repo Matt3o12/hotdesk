@@ -20,6 +20,7 @@ mod query;
 mod refresh;
 mod setting;
 mod show;
+mod size;
 mod state;
 mod written;
 
@@ -41,6 +42,7 @@ pub use crate::{
     refresh::Refresh,
     setting::{Entries, Setting, Source},
     show::quote,
+    size::Host,
     state::StateChoice,
     written::Written,
 };

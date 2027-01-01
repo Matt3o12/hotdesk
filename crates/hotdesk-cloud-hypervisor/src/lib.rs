@@ -257,8 +257,8 @@ fn check_kvm(device: &Path) -> Result<()> {
     }
 }
 
-/// Nothing if it cannot be found out.
-fn host_memory_mib() -> Option<u64> {
+/// All memory of this computer. Nothing if it cannot be found out.
+pub fn host_memory_mib() -> Option<u64> {
     let text = fs::read_to_string("/proc/meminfo").ok()?;
     let line = text
         .lines()

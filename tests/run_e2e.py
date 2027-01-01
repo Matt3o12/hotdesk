@@ -31,12 +31,13 @@ from harness.vendors import install_antigravity, install_claude, install_from
 
 
 def groups_at_once():
-    """How many groups of tests run at the same time. Each one usually has one VM, and rarely up to four."""
+    """How many groups of tests run at the same time. Each one usually has one VM, and rarely up to four.
+    A VM can use up to 4 GB by default, but those of most tests need far less."""
     chosen = os.environ.get("HOTDESK_E2E_GROUPS")
     if chosen:
         return max(1, int(chosen))
     memory = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") >> 30
-    return max(1, min(5, os.cpu_count() // 3, memory // 6))
+    return max(1, min(5, os.cpu_count() // 3, memory // 8))
 
 
 # The classes by their names, which are all different. They are in the order of the modules.

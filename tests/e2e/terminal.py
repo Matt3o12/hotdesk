@@ -53,9 +53,14 @@ class Pipes(Test):
 
     def test_options(self):
         script = "nproc; awk '/MemTotal/ { print $2 }' /proc/meminfo"
+        # By default, both follow from the computer.
+        host_cpus = os.cpu_count()
+        host_memory = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") >> 20
+        default_memory = min(4096, host_memory // 2)
+        default_cpus = max(min(host_cpus - 2, default_memory // 512), min(2, host_cpus))
         for options, cpus, memory in (
             (["--cpus", "2", "--memory", "1G"], 2, 1024),
-            ([], 4, 2048),
+            ([], default_cpus, default_memory),
         ):
             result = run(
                 *options,

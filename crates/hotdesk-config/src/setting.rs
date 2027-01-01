@@ -9,6 +9,8 @@ use crate::Switch;
 pub enum Source {
     /// hotdesk itself
     Default,
+    /// hotdesk itself, because of another setting
+    DefaultFor(&'static str),
     /// An extension that is on, by the name of its section
     Extension(&'static str),
     File(PathBuf),
@@ -25,6 +27,7 @@ impl fmt::Display for Source {
     fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
         match self {
             Self::Default => formatter.write_str("default"),
+            Self::DefaultFor(setting) => write!(formatter, "default for this {setting}"),
             Self::Extension(name) => write!(formatter, "the extension [{name}]"),
             Self::File(path) => path.display().fmt(formatter),
             Self::Profile { name, file } => {

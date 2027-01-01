@@ -3,9 +3,13 @@
 use std::path::{Path, PathBuf};
 
 #[cfg(target_os = "linux")]
+pub use hotdesk_cloud_hypervisor::host_memory_mib;
+#[cfg(target_os = "linux")]
 pub type Platform = hotdesk_cloud_hypervisor::CloudHypervisor;
 #[cfg(target_os = "linux")]
 pub const NAME: &str = "Cloud Hypervisor";
+#[cfg(target_os = "macos")]
+pub use hotdesk_mac::host_memory_mib;
 #[cfg(target_os = "macos")]
 pub type Platform = hotdesk_mac::Mac;
 #[cfg(target_os = "macos")]

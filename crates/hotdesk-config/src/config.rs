@@ -5,9 +5,8 @@
 
 use std::{
     collections::BTreeMap,
-    num::{NonZero, NonZeroU32},
+    num::NonZeroU32,
     path::{Path, PathBuf},
-    thread::available_parallelism,
 };
 
 use serde::Deserialize;
@@ -253,7 +252,8 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             memory: Setting::default(Memory::DEFAULT),
-            cpus: Setting::default(default_cpus()),
+            // Only until `fit_to` knows the host
+            cpus: Setting::default(NonZeroU32::MIN),
             dev_shell: None,
             dev_shell_refresh: Setting::default(Refresh::Auto),
             mounts: Entries::default(),
@@ -307,16 +307,6 @@ impl Config {
     }
 }
 
-/// Small, like the memory. Several VMs can use the same CPUs of the host.
-fn default_cpus() -> NonZeroU32 {
-    const MAX: NonZeroU32 = NonZeroU32::new(4).unwrap();
-    let available = available_parallelism().map_or(1, NonZero::get);
-    u32::try_from(available)
-        .ok()
-        .and_then(NonZeroU32::new)
-        .map_or(MAX, |available| available.min(MAX))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -328,8 +318,7 @@ mod tests {
     #[test]
     fn defaults() {
         let config = Config::default();
-        assert_eq!(config.memory.value.mib(), 2048);
-        assert!((1..=4).contains(&config.cpus.value.get()));
+        assert_eq!(config.memory.value.mib(), 4096);
         assert_eq!(config.dev_shell, None);
     }
 

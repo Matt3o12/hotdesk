@@ -76,11 +76,13 @@ pub struct Cli {
     #[arg(long, value_name = "NAME", value_hint = ValueHint::Other)]
     pub name: Option<Name>,
 
-    /// Memory of the VM, for example 512M or 8G [default: 2G]
+    /// Memory of the VM, for example 512M or 8G [default: 4G, or half of what this
+    /// computer has if that is less]
     #[arg(long, value_name = "SIZE")]
     pub memory: Option<Memory>,
 
-    /// Number of CPUs of the VM [default: 4, or all if there are fewer]
+    /// Number of CPUs of the VM [default: all of this computer except for two, but at most one for each
+    /// 512M of memory]
     #[arg(long, value_name = "NUMBER", value_parser = cpus)]
     pub cpus: Option<NonZeroU32>,
 

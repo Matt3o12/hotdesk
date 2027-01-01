@@ -106,8 +106,8 @@ impl Backend for Mac {
     }
 }
 
-/// Nothing if it cannot be found out. The framework has the last word then.
-fn host_memory_mib() -> Option<u64> {
+/// All memory of this computer. Nothing if it cannot be found out. The framework has the last word then.
+pub fn host_memory_mib() -> Option<u64> {
     let output = Command::new("/usr/sbin/sysctl")
         .args(["-n", "hw.memsize"])
         .output()

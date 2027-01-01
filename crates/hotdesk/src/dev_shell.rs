@@ -22,7 +22,7 @@ use tracing::{debug, info};
 
 use crate::settings::Settings;
 
-/// Evaluating a flake alone can need more than a session has.
+/// Evaluating a flake alone can need more than the user wants for a session.
 const MEMORY_MIB: u64 = 4096;
 
 /// With less, an error is probably a consequence of that.
@@ -335,8 +335,10 @@ fn prepare_shell(
         rules.push(hotdesk_shell_disk::show(&deletion(&flake.owner)));
     }
     let plan = Plan::new(rules)?;
+    // A small computer gives all that it has.
+    let enough = hotdesk_backend::host_memory_mib().map_or(MEMORY_MIB, |all| all.min(MEMORY_MIB));
     let setup = Setup {
-        memory_mib: setup.memory_mib.max(MEMORY_MIB),
+        memory_mib: setup.memory_mib.max(enough),
         ..setup.clone()
     };
     let saved = std::cell::Cell::new(None);

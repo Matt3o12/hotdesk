@@ -23,12 +23,24 @@ memory = "8G"
 cpus = 6
 ```
 
-VMs default to a small size. Projects that need more resources can raise them in the
-[configuration](../configuration/overview.md), and `--memory` and `--cpus` override them for a single session.
-A VM cannot be configured with more resources than the host has.
+Most projects need neither setting. By default, a VM gets:
 
-If the memory is not enough, for example for a large build, Linux ends a program in the VM. Often, the only sign is the word
-`Killed` or the exit status 137. Raise `memory` then.
+- **Memory:** 4 GB, capped at half the host's memory.
+- **CPUs:** all of the host's CPUs except two, which stay free for the host. To keep builds from running out of
+  memory, this is capped at one CPU per 512 MB of memory (up to 8 for a 4 GB VM), with a minimum of two if the
+  host has them.
+
+If you set only `memory`, the CPU count scales with it: more memory also allows more CPUs. Setting `cpus` uses
+that exact number. Multiple VMs can share the host's CPUs, so giving each VM plenty of them does no harm. Memory
+cannot be shared the same way, which is why its default is more conservative.
+
+Projects that need more resources can raise either setting in the
+[configuration](../configuration/overview.md), and `--memory` and `--cpus` override them for a single session. A
+VM cannot be configured with more resources than the host has.
+
+If a VM runs out of memory, such as during a large build, Linux terminates a process inside it. Often the only
+sign is `Killed` or exit status 137. Raising `memory` usually fixes this. When each build step uses a lot of
+memory—as in large C++ or Rust projects—lowering `cpus` also helps by running fewer steps in parallel.
 
 Memory is a cap, not an upfront reservation, so multiple busy VMs can together demand more memory than the host
 has available.

@@ -9,6 +9,7 @@ use std::{
     ffi::OsString,
     fs::{self, File},
     path::{Path, PathBuf},
+    thread::available_parallelism,
     time::Duration,
 };
 
@@ -273,7 +274,12 @@ impl Updater {
             image: self.image.clone(),
             system: None,
             reach: Reach::Only(servers),
-            cpus: CPUS,
+            // A small computer has fewer.
+            cpus: if available_parallelism().is_ok_and(|cpus| cpus.get() == 1) {
+                1
+            } else {
+                CPUS
+            },
             memory_mib: MEMORY_MIB,
         })
     }

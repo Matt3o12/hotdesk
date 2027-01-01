@@ -236,7 +236,7 @@ class Sessions(SessionTest):
             head -c 400M /dev/urandom > /dev/shm/file; while :; do :; done & busy=$!
             read -r _; kill $busy
         """
-        options = {"busy": (), "idle": ("--memory", "1536M")}
+        options = {"busy": ("--memory", "2G"), "idle": ("--memory", "1536M")}
         sessions = {}
         for name, more in options.items():
             sessions[name] = self.begin("--name", name, *more, script=script)
@@ -279,7 +279,7 @@ class Sessions(SessionTest):
         begin = time.time()
         port, other = free_ports(2)
         self.file.write_text(f"[ports]\na = {port}\nb = {other}")
-        session = self.begin()
+        session = self.begin("--memory", "1G")
         found = self.list_for_scripts()["main"]
         self.assertGreater(found.pop("memory_bytes"), 50 << 20)
         self.assertGreaterEqual(found.pop("cpu_percent"), 0)
@@ -298,7 +298,7 @@ class Sessions(SessionTest):
             "name": "main",
             "project": str(self.main),
             "runs": "shell",
-            "memory_limit_bytes": 2 << 30,
+            "memory_limit_bytes": 1 << 30,
         }
         ports = sorted(found.pop("ports"), key=lambda one: one["vm_port"])
         self.assertEqual(ports, [describe(one) for one in sorted((port, other))])

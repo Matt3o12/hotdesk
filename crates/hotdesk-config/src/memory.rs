@@ -2,11 +2,17 @@ use std::{fmt, num::NonZeroU64, str::FromStr};
 
 use serde::{Deserialize, Deserializer, de::Visitor};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Memory(NonZeroU64);
 
 impl Memory {
-    pub const DEFAULT: Self = Self(NonZeroU64::new(2048).unwrap());
+    /// On a computer that has enough of it
+    pub(crate) const DEFAULT: Self = Self(NonZeroU64::new(4096).unwrap());
+
+    /// Nothing if this is no memory at all
+    pub(crate) fn from_mib(mib: u64) -> Option<Self> {
+        NonZeroU64::new(mib).map(Self)
+    }
 
     pub fn mib(self) -> u64 {
         self.0.get()

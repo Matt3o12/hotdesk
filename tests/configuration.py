@@ -76,6 +76,30 @@ class ConfigurationLimits(WithoutVm):
         (token,) = [line for line in lines if line.startswith("TOKEN = ")]
         self.assertIn("home/token", token)
 
+    def test_the_size_of_a_vm_follows_from_the_host_and_its_memory(self):
+        def size(content):
+            self.file.write_text(content)
+            result = run("config", cwd=self.main, env=self.variables())
+            self.assertEqual((result.returncode, result.stderr), (0, b""))
+            lines = result.stdout.decode().splitlines()
+            memory, cpus = (
+                next(line for line in lines if line.startswith(f"{name} = "))
+                for name in ("memory", "cpus")
+            )
+            return memory, cpus
+
+        memory, cpus = size("")
+        self.assertRegex(memory, r'^memory = "\d+[GM]"  # default$')
+        self.assertRegex(cpus, r"^cpus = [1-8]  # default$")
+        few = min(2, os.cpu_count())
+        self.assertEqual(
+            size('memory = "512M"'),
+            (
+                f'memory = "512M"  # {self.file}',
+                f"cpus = {few}  # default for this memory",
+            ),
+        )
+
     def test_the_version_does_not_depend_on_the_configuration(self):
         self.global_file.write_text("[mount]")
         for variables, first in (

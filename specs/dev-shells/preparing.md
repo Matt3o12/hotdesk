@@ -88,4 +88,5 @@ downloaded again.
 ## Limits
 
 Evaluating and building a large dev shell can require more memory than a regular session. The preparation VM
-therefore gets a higher default memory limit, which the `memory` setting can raise further.
+therefore always gets at least 4 GB, or all that a smaller host has, even if `memory` is set lower; a higher
+`memory` setting applies to it as well.
