@@ -83,8 +83,8 @@ of the project together count as a single mount, except on a Linux host that
 
 Git worktrees and submodules link to each other through plain files that an agent can edit. To stop an agent
 from pointing those references at arbitrary host folders for the next VM, hotdesk only follows a Git reference
-when both sides point back to each other; otherwise you must mount the Git directory explicitly. Folders
-swapped out during VM startup are never followed. Known gaps remain:
+when both sides point back to each other and the other side really is a Git directory; otherwise you must mount the Git
+directory explicitly. Folders swapped out during VM startup are never followed. Known gaps remain:
 
 - An agent can delete the project's `.git` entry so the next session treats an enclosing repository as the
   project. hotdesk detects this for worktrees and submodules of that enclosing repository (though an agent can

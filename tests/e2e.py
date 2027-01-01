@@ -2715,6 +2715,20 @@ class GitTest(ProjectTest):
                 self.assert_refused("does not refer back", cwd=linked)
                 self.git("worktree", "repair", linked, cwd=main)
 
+    def test_a_project_in_a_folder_called_worktrees_stays_alone(self):
+        outside = self.folder("code")
+        (outside / "file").write_text("old\n")
+        project = self.worktree(self.repository(), "code/worktrees/tree")
+        # The project passes for its own entry in a Git folder, which would be the one around `worktrees`.
+        self.script(
+            "echo 'gitdir: .' > .git; echo .git > gitdir; echo ../.. > commondir",
+            cwd=project,
+        )
+        change = 'echo new > "$1/file"'
+        result = run("shell", "-c", change, "sh", outside, cwd=project)
+        self.assertEqual((outside / "file").read_text(), "old\n")
+        self.assertIn(b"does not refer back", result.stderr)
+
     def test_a_configuration_that_never_ends(self):
         project = self.repository()
         os.mkfifo(self.root / "fifo")

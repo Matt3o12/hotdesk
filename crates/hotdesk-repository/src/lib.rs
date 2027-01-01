@@ -140,8 +140,12 @@ impl Repository {
     }
 
     /// Whether this is a linked worktree, and the shared Git folder refers back to it.
+    ///
+    /// A project in a folder that is called `worktrees` can pass for its own entry. Then, all that refers back is in the
+    /// project, and the shared folder would be whatever is around `worktrees`. So that one has to be a Git folder itself.
     fn is_linked(&self) -> Result<bool> {
-        Ok(is_entry(&self.git_dir, &self.common_dir)
+        Ok(is_git_dir(&self.common_dir)
+            && is_entry(&self.git_dir, &self.common_dir)
             && linked_worktree(&self.git_dir)?.is_some_and(|(folder, _)| folder == self.folder))
     }
 
@@ -606,6 +610,20 @@ mod tests {
         fs::remove_file(host.path("a/.git")).unwrap();
         symlink(host.path("other/.git"), host.path("a/.git")).unwrap();
         assert_refused();
+    }
+
+    #[test]
+    fn a_project_in_a_folder_called_worktrees_cannot_claim_what_is_around_it() {
+        let host = Host::new();
+        host.write("code/secret", "");
+        // It passes for its own entry in a Git folder.
+        let project = "code/worktrees/a";
+        host.write(&format!("{project}/.git"), "gitdir: .\n");
+        host.write(&format!("{project}/gitdir"), ".git\n");
+        host.write(&format!("{project}/commondir"), "../..\n");
+        assert_eq!(host.open(project).unwrap().common_dir, host.path("code"));
+        assert!(!host.is_confirmed(project));
+        assert_eq!(host.main_worktree(project), host.path(project));
     }
 
     #[test]
