@@ -1,22 +1,17 @@
-//! What arrives in the VM, with a Bash of this computer instead of the one there, and a shell script instead of ssh.
+//! What arrives in the VM, with a Bash of this computer instead of the one there. ssh itself never runs.
 
 use std::{
     env,
     ffi::{OsStr, OsString},
-    fs,
-    os::unix::{
-        ffi::{OsStrExt, OsStringExt},
-        fs::PermissionsExt,
-    },
-    path::PathBuf,
+    os::unix::ffi::{OsStrExt, OsStringExt},
     process::Command,
 };
 
 use crate::{Connection, PREFIX, Program};
 
-fn connection(ssh: impl Into<PathBuf>) -> Connection {
+fn connection() -> Connection {
     Connection {
-        ssh: ssh.into(),
+        ssh: "ssh".into(),
         connect: "connect".into(),
         socket: "/ssh.sock".into(),
         greeting: None,
@@ -35,7 +30,7 @@ fn received(variables: &[(&str, &[u8])], name: &str) -> (Vec<u8>, String) {
             .collect(),
         ..Program::default()
     };
-    let ssh = connection("ssh").command(&program, None).unwrap();
+    let ssh = connection().command(&program, None).unwrap();
     let passed_on = ssh.get_envs().filter_map(|(name, value)| {
         let is_for_the_vm = name.as_bytes().starts_with(PREFIX.as_bytes());
         is_for_the_vm.then_some((name, value?))
@@ -97,15 +92,11 @@ fn ssh_never_gets_a_variable_under_its_name() {
         environment: names.map(|name| (name.to_owned(), "secret".into())).into(),
         ..Program::default()
     };
-    let folder = tempfile::tempdir().unwrap();
-    let stand_in = folder.path().join("ssh");
-    fs::write(&stand_in, "#!/bin/sh\nenv").unwrap();
-    fs::set_permissions(&stand_in, fs::Permissions::from_mode(0o755)).unwrap();
-    let mut ssh = connection(&stand_in).command(&program, None).unwrap();
-    let output = String::from_utf8(ssh.output().unwrap().stdout).unwrap();
-    let secrets = output
-        .lines()
-        .filter_map(|line| line.strip_suffix("=secret"));
+    let ssh = connection().command(&program, None).unwrap();
+    let secrets = ssh
+        .get_envs()
+        .filter(|(_, value)| *value == Some("secret".as_ref()))
+        .map(|(name, _)| name.to_str().unwrap());
     let mut found: Vec<_> = secrets.collect();
     found.sort_unstable();
     let mut expected = names.map(|name| format!("FOR_THE_VM_{name}"));

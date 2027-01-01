@@ -1058,7 +1058,6 @@ dependencies = [
  "anyhow",
  "hotdesk-rules",
  "rustix",
- "tempfile",
 ]
 
 [[package]]
