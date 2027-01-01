@@ -278,18 +278,13 @@ mod tests {
             assert_eq!(new, [expected], "{content} {profile:?} {before}");
         }
         // One of them cannot start with this, but that can change.
-        for mistake in [
-            "env = { CLAUDE_CONFIG_DIR = \"/a\" }",
-            "dev-shell = \"a#b#c\"",
-        ] {
-            let content = format!("[profiles.claude]\n{mistake}");
-            let [_, new] = change_of_all(&content, None, "", url);
-            assert_eq!(new.len(), 2, "{new:?}");
-            let unknown =
-                "claude  is a profile with a mistake, so it is unknown what its sessions get: ";
-            assert!(new[0].starts_with(unknown), "{new:?}");
-            assert_eq!(new[1], format!("{server} ANTHROPIC_BASE_URL{in_claude}"));
-        }
+        let content = "[profiles.claude]\nenv = { CLAUDE_CONFIG_DIR = \"/a\" }";
+        let [_, new] = change_of_all(content, None, "", url);
+        assert_eq!(new.len(), 2, "{new:?}");
+        let unknown =
+            "claude  is a profile with a mistake, so it is unknown what its sessions get: ";
+        assert!(new[0].starts_with(unknown), "{new:?}");
+        assert_eq!(new[1], format!("{server} ANTHROPIC_BASE_URL{in_claude}"));
         // The one of this computer counts again then, if there is one.
         let [gone, new] = change_of_all("", None, url, "");
         assert_eq!(gone, [format!("{server} ANTHROPIC_BASE_URL{in_claude}")]);

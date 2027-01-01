@@ -4,10 +4,13 @@ use std::{
     str::FromStr,
 };
 
+use serde::Deserialize;
+
 use crate::query::Query;
 
 /// Which dev shell the user wants.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
 pub enum Choice {
     /// That of the project, if it has one
     #[default]
@@ -79,6 +82,14 @@ impl FromStr for Choice {
             query,
             ambiguous: could_be_name(text).then(|| text.to_owned()),
         })
+    }
+}
+
+impl TryFrom<String> for Choice {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Self, String> {
+        text.parse()
     }
 }
 

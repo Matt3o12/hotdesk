@@ -242,6 +242,10 @@ mod tests {
         for (content, message) in [
             ("memori = \"4G\"", "unknown field `memori`"),
             ("dev_shell = \"a\"", "unknown field `dev_shell`"),
+            (
+                "dev-shell = \"nixpkgs#a\"",
+                "the path of a folder is needed",
+            ),
             ("memory = 4", "expected an amount in quotes"),
             ("memory = \"4\"", "a number with M or G at the end"),
             ("cpus = 0", "nonzero"),
@@ -323,6 +327,14 @@ mod tests {
             // Where it is
             assert!(error.contains("line"), "{error}");
         }
+    }
+
+    #[test]
+    fn a_mistake_in_a_profile_has_its_line() {
+        let content = "[profiles.work]\ninherits = \"claude\"\ndev-shell = \"nixpkgs#a\"";
+        let error = format!("{:#}", read_global(content).unwrap_err());
+        assert!(error.contains("the path of a folder is needed"), "{error}");
+        assert!(error.contains("\n3 | dev-shell"), "{error}");
     }
 
     #[test]

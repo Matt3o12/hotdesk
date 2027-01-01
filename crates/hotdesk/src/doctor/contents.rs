@@ -159,7 +159,7 @@ mod tests {
         let found = found(
             "[env]\nPATH = \"/bin\"\nHOME = \"/\"\nGOOD = \"1\"\n[files]\na = \"/etc/passwd\"\n\
              [files.b]\nsource = \"~/b\"\ntarget = \"b\"\n[caches]\na = \"../a\"\n\
-             \"b c\" = \"/somewhere/target\"\n[profiles.work]\ninherits = \"claude\"\ndev-shell = \"nixpkgs#a\"\n\
+             \"b c\" = \"/somewhere/target\"\n\
              [profiles.other]\ninherits = \"claude\"\n[profiles.other.env]\nPATH = \"/bin\"",
         );
         let expected = [
@@ -170,7 +170,6 @@ mod tests {
             "the cache 'a'",
             "'b c' cannot be the name",
             "profile 'other' cannot be changed",
-            "profile 'work' is not usable",
         ];
         assert_eq!(found.len(), expected.len(), "{found:#?}");
         for (line, text) in found.iter().zip(expected) {

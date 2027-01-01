@@ -291,7 +291,7 @@ impl Configuration {
                     mistake = Some(error);
                     None
                 });
-                layer.dev_shell = shell.map(|shell| shell.to_string());
+                layer.dev_shell = shell;
                 general.apply(layer, &source);
             }
             Other {
@@ -467,7 +467,7 @@ impl Configuration {
 
     fn add(&mut self, mut layer: Layer, dev_shell: Option<Choice>, source: &Source) {
         if let Some(choice) = dev_shell {
-            layer.dev_shell = Some(choice.to_string());
+            layer.dev_shell = Some(choice.clone());
             self.dev_shell = choice;
         }
         self.config.apply(layer, source);
@@ -502,10 +502,7 @@ fn leave_out_agents(env: &mut Entries<Variable>, own: Option<BuiltIn>) -> Vec<(S
 
 /// The dev shell in the settings of a file. A relative path starts at `folder`.
 fn shell_of(layer: &Layer, folder: &Path, source: &Source, home: &Path) -> Result<Option<Choice>> {
-    let choice = layer.dev_shell.as_deref().map(Choice::from_str);
-    let choice = choice
-        .transpose()
-        .map_err(|error| anyhow!("dev-shell in {source} is not usable: {error}"))?;
+    let choice = layer.dev_shell.clone();
     let choice = choice.map(|choice| starting_at(choice, folder, home));
     if let Some(Choice::Named {
         folder: Some(folder),
@@ -812,7 +809,7 @@ mod tests {
             configuration(folder.path(), "dev-shell = \"./shells#ci\"", options)
                 .config
                 .dev_shell
-                .map(|shell| shell.value)
+                .map(|shell| shell.value.to_string())
         };
         let expected = format!("{}/shells#ci", folder.path().display());
         assert_eq!(shell(&[]), Some(expected));

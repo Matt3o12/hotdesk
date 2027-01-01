@@ -13,8 +13,9 @@ use std::{
 use serde::Deserialize;
 
 use crate::{
-    BinaryCache, Cache, Delay, Entries, File, Memory, Mount, Port, Refresh, Setting, Source,
-    Variable, host_path::HostPath, instructions::InstructionsText, setting::Part, state::StateText,
+    BinaryCache, Cache, Choice, Delay, Entries, File, Memory, Mount, Port, Refresh, Setting,
+    Source, Variable, host_path::HostPath, instructions::InstructionsText, setting::Part,
+    state::StateText,
 };
 
 /// Defines settings twice: as they are after all sources, and as one source has them, where each can be missing. The text
@@ -108,8 +109,8 @@ macro_rules! with_all_settings {
             Config, Layer as "struct Layer" {
                 memory: Setting<Memory>,
                 cpus: Setting<NonZeroU32>,
-                /// As the user has written it. Otherwise that of the project.
-                dev_shell: Option<Setting<String>>,
+                /// Otherwise that of the project
+                dev_shell: Option<Setting<Choice>>,
                 dev_shell_refresh: Setting<Refresh>,
                 mounts: Entries<Mount>,
                 files: Entries<File>,
@@ -349,7 +350,7 @@ mod tests {
         assert_eq!(
             config.dev_shell,
             Some(Setting {
-                value: "ci".to_owned(),
+                value: "ci".parse().unwrap(),
                 source: project.clone()
             })
         );

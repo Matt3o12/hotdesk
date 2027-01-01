@@ -302,7 +302,7 @@ mod tests {
     fn it_means_the_same_as_the_files() {
         let mut layer = Layer::parse(ALL).unwrap();
         layer.resolve(Path::new(FOLDER), Path::new(HOME));
-        layer.dev_shell = Some("/home/me/shop/shells#ci".to_owned());
+        layer.dev_shell = Some("/home/me/shop/shells#ci".parse().unwrap());
         assert_eq!(written(ALL).layer().unwrap(), layer);
 
         // Nothing is lost in between, and what is shown has the same meaning.
@@ -435,7 +435,7 @@ mod tests {
         ] {
             let settings = written(&format!("dev-shell = \"{text}\""));
             let layer = settings.layer().unwrap();
-            assert_eq!(layer.dev_shell.as_deref(), Some(stored));
+            assert_eq!(layer.dev_shell.unwrap().to_string(), stored);
             let lines = settings.lines(Path::new(HOME));
             assert_eq!(lines, [format!("dev-shell = \"{shown}\"")]);
             assert_eq!(written(&lines.join("")), settings);

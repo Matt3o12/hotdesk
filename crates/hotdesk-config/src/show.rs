@@ -150,7 +150,7 @@ impl Shown {
     }
 
     /// If it is missing, a comment says what counts instead.
-    fn optional(&mut self, name: &str, setting: Option<&Setting<String>>, missing: &str) {
+    fn optional(&mut self, name: &str, setting: Option<&Setting<impl Display>>, missing: &str) {
         match setting {
             Some(setting) => self.setting(name, setting, quoted),
             None => {

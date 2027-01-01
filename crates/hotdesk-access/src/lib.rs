@@ -279,8 +279,8 @@ fn access(topic: Topic, what: What, level: u64, how: impl Into<String>) -> Acces
 }
 
 /// That of the project is nothing new for the VM.
-fn dev_shell_elsewhere(choice: Option<&Setting<String>>, project: &Path) -> Option<Access> {
-    let (folder, query) = match choice?.value.parse().ok()? {
+fn dev_shell_elsewhere(choice: Option<&Setting<Choice>>, project: &Path) -> Option<Access> {
+    let (folder, query) = match choice?.value.clone() {
         Choice::Named {
             folder: Some(folder),
             name: _,
