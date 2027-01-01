@@ -69,11 +69,13 @@ impl Installed {
         Prepared::open(&store(all), &Owner::Project(source.into())).map(Self)
     }
 
-    /// Fails if another hotdesk already installs something from this source, which is an update most of the time.
-    pub fn ensure_idle(&self) -> Result<()> {
+    /// Whether no other hotdesk installs something from this source. If one does, it is an update most of the time.
+    pub fn is_idle(&self) -> Result<bool> {
         let is_busy = Cell::new(false);
-        self.0.lock(&|| is_busy.set(true), &|| is_busy.get())?;
-        Ok(())
+        match self.0.lock(&|| is_busy.set(true), &|| is_busy.get()) {
+            Err(_) if is_busy.get() => Ok(false),
+            lock => lock.map(|_| true),
+        }
     }
 
     /// The disk with exactly this agent, if it is installed. `id` has to stand for everything that decides about the

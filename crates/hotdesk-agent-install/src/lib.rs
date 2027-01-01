@@ -118,7 +118,10 @@ impl Installer {
         let wanted = Wanted::Channel(channel);
         let memory = self.memory(&wanted);
         // Another session may have started the same.
-        self.installed()?.ensure_idle()?;
+        if !self.installed()?.is_idle()? {
+            debug!("another hotdesk already installs something");
+            return Ok(());
+        }
         if !memory.read().is_due() {
             debug!("somebody else has just looked for a new version");
             return Ok(());
@@ -416,6 +419,29 @@ mod tests {
         let checked = installer.state(&latest).unwrap();
         assert_eq!(checked.installed.as_deref(), Some("1.0.1"));
         assert_eq!(checked.error.as_deref(), Some("no version"));
+    }
+
+    #[test]
+    fn a_second_update_at_the_same_time_is_no_error() {
+        let setup = Setup::new();
+        let installer = &setup.installer;
+        let turn = Turn {
+            waiting: &|| {},
+            stopped: &|| false,
+        };
+        let first = installer.installed().unwrap();
+        first
+            .find_or_create("1.0.0", Reason::Newest, &turn, |disk| {
+                installer.update(Channel::Latest)?;
+                Ok(fs::write(disk, "")?)
+            })
+            .unwrap();
+        assert_eq!(setup.requests(), 0);
+        assert_eq!(installer.state(&want("latest")).unwrap().error, None);
+
+        // A real error is still one.
+        setup.go_offline(true);
+        installer.update(Channel::Latest).unwrap_err();
     }
 
     #[test]
