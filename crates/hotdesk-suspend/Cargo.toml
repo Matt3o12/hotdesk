@@ -1,0 +1,17 @@
+[package]
+name = "hotdesk-suspend"
+description = "Stops hotdesk together with the program in the VM, so that the user is back in their shell"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+hotdesk-dialog.workspace = true
+hotdesk-terminal.workspace = true
+rustix.workspace = true
+
+[lints]
+workspace = true

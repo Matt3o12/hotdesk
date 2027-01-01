@@ -24,6 +24,7 @@ hotdesk-run.workspace = true
 hotdesk-running.workspace = true
 hotdesk-setup.workspace = true
 hotdesk-ssh.workspace = true
+hotdesk-suspend.workspace = true
 hotdesk-terminal.workspace = true
 hotdesk-usage.workspace = true
 hotdesk-vm.workspace = true

@@ -8,6 +8,7 @@ use hotdesk_notice::notice;
 use hotdesk_paste::Delivery;
 use hotdesk_rules::{Plan, is_inside};
 use hotdesk_ssh::{Client, Connection};
+use hotdesk_suspend::Stops;
 
 use crate::session::Paste;
 
@@ -41,8 +42,14 @@ pub fn start_program(
     mut ssh: Command,
     paste: Option<Shortcut>,
     requests: Option<Requests>,
+    stops: Option<Stops>,
 ) -> Result<(Client, Option<Input>)> {
-    let input = watch(paste, requests, &mut ssh);
+    let setup = Reactions {
+        shortcut: paste,
+        requests,
+        stops,
+    };
+    let input = watch(setup, &mut ssh);
     let client = Client::start(&mut ssh)?;
     if let Some(input) = &input {
         input.start(client.0.id());
@@ -52,23 +59,19 @@ pub fn start_program(
 
 /// Changes where ssh reads from, and how it writes, if there is a reason for that. If that is not possible, it uses the
 /// user's terminal directly.
-fn watch(
-    shortcut: Option<Shortcut>,
-    requests: Option<Requests>,
-    ssh: &mut Command,
-) -> Option<Input> {
-    if shortcut.is_none() && requests.is_none() {
+fn watch(setup: Reactions, ssh: &mut Command) -> Option<Input> {
+    if setup.shortcut.is_none() && setup.requests.is_none() && setup.stops.is_none() {
         return None;
     }
     let new = || -> Result<_> {
-        let mut input = Input::new(Reactions { shortcut, requests })?;
+        let mut input = Input::new(setup)?;
         input.attach(ssh)?;
         Ok(input)
     };
     new()
         .inspect_err(|error| {
             notice(format!(
-                "only text can be pasted, and files open in the editor of the VM: {error:#}"
+                "only text can be pasted, files open in the editor of the VM, and Ctrl+Z has no effect: {error:#}"
             ));
         })
         .ok()

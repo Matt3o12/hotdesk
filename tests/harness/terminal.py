@@ -6,6 +6,7 @@ import os
 import pty
 import re
 import select
+import shlex
 import signal
 import struct
 import subprocess
@@ -190,14 +191,16 @@ class Terminal:
                 fcntl.ioctl(
                     0, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0)
                 )
-                command = ["/bin/sh", "-c", self.SHELL, "sh"]
-                command += command_line(env, *arguments)
                 os.chdir(cwd)
-                os.execve("/bin/sh", command, env)
+                command = self.command(env, *arguments)
+                os.execvpe(command[0], command, env)
             finally:
                 os._exit(127)
         # Otherwise, the VM of a later terminal could keep this one open.
         os.set_inheritable(self.fd, False)
+
+    def command(self, env, *arguments):
+        return ["/bin/sh", "-c", self.SHELL, "sh", *command_line(env, *arguments)]
 
     def __enter__(self):
         return self
@@ -314,3 +317,53 @@ class Terminal:
         lines = subprocess.check_output(["ps", "-ax", "-o", "pid=,ppid="]).splitlines()
         rows = [map(int, line.split()) for line in lines]
         return [pid for pid, parent in rows if parent == self.pid]
+
+
+class UsersShell(Terminal):
+    """An interactive shell of the user, where Ctrl+Z works. hotdesk starts when the user enters its command."""
+
+    prompts = 0
+
+    def command(self, env, *arguments):
+        env["PS1"] = "$ "
+        return ["bash", "--norc", "--noprofile", "-i"]
+
+    def enter(self, line):
+        """Waits for the new line after it, because until then, what was there before could look like the answer."""
+        shown = len(self.raw)
+        self.send(f"{line}\r")
+        self.wait_for(lambda: b"\n" in self.raw[shown:], "it does not show")
+
+    def start(self, env, *arguments, around=()):
+        """Enters the command that starts hotdesk, maybe with another command around it."""
+        command = [*around, *command_line(env, *arguments)]
+        self.enter(f"clear; {shlex.join(map(str, command))}")
+
+    def expect_prompt(self):
+        """Waits until the terminal belongs to the shell, and returns what `$?` was. Its settings have to be right."""
+        self.wait_for(
+            lambda: (
+                os.tcgetpgrp(self.fd) == self.pid
+                # A program in raw mode can leave the cursor anywhere.
+                and re.search(r"\n *\$\Z", self.text())
+            ),
+            "no prompt",
+        )
+        settings = "stty -a | grep -ow -e '-*icanon' -e '-*isig' -e '-*echo' | sort"
+        # An earlier answer can still be there.
+        self.prompts += 1
+        self.enter(f"s=$?; clear; echo {self.prompts}: status $s, $({settings}).")
+        # With the next prompt, so that it does not come while something else is entered. Before it, the shell can tell
+        # that a program has ended.
+        answer = rf"^{self.prompts}: status (\d+), echo icanon isig\.\n(?:.*\n)* *\$\Z"
+        ended = re.compile(answer, re.MULTILINE)
+        self.wait_for(lambda: ended.search(self.text()), "the settings are wrong")
+        return int(ended.search(self.text())[1])
+
+    def expect_stop(self):
+        self.expect("Stopped")
+        self.expect_prompt()
+
+    def text(self):
+        """Each line starts with a new line, also the first one."""
+        return f"\n{super().text().rstrip()}"

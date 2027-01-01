@@ -29,8 +29,10 @@ const RESET: &str = concat!(
     "\x1b]8;;\x1b\\",       // link
     "\x1b[?2004l",          // bracketed paste
     "\x1b>\x1b[<u\x1b[>4m", // the keypad and extended keyboard protocols
-    "\x1b[?1049l",          // alternate screen
-    "\x1b[<u",              // each screen has its own settings for the protocol of kitty
+    // Alternate screen. Leaving it moves the cursor to the saved place, even if the program has already left it. Entering it
+    // saves the right one. Saving the cursor in the usual way is not enough for tmux.
+    "\x1b[?1049h\x1b[?1049l",
+    "\x1b[<u", // each screen has its own settings for the protocol of kitty
     // The part of the window that scrolls, and its margins. This moves the cursor, so its place is saved.
     "\x1b7\x1b[r\x1b[?69l\x1b8",
     "\x1b(B\x0f",           // letters instead of lines

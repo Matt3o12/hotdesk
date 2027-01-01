@@ -8,6 +8,7 @@ use std::{
     os::fd::OwnedFd,
     path::PathBuf,
     process::Stdio,
+    sync::atomic::Ordering::Relaxed,
     time::{Duration, Instant},
 };
 
@@ -18,6 +19,7 @@ use hotdesk_session::{
     Desk, Editing, Editor, Entrance, LOST_TIMEOUT, Lost, Outcome, Signals, start_program,
 };
 use hotdesk_ssh::{Client, Connection, Program, SSH_ERROR, code, silent};
+use hotdesk_suspend::Stops;
 use hotdesk_terminal::Terminal;
 use tracing::{info, warn};
 
@@ -66,7 +68,17 @@ pub fn run(
         folder: Some(folder),
         environment: entrance.variables,
         terminal: terminal.is_interactive(),
+        stops: None,
     };
+    let stops = if program.terminal {
+        let name: String = program.id.chars().take(7).chain(['z']).collect();
+        let socket = entrance.folder.join(name);
+        Some(Stops::listen(socket, signals.share())?)
+    } else {
+        None
+    };
+    program.stops = stops.as_ref().map(|stops| stops.socket().to_owned());
+    let was_over = stops.as_ref().map(Stops::was_over);
     program
         .environment
         .extend(desk.as_ref().map(Desk::variable));
@@ -79,6 +91,7 @@ pub fn run(
         &signals,
         desk.as_mut(),
         requests,
+        stops,
     );
     let lost = desk.map(Desk::finish);
     match &end {
@@ -90,7 +103,7 @@ pub fn run(
     }
     if matches!(end, Ok(End::Exited(_))) {
         terminal.restore();
-    } else {
+    } else if !was_over.is_some_and(|over| over.load(Relaxed)) {
         terminal.reset();
     }
     lost.iter().for_each(Lost::tell);
@@ -116,13 +129,14 @@ fn connect(
     signals: &Signals,
     desk: Option<&mut Desk>,
     requests: Option<Requests>,
+    stops: Option<Stops>,
 ) -> Result<End> {
     let mut ssh = connection.command(program, None)?;
     if program.terminal {
         // Only messages of ssh itself go there, and hotdesk has better ones.
         ssh.stderr(Stdio::null());
     }
-    let (mut client, input) = start_program(ssh, None, requests)?;
+    let (mut client, input) = start_program(ssh, None, requests, stops)?;
     if let Some(desk) = desk {
         desk.connect(connection);
     }

@@ -56,6 +56,9 @@ const MAIN_SOCKET: &str = "run.sock";
 /// Where the main program opens files in the user's editor
 pub const EDITOR_SOCKET: &str = "ed.sock";
 
+/// Where the VM says that the main program has stopped itself
+pub const STOPS_SOCKET: &str = "stp.sock";
+
 /// From the start of the VM's process until the login has succeeded. Usually this takes less than a second, also on a busy
 /// computer, so something is wrong if it does not. Whatever can take longer has to happen before or after that.
 pub const START_TIMEOUT: Duration = Duration::from_secs(20);

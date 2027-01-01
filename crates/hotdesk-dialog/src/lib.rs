@@ -29,12 +29,12 @@ use rustix::{
     termios::{Winsize, tcgetwinsize, tcsetwinsize},
 };
 
+pub use crate::pause::Paused;
 pub use crate::press::Press;
 pub use crate::terminal::{cannot_work, check, output};
 use crate::{
     answer::{Judge, Step},
     input::Input,
-    pause::Paused,
     screen::{State, draw, ground, show},
     terminal::{Asked, Terminal, Wait},
     text::Layout,

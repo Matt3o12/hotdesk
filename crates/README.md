@@ -90,6 +90,7 @@ platform, and the modules for one extension, do not use those for another one, s
 | Crate                    | Responsible for                                                              |
 | ------------------------ | ---------------------------------------------------------------------------- |
 | `hotdesk-terminal`       | Putting the user's terminal back in order                                    |
+| `hotdesk-suspend`        | Stopping hotdesk together with the program in the VM, for the user's shell   |
 | `hotdesk-dialog`         | Asking the user something while a program uses the terminal                  |
 | `hotdesk-input`          | Passing on what the user types, and noticing hotdesk's own keys              |
 | `hotdesk-clipboard`      | The helper that copies images and files from the clipboard                   |

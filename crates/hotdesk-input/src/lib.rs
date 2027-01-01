@@ -21,6 +21,7 @@ use std::{
 
 use anyhow::Result;
 use hotdesk_dialog::{Dialog, Reply};
+use hotdesk_suspend::Stops;
 use rustix::{
     fs::{Mode, OFlags, fcntl_setfl, open},
     io::{FdFlags, fcntl_setfd},
@@ -103,6 +104,8 @@ pub type Answer = dyn FnMut(&mut Keyboard, Option<Instant>) -> Reply + Send;
 pub struct Setup {
     pub shortcut: Option<Shortcut>,
     pub requests: Option<Requests>,
+    /// Without it, hotdesk does not stop together with the program.
+    pub stops: Option<Stops>,
 }
 
 /// The terminal that ssh reads from. When this is dropped, nothing reads from the user's terminal any more, whose settings

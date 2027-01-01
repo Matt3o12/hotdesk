@@ -13,6 +13,7 @@ hotdesk-input.workspace = true
 hotdesk-running.workspace = true
 hotdesk-session.workspace = true
 hotdesk-ssh.workspace = true
+hotdesk-suspend.workspace = true
 hotdesk-terminal.workspace = true
 tracing.workspace = true
 

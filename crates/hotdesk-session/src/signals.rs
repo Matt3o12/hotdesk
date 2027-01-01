@@ -71,6 +71,11 @@ impl Signals {
         }
     }
 
+    /// The same for another thread: 0 as long as there was none.
+    pub fn share(&self) -> Arc<AtomicUsize> {
+        Arc::clone(&self.stop)
+    }
+
     /// Tells what hotdesk does at the end of a session. From the first time on, a signal only shows a message, and
     /// another one forces the exit.
     pub fn begin_step(&self, step: Step) {

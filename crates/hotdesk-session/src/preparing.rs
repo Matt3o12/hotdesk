@@ -84,6 +84,7 @@ fn prepare_in_vm(setup: &Setup, preparation: &Preparation, signals: &Signals) ->
         environment,
         // Programs show their progress differently then.
         terminal: preparation.log.is_none() && stderr().is_terminal(),
+        stops: None,
     };
     let mut ssh = prestart.relay_main_program(&program)?;
     let output = match preparation.log {

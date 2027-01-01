@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 anyhow.workspace = true
 hotdesk-dialog.workspace = true
+hotdesk-suspend.workspace = true
 rustix = { workspace = true, features = ["pty"] }
 signal-hook.workspace = true
 

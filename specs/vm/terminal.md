@@ -10,8 +10,8 @@ cleanly in shell pipelines and scripts:
 hotdesk shell -c 'git log --oneline' > log.txt
 ```
 
-Suspending a program with Ctrl+Z resumes it immediately, because there is no outer job-control shell inside the
-VM to return to.
+Ctrl+Z brings you back to the shell on your computer, and `fg` continues the session. Programs in the VM keep running
+meanwhile, but without network, forwarded ports, or new `hotdesk exec` sessions, because hotdesk itself is suspended.
 
 If a session is killed, hotdesk puts the terminal back in order, so that your shell is usable again. It leaves the screen of
 a program that uses the whole window, and turns off what programs have turned on: reports, such as those about the

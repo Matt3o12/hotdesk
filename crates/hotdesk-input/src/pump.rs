@@ -13,6 +13,7 @@ use std::{
 
 use anyhow::Result;
 use hotdesk_dialog::{Dialog, Program, Reply, Work};
+use hotdesk_suspend::Suspended;
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     io::{Errno, read, write},
@@ -182,6 +183,7 @@ impl Pump {
         let Setup {
             mut shortcut,
             mut requests,
+            stops,
         } = setup;
         // It could have changed before anybody listened to the signal.
         self.resize()?;
@@ -233,13 +235,20 @@ impl Pump {
             // The keyboard comes first, so that a key that was pressed before a request counts.
             let mut files = vec![(stdin.as_fd(), PollFlags::IN)];
             // In the middle of something, a request has to wait. Its rest would look like keys.
-            let waiting = requests.iter().filter(|_| !typed.keys.is_inside());
-            files.extend(waiting.map(|it| (it.arrived.as_fd(), PollFlags::IN)));
+            let arrived = requests.as_ref().map(|it| it.arrived.as_fd());
+            let waiting = [arrived, stops.as_ref().map(AsFd::as_fd)];
+            let waiting = waiting.into_iter().flatten();
+            let waiting = waiting.filter(|_| !typed.keys.is_inside());
+            files.extend(waiting.map(|file| (file, PollFlags::IN)));
             match self.wait(&files, deadline)? {
                 Event::Stop => return Ok(()),
                 Event::Late => typed.parts.extend(typed.keys.give_up()),
-                Event::Ready(1) => {
-                    let Some(now) = &mut requests else { continue };
+                Event::Ready(0) => {
+                    if !typed.read(start.elapsed())? {
+                        return Ok(());
+                    }
+                }
+                Event::Ready(1) if let Some(now) = &mut requests => {
                     read(&now.arrived, &mut [0])?;
                     let _used = InUse::new(now);
                     let keyboard = &mut Keyboard {
@@ -254,7 +263,10 @@ impl Pump {
                     self.resize()?;
                 }
                 Event::Ready(_) => {
-                    if !typed.read(start.elapsed())? {
+                    let Some(stops) = &stops else { continue };
+                    // As ssh is stopped meanwhile, it gets the new size before the program goes on.
+                    let resize = || drop(self.resize());
+                    if stops.suspend(self.ssh, resize) == Suspended::Over {
                         return Ok(());
                     }
                 }

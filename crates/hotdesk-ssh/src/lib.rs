@@ -34,6 +34,9 @@ const PREFIX: &str = "FOR_THE_VM_";
 /// Followed by the ID of a program. Exists in the VM if that program has ended with 255 by itself.
 const ENDED: &str = "/tmp/.hotdesk-exit-255";
 
+/// Followed by the ID of a program. Leads to [`Program::stops`] in the VM.
+const STOPPED: &str = "/tmp/.hotdesk-stopped";
+
 /// How ssh reports its own errors.
 pub const SSH_ERROR: u8 = 255;
 
@@ -62,6 +65,9 @@ pub struct Program {
     pub environment: Vec<(String, OsString)>,
     /// Whether the program gets a terminal, or plain pipes that keep its output unchanged.
     pub terminal: bool,
+    /// A socket of the host that gets a connection whenever the program in the terminal has stopped itself. The program goes
+    /// on when the connection ends, or at once if nobody listens. Nothing is sent, so the VM cannot say more than that.
+    pub stops: Option<PathBuf>,
 }
 
 /// Whether a program can get all of these variables. [`Connection::command`] fails otherwise.
@@ -123,6 +129,16 @@ impl Connection {
                 ]));
         }
         command.arg(if program.terminal { "-tt" } else { "-T" });
+        if let Some(socket) = &program.stops {
+            let folder = socket.parent().context("the socket has no folder")?;
+            let name = socket.file_name().context("the socket has no name")?;
+            forward(
+                &mut command,
+                &format!("{STOPPED}{}", program.id),
+                folder,
+                name,
+            );
+        }
         for (name, value) in &program.environment {
             command
                 .env(format!("{PREFIX}{name}"), value)
@@ -162,11 +178,9 @@ impl Connection {
     /// its standard input. `remote` is the path of a new socket in the VM, and `socket` the name of the one in the folder.
     pub fn share(&self, remote: &str, folder: &Path, socket: &str) -> Command {
         let mut command = self.ssh();
+        forward(&mut command, remote, folder, socket.as_ref());
         command
-            .args(["-o", "ExitOnForwardFailure=yes", "-R"])
-            // With a relative path, nothing in the name of the folder means something to ssh.
-            .arg(format!("{remote}:./{socket}"))
-            .current_dir(folder)
+            .args(["-o", "ExitOnForwardFailure=yes"])
             .arg("-T")
             .arg(self.destination())
             .args(["--", "cat > /dev/null"])
@@ -219,6 +233,13 @@ impl Connection {
             .env_remove("SSH_AUTH_SOCK");
         command
     }
+}
+
+/// Programs of the user in the VM can connect to the socket with this name in the folder. `remote` is its path in the VM.
+fn forward(ssh: &mut Command, remote: &str, folder: &Path, socket: &OsStr) {
+    // With a relative path, nothing in the name of the folder means something to ssh.
+    let paths = join([remote.as_ref(), ":./".as_ref(), socket]);
+    ssh.arg("-R").arg(paths).current_dir(folder);
 }
 
 /// The local end of the connection. Dropping it stops the process.
@@ -276,8 +297,8 @@ pub fn silent(command: &mut Command) -> &mut Command {
 /// something went wrong, while the shell turns it into the usual status of 128 plus the signal.
 ///
 /// In a terminal, a program can stop itself, usually after Ctrl-Z, and expects a shell where the user
-/// can continue it. There is none, so it continues at once. This needs Bash with job control, which
-/// also keeps Ctrl-C away from the shell. Otherwise, the shell has to survive that itself.
+/// can continue it. That is the one on the host, so this waits for [`Program::stops`] first. It needs Bash with job
+/// control, which also keeps Ctrl-C away from the shell. Otherwise, the shell has to survive that itself.
 fn remote_script(program: &Program) -> OsString {
     let Program {
         id,
@@ -285,6 +306,7 @@ fn remote_script(program: &Program) -> OsString {
         folder,
         environment,
         terminal,
+        stops,
     } = program;
     let mut script = OsString::from(name_variables(environment));
     script.push(if *terminal {
@@ -310,7 +332,15 @@ fn remote_script(program: &Program) -> OsString {
     script.push("; status=$?; ");
     if *terminal {
         // Bash leaves a loop if a program in it stops itself with SIGTSTP, but not if that happens in a function.
-        script.push("again() { fg > /dev/null; }; ");
+        script.push("again() { ");
+        if stops.is_some() {
+            // Another Ctrl-Z must not stop it, because it would then be what continues.
+            script.push("(trap '' TSTP; exec /usr/bin/nc -dU ");
+            script.push(STOPPED);
+            script.push(id);
+            script.push(") > /dev/null 2>&1; ");
+        }
+        script.push("fg > /dev/null; }; ");
         script.push("while [ -n \"$(jobs -s)\" ]; do again; status=$?; done; ");
     }
     script.push("[ $status != 255 ] || : > ");

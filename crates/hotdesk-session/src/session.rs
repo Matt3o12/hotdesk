@@ -3,6 +3,7 @@
 use std::{
     ffi::{OsStr, OsString},
     path::{Path, PathBuf},
+    sync::atomic::Ordering::Relaxed,
     time::{Duration, Instant},
 };
 
@@ -12,6 +13,7 @@ use hotdesk_notice::notice;
 use hotdesk_rules::{Kept, Plan};
 use hotdesk_running::Newcomer;
 use hotdesk_ssh::Program;
+use hotdesk_suspend::Stops;
 use hotdesk_terminal::Terminal;
 use tracing::{info, warn};
 
@@ -22,7 +24,9 @@ use crate::{
     files::{CLIENTS_PER_PROGRAM, Files},
     input::{paste, start_program},
     outcome,
-    start::{EDITOR_SOCKET, LATER_SOCKET, Prestart, SSH_PORT, SSH_SOCKET, extra_disks},
+    start::{
+        EDITOR_SOCKET, LATER_SOCKET, Prestart, SSH_PORT, SSH_SOCKET, STOPS_SOCKET, extra_disks,
+    },
     storing::{Left, Storing, store, title},
     vm::{End, Vm},
 };
@@ -160,7 +164,16 @@ fn run_in_vm(
         folder: Some(session.current.clone()),
         environment: session.plan.variables.clone(),
         terminal: terminal.is_interactive(),
+        stops: None,
     };
+    let stops = if program.terminal {
+        let socket = prestart.run.path().join(STOPS_SOCKET);
+        Some(Stops::listen(socket, signals.share())?)
+    } else {
+        None
+    };
+    program.stops = stops.as_ref().map(|stops| stops.socket().to_owned());
+    let was_over = stops.as_ref().map(Stops::was_over);
     let editor = session.editor.clone().filter(|_| program.terminal);
     let editor =
         editor.and_then(|editor| editor.listen(prestart.run.path(), EDITOR_SOCKET.to_owned()));
@@ -177,7 +190,7 @@ fn run_in_vm(
         let copies = vm.run.path().join("pasted");
         paste(pasting, session.plan, copies, &vm.connection)
     });
-    let (mut client, mut input) = start_program(ssh, pasting, requests)?;
+    let (mut client, mut input) = start_program(ssh, pasting, requests, stops)?;
     if let Some(desk) = &mut desk {
         desk.connect(&vm.connection);
     }
@@ -211,6 +224,7 @@ fn run_in_vm(
         return end;
     }
 
+    state.has_left = was_over.is_some_and(|over| over.load(Relaxed));
     // From now on, there can be messages, and Ctrl-C belongs to hotdesk.
     state.leave(terminal, &end, signals);
     lost.iter().for_each(Lost::tell);

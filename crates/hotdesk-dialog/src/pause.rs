@@ -1,4 +1,4 @@
-//! Stops the program that uses the terminal for as long as the dialog is on the screen.
+//! Stops the program that uses the terminal for as long as somebody else does.
 
 use std::{
     os::unix::process::CommandExt,
