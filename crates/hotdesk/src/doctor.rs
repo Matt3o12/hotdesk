@@ -29,10 +29,11 @@ use crate::{
     configuration::{Configuration, check_global},
     editor,
     project_files::ProjectFiles,
+    return_memory,
     settings::Settings,
     start, storage,
 };
-use attempt::Attempt;
+use attempt::{Attempt, MEMORY};
 use report::{Report, Status};
 
 pub use contents::contents;
@@ -55,11 +56,17 @@ pub fn everything(cli: &Cli, home: &Path) -> Result<bool> {
     }
     let configurations = configurations(cli, home, &mut report);
     updates::check_hotdesk(&mut report);
-    // They are the same for all profiles.
-    let updates = configurations.first();
-    let updates = updates.map(|(configuration, _)| configuration.image_updates.value);
-    if let Some((settings, is_on)) = settings.as_ref().zip(updates) {
-        updates::check_system(is_on, settings, &mut report);
+    // What is the same for all profiles
+    let any = configurations
+        .first()
+        .map(|(configuration, _)| configuration);
+    if let Some((settings, configuration)) = settings.as_ref().zip(any) {
+        updates::check_system(configuration.image_updates.value, settings, &mut report);
+        let wanted = configuration.return_memory.value;
+        if let Some((is_on, text)) = return_memory::describe(wanted, &settings.backend) {
+            let status = if is_on { Status::Ok } else { Status::Info };
+            report.add(status, MEMORY, text);
+        }
     }
     let is_wanted = |enable: fn(&Config) -> bool| {
         let mut all = configurations.iter();

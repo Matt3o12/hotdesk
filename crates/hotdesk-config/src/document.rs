@@ -13,7 +13,7 @@ use hotdesk_notice::printable;
 use rustix::fs::OFlags;
 
 use crate::{
-    Layer, Written,
+    Layer, ReturnMemory, Written,
     config::{EditorLayer, FileTable, GlobalOnly},
     profile::{Profiles, check_name},
 };
@@ -48,6 +48,8 @@ pub struct Global {
     pub groups: BTreeMap<String, Vec<PathBuf>>,
     /// Whether hotdesk updates the system for VMs, which all projects share
     pub image_updates: Option<bool>,
+    /// Whether VMs give memory back while they run, which depends on the host
+    pub return_memory: Option<ReturnMemory>,
 }
 
 impl Global {
@@ -59,6 +61,7 @@ impl Global {
                 profiles,
                 project_groups,
                 image_updates,
+                return_memory,
             } = only;
             let mut groups = BTreeMap::new();
             for (name, folders) in project_groups.unwrap_or_default() {
@@ -76,6 +79,7 @@ impl Global {
                 profiles,
                 groups,
                 image_updates,
+                return_memory,
             })
         })
     }
@@ -92,6 +96,7 @@ impl Written {
                 profiles,
                 project_groups,
                 image_updates,
+                return_memory,
             } = only;
             ensure!(
                 profiles.is_none() && project_groups.is_none(),
@@ -100,6 +105,11 @@ impl Written {
             ensure!(
                 image_updates.is_none(),
                 "image-updates is only possible in the global file"
+            );
+            // It would stop everybody who works on the project on a Mac.
+            ensure!(
+                return_memory.is_none(),
+                "return-memory is only possible in the global file"
             );
             // An agent can change this file, and the command would run on the host.
             ensure!(
@@ -189,6 +199,9 @@ mod tests {
             "[project-groups]",
             "image-updates = false",
             "image-updates = true",
+            "return-memory = \"auto\"",
+            "return-memory = true",
+            "return-memory = false",
             "[editor]\ncommand = \"vim\"",
             "[editor]\nenable = true",
             "[editor]\nreplace = []",
@@ -223,6 +236,33 @@ mod tests {
         // All profiles use the same system.
         let error = updates("[profiles.claude]\nimage-updates = false").unwrap_err();
         assert!(format!("{error:#}").contains("unknown field `image-updates`"));
+    }
+
+    #[test]
+    fn memory_is_returned_by_all_vms_or_none() {
+        let read = |content: &str| Ok::<_, Error>(read_global(content)?.return_memory);
+        assert_eq!(read("").unwrap(), None);
+        for (text, expected) in [
+            ("\"auto\"", ReturnMemory::Auto),
+            ("true", ReturnMemory::Always),
+            ("false", ReturnMemory::Never),
+        ] {
+            let found = read(&format!("return-memory = {text}")).unwrap();
+            assert_eq!(found, Some(expected));
+            assert_eq!(expected.to_string(), text.trim_matches('"'));
+        }
+        for wrong in ["\"on\"", "\"true\"", "1"] {
+            let error = format!(
+                "{:#}",
+                read(&format!("return-memory = {wrong}")).unwrap_err()
+            );
+            assert!(
+                error.contains("expected \"auto\", true or false"),
+                "{error}"
+            );
+        }
+        let error = read("[profiles.claude]\nreturn-memory = false").unwrap_err();
+        assert!(format!("{error:#}").contains("unknown field `return-memory`"));
     }
 
     #[test]

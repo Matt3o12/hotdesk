@@ -19,7 +19,9 @@ There are two files, both directly in the project's root folder:
 | `hotdesk.local.toml` | Personal overrides. Add it to `.gitignore`; takes higher priority | `HOTDESK_LOCAL_CONFIG`   |
 
 Both files accept every configuration setting except [profiles](profiles.md), [project
-groups](project-groups.md), and [editor settings](../vm/editor.md#choosing-the-editor). Neither file has to exist.
+groups](project-groups.md), [editor settings](../vm/editor.md#choosing-the-editor),
+[`image-updates`](../updates.md#the-system-of-the-vms), and
+[`return-memory`](../vm/overview.md#giving-memory-back). Neither file has to exist.
 Either can be a symlink (for example, pointing into the Nix store), as long as its target is a regular file of
 reasonable size. Relative paths inside a symlinked file are resolved from the folder containing the symlink,
 not its target.

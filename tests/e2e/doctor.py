@@ -65,10 +65,13 @@ class Doctor(ConfigurationTest):
         self.rosetta = [text for text in found["info"] if text.startswith("Rosetta")]
         self.logins = [text for text in found["info"] if "has no login yet" in text]
         self.agents = [text for text in found["info"] if text.startswith("agent")]
-        # The first two depend on the computer, and most tests are not about logins, the installed Claude or updates.
-        updates = [text for text in found["info"] if text.startswith("updates")]
-        for text in self.kvm + self.rosetta + self.logins + self.agents + updates:
-            found["info"].remove(text)
+        # KVM, Rosetta and memory depend on the computer, and most tests are not about logins, the installed Claude or updates.
+        others = ("KVM", "Rosetta", "agent", "updates", "memory")
+        found["info"] = [
+            text
+            for text in found["info"]
+            if not text.startswith(others) and text not in self.logins
+        ]
         return found
 
     def expect(self, found, *messages):

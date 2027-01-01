@@ -18,6 +18,7 @@ mod memory;
 mod profile;
 mod query;
 mod refresh;
+mod return_memory;
 mod setting;
 mod show;
 mod size;
@@ -40,6 +41,7 @@ pub use crate::{
     profile::{Agent, Chosen, Limits, Profiles, State, is_name},
     query::Query,
     refresh::Refresh,
+    return_memory::ReturnMemory,
     setting::{Entries, Setting, Source},
     show::quote,
     size::Host,

@@ -38,6 +38,8 @@
 #     configuration includes it, which hotdesk writes.
 #   - /usr/lib/hotdesk/tidy has to run in the root folder of a system after packages were installed in it that should
 #     stay for other VMs. The package sources are in /etc/apt/sources.list.d: debian.sources and security.sources.
+#   - With hotdesk.return-memory on the kernel's command line, the VM drops cached files while it is idle, so that it can
+#     give their memory back to the host.
 #   - Docker does not run. Starting docker.socket is enough: the first program that connects to it starts the
 #     rest. The user agent may use it. All data is in /var/lib/docker.
 #     It can be used in another VM.

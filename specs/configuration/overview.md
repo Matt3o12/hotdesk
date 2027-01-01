@@ -32,7 +32,7 @@ Configuration is merged from lowest to highest precedence:
 6. Command-line [options](../cli/overview.md#options)
 
 All these files accept the same settings, except that profiles, project groups, the
-[editor](../vm/editor.md#choosing-the-editor), and `image-updates` are only allowed in the global file.
+[editor](../vm/editor.md#choosing-the-editor), `image-updates`, and `return-memory` are only allowed in the global file.
 
 ### Global file
 
@@ -80,22 +80,23 @@ error.
 
 ## All settings
 
-| Setting                                     | Meaning                                                                                    |
-| ------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| `memory`, `cpus`                            | [VM size](../vm/overview.md#size)                                                          |
-| `image-updates`                             | [Daily updates](../updates.md#the-system-of-the-vms) of the VM's system (global file only) |
-| `dev-shell`                                 | [Dev shell](../dev-shells/overview.md#choosing-a-shell) to use                             |
-| `dev-shell-refresh`                         | When to [update the dev shell](../dev-shells/refreshing.md)                                |
-| `[mounts]`                                  | Extra [host folders](../vm/mounts.md#other-folders) to mount                               |
-| `[files]`                                   | [Host files](../host-configuration/files.md) to copy into the VM                           |
-| `[env]`                                     | [Environment variables](../host-configuration/variables.md)                                |
-| `[git]`                                     | [Git settings](../host-configuration/git.md) inside the VM                                 |
-| `[caches]`                                  | Folders [persisted across sessions](../storage/caches/overview.md)                         |
-| `[ports]`                                   | VM [ports](../networking/forwarding/overview.md) forwarded to the host                     |
-| `[paste]`                                   | [Pasting](../vm/pasting.md) images and files                                               |
-| `[editor]`                                  | [Your editor](../vm/editor.md) for programs in the VM (global file only)                   |
-| `[dialogs]`                                 | How [dialogs](../cli/dialogs.md#answering) behave during a session                         |
-| `[docker]`, `[kvm]`, `[rosetta]`, `[cargo]` | [Extensions](../extensions/overview.md)                                                    |
-| `[nix.caches]`                              | Extra Nix [binary caches](../extensions/nix.md#binary-caches)                              |
-| `[profiles]`                                | [Agent profiles and accounts](profiles.md) (global file only)                              |
-| `[project-groups]`                          | [Where profiles are allowed to run](project-groups.md) (global file only)                  |
+| Setting                                     | Meaning                                                                                            |
+| ------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `memory`, `cpus`                            | [VM size](../vm/overview.md#size)                                                                  |
+| `return-memory`                             | Whether a VM on Linux [gives memory back](../vm/overview.md#giving-memory-back) (global file only) |
+| `image-updates`                             | [Daily updates](../updates.md#the-system-of-the-vms) of the VM's system (global file only)         |
+| `dev-shell`                                 | [Dev shell](../dev-shells/overview.md#choosing-a-shell) to use                                     |
+| `dev-shell-refresh`                         | When to [update the dev shell](../dev-shells/refreshing.md)                                        |
+| `[mounts]`                                  | Extra [host folders](../vm/mounts.md#other-folders) to mount                                       |
+| `[files]`                                   | [Host files](../host-configuration/files.md) to copy into the VM                                   |
+| `[env]`                                     | [Environment variables](../host-configuration/variables.md)                                        |
+| `[git]`                                     | [Git settings](../host-configuration/git.md) inside the VM                                         |
+| `[caches]`                                  | Folders [persisted across sessions](../storage/caches/overview.md)                                 |
+| `[ports]`                                   | VM [ports](../networking/forwarding/overview.md) forwarded to the host                             |
+| `[paste]`                                   | [Pasting](../vm/pasting.md) images and files                                                       |
+| `[editor]`                                  | [Your editor](../vm/editor.md) for programs in the VM (global file only)                           |
+| `[dialogs]`                                 | How [dialogs](../cli/dialogs.md#answering) behave during a session                                 |
+| `[docker]`, `[kvm]`, `[rosetta]`, `[cargo]` | [Extensions](../extensions/overview.md)                                                            |
+| `[nix.caches]`                              | Extra Nix [binary caches](../extensions/nix.md#binary-caches)                                      |
+| `[profiles]`                                | [Agent profiles and accounts](profiles.md) (global file only)                                      |
+| `[project-groups]`                          | [Where profiles are allowed to run](project-groups.md) (global file only)                          |

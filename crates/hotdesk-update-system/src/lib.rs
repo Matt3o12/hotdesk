@@ -281,6 +281,8 @@ impl Updater {
                 CPUS
             },
             memory_mib: MEMORY_MIB,
+            // It soon ends.
+            return_memory: false,
         })
     }
 

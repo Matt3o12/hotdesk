@@ -22,6 +22,8 @@ way to start and stop VMs.
 
 If the Mac sleeps while a VM is running, the VM's clock is resynchronized on wake.
 
+A VM on macOS [does not return memory](../vm/overview.md#giving-memory-back) to the host while it runs.
+
 ## Linux
 
 VMs run on KVM with Cloud Hypervisor, bundled by hotdesk. Other hypervisors are not supported. QEMU was

@@ -63,6 +63,8 @@ pub fn read(arguments: impl IntoIterator<Item = OsString>) -> Result<Machine> {
         cmdline: String::new(),
         cpus: 1,
         memory_mib: 0,
+        // Not possible here
+        return_memory: false,
         disks: Vec::new(),
         channels: Vec::new(),
         shares: Vec::new(),
@@ -132,6 +134,7 @@ mod tests {
             cmdline: "a=\"b c\"".into(),
             cpus: 2,
             memory_mib: 2048,
+            return_memory: false,
             disks: vec![
                 Disk {
                     path: "/root".into(),

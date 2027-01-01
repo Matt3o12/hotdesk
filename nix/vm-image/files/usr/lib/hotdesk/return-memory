@@ -1,0 +1,41 @@
+#!/bin/sh
+# The kernel tells the host which memory is free, but it keeps files that were read for as long as there is space. So this
+# drops them once the VM has been idle for a while, and only once until something works again.
+set -eu
+
+# Six times in a row, 10 seconds with less than 5 % of one CPU
+pause=10
+idle_usec=500000
+enough=6
+
+# Sets `used` to the time for which programs have used the CPUs so far. What the kernel does by itself is in no group. This
+# script is in a group of its own, so it neither sees its own work nor that of the kernel for it.
+measure() {
+  used=0
+  for file in /sys/fs/cgroup/*/cpu.stat; do
+    case $file in */hotdesk-return-memory.service/*) continue ;; esac
+    while read -r name value; do
+      if [ "$name" = usage_usec ]; then
+        used=$((used + value))
+        break
+      fi
+    done < "$file" || continue
+  done
+}
+
+measure
+quiet=0
+while sleep $pause; do
+  before=$used
+  measure
+  if [ $((used - before)) -ge $idle_usec ]; then
+    quiet=0
+  elif [ $quiet -lt $enough ]; then
+    quiet=$((quiet + 1))
+    if [ $quiet = $enough ]; then
+      echo 3 > /proc/sys/vm/drop_caches
+      # Only large pieces go back.
+      echo 1 > /proc/sys/vm/compact_memory
+    fi
+  fi
+done

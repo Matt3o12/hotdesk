@@ -24,11 +24,15 @@ use crate::{
     inputs::{Inputs, Planned, git},
     known_agents::{facts, with_open_sandbox},
     projects::{self, Preview},
+    return_memory,
     settings::Settings,
     start,
 };
 
 pub const RESOURCES: &str = "memory and CPUs";
+
+/// About giving it back to this computer
+pub const MEMORY: &str = "memory";
 
 /// A session that could be started here, or in a project
 pub struct Attempt<'a> {
@@ -71,14 +75,7 @@ impl Attempt<'_> {
                 Err(error) => report.problem(ROSETTA, &error),
             }
         }
-        let memory = config.memory.value.mib();
-        let resources = check_memory(memory).and_then(|()| {
-            let backend = &settings.backend;
-            backend.check_resources(config.cpus.value.get(), memory)
-        });
-        if let Err(error) = resources {
-            report.problem(RESOURCES, &error);
-        }
+        self.check_resources(report);
         if profile.is_some() {
             // What a shell leaves out is no mistake.
             report.warnings(
@@ -148,6 +145,20 @@ impl Attempt<'_> {
         let account = account?;
         surroundings::check_login(&account, &topic, report);
         Some(account.api)
+    }
+
+    /// Whether this computer has what the VM should get, and can get back what it no longer needs.
+    fn check_resources(&self, report: &mut Report) {
+        let (config, backend) = (&self.configuration.config, &self.settings.backend);
+        let memory = config.memory.value.mib();
+        let resources = check_memory(memory)
+            .and_then(|()| backend.check_resources(config.cpus.value.get(), memory));
+        if let Err(error) = resources {
+            report.problem(RESOURCES, &error);
+        }
+        if let Err(error) = return_memory::is_on(&self.configuration.return_memory, backend) {
+            report.problem(MEMORY, &error);
+        }
     }
 
     /// Why the profile does not start in this project, whatever else the session gets. Nothing if this is not certain.

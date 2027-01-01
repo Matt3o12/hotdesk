@@ -45,6 +45,46 @@ memory—as in large C++ or Rust projects—lowering `cpus` also helps by runnin
 Memory is a cap, not an upfront reservation, so multiple busy VMs can together demand more memory than the host
 has available.
 
+### Giving memory back
+
+On Linux, a VM can return unused memory to the host while it runs. Without this, it would hold on to all the memory
+it has ever used—after a large build, for instance—even when its programs no longer need much of it.
+
+- Memory freed by programs is returned within seconds. The VM can reclaim it immediately without asking the host
+  first, so a sudden spike in demand will not cause a program to fail.
+- Linux also caches files it has read in memory in case they are needed again. Once the VM has been idle for a
+  while, it drops those cached files. The next build then has to read them from disk again and may take a few
+  seconds longer.
+
+Not all of it is returned: memory fragmented into small pieces stays with the VM.
+
+```toml
+return-memory = "auto"  # default; or true or false
+```
+
+The setting is only allowed in the [global file](../configuration/overview.md#global-file), and applies to all
+profiles: what it costs depends on the host and not on the project, and `true` in a project would stop everybody who
+works on it on a Mac.
+
+What this costs depends on the host. If Linux uses huge pages for shared memory, there is hardly any overhead.
+Without them, which is the default of most distributions, memory comes back to the VM more slowly, and builds take
+a little longer. That is why there are three choices:
+
+- **`"auto"`** returns memory only if the host uses huge pages for shared memory. On macOS, it does nothing, so
+  several computers can share a global file with it.
+- **`true`** always returns memory. This is worth it if several VMs share a host with little memory. On macOS, it
+  is an error, because the VM could not do it.
+- **`false`** never does, for example if it slows down your builds.
+
+On Linux, [`hotdesk doctor`](../cli/doctor.md) says whether VMs return memory, and if not, which setting of the host
+would change that. hotdesk never changes the host's settings itself.
+
+Returning memory does not make it safe to allocate more than the host has: if several VMs need their full memory
+at once, the host can still run out and terminate one of them.
+
+Apple's Virtualization framework has no way to return memory from a running VM, though macOS compresses unused VM
+memory when the host runs low.
+
 ## Inside the VM
 
 The [guest OS](image.md) is a minimal Debian system. The agent runs as a regular user with passwordless `sudo`:

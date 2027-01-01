@@ -32,7 +32,7 @@ use crate::{
     extensions::{self, extensions},
     inputs::{Inputs, Planned, git},
     known_agents::{Login, facts, with_open_sandbox},
-    projects,
+    projects, return_memory,
     settings::{self, Settings},
     system,
 };
@@ -62,7 +62,7 @@ pub fn run(cli: &Cli, program: &Program, settings: &Settings) -> Result<Outcome>
 
     let newcomer = newcomer(cli, &folders, settings)?;
     let signals = Signals::register()?;
-    let setup = setup(config, settings);
+    let setup = setup(&configuration, settings)?;
     let remember = |answer: &[u8]| inputs.trust.remember(answer);
     let mut wish = Wish {
         choice: &configuration.dev_shell,
@@ -364,8 +364,9 @@ pub fn folders(
 }
 
 /// What the VM of the session and the one that prepares its dev shell have in common.
-fn setup<'a>(config: &Config, settings: &'a Settings) -> Setup<'a> {
-    Setup {
+fn setup<'a>(configuration: &Configuration, settings: &'a Settings) -> Result<Setup<'a>> {
+    let config = &configuration.config;
+    Ok(Setup {
         backend: &settings.backend,
         tools: settings.tools.clone(),
         cache: settings.cache.clone(),
@@ -375,7 +376,8 @@ fn setup<'a>(config: &Config, settings: &'a Settings) -> Setup<'a> {
         reach: Reach::Everything,
         cpus: config.cpus.value.get(),
         memory_mib: config.memory.value.mib(),
-    }
+        return_memory: return_memory::is_on(&configuration.return_memory, &settings.backend)?,
+    })
 }
 
 /// `allowed` are the folders whose files need no question. Nothing if the user does not want it, or if this computer cannot

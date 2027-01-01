@@ -1,0 +1,10 @@
+[Unit]
+Description=Drop cached files while the VM is idle
+After=hotdesk-settle.service
+ConditionKernelCommandLine=hotdesk.return-memory
+
+[Service]
+ExecStart=/usr/lib/hotdesk/return-memory
+# Apart from everything whose work the script measures
+Slice=-.slice
+Nice=19

@@ -12,8 +12,8 @@ use std::{
 use serde::Deserialize;
 
 use crate::{
-    BinaryCache, Cache, Choice, Delay, Entries, File, Memory, Mount, Port, Refresh, Setting,
-    Source, Variable, host_path::HostPath, instructions::InstructionsText, setting::Part,
+    BinaryCache, Cache, Choice, Delay, Entries, File, Memory, Mount, Port, Refresh, ReturnMemory,
+    Setting, Source, Variable, host_path::HostPath, instructions::InstructionsText, setting::Part,
     state::StateText,
 };
 
@@ -141,6 +141,7 @@ with_all_settings!(table! {
         profiles: Option<BTreeMap<String, ProfileTable>>,
         project_groups: Option<BTreeMap<String, Vec<HostPath>>>,
         image_updates: Option<bool>,
+        return_memory: Option<ReturnMemory>,
     }
 });
 

@@ -35,6 +35,8 @@ const CLOCK_PORT: u32 = 1024;
 const PROXY_PORT: u32 = 1080;
 const PORTS_PORT: u32 = 1081;
 const TUNNELS_PORT: u32 = 1082;
+/// On the kernel's command line. The VM drops cached files while it is idle.
+const RETURN_MEMORY: &str = " hotdesk.return-memory";
 
 /// Asks the VM for connections to ports of its programs. Not longer than the names of the other sockets.
 const PORTS_SOCKET: &str = "fwd.sock";
@@ -126,12 +128,17 @@ impl<'a> Prestart<'a> {
             path: folder.join(&extra.file),
             serial: extra.serial.clone(),
         }));
+        let mut cmdline = read_cmdline(&setup.image)?;
+        if setup.return_memory {
+            cmdline.push_str(RETURN_MEMORY);
+        }
         let machine = Machine {
             owner: run.lock(),
             kernel: setup.kernel.clone(),
-            cmdline: read_cmdline(&setup.image)?,
+            cmdline,
             cpus: setup.cpus,
             memory_mib: setup.memory_mib,
+            return_memory: setup.return_memory,
             disks,
             channels: vec![
                 Channel {

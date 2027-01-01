@@ -109,6 +109,10 @@ impl Configuration {
         lines.push(format!(
             "# Updates of the VM's system: {updates} ({source})"
         ));
+        let Setting { value, source } = &self.return_memory;
+        lines.push(format!(
+            "# Return memory to this computer: {value} ({source})"
+        ));
         if let Some(origin) = origin {
             lines.push(format!("# The dev shell comes from {origin}"));
         }

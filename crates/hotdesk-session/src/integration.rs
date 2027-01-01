@@ -14,7 +14,7 @@ use hotdesk_rules::{Access, COPIED, Cache, Finish, Kept, Mount, Plan, ServiceDat
 use hotdesk_run::Run;
 use hotdesk_running::Newcomer;
 use hotdesk_ssh::Connection;
-use hotdesk_vm::{Backend, Launch, Machine};
+use hotdesk_vm::{Backend, Launch, Machine, Returning};
 
 use crate::{
     Caches, DiskGone, Outcome, Question, Reach, Setup, Signals, Tools, UserSession,
@@ -318,6 +318,10 @@ impl Backend for NoVm {
     fn check_translator(&self) -> anyhow::Result<()> {
         Ok(())
     }
+
+    fn returning(&self) -> anyhow::Result<Returning> {
+        Ok(Returning::Cheap)
+    }
 }
 
 /// Starts a session whose disk with the system does not exist.
@@ -336,6 +340,7 @@ fn start_without_disk(folder: &Path, signals: &Signals) -> anyhow::Result<Outcom
         reach: Reach::Only(Vec::new()),
         cpus: 1,
         memory_mib: 512,
+        return_memory: false,
     };
     let session = UserSession {
         newcomer: Newcomer {

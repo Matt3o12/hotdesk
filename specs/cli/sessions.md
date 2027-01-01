@@ -13,8 +13,9 @@ hotdesk: 2 sessions use 332% CPU and 12.6GB of memory
 
 - **CPU** is the VM's current CPU usage, where 100% equals one full host core.
 - **MEMORY** is the host memory currently held by the VM alongside its [configured limit](../vm/overview.md#size).
-  Because a VM does not release memory back to the host once used, this can be higher than what the programs
-  inside it currently need. It can also be slightly above the limit, because running the VM takes some memory as well.
+  This can be higher than what the programs inside it currently need: on macOS, a VM holds on to all memory it has
+  ever used. On Linux, it can [return](../vm/overview.md#giving-memory-back) most of it, though not all. It can
+  also be slightly above the limit, because running the VM takes some memory of its own.
   Sizes use the same unit as the setting, so `memory = "8G"` appears as `8GB`. A GB of memory has 1024 MB, while
   [`hotdesk storage`](../storage/cleanup.md#the-list) counts in steps of 1000, like the Finder.
 - **PORTS** lists the [forwarded ports](../networking/forwarding/overview.md), each paired with a

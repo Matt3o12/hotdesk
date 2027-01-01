@@ -19,7 +19,7 @@ use std::{
 use anyhow::{Context, Error, Result, anyhow, bail, ensure};
 use hotdesk_config::{
     Agent, BuiltIn, Chosen, Config, Entries, Global, Host, Instructions, Layer, Limits, Profiles,
-    Setting, Source, State, StateChoice, Switch, Variable, resolve,
+    ReturnMemory, Setting, Source, State, StateChoice, Switch, Variable, resolve,
 };
 use hotdesk_dev_shell::Choice;
 use hotdesk_folders::{Added, real};
@@ -73,6 +73,8 @@ pub struct Configuration {
     pub groups: GroupFolders,
     /// Whether hotdesk updates the system for VMs
     pub image_updates: Setting<bool>,
+    /// Whether VMs give memory back while they run
+    pub return_memory: Setting<ReturnMemory>,
     /// What the global file and the profile say, without the project
     general: Config,
     /// The same for the profiles of the built-in agents, apart from the one that counts
@@ -184,6 +186,10 @@ impl Configuration {
                 value: true,
                 source: Source::Default,
             },
+            return_memory: Setting {
+                value: ReturnMemory::Auto,
+                source: Source::Default,
+            },
             general: Config::default(),
             others: Vec::new(),
             files,
@@ -254,10 +260,17 @@ impl Configuration {
             profiles,
             groups,
             image_updates,
+            return_memory,
         } = check_names(Global::read(&path, &folder, home)?, &path)?;
         self.add_layer(layer, &folder, &Source::File(path.clone()), home)?;
         if let Some(value) = image_updates {
             self.image_updates = Setting {
+                value,
+                source: Source::File(path.clone()),
+            };
+        }
+        if let Some(value) = return_memory {
+            self.return_memory = Setting {
                 value,
                 source: Source::File(path.clone()),
             };

@@ -38,6 +38,8 @@ Some issues do not prevent startup but can make a session unusable or require cl
   would get, and failed or paused updates of the system
 - a terminal that cannot show [dialogs](dialogs.md#during-a-session) during a session (this only checks the
   terminal running `doctor`, and only if pasting or the editor is turned on)
+- whether VMs on Linux [return memory](../vm/overview.md#giving-memory-back) while they run, and if not, which setting
+  of the host would change that, shown as a hint
 - a Linux host that restricts [mounting many worktrees](../vm/platforms.md#many-worktrees): shown as a warning
   if the current project has more worktrees than hotdesk can mount, and as a hint otherwise
 - an `EDITOR` or `VISUAL` in `[env]` that programs use instead of [your editor](../vm/editor.md#choosing-the-editor) on

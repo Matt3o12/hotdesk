@@ -15,8 +15,8 @@ use std::{
     process::Command,
 };
 
-use anyhow::{Result, ensure};
-use hotdesk_vm::{Backend, Launch, Machine, compare_resources, output};
+use anyhow::{Result, bail, ensure};
+use hotdesk_vm::{Backend, Launch, Machine, Returning, compare_resources, output};
 
 pub use arguments::read;
 
@@ -61,6 +61,9 @@ impl Mac {
 impl Backend for Mac {
     fn command(&self, machine: &Machine) -> Result<Launch> {
         self.check_resources(machine.cpus, machine.memory_mib)?;
+        if machine.return_memory {
+            self.returning()?;
+        }
         for channel in &machine.channels {
             check_socket(&channel.socket)?;
         }
@@ -104,6 +107,11 @@ impl Backend for Mac {
     fn check_translator(&self) -> Result<()> {
         self.ask(CHECK_TRANSLATOR)
     }
+
+    /// The framework can take memory from a VM, but its process keeps it.
+    fn returning(&self) -> Result<Returning> {
+        bail!("VMs on a Mac cannot return memory while they run")
+    }
 }
 
 /// All memory of this computer. Nothing if it cannot be found out. The framework has the last word then.
@@ -138,6 +146,7 @@ mod tests {
             cmdline: String::new(),
             cpus: 1,
             memory_mib: 2048,
+            return_memory: false,
             disks: Vec::new(),
             channels: Vec::new(),
             shares: Vec::new(),

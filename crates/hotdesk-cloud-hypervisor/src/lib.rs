@@ -10,6 +10,7 @@ mod shared;
 
 use std::{
     ffi::OsString,
+    fmt::Write as _,
     fs::{self, File},
     io::ErrorKind,
     os::{fd::AsRawFd, unix::fs::symlink},
@@ -18,7 +19,9 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use hotdesk_vm::{Backend, Direction, Launch, Machine, check_program, compare_resources};
+use hotdesk_vm::{
+    Backend, Direction, Launch, Machine, Returning, check_program, compare_resources,
+};
 
 /// Linux stores the path of a socket in 108 bytes, including the zero at the end.
 const MAX_SOCKET_PATH: usize = 107;
@@ -27,6 +30,9 @@ const KVM: &str = "/dev/kvm";
 
 /// Where Linux shows the parameters of its parts.
 const MODULES: &str = "/sys/module";
+
+/// Whether Linux uses huge pages for memory that programs share. That of a VM is such memory.
+const SHARED_HUGE_PAGES: &str = "/sys/kernel/mm/transparent_hugepage/shmem_enabled";
 
 const NO_NESTING: &str = "this computer cannot run VMs inside of a VM. That needs a processor and a Linux kernel that \
                           support it, and it may have to be turned on";
@@ -92,6 +98,13 @@ impl CloudHypervisor {
             // of many.
             .arg("--memory")
             .arg(format!("size={}M,shared=on,thp=on", machine.memory_mib))
+            .args(if machine.return_memory {
+                // The VM always has all of its memory. It only tells the host which parts are free, so that it never has to
+                // wait for somebody to get them back.
+                &["--balloon", "size=0,free_page_reporting=on"] as &[&str]
+            } else {
+                &[]
+            })
             .args(["--console", "file=/dev/fd/1"])
             .args(["--serial", "off"])
             // A restart would end the session anyway, and take longer to notice.
@@ -171,6 +184,10 @@ impl Backend for CloudHypervisor {
         bail!("only Macs with an Apple processor have Rosetta, and this is another system")
     }
 
+    fn returning(&self) -> Result<Returning> {
+        Ok(cost_of_returning(Path::new(SHARED_HUGE_PAGES)))
+    }
+
     fn check_groups(&self) -> Result<()> {
         let output = hotdesk_vm::output(Command::new(&self.start).arg("check-group"))?;
         let errors = String::from_utf8_lossy(&output.stderr);
@@ -228,6 +245,26 @@ fn explain_nesting(errors: &str) -> Result<()> {
     // The last line is the cause of all others.
     let reason = errors.lines().last().unwrap_or("no reason given").trim();
     bail!("the hypervisor cannot tell whether this computer runs VMs inside of a VM: {reason}")
+}
+
+/// Small pages take the host much longer to provide again. The setting lists all choices, with the one that counts in
+/// brackets. The hypervisor asks for huge pages, so it gets them unless they are off for everybody. If Linux does not have
+/// the setting, it has no huge pages.
+fn cost_of_returning(setting: &Path) -> Returning {
+    let text = fs::read_to_string(setting).unwrap_or_default();
+    let works = ["[always]", "[within_size]", "[advise]", "[force]"];
+    if works.iter().any(|choice| text.contains(choice)) {
+        return Returning::Cheap;
+    }
+    let mut reason = "this computer does not use huge pages for shared memory".to_owned();
+    if !text.is_empty() {
+        let _ = write!(
+            reason,
+            ". 'advise' in {} changes that, until it restarts",
+            setting.display()
+        );
+    }
+    Returning::Slow(reason)
 }
 
 /// On `x86_64`, KVM has a part for each vendor of processors, which says whether its VMs can run others. Only the one
@@ -300,6 +337,7 @@ mod tests {
             cmdline: "console=hvc0 root=/dev/vda".into(),
             cpus: 1,
             memory_mib: 512,
+            return_memory: false,
             disks: vec![
                 Disk {
                     path: "/run dir/root.img".into(),
@@ -396,6 +434,28 @@ mod tests {
     }
 
     #[test]
+    fn huge_pages_make_it_cheap_to_return_memory() {
+        let folder = tempfile::tempdir().unwrap();
+        let setting = folder.path().join("shmem_enabled");
+        let choices = ["always", "within_size", "advise", "never", "deny", "force"];
+        for (chosen, is_cheap) in choices.iter().zip([true, true, true, false, false, true]) {
+            let text = choices.join(" ").replace(chosen, &format!("[{chosen}]"));
+            fs::write(&setting, format!("{text}\n")).unwrap();
+            let found = cost_of_returning(&setting);
+            assert_eq!(found == Returning::Cheap, is_cheap, "{text}");
+        }
+        fs::write(&setting, choices.join(" ").replace("never", "[never]")).unwrap();
+        let Returning::Slow(reason) = cost_of_returning(&setting) else {
+            panic!("no huge pages");
+        };
+        assert!(reason.contains(setting.to_str().unwrap()), "{reason}");
+        // Nobody can change what is not there.
+        fs::remove_file(&setting).unwrap();
+        let reason = "this computer does not use huge pages for shared memory".to_owned();
+        assert_eq!(cost_of_returning(&setting), Returning::Slow(reason));
+    }
+
+    #[test]
     fn finds_out_the_memory_of_the_host() {
         assert!(host_memory_mib().is_some_and(|memory| memory > 100));
     }
@@ -432,6 +492,7 @@ mod tests {
                 shares: shares.into(),
                 group: Some(group),
                 nested: true,
+                return_memory: true,
                 ..machine(&folder)
             })
             .unwrap();
@@ -446,6 +507,7 @@ mod tests {
             "5",
             "/kernel, too",
             "boot=1,nested=on",
+            "size=0,free_page_reporting=on",
             "path=/run dir/root.img,image_type=qcow2,backing_files=on",
             "path=/run dir/other.img,image_type=qcow2,backing_files=on,serial=other",
             "ro",

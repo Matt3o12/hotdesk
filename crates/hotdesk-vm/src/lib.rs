@@ -25,6 +25,8 @@ pub struct Machine {
     pub cmdline: String,
     pub cpus: u32,
     pub memory_mib: u64,
+    /// The VM gives memory back to the host while it runs. Only if [`Backend::returning`] succeeds.
+    pub return_memory: bool,
     /// They belong to this VM alone. The first one is the system's.
     pub disks: Vec<Disk>,
     pub channels: Vec<Channel>,
@@ -205,6 +207,15 @@ pub struct Launch {
     pub open: Vec<OwnedFd>,
 }
 
+/// What it costs on this computer if VMs give memory back while they run
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Returning {
+    /// Hardly anything
+    Cheap,
+    /// The VM takes longer to get memory again. With the reason, and what would change that
+    Slow(String),
+}
+
 /// Runs VMs on one platform.
 pub trait Backend {
     /// The command whose process is the VM: the VM runs as long as the process does, and ends
@@ -229,6 +240,9 @@ pub trait Backend {
 
     /// Fails with the reason if the platform has no translator that VMs can use. This is quick, but not free.
     fn check_translator(&self) -> anyhow::Result<()>;
+
+    /// Fails with the reason if VMs of this platform cannot give memory back while they run.
+    fn returning(&self) -> anyhow::Result<Returning>;
 
     /// Fails with the reason if this system does not allow a [`Group`]. This is quick, but not free.
     fn check_groups(&self) -> anyhow::Result<()> {

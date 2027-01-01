@@ -112,6 +112,7 @@ enable sysinit.target hotdesk-proxy.socket
 enable sysinit.target hotdesk-ports.socket
 enable sysinit.target hotdesk-tunnel.service
 enable multi-user.target hotdesk-builds.path
+enable multi-user.target hotdesk-return-memory.service
 enable multi-user.target hotdesk-settle.service
 enable multi-user.target hotdesk-time.service
 enable sockets.target nix-daemon.socket

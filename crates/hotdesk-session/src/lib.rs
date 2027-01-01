@@ -78,6 +78,8 @@ pub struct Setup<'a> {
     pub reach: Reach,
     pub cpus: u32,
     pub memory_mib: u64,
+    /// Whether the VM gives memory back to the host while it runs, which not every platform can do
+    pub return_memory: bool,
 }
 
 /// A disk with programs that something in the plan looks for in the VM. The VM gets a clone of it, so it can neither change
