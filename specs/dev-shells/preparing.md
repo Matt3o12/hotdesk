@@ -77,9 +77,13 @@ takes the forged package over if it still needs that package, even after the fla
 shells of the same project: a forged package from `ci` can end up in `agent`. Other projects are only affected if they
 use the same external or remote flake, because they share its shells.
 
-`--refresh-dev-shell` does not help, because it reuses packages as well. The way out is to restore the flake and
-then [delete the stored shells](refreshing.md#rebuilding-from-scratch), so that everything is built or downloaded
-again.
+Such a flake can also lie about the files that its shell depends on, because only the VM that prepares it knows them.
+hotdesk then does not notice that the flake has changed, and uses the forged shell again even after the flake is back
+to normal.
+
+`--refresh-dev-shell` is not enough against either, because it reuses packages as well. The way out is to restore the
+flake and then [delete the stored shells](refreshing.md#rebuilding-from-scratch), so that everything is built or
+downloaded again.
 
 ## Limits
 
